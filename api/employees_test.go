@@ -65,7 +65,7 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		json.Unmarshal(w.Body.Bytes(), &out)
 		return w.Code, out
 	}
-	input := map[string]any{"lastname": "Ёлкин_%", "email": "test@example.org", "is_dismiss": false, "sex": "male", "birth_date": "1986-07-16"}
+	input := map[string]any{"lastname": "Ёлкин_%", "email": "test@example.org", "is_dismiss": false, "sex": "male", "birth_date": "1986-07-16", "login": " lifecycle.staff "}
 	code, out := call("POST", "/admin/collaborators", input)
 	if code != 201 {
 		t.Fatal(code, out)
@@ -75,9 +75,62 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	defer pool.Exec(ctx, "DELETE FROM collaborators WHERE id=$1", id)
 	defer pool.Exec(ctx, "DELETE FROM accounts WHERE collaborator_id=$1", id)
 	code, out = call("GET", path, nil)
-	if code != 200 || out["sex"] != "male" || out["birth_date"] != "1986-07-16" {
+	if code != 200 || out["sex"] != "male" || out["birth_date"] != "1986-07-16" || out["login"] != "lifecycle.staff" {
 		t.Fatal(code, out)
 	}
+	if code, out := call("POST", "/admin/collaborators", map[string]any{
+		"lastname": "Другой", "login": " Lifecycle.Staff",
+	}); code != http.StatusConflict || out["error"] != "employee_login_taken" {
+		t.Fatal("duplicate login on create", code, out)
+	}
+	code, other := call("POST", "/admin/collaborators", map[string]any{
+		"lastname": "Другой", "login": "another.staff",
+	})
+	if code != http.StatusCreated {
+		t.Fatal(code, other)
+	}
+	otherID := other["id"].(string)
+	defer pool.Exec(ctx, "DELETE FROM collaborators WHERE id=$1", otherID)
+	otherPath := "/admin/collaborators/" + otherID
+	_, other = call("GET", otherPath, nil)
+	otherInput := map[string]any{
+		"lastname": "Другой", "login": "LIFECYCLE.STAFF", "updated_at": other["updated_at"],
+	}
+	if code, out := call("PUT", otherPath, otherInput); code != http.StatusConflict || out["error"] != "employee_login_taken" {
+		t.Fatal("duplicate login on update", code, out)
+	}
+	otherInput["login"] = "Another.Staff"
+	if code, out := call("PUT", otherPath, otherInput); code != http.StatusOK {
+		t.Fatal("existing login of the same employee", code, out)
+	}
+	_, other = call("GET", otherPath, nil)
+	if other["login"] != "Another.Staff" {
+		t.Fatal(other)
+	}
+	otherInput["updated_at"] = other["updated_at"]
+	otherInput["login"] = "Кадры"
+	if code, out := call("PUT", otherPath, otherInput); code != http.StatusOK {
+		t.Fatal("renaming login", code, out)
+	}
+	_, other = call("GET", otherPath, nil)
+	if other["login"] != "Кадры" {
+		t.Fatal(other)
+	}
+	if code, out := call("POST", "/admin/collaborators", map[string]any{
+		"lastname": "Дубликат", "login": "КАДРЫ",
+	}); code != http.StatusConflict || out["error"] != "employee_login_taken" {
+		t.Fatal("duplicate Cyrillic login", code, out)
+	}
+	otherInput["updated_at"] = other["updated_at"]
+	otherInput["login"] = " "
+	if code, out := call("PUT", otherPath, otherInput); code != http.StatusOK {
+		t.Fatal("clearing login", code, out)
+	}
+	_, other = call("GET", otherPath, nil)
+	if other["login"] != nil {
+		t.Fatal(other)
+	}
+	delete(input, "login")
 	if _, err := pool.Exec(ctx, "UPDATE collaborators SET sex='legacy' WHERE id=$1", id); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +173,7 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatal("stale version", code)
 	}
 	_, out = call("GET", path, nil)
-	if out["sex"] != "legacy" || out["birth_date"] != "1986-07-16" {
+	if out["sex"] != "legacy" || out["birth_date"] != "1986-07-16" || out["login"] != "lifecycle.staff" {
 		t.Fatal(out)
 	}
 	input["updated_at"] = out["updated_at"]

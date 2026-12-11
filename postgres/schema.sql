@@ -101,7 +101,7 @@ CREATE TABLE position_commons (
 CREATE TABLE collaborators (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     code            text,
-    login           text UNIQUE,
+    login           text,
     lastname        text NOT NULL,
     firstname       text,
     middlename      text,
@@ -123,6 +123,8 @@ CREATE TABLE collaborators (
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
 
+
+CREATE UNIQUE INDEX collaborators_login_lower_idx ON collaborators (lower(login COLLATE pg_catalog.pg_c_utf8));
 
 -- Должность — штатная единица в подразделении, занятая одним
 -- сотрудником или вакантная. Не удаляется (триггер forbid_delete):

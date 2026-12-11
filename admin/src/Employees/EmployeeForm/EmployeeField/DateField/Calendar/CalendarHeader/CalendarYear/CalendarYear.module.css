@@ -1,0 +1,9 @@
+.root {
+    min-width: 0;
+    margin: 0;
+    padding: 3px;
+}
+.root:focus-visible {
+    outline: 2px solid #315cff;
+    outline-offset: -2px;
+}

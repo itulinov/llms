@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 const empty = {
     code: '',
+    login: '',
     lastname: '',
     firstname: '',
     middlename: '',
@@ -22,6 +23,8 @@ async function api(path, method = 'GET', body) {
             body: body ? JSON.stringify(body) : undefined
         })
         if (!r.ok) {
+            const details =
+                r.status === 409 ? await r.json().catch(() => null) : null
             const e = new Error(
                 {
                     400: 'Проверьте поля.',
@@ -32,6 +35,7 @@ async function api(path, method = 'GET', body) {
                 }[r.status] || 'Сервис недоступен. Повторите запрос.'
             )
             e.status = r.status
+            e.code = details?.error
             throw e
         }
         return r.json()
@@ -60,6 +64,7 @@ export function useEmployees(props) {
         [busy, setBusy] = useState(false),
         [conflict, setConflict] = useState(false),
         [version, setVersion] = useState(0)
+    const [loginError, setLoginError] = useState('')
     const [login, setLogin] = useState(''),
         [password, setPassword] = useState(''),
         [confirm, setConfirm] = useState('')
@@ -119,9 +124,14 @@ export function useEmployees(props) {
         setError('')
         try {
             const d = id ? await api('/' + id) : { ...empty }
-            setCard({ ...d, _originalDismiss: d.is_dismiss })
+            setCard({
+                ...d,
+                _originalDismiss: d.is_dismiss,
+                _originalLogin: d.login
+            })
             setDirty(false)
             setConflict(false)
+            setLoginError('')
             setLogin('')
             setPassword('')
             setConfirm('')
@@ -131,6 +141,14 @@ export function useEmployees(props) {
             setBusy(false)
         }
     }
+    function update(name, value) {
+        setCard((current) => ({ ...current, [name]: value }))
+        setDirty(true)
+        if (name === 'login') {
+            setLoginError('')
+        }
+    }
+
     async function save(e) {
         e.preventDefault()
         if (
@@ -144,6 +162,7 @@ export function useEmployees(props) {
             return
         setBusy(true)
         setError('')
+        setLoginError('')
         try {
             const body = Object.fromEntries(
                 Object.keys(empty).map((k) => [k, card[k] ?? ''])
@@ -151,20 +170,34 @@ export function useEmployees(props) {
             if (body.sex && body.sex !== 'male' && body.sex !== 'female') {
                 delete body.sex
             }
-            if (card.id) body.updated_at = card.updated_at
+            if (card.id) {
+                body.updated_at = card.updated_at
+                if (body.login === (card._originalLogin ?? '')) {
+                    delete body.login
+                }
+            }
             const d = await api(
                 card.id ? '/' + card.id : '',
                 card.id ? 'PUT' : 'POST',
                 body
             )
             const saved = await api('/' + d.id)
-            setCard({ ...saved, _originalDismiss: saved.is_dismiss })
+            setCard({
+                ...saved,
+                _originalDismiss: saved.is_dismiss,
+                _originalLogin: saved.login
+            })
             setDirty(false)
             setConflict(false)
             setVersion((v) => v + 1)
             onSaved()
         } catch (e) {
-            report(e)
+            if (e.code === 'employee_login_taken') {
+                setLoginError('Этот кадровый логин уже используется.')
+                setConflict(false)
+            } else {
+                report(e)
+            }
         } finally {
             setBusy(false)
         }
@@ -193,7 +226,11 @@ export function useEmployees(props) {
                       : { password }
             )
             const saved = await api('/' + card.id)
-            setCard({ ...saved, _originalDismiss: saved.is_dismiss })
+            setCard({
+                ...saved,
+                _originalDismiss: saved.is_dismiss,
+                _originalLogin: saved.login
+            })
             setVersion((v) => v + 1)
             setLogin('')
             onSaved()
@@ -225,6 +262,8 @@ export function useEmployees(props) {
         setDirty,
         save,
         conflict,
+        loginError,
+        update,
         login,
         setLogin,
         password,

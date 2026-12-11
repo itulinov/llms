@@ -27,8 +27,10 @@ type employeeInput struct {
 	DismissDate *string         `json:"dismiss_date"`
 	IsDismiss   bool            `json:"is_dismiss"`
 	UpdatedAt   string          `json:"updated_at"`
+	Login       json.RawMessage `json:"login"`
 	Sex         json.RawMessage `json:"sex"`
 	BirthDate   json.RawMessage `json:"birth_date"`
+	login       *string
 	sex         *string
 	birthDate   *string
 }
@@ -67,6 +69,10 @@ func optionalEmployeeText(raw json.RawMessage) (*string, bool) {
 
 func (e *employeeInput) validate() bool {
 	var ok bool
+	e.login, ok = optionalEmployeeText(e.Login)
+	if !ok || (e.login != nil && strings.ContainsRune(*e.login, 0)) {
+		return false
+	}
 	e.sex, ok = optionalEmployeeText(e.Sex)
 	if !ok || (e.sex != nil && *e.sex != "male" && *e.sex != "female") {
 		return false
@@ -118,7 +124,7 @@ func dbFail(w http.ResponseWriter, e error) {
 	}
 }
 
-const employeeJSON = `jsonb_build_object('id',c.id,'code',c.code,'lastname',c.lastname,'firstname',c.firstname,'middlename',c.middlename,'fullname',c.fullname,'email',c.email,'sex',c.sex,'birth_date',c.birth_date,'hire_date',c.hire_date,'dismiss_date',c.dismiss_date,'is_dismiss',c.is_dismiss,'updated_at',to_char(c.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'position_name',v.position_name,'subdivision_name',v.position_parent_name,'org_name',v.org_name,'account',(SELECT jsonb_build_object('id',a.id,'login',a.login,'role',a.role,'is_active',a.is_active) FROM accounts a WHERE a.collaborator_id=c.id))`
+const employeeJSON = `jsonb_build_object('id',c.id,'login',c.login,'code',c.code,'lastname',c.lastname,'firstname',c.firstname,'middlename',c.middlename,'fullname',c.fullname,'email',c.email,'sex',c.sex,'birth_date',c.birth_date,'hire_date',c.hire_date,'dismiss_date',c.dismiss_date,'is_dismiss',c.is_dismiss,'updated_at',to_char(c.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'position_name',v.position_name,'subdivision_name',v.position_parent_name,'org_name',v.org_name,'account',(SELECT jsonb_build_object('id',a.id,'login',a.login,'role',a.role,'is_active',a.is_active) FROM accounts a WHERE a.collaborator_id=c.id))`
 
 func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 	handle := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, a.RequireAuth(RequireRole("admin", h))) }
@@ -218,11 +224,11 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 				e = tx.QueryRow(ctx, `
 					INSERT INTO collaborators (
 						code, lastname, firstname, middlename, email,
-						hire_date, dismiss_date, is_dismiss, sex, birth_date
-					) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+						hire_date, dismiss_date, is_dismiss, sex, birth_date, login
+					) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
 					RETURNING id::text`,
 					input.Code, input.Lastname, input.Firstname, input.Middlename, input.Email,
-					input.HireDate, input.DismissDate, input.IsDismiss, input.sex, input.birthDate,
+					input.HireDate, input.DismissDate, input.IsDismiss, input.sex, input.birthDate, input.login,
 				).Scan(&id)
 			} else {
 				var old bool
@@ -256,17 +262,25 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 					SET code=$2, lastname=$3, firstname=$4, middlename=$5, email=$6,
 						hire_date=$7, dismiss_date=$8, is_dismiss=$9,
 						sex=CASE WHEN $10 THEN $11 ELSE sex END,
-						birth_date=CASE WHEN $12 THEN $13 ELSE birth_date END
+						birth_date=CASE WHEN $12 THEN $13 ELSE birth_date END,
+						login=CASE WHEN $14 THEN $15 ELSE login END
 					WHERE id=$1`,
 					id, input.Code, input.Lastname, input.Firstname, input.Middlename, input.Email,
 					input.HireDate, input.DismissDate, input.IsDismiss,
 					input.Sex != nil, input.sex, input.BirthDate != nil, input.birthDate,
+					input.Login != nil, input.login,
 				)
 			}
 			if e == nil {
 				e = tx.Commit(ctx)
 			}
 			if e != nil {
+				var pg *pgconn.PgError
+				if errors.As(e, &pg) && pg.Code == "23505" &&
+					(pg.ConstraintName == "collaborators_login_lower_idx" || pg.ConstraintName == "collaborators_login_key") {
+					reply(w, http.StatusConflict, map[string]string{"error": "employee_login_taken"})
+					return
+				}
 				dbFail(w, e)
 				return
 			}

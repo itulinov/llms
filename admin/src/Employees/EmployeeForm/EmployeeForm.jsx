@@ -12,13 +12,7 @@ const nameFields = [
 ]
 
 export default function EmployeeForm({ model }) {
-    const { save, card, setCard, setDirty } = model
-
-    function update(name, value) {
-        setCard((current) => ({ ...current, [name]: value }))
-        setDirty(true)
-    }
-
+    const { save, card, update, loginError } = model
     const fieldProps = { card, update }
     return (
         <form className={styles.root} id="employee-details" onSubmit={save}>
@@ -44,6 +38,12 @@ export default function EmployeeForm({ model }) {
                     type="email"
                 />
                 <EmployeeField {...fieldProps} name="code" label="Код" />
+                <EmployeeField
+                    {...fieldProps}
+                    name="login"
+                    label="Кадровый логин"
+                    error={loginError}
+                />
             </div>
             <EmploymentFields {...fieldProps} />
             <WorkRelations card={card} />

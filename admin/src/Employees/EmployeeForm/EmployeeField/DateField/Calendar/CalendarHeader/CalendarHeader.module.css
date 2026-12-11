@@ -1,0 +1,14 @@
+.root {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) 62px 24px;
+    gap: 4px;
+    align-items: center;
+}
+.root :is(button, select) {
+    margin: 0;
+    padding: 3px;
+    min-width: 0;
+}
+.root button {
+    font-size: 17px;
+}

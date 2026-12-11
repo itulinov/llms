@@ -1,0 +1,30 @@
+.root {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    margin-top: 6px;
+}
+.weekday {
+    text-align: center;
+    padding: 4px 0;
+    color: #536884;
+}
+.root .day {
+    margin: 0;
+    padding: 4px 0;
+    background: transparent;
+    color: #202b3b;
+    border-radius: 3px;
+}
+.root .day:hover {
+    background: #eff3ff;
+}
+.root .day[aria-pressed='true'] {
+    background: #295cb5;
+    color: #fff;
+}
+.root .day[aria-current='date'] {
+    box-shadow: inset 0 0 0 1px #315cff;
+}
+.root .day:focus-visible {
+    outline-offset: -2px;
+}

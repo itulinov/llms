@@ -23,3 +23,12 @@
         width: 100%;
     }
 }
+
+.root .input[aria-invalid='true'] {
+    border-color: #ac3434;
+}
+.error {
+    display: block;
+    margin-top: 4px;
+    color: #ac3434;
+}
