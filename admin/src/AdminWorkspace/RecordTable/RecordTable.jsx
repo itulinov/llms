@@ -6,10 +6,14 @@ import styles from './RecordTable.module.css'
 export default function RecordTable({ model }) {
     const { entities, entity, columns, result, selected, setSelected, open } =
         model
+    const employees = entity === 'collaborators'
+    const className = employees
+        ? styles.root + ' ' + styles.employees
+        : styles.root
     const title = entities[entity]
     const visibleColumns = columns[entity]
     return (
-        <div className={styles.root} tabIndex="0" aria-label={title}>
+        <div className={className} tabIndex="0" aria-label={title}>
             <table>
                 <thead>
                     <tr>
@@ -23,6 +27,7 @@ export default function RecordTable({ model }) {
                         <RecordRow
                             key={row.id}
                             row={row}
+                            dismissed={employees && row.is_dismiss}
                             columns={visibleColumns}
                             selectedId={selected}
                             onSelect={setSelected}

@@ -3,12 +3,17 @@ import Button from '../../../Button'
 import Input from '../../../Input'
 import RecordToolbar from '../../RecordToolbar'
 import RecordTable from '../../RecordTable'
+import EmployeeToolbar from './EmployeeToolbar'
 import Pagination from '../../Pagination'
 import styles from './RecordList.module.css'
-
 export default function RecordList({ model }) {
-    const { error, busy, result, state, selected, params, open } = model
-    const empty = !busy && !result.items.length && !error
+    const { entity, error, busy, result, state, selected, params, open } = model
+    const employees = entity === 'collaborators'
+    const toolbar = employees ? (
+        <EmployeeToolbar model={model} />
+    ) : (
+        <RecordToolbar model={model} />
+    )
     const canOpen = selected && result.items.some((row) => row.id === selected)
 
     function search(event) {
@@ -25,6 +30,7 @@ export default function RecordList({ model }) {
         </p>
     ) : null
     const loading = busy ? <p role="status">Загрузка…</p> : null
+    const empty = !busy && !result.items.length && !error
     const emptyMessage = empty ? <p>Записей не найдено.</p> : null
     const touchButton = canOpen ? (
         <Button className={styles.touchOpen} onClick={openSelected}>
@@ -32,15 +38,19 @@ export default function RecordList({ model }) {
         </Button>
     ) : null
 
+    const searchField = employees ? null : (
+        <label className={styles.label}>
+            Поиск
+            <Input value={state.q} onChange={search} />
+        </label>
+    )
+
     return (
         <>
-            <RecordToolbar model={model} />
+            {toolbar}
             {notice}
             {loading}
-            <label className={styles.label}>
-                Поиск
-                <Input value={state.q} onChange={search} />
-            </label>
+            {searchField}
             <RecordTable model={model} />
             {emptyMessage}
             {touchButton}

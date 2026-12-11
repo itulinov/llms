@@ -3,13 +3,7 @@ import styles from './RecordCell.module.css'
 import { getCellValue } from '../helpers'
 
 export default function RecordCell({ field, index, row }) {
-    if (index === 0) {
-        return (
-            <td className={styles.root}>
-                <span>{row[field]}</span>
-            </td>
-        )
-    }
-    const value = getCellValue(field, row[field])
-    return <td className={styles.root}>{value}</td>
+    const value = index === 0 ? row[field] : getCellValue(field, row[field])
+    const content = index === 0 ? <span>{value}</span> : value
+    return <td className={styles.root} title={value}>{content}</td>
 }

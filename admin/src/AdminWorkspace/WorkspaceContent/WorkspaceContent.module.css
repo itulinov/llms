@@ -11,3 +11,8 @@
         padding: 16px;
     }
 }
+
+.employees {
+    min-width: 0;
+    background: #fff;
+}

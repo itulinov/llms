@@ -14,3 +14,15 @@
     outline: 2px solid #295cb5;
     outline-offset: -2px;
 }
+
+.dismissed {
+    background: #facfcf;
+}
+
+.dismissed:hover {
+    background: #f6bbbb;
+}
+
+.dismissed[aria-selected='true'] {
+    background: #f0adad;
+}

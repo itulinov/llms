@@ -15,3 +15,44 @@
     outline: 3px solid #5273a6;
     outline-offset: 3px;
 }
+
+.employees {
+    border-width: 0 0 1px;
+    border-color: #d5deef;
+    border-radius: 0;
+}
+
+.employees table {
+    width: 100%;
+    min-width: 680px;
+    table-layout: fixed;
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.employees :is(th, td) {
+    padding: 2px 4px;
+    border-right: 1px solid #fff;
+    border-bottom: 1px solid #edf0f7;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.employees th {
+    background: #f4f6fb;
+    color: #576b8b;
+    font-weight: 400;
+}
+
+.employees th:nth-child(2) {
+    width: 11%;
+}
+
+.employees th:not(:nth-child(2)) {
+    width: 22.25%;
+}
+
+.employees:focus-visible {
+    outline-offset: -2px;
+}

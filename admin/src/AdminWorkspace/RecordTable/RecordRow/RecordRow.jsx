@@ -4,12 +4,17 @@ import RecordCell from './RecordCell'
 
 export default function RecordRow({
     row,
+    dismissed,
     columns,
     selectedId,
     onSelect,
     onOpen
 }) {
     const label = row.fullname || row.name
+    const className = dismissed
+        ? styles.root + ' ' + styles.dismissed
+        : styles.root
+    const description = dismissed ? 'Уволен' : undefined
     const selected = row.id === selectedId
     function select() {
         onSelect(row.id)
@@ -26,10 +31,11 @@ export default function RecordRow({
 
     return (
         <tr
-            className={styles.root}
+            className={className}
             data-record-id={row.id}
             tabIndex="0"
             aria-label={label}
+            aria-description={description}
             aria-selected={selected}
             onClick={select}
             onDoubleClick={open}

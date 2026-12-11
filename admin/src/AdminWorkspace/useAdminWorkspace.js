@@ -15,11 +15,10 @@ const sections = [
 const columns = {
     collaborators: [
         ['fullname', 'ФИО'],
-        ['email', 'Email'],
+        ['email', 'Почта'],
         ['position_name', 'Основная должность'],
-        ['subdivision_name', 'Подразделение'],
-        ['org_name', 'Организация'],
-        ['is_dismiss', 'Кадровый статус']
+        ['subdivision_name', 'Основное подразделение'],
+        ['org_name', 'Основная организация']
     ],
     orgs: [
         ['name', 'Название'],
