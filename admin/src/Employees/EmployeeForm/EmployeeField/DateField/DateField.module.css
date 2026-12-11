@@ -34,7 +34,10 @@
 .controls .trigger:hover {
     background: #eff3ff;
 }
-.controls .input:focus-visible,
+.controls .input:focus-visible {
+    outline: none;
+    background: #eef0f2;
+}
 .controls .trigger:focus-visible {
     outline: 2px solid #315cff;
     outline-offset: -2px;

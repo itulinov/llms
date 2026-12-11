@@ -17,7 +17,8 @@
     margin-top: 0;
 }
 .dismissed .checkbox:focus-visible {
-    outline: 2px solid #315cff;
+    outline: 1px solid #66717e;
+    outline-offset: 2px;
 }
 @media (max-width: 700px) {
     .root {

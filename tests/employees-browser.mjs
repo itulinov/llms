@@ -38,6 +38,13 @@ await general.click();
 assert.equal(await sex.inputValue(), 'female');
 assert.equal(await birthDate.inputValue(), '03.02.1990');
 const staffLogin = page.getByLabel('Кадровый логин', {exact:true});
+await staffLogin.focus();
+assert.equal(await staffLogin.evaluate(field => getComputedStyle(field).outlineStyle), 'none');
+await page.keyboard.press('Tab');
+assert.equal(await page.getByLabel('Email', {exact:true}).evaluate(field => field === document.activeElement), true);
+await page.keyboard.press('Tab');
+assert.equal(await page.getByLabel('Код', {exact:true}).evaluate(field => field === document.activeElement), true);
+
 await staffLogin.fill('taken');
 await page.getByRole('button', {name:'Сохранить', exact:true}).click();
 await page.getByRole('alert').getByText('Этот кадровый логин уже используется.').waitFor();

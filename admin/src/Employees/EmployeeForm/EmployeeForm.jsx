@@ -33,17 +33,17 @@ export default function EmployeeForm({ model }) {
             <div className={styles.group}>
                 <EmployeeField
                     {...fieldProps}
+                    name="login"
+                    label="Кадровый логин"
+                    error={loginError}
+                />
+                <EmployeeField
+                    {...fieldProps}
                     name="email"
                     label="Email"
                     type="email"
                 />
                 <EmployeeField {...fieldProps} name="code" label="Код" />
-                <EmployeeField
-                    {...fieldProps}
-                    name="login"
-                    label="Кадровый логин"
-                    error={loginError}
-                />
             </div>
             <EmploymentFields {...fieldProps} />
             <WorkRelations card={card} />
