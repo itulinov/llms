@@ -1,40 +1,46 @@
 import React from 'react'
 import EmployeeList from './EmployeeList'
 import EmployeeCard from './EmployeeCard'
+import CardHeader from './EmployeeCard/CardHeader'
 import { useEmployees } from './useEmployees'
 import styles from './Employees.module.css'
 
 export default function Employees(props) {
-    const { onUnauthorized, embedded = false } = props
+    const { onUnauthorized, onClose, embedded = false } = props
     const model = useEmployees(props)
     const { card, error, busy } = model
     if (embedded && !card) {
-        return <p role="status">{error || 'Загрузка карточки…'}</p>
+        const message = error || 'Загрузка карточки…'
+        return (
+            <section className={styles.root}>
+                <CardHeader title="Сотрудник" onClose={onClose} />
+                <p className={styles.message} role="status">
+                    {message}
+                </p>
+            </section>
+        )
     }
 
-    const title = embedded ? 'Карточка сотрудника' : 'Сотрудники'
-    const notice = error ? (
-        <p role="alert" className={styles.error}>
-            {error}
-        </p>
-    ) : null
-    const loading = busy ? <p role="status">Загрузка…</p> : null
-    const content = card ? (
-        <EmployeeCard
-            model={model}
-            embedded={embedded}
-            onUnauthorized={onUnauthorized}
-        />
-    ) : (
-        <EmployeeList model={model} />
-    )
+    if (card) {
+        return (
+            <EmployeeCard
+                model={model}
+                onClose={onClose}
+                onUnauthorized={onUnauthorized}
+            />
+        )
+    }
 
     return (
         <section className={styles.root}>
-            <h1 className={styles.title}>{title}</h1>
-            {notice}
-            {loading}
-            {content}
+            <h1 className={styles.title}>Сотрудники</h1>
+            {error && (
+                <p role="alert" className={styles.error}>
+                    {error}
+                </p>
+            )}
+            {busy && <p role="status">Загрузка…</p>}
+            <EmployeeList model={model} />
         </section>
     )
 }

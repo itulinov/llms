@@ -18,15 +18,19 @@ import (
 const adminLock int64 = 2026111301
 
 type employeeInput struct {
-	Code        *string `json:"code"`
-	Lastname    string  `json:"lastname"`
-	Firstname   *string `json:"firstname"`
-	Middlename  *string `json:"middlename"`
-	Email       *string `json:"email"`
-	HireDate    *string `json:"hire_date"`
-	DismissDate *string `json:"dismiss_date"`
-	IsDismiss   bool    `json:"is_dismiss"`
-	UpdatedAt   string  `json:"updated_at"`
+	Code        *string         `json:"code"`
+	Lastname    string          `json:"lastname"`
+	Firstname   *string         `json:"firstname"`
+	Middlename  *string         `json:"middlename"`
+	Email       *string         `json:"email"`
+	HireDate    *string         `json:"hire_date"`
+	DismissDate *string         `json:"dismiss_date"`
+	IsDismiss   bool            `json:"is_dismiss"`
+	UpdatedAt   string          `json:"updated_at"`
+	Sex         json.RawMessage `json:"sex"`
+	BirthDate   json.RawMessage `json:"birth_date"`
+	sex         *string
+	birthDate   *string
 }
 
 func decode(r *http.Request, v any) error {
@@ -40,7 +44,37 @@ func decode(r *http.Request, v any) error {
 	}
 	return nil
 }
+
+// Пустое значение очищает колонку. Пропущенное поле при обновлении
+// сохраняется отдельно по признаку присутствия RawMessage.
+func optionalEmployeeText(raw json.RawMessage) (*string, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	var value *string
+	if json.Unmarshal(raw, &value) != nil {
+		return nil, false
+	}
+	if value == nil {
+		return nil, true
+	}
+	text := strings.TrimSpace(*value)
+	if text == "" {
+		return nil, true
+	}
+	return &text, true
+}
+
 func (e *employeeInput) validate() bool {
+	var ok bool
+	e.sex, ok = optionalEmployeeText(e.Sex)
+	if !ok || (e.sex != nil && *e.sex != "male" && *e.sex != "female") {
+		return false
+	}
+	e.birthDate, ok = optionalEmployeeText(e.BirthDate)
+	if !ok {
+		return false
+	}
 	e.Lastname = strings.TrimSpace(e.Lastname)
 	if e.Lastname == "" || len(e.Lastname) > 512 {
 		return false
@@ -61,7 +95,7 @@ func (e *employeeInput) validate() bool {
 			return false
 		}
 	}
-	for _, d := range []*string{e.HireDate, e.DismissDate} {
+	for _, d := range []*string{e.HireDate, e.DismissDate, e.birthDate} {
 		if d != nil {
 			if _, err := time.Parse("2006-01-02", *d); err != nil {
 				return false
@@ -84,7 +118,7 @@ func dbFail(w http.ResponseWriter, e error) {
 	}
 }
 
-const employeeJSON = `jsonb_build_object('id',c.id,'code',c.code,'lastname',c.lastname,'firstname',c.firstname,'middlename',c.middlename,'fullname',c.fullname,'email',c.email,'hire_date',c.hire_date,'dismiss_date',c.dismiss_date,'is_dismiss',c.is_dismiss,'updated_at',to_char(c.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'position_name',v.position_name,'subdivision_name',v.position_parent_name,'org_name',v.org_name,'account',(SELECT jsonb_build_object('id',a.id,'login',a.login,'role',a.role,'is_active',a.is_active) FROM accounts a WHERE a.collaborator_id=c.id))`
+const employeeJSON = `jsonb_build_object('id',c.id,'code',c.code,'lastname',c.lastname,'firstname',c.firstname,'middlename',c.middlename,'fullname',c.fullname,'email',c.email,'sex',c.sex,'birth_date',c.birth_date,'hire_date',c.hire_date,'dismiss_date',c.dismiss_date,'is_dismiss',c.is_dismiss,'updated_at',to_char(c.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'position_name',v.position_name,'subdivision_name',v.position_parent_name,'org_name',v.org_name,'account',(SELECT jsonb_build_object('id',a.id,'login',a.login,'role',a.role,'is_active',a.is_active) FROM accounts a WHERE a.collaborator_id=c.id))`
 
 func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 	handle := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, a.RequireAuth(RequireRole("admin", h))) }
@@ -181,7 +215,15 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 			}
 			id := r.PathValue("id")
 			if r.Method == "POST" {
-				e = tx.QueryRow(ctx, `INSERT INTO collaborators(code,lastname,firstname,middlename,email,hire_date,dismiss_date,is_dismiss) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id::text`, input.Code, input.Lastname, input.Firstname, input.Middlename, input.Email, input.HireDate, input.DismissDate, input.IsDismiss).Scan(&id)
+				e = tx.QueryRow(ctx, `
+					INSERT INTO collaborators (
+						code, lastname, firstname, middlename, email,
+						hire_date, dismiss_date, is_dismiss, sex, birth_date
+					) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+					RETURNING id::text`,
+					input.Code, input.Lastname, input.Firstname, input.Middlename, input.Email,
+					input.HireDate, input.DismissDate, input.IsDismiss, input.sex, input.birthDate,
+				).Scan(&id)
 			} else {
 				var old bool
 				var updated time.Time
@@ -209,7 +251,17 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 						return
 					}
 				}
-				_, e = tx.Exec(ctx, `UPDATE collaborators SET code=$2,lastname=$3,firstname=$4,middlename=$5,email=$6,hire_date=$7,dismiss_date=$8,is_dismiss=$9 WHERE id=$1`, id, input.Code, input.Lastname, input.Firstname, input.Middlename, input.Email, input.HireDate, input.DismissDate, input.IsDismiss)
+				_, e = tx.Exec(ctx, `
+					UPDATE collaborators
+					SET code=$2, lastname=$3, firstname=$4, middlename=$5, email=$6,
+						hire_date=$7, dismiss_date=$8, is_dismiss=$9,
+						sex=CASE WHEN $10 THEN $11 ELSE sex END,
+						birth_date=CASE WHEN $12 THEN $13 ELSE birth_date END
+					WHERE id=$1`,
+					id, input.Code, input.Lastname, input.Firstname, input.Middlename, input.Email,
+					input.HireDate, input.DismissDate, input.IsDismiss,
+					input.Sex != nil, input.sex, input.BirthDate != nil, input.birthDate,
+				)
 			}
 			if e == nil {
 				e = tx.Commit(ctx)

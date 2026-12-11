@@ -5,6 +5,8 @@ const empty = {
     firstname: '',
     middlename: '',
     email: '',
+    sex: '',
+    birth_date: '',
     hire_date: '',
     dismiss_date: '',
     is_dismiss: false
@@ -146,6 +148,9 @@ export function useEmployees(props) {
             const body = Object.fromEntries(
                 Object.keys(empty).map((k) => [k, card[k] ?? ''])
             )
+            if (body.sex && body.sex !== 'male' && body.sex !== 'female') {
+                delete body.sex
+            }
             if (card.id) body.updated_at = card.updated_at
             const d = await api(
                 card.id ? '/' + card.id : '',

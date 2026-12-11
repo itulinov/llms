@@ -1,0 +1,8 @@
+.root {
+    min-width: 0;
+    padding: 16px;
+}
+.error {
+    color: #ac3434;
+    overflow-wrap: anywhere;
+}

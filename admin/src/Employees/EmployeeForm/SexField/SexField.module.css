@@ -1,0 +1,22 @@
+.root {
+    display: block;
+    width: 150px;
+    color: #536884;
+    font-size: 13px;
+}
+.root .select {
+    display: block;
+    width: 100%;
+    margin-top: 4px;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    min-height: 28px;
+    color: #202b3b;
+    background: #fff;
+}
+@media (max-width: 700px) {
+    .root {
+        width: 100%;
+    }
+}

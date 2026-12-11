@@ -1,13 +1,17 @@
 import React from 'react'
-import Button from '../../Button'
-import Assignments from '../../Assignments'
-import EmployeeAccess from '../EmployeeAccess'
-import EmployeeForm from '../EmployeeForm'
+import { useState } from 'react'
+import CardHeader from './CardHeader'
+import CardNavigation from './CardNavigation'
+import CardPanel from './CardPanel'
 import styles from './EmployeeCard.module.css'
 
-export default function EmployeeCard({ model, embedded, onUnauthorized }) {
-    const { card, busy, conflict, open, mayLeave, setCard, setDirty } = model
-    const title = card.fullname || 'Новый сотрудник'
+export default function EmployeeCard({ model, onClose, onUnauthorized }) {
+    const { card, busy, mayLeave, setCard, setDirty } = model
+    const [page, setPage] = useState('general')
+    const title = card.fullname
+        ? card.fullname + ' — Сотрудник'
+        : 'Новый сотрудник'
+    const saveVisible = page === 'general'
 
     function back() {
         if (mayLeave()) {
@@ -16,33 +20,26 @@ export default function EmployeeCard({ model, embedded, onUnauthorized }) {
         }
     }
 
-    function reload() {
-        open(card.id)
-    }
-
-    const backButton = embedded ? null : (
-        <Button disabled={busy} onClick={back}>
-            К списку
-        </Button>
-    )
-    const reloadButton = conflict ? (
-        <Button disabled={busy} onClick={reload}>
-            Загрузить актуальную карточку
-        </Button>
-    ) : null
-    const access = card.id ? <EmployeeAccess model={model} /> : null
-    const assignments = card.id ? (
-        <Assignments id={card.id} onUnauthorized={onUnauthorized} />
-    ) : null
-
     return (
-        <div className={styles.root}>
-            {backButton}
-            <h2 className={styles.heading}>{title}</h2>
-            <EmployeeForm model={model} />
-            {reloadButton}
-            {access}
-            {assignments}
-        </div>
+        <section className={styles.root}>
+            <CardHeader
+                title={title}
+                onClose={onClose || back}
+                saveVisible={saveVisible}
+                busy={busy}
+            />
+            <div className={styles.layout}>
+                <CardNavigation
+                    page={page}
+                    onChange={setPage}
+                    persisted={Boolean(card.id)}
+                />
+                <CardPanel
+                    page={page}
+                    model={model}
+                    onUnauthorized={onUnauthorized}
+                />
+            </div>
+        </section>
     )
 }

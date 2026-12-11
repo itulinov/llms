@@ -24,6 +24,30 @@ func TestEmployeeValidation(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+func TestEmployeePersonalFields(t *testing.T) {
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{`{"lastname":"Иванов"}`, true},
+		{`{"lastname":"Иванов","sex":"female","birth_date":"2000-02-29"}`, true},
+		{`{"lastname":"Иванов","sex":"","birth_date":null}`, true},
+		{`{"lastname":"Иванов","sex":"legacy"}`, false},
+		{`{"lastname":"Иванов","birth_date":"2001-02-29"}`, false},
+		{`{"lastname":"Иванов","sex":12}`, false},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			var input employeeInput
+			if err := json.Unmarshal([]byte(tc.body), &input); err != nil {
+				t.Fatal(err)
+			}
+			if input.validate() != tc.valid {
+				t.Fatal("неожиданный результат проверки")
+			}
+		})
+	}
+}
+
 func ptr(s string) *string { return &s }
 func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
@@ -41,7 +65,7 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		json.Unmarshal(w.Body.Bytes(), &out)
 		return w.Code, out
 	}
-	input := map[string]any{"lastname": "Ёлкин_%", "email": "test@example.org", "is_dismiss": false}
+	input := map[string]any{"lastname": "Ёлкин_%", "email": "test@example.org", "is_dismiss": false, "sex": "male", "birth_date": "1986-07-16"}
 	code, out := call("POST", "/admin/collaborators", input)
 	if code != 201 {
 		t.Fatal(code, out)
@@ -51,9 +75,15 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	defer pool.Exec(ctx, "DELETE FROM collaborators WHERE id=$1", id)
 	defer pool.Exec(ctx, "DELETE FROM accounts WHERE collaborator_id=$1", id)
 	code, out = call("GET", path, nil)
-	if code != 200 {
+	if code != 200 || out["sex"] != "male" || out["birth_date"] != "1986-07-16" {
 		t.Fatal(code, out)
 	}
+	if _, err := pool.Exec(ctx, "UPDATE collaborators SET sex='legacy' WHERE id=$1", id); err != nil {
+		t.Fatal(err)
+	}
+	delete(input, "sex")
+	delete(input, "birth_date")
+	_, out = call("GET", path, nil)
 	version := out["updated_at"]
 	code, out = call("POST", path+"/account", map[string]any{"login": "lifecycle", "password": "valid-password-123"})
 	if code != 200 {
@@ -90,11 +120,22 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatal("stale version", code)
 	}
 	_, out = call("GET", path, nil)
+	if out["sex"] != "legacy" || out["birth_date"] != "1986-07-16" {
+		t.Fatal(out)
+	}
 	input["updated_at"] = out["updated_at"]
+	input["sex"] = ""
+	input["birth_date"] = nil
 	input["is_dismiss"] = false
 	code, _ = call("PUT", path, input)
 	if code != 200 {
 		t.Fatal("restore", code)
+	}
+	delete(input, "sex")
+	delete(input, "birth_date")
+	_, out = call("GET", path, nil)
+	if out["sex"] != nil || out["birth_date"] != nil {
+		t.Fatal(out)
 	}
 	var active bool
 	pool.QueryRow(ctx, "SELECT is_active FROM accounts WHERE id=$1", account).Scan(&active)

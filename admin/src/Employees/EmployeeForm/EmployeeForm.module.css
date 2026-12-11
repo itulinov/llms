@@ -1,8 +1,24 @@
-.label {
-    display: block;
-    margin: 16px 0;
-}
-
 .root {
-    max-width: 650px;
+    min-width: 0;
+}
+.group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 0 0 16px;
+    margin-bottom: 16px;
+    border-bottom: 1px solid #e1e7f0;
+}
+.birthDate {
+    margin-inline-start: auto;
+}
+@media (max-width: 700px) {
+    .birthDate {
+        margin-inline-start: 0;
+    }
+    .group {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+    }
 }

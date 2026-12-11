@@ -1,0 +1,25 @@
+.root {
+    display: block;
+    min-width: 0;
+    width: 168px;
+    color: #536884;
+    font-size: 13px;
+}
+.root .input {
+    margin-top: 4px;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    color: #202b3b;
+    background: #fff;
+    min-height: 28px;
+}
+.root .input:focus-visible {
+    outline: 2px solid #315cff;
+    outline-offset: 1px;
+}
+@media (max-width: 700px) {
+    .root {
+        width: 100%;
+    }
+}

@@ -1,6 +1,7 @@
 import React from 'react'
 import Button from '../../Button'
 import RecordContent from './RecordContent'
+import { getEditorCallbacks } from './helpers'
 
 import styles from './RecordDialog.module.css'
 
@@ -22,15 +23,17 @@ export default function RecordDialog({ model, onUnauthorized }) {
         event.preventDefault()
         close()
     }
-    function onDirty(value) {
-        dirty.current = value
-    }
-    function onBusy(value) {
-        saving.current = value
-    }
-    function onSaved() {
-        setRevision((revision) => revision + 1)
-    }
+    const callbacks = getEditorCallbacks({ dirty, saving, setRevision })
+    const employee = editor?.entity === 'collaborators'
+    const contentClass = employee ? styles.employeeContent : styles.content
+    const header = employee ? null : (
+        <header className={styles.header}>
+            <h1 className={styles.title} id="editor-title">
+                {title}
+            </h1>
+            <Button onClick={close}>Закрыть карточку</Button>
+        </header>
+    )
 
     return (
         <dialog
@@ -38,19 +41,13 @@ export default function RecordDialog({ model, onUnauthorized }) {
             ref={dialog}
             aria-labelledby="editor-title"
             onCancel={cancel}>
-            <header className={styles.header}>
-                <h1 className={styles.title} id="editor-title">
-                    {title}
-                </h1>
-                <Button onClick={close}>Закрыть карточку</Button>
-            </header>
-            <div className={styles.content}>
+            {header}
+            <div className={contentClass}>
                 <RecordContent
                     editor={editor}
+                    onClose={close}
                     service={service}
-                    onDirty={onDirty}
-                    onBusy={onBusy}
-                    onSaved={onSaved}
+                    {...callbacks}
                     onUnauthorized={onUnauthorized}
                 />
             </div>

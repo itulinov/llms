@@ -1,0 +1,27 @@
+.root {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px;
+    padding-bottom: 16px;
+    margin-bottom: 16px;
+    border-bottom: 1px solid #e1e7f0;
+}
+.dismissed {
+    display: flex;
+    align-items: center;
+    min-height: 28px;
+    font-size: 13px;
+}
+.dismissed .checkbox {
+    margin-top: 0;
+}
+.dismissed .checkbox:focus-visible {
+    outline: 2px solid #315cff;
+}
+@media (max-width: 700px) {
+    .root {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

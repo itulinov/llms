@@ -1,7 +1,15 @@
 .root {
-    display: contents;
+    min-height: 100dvh;
+    color: #202b3b;
+    background: #fff;
 }
-.heading {
-    margin: 0 0 20px;
-    font-size: 19px;
+.layout {
+    display: grid;
+    grid-template-columns: 247px minmax(0, 1fr);
+    min-height: calc(100dvh - 78px);
+}
+@media (max-width: 700px) {
+    .layout {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }

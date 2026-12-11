@@ -1,0 +1,33 @@
+.root {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: #fff;
+}
+.title {
+    margin: 0;
+    padding: 8px 16px;
+    background: #f4f6fb;
+    font-size: 13px;
+    font-weight: 600;
+    border-bottom: 1px solid #d5deef;
+}
+.actions {
+    display: flex;
+    min-height: 44px;
+    border-bottom: 1px solid #d5deef;
+}
+.actions button {
+    margin: 0;
+    border-radius: 0;
+    border-right: 1px solid #d5deef;
+    color: #315cff;
+    background: #fff;
+    font-size: 13px;
+}
+.actions button:hover {
+    background: #eff3ff;
+}
+.actions button:focus-visible {
+    outline-offset: -3px;
+}
