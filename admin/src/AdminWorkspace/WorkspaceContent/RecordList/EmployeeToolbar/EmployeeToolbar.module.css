@@ -7,7 +7,6 @@
 }
 
 .search {
-    position: relative;
     flex: 0 1 245px;
     min-width: 0;
     border-right: 1px solid #d5deef;
@@ -16,7 +15,7 @@
 .search .input {
     height: 100%;
     margin: 0;
-    padding: 0 42px 0 12px;
+    padding: 0 12px;
     border: 0;
     border-radius: 0;
     font-size: 13px;
@@ -28,33 +27,10 @@
     outline-offset: -2px;
 }
 
-.icon {
-    position: absolute;
-    top: 50%;
-    right: 19px;
-    width: 14px;
-    height: 14px;
-    border: 2px solid #315cff;
-    border-radius: 50%;
-    transform: translateY(-57%);
-    pointer-events: none;
-}
-
-.icon::after {
-    content: '';
-    position: absolute;
-    width: 6px;
-    height: 2px;
-    top: 9px;
-    left: 9px;
-    background: #315cff;
-    transform: rotate(45deg);
-    transform-origin: left center;
-}
-
 .root .create {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 14px;
     margin: 0;
     padding: 0 16px;
@@ -75,7 +51,21 @@
 }
 
 .plus {
-    font-size: 24px;
-    font-weight: 400;
-    line-height: 1;
+    position: relative;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    font-size: 0;
+}
+
+.plus::before,
+.plus::after {
+    content: '';
+    position: absolute;
+    inset: 7px 0;
+    background: currentColor;
+}
+
+.plus::after {
+    transform: rotate(90deg);
 }

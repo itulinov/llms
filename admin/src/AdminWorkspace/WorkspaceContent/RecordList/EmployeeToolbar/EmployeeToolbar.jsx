@@ -21,16 +21,16 @@ export default function EmployeeToolbar({ model }) {
                 <Input
                     className={styles.input}
                     aria-label="Поиск"
+                    placeholder="Поиск"
                     value={q}
                     onChange={search}
                 />
-                <span className={styles.icon} aria-hidden="true" />
             </label>
             <Button className={styles.create} ref={createButton} onClick={create}>
                 <span className={styles.plus} aria-hidden="true">
                     +
                 </span>
-                Новая запись
+                <span>Новая запись</span>
             </Button>
         </header>
     )
