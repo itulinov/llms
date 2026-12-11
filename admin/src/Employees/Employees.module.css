@@ -1,0 +1,13 @@
+.error {
+    color: #ac3434;
+    overflow-wrap: anywhere;
+}
+
+.title {
+    font-size: clamp(26px, 4vw, 38px);
+    margin: 10px 0;
+}
+
+.root {
+    min-width: 0;
+}

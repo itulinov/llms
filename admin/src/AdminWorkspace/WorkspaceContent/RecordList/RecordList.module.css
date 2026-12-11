@@ -1,0 +1,16 @@
+.error {
+    color: #ac3434;
+    overflow-wrap: anywhere;
+}
+.label {
+    display: block;
+    margin: 16px 0;
+}
+.touchOpen {
+    display: none;
+}
+@media (pointer: coarse) {
+    .touchOpen {
+        display: block;
+    }
+}

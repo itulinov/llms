@@ -1,0 +1,24 @@
+:global(body):has(> :global(#root) > .root) {
+    margin: 0;
+}
+
+.root {
+    display: flow-root;
+    min-height: 100vh;
+    font-family:
+        Inter,
+        system-ui,
+        -apple-system,
+        Segoe UI,
+        sans-serif;
+    color: #202b3b;
+    background: #f4f6fa;
+    font-synthesis: none;
+    box-sizing: border-box;
+}
+
+.root *,
+.root *::before,
+.root *::after {
+    box-sizing: inherit;
+}

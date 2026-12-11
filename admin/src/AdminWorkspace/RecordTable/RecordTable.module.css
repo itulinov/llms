@@ -1,0 +1,17 @@
+.root {
+    overflow-x: auto;
+    max-width: 100%;
+    background: white;
+    border: 1px solid #dce3ef;
+}
+
+.root table {
+    border-collapse: collapse;
+    min-width: 100%;
+    font-size: 14px;
+}
+
+.root:focus-visible {
+    outline: 3px solid #5273a6;
+    outline-offset: 3px;
+}

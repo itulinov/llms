@@ -1,0 +1,12 @@
+.root {
+    display: grid;
+    grid-template-columns: 72px 240px minmax(0, 1fr);
+    min-height: 100vh;
+    background: #f4f6fa;
+}
+
+@media (max-width: 800px) {
+    .root {
+        display: block;
+    }
+}

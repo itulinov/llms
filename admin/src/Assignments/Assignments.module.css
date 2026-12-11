@@ -1,0 +1,13 @@
+.error {
+    color: #ac3434;
+    overflow-wrap: anywhere;
+}
+
+.heading {
+    margin: 0 0 20px;
+    font-size: 19px;
+}
+
+.root {
+    min-width: 0;
+}

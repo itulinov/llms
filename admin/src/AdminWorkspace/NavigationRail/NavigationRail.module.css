@@ -1,0 +1,99 @@
+.root {
+    display: flex;
+    flex-direction: column;
+    background: #17243b;
+    color: white;
+    padding: 12px 4px;
+    gap: 10px;
+}
+
+@media (max-width: 800px) {
+    .root {
+        flex-direction: row;
+        flex-wrap: wrap;
+        padding: 6px;
+    }
+}
+
+.root span {
+    display: block;
+    padding: 11px 12px;
+    border-radius: 8px;
+    font-size: 24px;
+    color: #dae2ef;
+    text-decoration: none;
+    opacity: 0.58;
+}
+
+.root button {
+    margin: 0;
+    padding: 10px 2px;
+    background: transparent;
+    width: 100%;
+    transition:
+        background-color 150ms,
+        color 150ms;
+    cursor: pointer;
+    border-radius: 6px;
+}
+
+.brand {
+    text-align: center;
+    font-weight: 700;
+    padding: 10px 0;
+}
+
+.user {
+    margin-top: auto;
+    text-align: center;
+}
+
+.user > span {
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.root button:hover {
+    background: #3b5277;
+    color: #fff;
+}
+
+.root button.active {
+    background: #295cb5;
+    box-shadow: inset 3px 0 #8ab4ff;
+}
+
+.root button.active:hover {
+    background: #3973d1;
+}
+
+.root button:focus-visible {
+    outline: 3px solid #8ab4ff;
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .root button {
+        transition: none;
+    }
+}
+
+@media (max-width: 800px) {
+    .root button {
+        width: auto;
+        padding: 8px;
+    }
+    .root span {
+        font-size: 16px;
+    }
+    .brand {
+        display: none;
+    }
+    .user {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0 0 0 auto;
+    }
+}

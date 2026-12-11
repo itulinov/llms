@@ -1,0 +1,13 @@
+.root {
+    max-width: 440px;
+    margin: 8vh auto;
+    padding: 28px;
+    background: white;
+    border: 1px solid #e1e7f0;
+    border-radius: 14px;
+}
+
+.title {
+    font-size: clamp(26px, 4vw, 38px);
+    margin: 10px 0;
+}

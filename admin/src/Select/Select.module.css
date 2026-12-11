@@ -1,0 +1,9 @@
+.root {
+    padding: 10px;
+    font: inherit;
+}
+
+.root:focus-visible {
+    outline: 3px solid #5273a6;
+    outline-offset: 3px;
+}

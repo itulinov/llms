@@ -1,0 +1,41 @@
+.columns {
+    display: grid;
+    grid-template-columns: minmax(160px, 1fr) minmax(180px, 1fr) minmax(
+            250px,
+            2fr
+        );
+    gap: 20px;
+}
+
+.columns > section {
+    min-width: 0;
+}
+
+.columns ul {
+    padding-left: 18px;
+}
+
+.columns button {
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 1000px) {
+    .columns {
+        display: flex;
+        flex-direction: column;
+    }
+    .columns > section {
+        width: 100%;
+    }
+}
+
+@media (max-width: 1000px) {
+    .columns > section {
+        display: none;
+    }
+    .columns[data-step='orgs'] > section:nth-child(1),
+    .columns[data-step='subdivisions'] > section:nth-child(2),
+    .columns[data-step='content'] > section:nth-child(3) {
+        display: block;
+    }
+}

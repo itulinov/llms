@@ -11,7 +11,7 @@ else if(path.endsWith('/positions'))data={collaborator:{main_position_id:null},p
 else if(path.includes('/collaborators/')){const id=path.split('/').at(-1);const row=rows.find(x=>x.id===id);if(r.method()==='PUT'){Object.assign(row,r.postDataJSON());data={id}}else data=row;}
 else data={items:[{id:'org',name:'Компания'}],total:1};await route.fulfill({status:200,json:data});};await page.route('**/api/**',mock);
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
-await page.getByLabel('Поиск',{exact:true}).waitFor();assert.equal(await page.getByRole('textbox').count(),1);assert.equal(await page.getByRole('button',{name:'Обновить',exact:true}).count(),0);assert.equal(await page.locator('.navigation-rail small').count(),0);
+await page.getByLabel('Поиск',{exact:true}).waitFor();assert.equal(await page.getByRole('textbox').count(),1);assert.equal(await page.getByRole('button',{name:'Обновить',exact:true}).count(),0);assert.equal(await page.getByRole('navigation',{name:'Разделы LMS'}).locator('small').count(),0);
 await page.getByRole('heading',{name:'Оргструктура',exact:true}).click();assert.equal(await page.getByRole('navigation',{name:'Меню оргструктуры'}).getByRole('button').count(),4);
 const menu=page.getByRole('button',{name:'Организации',exact:true});const baseColor=await menu.evaluate(e=>getComputedStyle(e).backgroundColor);await menu.hover();await page.waitForTimeout(180);assert.notEqual(await menu.evaluate(e=>getComputedStyle(e).backgroundColor),baseColor);
 const rail=page.getByRole('button',{name:'Курсы',exact:true});const railBase=await rail.evaluate(e=>getComputedStyle(e).backgroundColor);await rail.hover();await page.waitForTimeout(180);assert.notEqual(await rail.evaluate(e=>getComputedStyle(e).backgroundColor),railBase);

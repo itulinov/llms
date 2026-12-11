@@ -1,0 +1,23 @@
+.root {
+    border: 0;
+    background: #295cb5;
+    color: white;
+    padding: 11px 17px;
+    border-radius: 8px;
+    cursor: pointer;
+    margin-top: 8px;
+}
+
+.root:hover {
+    background: #194a9d;
+}
+
+.root:disabled {
+    opacity: 0.5;
+    cursor: wait;
+}
+
+.root:focus-visible {
+    outline: 3px solid #5273a6;
+    outline-offset: 3px;
+}
