@@ -3,7 +3,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess as sp
-import sys
+import secrets
+from contextlib import contextmanager, nullcontext
 import tempfile
 from orchestrator.config import options
 import time
@@ -50,11 +51,84 @@ def clean_env():
             and not k.startswith('PG')}
 
 
+DB_CHECKS = {'api.integration','db.schema','db.auth'}
+
+
+def local_db():
+    return (Path('target/llms-team/podman').is_file()
+            and 'AUTH_TEST_DATABASE_URL' not in os.environ and 'LLMS_TEAM_DB' not in os.environ)
+
+
+@contextmanager
+def postgres():
+    """Private rootless engine socket, random project and loopback port per run."""
+    with tempfile.TemporaryDirectory(prefix='llms-db-') as tmp:
+        folder = Path(tmp)
+        socket = folder/'engine.sock'
+        password = secrets.token_hex(24)
+        project = 'llms-test-'+secrets.token_hex(6)
+        config = folder/'compose.yaml'
+        config.write_text("""services:
+  db:
+    image: docker.io/library/postgres:17-alpine
+    environment:
+      POSTGRES_USER: lms
+      POSTGRES_DB: lms
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    ports:
+      - "127.0.0.1::5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+""")
+        runtime = {k:v for k,v in clean_env().items()
+                   if not k.startswith(('COMPOSE_', 'DOCKER_', 'CONTAINER_'))}
+        settings = dict(DOCKER_HOST='unix://'+str(socket),COMPOSE_FILE=str(config),
+                        COMPOSE_PROJECT_NAME=project,DB_PASSWORD=password,LLMS_TEAM_DB='1')
+        def compose(*args):
+            return sp.check_output(['docker','compose',*args],cwd=folder,
+                                   env={**runtime,**settings},text=True,timeout=60).strip()
+
+        service = sp.Popen(['podman','system','service','--time=0',settings['DOCKER_HOST']],
+                           env=runtime,stdout=sp.DEVNULL)
+        try:
+            for _ in range(100):
+                if socket.exists(): break
+                if service.poll() is not None: raise RuntimeError('Podman недоступен')
+                time.sleep(.1)
+            else: raise RuntimeError('Нет сокета Podman')
+            try:
+                compose('up','-d','--pull','never','db')
+                host,port = compose('port','db','5432').rsplit(':',1)
+                if host!='127.0.0.1' or not port.isdecimal():
+                    raise RuntimeError('Порт PostgreSQL не изолирован')
+                for _ in range(60):
+                    try:
+                        compose('exec','-T','db','pg_isready','-q','-h','127.0.0.1','-U','lms')
+                        break
+                    except sp.CalledProcessError:
+                        time.sleep(.5)
+                else: raise RuntimeError('PostgreSQL не готов')
+                yield dict(settings,AUTH_TEST_DATABASE_URL=
+                           f'postgres://lms:{password}@127.0.0.1:{port}/postgres?sslmode=disable')
+            finally:
+                compose('down','-v')
+        finally:
+            service.terminate()
+            try: service.wait(timeout=5)
+            except sp.TimeoutExpired:
+                service.kill()
+                service.wait()
+
+
 def doctor():
     for tool in ('git','codex','agtermctl','go','node','npm','docker'):
         print(tool,shutil.which(tool) or 'не найден')
     print('Admin dependencies',Path('admin/node_modules/.bin/vite').exists())
     print('Playwright',Path('admin/node_modules/playwright').exists())
+    if local_db():
+        print('PostgreSQL 17 (Podman)',shutil.which('podman'))
+        print('AUTH_TEST_DATABASE_URL и LLMS_TEAM_DB=1 назначаются на время проверок')
+        return
     print('AUTH_TEST_DATABASE_URL',bool(os.getenv('AUTH_TEST_DATABASE_URL')))
     print('Compose checks',os.getenv('LLMS_TEAM_DB')=='1')
 
@@ -81,7 +155,8 @@ def run(folder, checks, deadline=None):
         wanted.add('admin.build')
     if not wanted.intersection(COMMANDS):
         return pending, evidence
-    with tempfile.TemporaryDirectory(prefix='llms-check-') as tmp:
+    database = postgres() if local_db() and wanted & DB_CHECKS else nullcontext({})
+    with database as db, tempfile.TemporaryDirectory(prefix='llms-check-') as tmp:
         root = Path(tmp)
         copy_sources(root)
         for key,cmd in COMMANDS.items():
@@ -91,7 +166,7 @@ def run(folder, checks, deadline=None):
                 raise SystemExit('Остановлено')
             env = dict(clean_env(),GOPROXY='off',GOTOOLCHAIN='local',TMPDIR=tmp,
                        TEAM_NO_REGISTER='1',npm_config_offline='true',PYTHONDONTWRITEBYTECODE='1')
-            cwd = root
+            cwd = Path.cwd() if key=='team.test' else root
             if key.startswith('api.'):
                 cwd = root/'api'
             if key=='admin.build':
@@ -104,16 +179,20 @@ def run(folder, checks, deadline=None):
                 evidence[key]='Нужны сборка Admin и Playwright'
                 continue
             if key=='api.integration':
-                if not os.getenv('AUTH_TEST_DATABASE_URL'):
+                url = db.get('AUTH_TEST_DATABASE_URL') or os.getenv('AUTH_TEST_DATABASE_URL')
+                if not url:
                     evidence[key]='Нет AUTH_TEST_DATABASE_URL'
                     continue
-                env['AUTH_TEST_DATABASE_URL'] = os.environ['AUTH_TEST_DATABASE_URL']
+                env['AUTH_TEST_DATABASE_URL'] = url
             if key.startswith('db.'):
-                if os.getenv('LLMS_TEAM_DB')!='1' or not shutil.which('docker'):
+                if (not db and os.getenv('LLMS_TEAM_DB')!='1') or not shutil.which('docker'):
                     evidence[key]='Нужны Docker и LLMS_TEAM_DB=1'
                     continue
                 # Compose exec uses the running service. No application password needed.
                 env.update(DB_PASSWORD='unused',AUTH_ALLOWED_ORIGINS='http://localhost:8082')
+                if db:
+                    env.update({k:v for k,v in db.items() if k!='AUTH_TEST_DATABASE_URL'})
+                    env.pop('DOCKER_CONTEXT',None)
             limit = options['testing']['check_timeout']
             timeout = min(limit,deadline-time.time()) if deadline else limit
             if timeout <= 0:
@@ -128,8 +207,9 @@ def run(folder, checks, deadline=None):
                 raise SystemExit('Истёк общий срок задачи')
             output = result.stdout
             for var in ('DB_PASSWORD','AUTH_TEST_DATABASE_URL'):
-                if os.getenv(var):
-                    output = output.replace(os.environ[var],'[hidden]')
+                secret = db.get(var) or os.getenv(var)
+                if secret:
+                    output = output.replace(secret,'[hidden]')
             with (folder/'gui.log').open('a') as log:
                 print(key,CASES[key],output,sep='\n',file=log)
             if result.returncode:

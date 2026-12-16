@@ -31,3 +31,22 @@ class LMSChecks(unittest.TestCase):
             pending, proof=team.lab.run(Path(tmp),['api.integration'])
             self.assertEqual(pending,['api.integration'])
             self.assertNotIn('secret',(Path(tmp)/'gui.log').read_text())
+
+    def test_local_db_requires_marker_and_no_external_settings(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(Path, 'is_file', return_value=True) as marker:
+            self.assertTrue(team.lab.local_db())
+            for key in ('LLMS_TEAM_DB', 'AUTH_TEST_DATABASE_URL'):
+                with patch.dict(os.environ, {key: ''}):
+                    self.assertFalse(team.lab.local_db())
+            marker.return_value = False
+            self.assertFalse(team.lab.local_db())
+
+    def test_non_database_checks_do_not_start_podman(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(team.lab,'local_db',return_value=True), \
+                patch.object(team.lab,'postgres') as start, patch.object(team.lab,'copy_sources'), \
+                patch.object(team.sp,'run',return_value=subprocess.CompletedProcess([],0,'')) as run:
+            pending,proof=team.lab.run(Path(tmp),['team.test'])
+            start.assert_not_called()
+            self.assertEqual(run.call_args.kwargs['cwd'],Path.cwd())
+            self.assertEqual(pending,[])
+            self.assertEqual(proof,{'team.test':'PASS'})
