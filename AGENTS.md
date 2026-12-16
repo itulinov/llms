@@ -288,3 +288,12 @@ AdminWorkspace содержит один поиск с debounce300мс, без �
 статичное кадровое меню и иконки без подписей. Row dblclick/Enter открывает dialog,
 touch-команда доступна после выбора. Hover/active/focus различаются, reduced-motion
 отключает переходы. PostgreSQL-проверки: testFullCardSearch в TestPostgresSessions.
+
+## Общий Orchestrator
+
+Используй команду `team` из отдельного репозитория Orchestrator. Профиль LMS и его
+тесты находятся в `.orchestrator/`. Настройки — `team config` (общий `../Orchestrator/config.toml` и локальный `.orchestrator/project.toml`).
+Диагностика — `team doctor`, тесты — `team test`.
+Запуски хранятся в `target/llms-team/` и игнорируются Git. Во время develop
+не редактируй проект параллельно и не запускай вложенную команду агентов.
+Подготовка проверок и условия доступа к тестовым БД описаны в [README](README.md#проверки-lms).

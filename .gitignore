@@ -19,3 +19,7 @@ backups/
 *.log
 
 /design/
+
+# Local Codex coordinator
+/target/llms-team/
+/.orchestrator/__pycache__/
