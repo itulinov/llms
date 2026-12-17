@@ -2,6 +2,8 @@ import React from 'react'
 import Button from '../../Button'
 import styles from './CardHeader.module.css'
 
+export const CardTitleId = React.createContext('editor-title')
+
 export default function CardHeader({
     title,
     onClose,
@@ -14,9 +16,10 @@ export default function CardHeader({
         </Button>
     ) : null
 
+    const titleId = React.useContext(CardTitleId)
     return (
         <header className={styles.root}>
-            <h1 className={styles.title} id="editor-title">
+            <h1 className={styles.title} id={titleId}>
                 {title}
             </h1>
             <div className={styles.actions}>

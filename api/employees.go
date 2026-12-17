@@ -131,7 +131,12 @@ func dbFail(w http.ResponseWriter, e error) {
 	}
 }
 
-const employeeJSON = `jsonb_build_object('id',c.id,'login',c.login,'code',c.code,'lastname',c.lastname,'firstname',c.firstname,'middlename',c.middlename,'fullname',c.fullname,'email',c.email,'sex',c.sex,'birth_date',c.birth_date,'hire_date',c.hire_date,'dismiss_date',c.dismiss_date,'is_dismiss',c.is_dismiss,'created_at',c.created_at,'created_by',c.created_by,'updated_by',c.updated_by,'updated_at',to_char(c.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'position_name',v.position_name,'subdivision_name',v.position_parent_name,'org_name',v.org_name,'account',(SELECT jsonb_build_object('id',a.id,'login',a.login,'role',a.role,'is_active',a.is_active) FROM accounts a WHERE a.collaborator_id=c.id))`
+const workRelationsJSON = `jsonb_build_object(
+    'position_id',v.position_id,'position_name',v.position_name,
+    'subdivision_id',v.position_parent_id,'subdivision_name',v.position_parent_name,
+    'org_id',v.org_id,'org_name',v.org_name)`
+
+const employeeJSON = `jsonb_build_object('id',c.id,'login',c.login,'code',c.code,'lastname',c.lastname,'firstname',c.firstname,'middlename',c.middlename,'fullname',c.fullname,'email',c.email,'sex',c.sex,'birth_date',c.birth_date,'hire_date',c.hire_date,'dismiss_date',c.dismiss_date,'is_dismiss',c.is_dismiss,'created_at',c.created_at,'created_by',c.created_by,'updated_by',c.updated_by,'updated_at',to_char(c.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'account',(SELECT jsonb_build_object('id',a.id,'login',a.login,'role',a.role,'is_active',a.is_active) FROM accounts a WHERE a.collaborator_id=c.id)) || ` + workRelationsJSON
 
 func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 	handle := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, a.RequireAuth(RequireRole("admin", h))) }

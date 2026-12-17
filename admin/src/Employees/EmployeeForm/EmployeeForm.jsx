@@ -46,7 +46,7 @@ export default function EmployeeForm({ model }) {
                 <CardField {...fieldProps} name="code" label="Код" />
             </div>
             <EmploymentFields {...fieldProps} />
-            <WorkRelations card={card} />
+            <WorkRelations card={card} onOpen={model.openRelated} />
         </form>
     )
 }

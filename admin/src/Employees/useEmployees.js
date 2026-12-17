@@ -13,6 +13,11 @@ const empty = {
     dismiss_date: '',
     is_dismiss: false
 }
+function workRelations(record) {
+    const { position_id, position_name, subdivision_id, subdivision_name, org_id, org_name } = record
+    return { position_id, position_name, subdivision_id, subdivision_name, org_id, org_name }
+}
+
 async function api(path, method = 'GET', body) {
     const c = new AbortController(),
         t = setTimeout(() => c.abort(), 10000)
@@ -120,6 +125,41 @@ export function useEmployees(props) {
             setBusy(false)
         }
     }
+    function mainChanged(record, previous) {
+        setCard(current => {
+            if (current?.id !== card.id) return current
+            // Сохраняем исходную версию черновика при конкурентном изменении.
+            const version = current.updated_at === previous
+                ? { updated_at: record.updated_at, updated_by: record.updated_by }
+                : {}
+            return { ...current, ...workRelations(record), ...version }
+        })
+    }
+
+    async function refreshRelations() {
+        setBusy(true)
+        try {
+            const saved = await api('/' + card.id)
+            setCard(current => {
+                if (current?.id !== saved.id) return current
+                if (dirty) return { ...current, ...workRelations(saved) }
+                return {
+                    ...saved,
+                    _originalDismiss: saved.is_dismiss,
+                    _originalLogin: saved.login
+                }
+            })
+        } catch (e) {
+            report(e)
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    function openRelated(entity, id, origin) {
+        props.onOpenRelated(entity, id, origin, refreshRelations)
+    }
+
     function update(name, value) {
         setCard((current) => ({ ...current, [name]: value }))
         setDirty(true)
@@ -237,6 +277,8 @@ export function useEmployees(props) {
         list,
         setVersion,
         mayLeave,
+        mainChanged,
+        openRelated: props.onOpenRelated && openRelated,
         setCard,
         setDirty,
         save,

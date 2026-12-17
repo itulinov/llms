@@ -57,23 +57,13 @@ export function useAdminWorkspace(props) {
         [service, setService] = useState(''),
         [selected, setSelected] = useState(null)
     const scroll = useRef({})
-    const dialog = useRef(null),
-        origin = useRef(null),
-        createButton = useRef(null),
-        dirty = useRef(false),
-        saving = useRef(false)
+    const origin = useRef(null)
+    const createButton = useRef(null)
     const state = states[entity]
     const path = entity + (state.q ? '?' + new URLSearchParams({ q: state.q }) : '')
     const result = useInfiniteList(section === 'structure' ? path : null, {
         slot: entity, revision, delay: state.q ? 300 : 0, onUnauthorized
     })
-    useEffect(() => {
-        if (editor) {
-            dirty.current = false
-            saving.current = false
-            if (!dialog.current.open) dialog.current.showModal()
-        }
-    }, [editor])
     useEffect(() => {
         if (!editor && origin.current?.id && origin.current.entity === entity && !result.busy &&
             document.activeElement === document.body &&
@@ -94,7 +84,6 @@ export function useAdminWorkspace(props) {
         setEditor({ entity, id })
     }
     function close() {
-        dialog.current.close()
         setEditor(null)
         requestAnimationFrame(() => {
             const sameRow = origin.current?.id
@@ -140,12 +129,9 @@ export function useAdminWorkspace(props) {
         columns,
         selected,
         setSelected,
-        dialog,
         close,
         editor,
         service,
-        dirty,
-        saving,
         setRevision
     }
 }

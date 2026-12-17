@@ -19,6 +19,7 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	a := &authService{store: store}
 	mux := http.NewServeMux()
 	registerStructure(mux, a, pool)
+	registerEmployees(mux, a, pool)
 	call := func(method, path string, body any) (int, map[string]any) {
 		b, _ := json.Marshal(body)
 		r := httptest.NewRequest(method, "/admin/"+path, bytes.NewReader(b))
@@ -96,6 +97,12 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	if employee["main_position_id"] != pid {
 		t.Fatal("auto main", state)
 	}
+	detail := expect(200, "GET", "collaborators/"+owner, nil)
+	for _, card := range []map[string]any{employee, detail} {
+		if card["position_id"] != pid || card["subdivision_id"] != sid || card["org_id"] != orgID {
+			t.Fatal("wrong employee relations", card)
+		}
+	}
 	var assignedDate string
 	if e := pool.QueryRow(ctx, "SELECT date::text FROM collaborator_position_history WHERE collaborator_id=$1 AND event_type='assigned'", owner).Scan(&assignedDate); e != nil || assignedDate != "2020-01-02" {
 		t.Fatal(assignedDate, e)
@@ -114,20 +121,23 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	if e := pool.QueryRow(ctx, "SELECT org_name,subdivision_name,position_name FROM collaborator_position_history WHERE collaborator_id=$1 AND event_type='assigned'", owner).Scan(&oldOrg, &oldSub, &oldPosition); e != nil || oldOrg != "Историческая организация" || oldSub != "Отдел А" || oldPosition != "Разработчик" {
 		t.Fatal(oldOrg, oldSub, oldPosition, e)
 	}
-	p2 := expect(201, "POST", "positions", map[string]any{"name": "Вторая", "subdivision_id": sid})
+	p2 := expect(201, "POST", "positions", map[string]any{"name": p["name"], "subdivision_id": second["id"]})
 	id2 := p2["id"].(string)
 	expect(200, "POST", "positions/"+id2+"/assign", map[string]any{"collaborator_id": owner, "updated_at": p2["updated_at"]})
 	state = expect(200, "GET", "collaborators/"+owner+"/positions", nil)
 	employee = state["collaborator"].(map[string]any)
 	state = expect(200, "PUT", "collaborators/"+owner+"/main-position", map[string]any{"position_id": id2, "updated_at": employee["updated_at"]})
+	if state["collaborator"].(map[string]any)["subdivision_id"] != second["id"] {
+		t.Fatal("stale main position", state)
+	}
 	employee = state["collaborator"].(map[string]any)
-	if employee["main_position_id"] != id2 {
+	if employee["main_position_id"] != id2 || employee["position_id"] != id2 {
 		t.Fatal(state)
 	}
 	p2 = expect(200, "GET", "positions/"+id2, nil)
 	state = expect(200, "POST", "positions/"+id2+"/unassign", map[string]any{"updated_at": p2["updated_at"], "date": "2020-02-01"})
 	employee = state["collaborator"].(map[string]any)
-	if employee["main_position_id"] != nil {
+	if employee["main_position_id"] != nil || employee["position_id"] != nil || employee["subdivision_id"] != nil || employee["org_id"] != nil {
 		t.Fatal("stale main response", state)
 	}
 	history := expect(200, "GET", "collaborators/"+owner+"/position-history", nil)

@@ -1,25 +1,23 @@
 import React from 'react'
+import RelationField from '../../../RecordCard/RelationField'
 import styles from '../../../RecordCard/Relations.module.css'
 
-export default function WorkRelations({ card }) {
-    const position = card.position_name || 'Должность не назначена'
-    const subdivision = card.subdivision_name || '—'
-    const organization = card.org_name || '—'
-
+export default function WorkRelations({ card, onOpen }) {
     return (
         <dl className={styles.root}>
-            <div>
-                <dt>Основная должность</dt>
-                <dd>{position}</dd>
-            </div>
-            <div>
-                <dt>Подразделение</dt>
-                <dd>{subdivision}</dd>
-            </div>
-            <div>
-                <dt>Организация</dt>
-                <dd>{organization}</dd>
-            </div>
+            <RelationField
+                label="Основная должность" entity="positions"
+                id={card.position_id} value={card.position_name}
+                empty="Должность не назначена" onOpen={onOpen}
+            />
+            <RelationField
+                label="Подразделение" entity="subdivisions"
+                id={card.subdivision_id} value={card.subdivision_name} onOpen={onOpen}
+            />
+            <RelationField
+                label="Организация" entity="orgs"
+                id={card.org_id} value={card.org_name} onOpen={onOpen}
+            />
         </dl>
     )
 }

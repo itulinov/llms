@@ -1,4 +1,4 @@
-export function getEditorCallbacks({ dirty, saving, setRevision }) {
+export function getEditorCallbacks({ dirty, saving, changed, setRevision }) {
     function onDirty(value) {
         dirty.current = value
     }
@@ -8,6 +8,7 @@ export function getEditorCallbacks({ dirty, saving, setRevision }) {
     }
 
     function onSaved() {
+        changed.current = true
         setRevision((revision) => revision + 1)
     }
 

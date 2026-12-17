@@ -2,14 +2,29 @@ import {firefox} from '../admin/node_modules/playwright/index.mjs';
 import {createServer} from 'node:http';import {readFile} from 'node:fs/promises';import {resolve,extname} from 'node:path';import assert from 'node:assert/strict';
 const root=resolve(import.meta.dirname,'../admin/dist');
 const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.url==='/'?'/index.html':req.url));if(!path.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',extname(path)==='.js'?'application/javascript':extname(path)==='.css'?'text/css':'text/html');res.end(await readFile(path))}catch{res.statusCode=404;res.end()}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
-try{browser=await firefox.launch();const page=await browser.newPage({locale:'en-US',timezoneId:'Europe/Moscow'});page.setDefaultTimeout(10000);let record={id:'one',lastname:'Иванов',fullname:'Иванов',is_dismiss:true,created_at:'2021-10-24T22:34:20Z',created_by:'creator',updated_at:'2026-11-13T00:00:00.000001Z',account:null,sex:'legacy',birth_date:'1986-07-16'};let conflict=false;let warning=false;
+try{browser=await firefox.launch();const page=await browser.newPage({hasTouch:true,locale:'en-US',timezoneId:'Europe/Moscow'});page.setDefaultTimeout(10000);let record={id:'one',lastname:'Иванов',fullname:'Иванов',is_dismiss:true,created_at:'2021-10-24T22:34:20Z',created_by:'creator',updated_at:'2026-11-13T00:00:00.000001Z',account:null,sex:'legacy',birth_date:'1986-07-16'};let conflict=false;let warning=false;
+const related = {
+    '/api/admin/positions/p': {id:'p',name:'Инженер',subdivision_id:'s',status:'active'},
+    '/api/admin/subdivisions/s': {id:'s',name:'Отдел',org_id:'o',status:'active'},
+    '/api/admin/orgs/o': {id:'o',name:'Компания'}
+}
+let missingPosition = false
 page.on('dialog',async d=>{if(d.message().includes('автоматически восстановлен'))warning=true;await d.accept()});
 await page.route('**/api/**',async route=>{const r=route.request(),path=new URL(r.url()).pathname;let status=200,data;
 if(path==='/api/auth/me')data={login:'admin',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};else if(path.endsWith('/position-history'))data={items:[],total:0};else if(path.endsWith('/positions'))data={collaborator:record,positions:[{id:'p',name:'Инженер'}]};
 else if(path.endsWith('/main-position')){
-    record={...record,main_position_id:'p',updated_by:'manager',updated_at:'2026-11-14T01:15:00Z'}
+    record={...record,position_id:'p',position_name:'Инженер',subdivision_id:'s',
+        subdivision_name:'Отдел',org_id:'o',org_name:'Компания',main_position_id:'p',updated_by:'manager',updated_at:'2026-11-14T01:15:00Z'}
     data={collaborator:record,positions:[{id:'p',name:'Инженер'}]}
 }
+else if (related[path]) {
+    if (missingPosition && path.endsWith('/positions/p')) status = 404
+    if (r.method()==='PUT') {
+        assert.equal(path,'/api/admin/orgs/o')
+        record.org_name = related[path].name = r.postDataJSON().name
+    }
+    data=related[path]
+} else if (path==='/api/admin/subdivisions') data={items:[],total:0}
 else if(path==='/api/admin/collaborators')data={items:[record],total:1};else if(path.endsWith('/account')&&r.method()==='POST'){record.account={login:'ivanov',role:'employee',is_active:true};data={ok:true}}else if(r.method()==='PUT'){if(r.postDataJSON().login==='taken'){status=409;data={error:'employee_login_taken'}}else if(conflict){status=409;data={error:'Conflict'}}else{record={...record,...r.postDataJSON(),updated_by:'editor',updated_at:'2026-12-17T02:13:59Z'};data={id:record.id}}}else data=record;
 await route.fulfill({status,json:data});});
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
@@ -26,6 +41,8 @@ const metadata = page.locator('dl[aria-label="Сведения о карточк
 assert.deepEqual(await metadata.locator('dt').allTextContents(), ['Создана', 'Изменена'])
 assert.deepEqual(await metadata.locator('time').allTextContents(), ['25.10.2021 01:34', '13.11.2026 03:00'])
 assert.deepEqual(await metadata.locator('span').allTextContents(), ['creator'])
+await page.getByText('Должность не назначена').dblclick()
+assert.equal(await page.locator('dialog[open]').count(),1)
 const calendarButton = page.getByRole('button', {name:'Открыть календарь: Дата рождения'});
 await calendarButton.click();
 const calendar = page.getByRole('region', {name:'Календарь'});
@@ -49,6 +66,37 @@ assert.equal(await metadata.locator('time').last().innerText(), '14.11.2026 04:1
 await general.click();
 assert.equal(await sex.inputValue(), 'female');
 assert.equal(await birthDate.inputValue(), '03.02.1990');
+const employee = page.getByRole('dialog',{name:'Иванов — Сотрудник'})
+const position = employee.getByRole('button',{name:'Инженер',exact:true})
+await position.click()
+assert.equal(await page.locator('dialog[open]').count(),1)
+for (const [label,type] of [['Инженер','Должность'],['Отдел','Подразделение'],['Компания','Организация']]) {
+    const field = employee.getByRole('button',{name:label,exact:true})
+    await field.dblclick()
+    const child = page.getByRole('dialog',{name:label+' — '+type})
+    await child.waitFor()
+    assert.equal(await child.getByLabel('Название',{exact:true}).inputValue(),label)
+    if (type==='Организация') {
+        await child.getByLabel('Название',{exact:true}).fill('Новая компания')
+        await child.getByRole('button',{name:'Закрыть карточку'}).click()
+        await page.getByRole('dialog',{name:'Внимание'}).getByRole('button',{name:'Да'}).click()
+        await employee.getByRole('button',{name:'Новая компания'}).waitFor()
+    } else {
+        await page.keyboard.press('Escape')
+        await child.waitFor({state:'hidden'})
+        await page.waitForFunction(text=>document.activeElement?.textContent===text,label)
+    }
+    assert.equal(await birthDate.inputValue(),'03.02.1990')
+    assert.equal(await sex.inputValue(),'female')
+}
+missingPosition = true
+await position.press('Enter')
+await page.getByText('Объект не найден.').waitFor()
+await page.keyboard.press('Escape')
+await employee.waitFor()
+missingPosition = false
+await page.keyboard.press('Escape')
+await page.getByRole('dialog',{name:'Внимание'}).getByRole('button',{name:'Отмена'}).click()
 const staffLogin = page.getByLabel('Кадровый логин', {exact:true});
 await staffLogin.focus();
 assert.equal(await staffLogin.evaluate(field => getComputedStyle(field).outlineStyle), 'none');
@@ -106,6 +154,13 @@ await page.getByRole('button',{name:'Заблокировать',exact:true}).wa
 await general.click();
 await page.setViewportSize({width:375,height:812});
 assert.equal(await page.getByRole('dialog').evaluate(node => node.scrollWidth <= node.clientWidth), true);
+await position.scrollIntoViewIfNeeded()
+const scrollBefore = await employee.evaluate(node => node.scrollTop)
+await position.tap()
+await page.getByRole('dialog',{name:'Инженер — Должность'}).waitFor()
+await page.keyboard.press('Escape')
+await page.waitForFunction(()=>document.activeElement?.textContent==='Инженер')
+assert.equal(await employee.evaluate(node=>node.scrollTop),scrollBefore)
 conflict = true;
 await page.getByLabel('Фамилия',{exact:true}).fill('Петров');
 await page.getByRole('button',{name:'Сохранить',exact:true}).click();

@@ -24,3 +24,27 @@
         grid-template-columns: minmax(0, 1fr);
     }
 }
+.root dd.interactive {
+    display: flex;
+    padding: 0;
+}
+.interactive button {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+.root dd.interactive:hover,
+.root dd.interactive:focus-within {
+    border-color: #315cff;
+}
+.interactive button:focus-visible {
+    outline: 2px solid #315cff;
+}

@@ -1,1 +1,1 @@
-export { default } from './CardHeader.jsx'
+export { default, CardTitleId } from './CardHeader.jsx'
