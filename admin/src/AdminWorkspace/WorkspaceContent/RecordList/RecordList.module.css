@@ -2,10 +2,6 @@
     color: #ac3434;
     overflow-wrap: anywhere;
 }
-.label {
-    display: block;
-    margin: 16px 0;
-}
 .touchOpen {
     display: none;
 }

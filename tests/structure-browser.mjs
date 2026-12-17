@@ -19,7 +19,39 @@ else data=position;
 await route.fulfill({status:200,json:data});});
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
 await page.getByRole('navigation',{name:'Разделы LMS'}).getByRole('button',{name:'Сотрудники',exact:true}).click();
-await page.getByRole('button',{name:'Должности',exact:true}).click();
+const main = page.getByRole('main');
+const menu = page.getByRole('navigation', {name:'Меню оргструктуры'});
+let employeeLayout;
+for (const [name, row, count] of [
+    ['Сотрудники', 'Иванов Иван', 5],
+    ['Организации', 'Организация', 3],
+    ['Подразделения', 'Разработка', 5],
+    ['Должности', 'Разработчик', 6]
+]) {
+    await menu.getByRole('button', {name, exact:true}).click();
+    await main.getByRole('row', {name:row, exact:true}).waitFor();
+    assert.equal(await main.getByRole('heading').count(), 0);
+    assert.equal(await main.getByText(/^Всего:/).count(), 0);
+    assert.equal(await main.getByRole('textbox').count(), 1);
+    await main.locator('header').getByPlaceholder('Поиск').waitFor();
+    await main.locator('header').getByRole('button', {name:'Новая запись'}).waitFor();
+    assert.equal(await main.getByRole('columnheader').count(), count);
+    const layout = await main.locator('table').evaluate(table => {
+        const bounds = table.getBoundingClientRect();
+        return {
+            left: bounds.left, top: bounds.top,
+            height: table.rows[1].getBoundingClientRect().height,
+            font: getComputedStyle(table).fontSize,
+            header: getComputedStyle(table.rows[0].cells[0]).backgroundColor
+        };
+    });
+    employeeLayout ??= layout;
+    assert.deepEqual(layout, employeeLayout, name);
+    await page.setViewportSize({width:375,height:812});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth), true);
+    assert.ok(await main.locator('table').evaluate(t=>t.parentElement.scrollWidth>t.parentElement.clientWidth));
+    await page.setViewportSize({width:1280,height:720});
+}
 await page.getByRole('row',{name:'Разработчик',exact:true}).dblclick();
 await page.getByRole('button',{name:'Найти сотрудника',exact:true}).click();
 await page.getByLabel('Сотрудник',{exact:true}).selectOption('employee');

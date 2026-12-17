@@ -4,9 +4,8 @@ import RecordList from './RecordList'
 import styles from './WorkspaceContent.module.css'
 
 export default function WorkspaceContent({ model, authError, onUnauthorized }) {
-    const { entity, section, sections } = model
-    const employees = section === 'structure' && entity === 'collaborators'
-    const className = employees ? styles.employees : styles.root
+    const { section, sections } = model
+    const className = section === 'structure' ? styles.structure : styles.root
     const title = sections.find(([id]) => id === section)?.[2]
     const content =
         section === 'structure' ? (

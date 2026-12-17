@@ -1,24 +1,13 @@
 import React from 'react'
 import Button from '../../../Button'
-import Input from '../../../Input'
 import RecordToolbar from '../../RecordToolbar'
 import RecordTable from '../../RecordTable'
-import EmployeeToolbar from './EmployeeToolbar'
 import Pagination from '../../Pagination'
 import styles from './RecordList.module.css'
-export default function RecordList({ model }) {
-    const { entity, error, busy, result, state, selected, params, open } = model
-    const employees = entity === 'collaborators'
-    const toolbar = employees ? (
-        <EmployeeToolbar model={model} />
-    ) : (
-        <RecordToolbar model={model} />
-    )
-    const canOpen = selected && result.items.some((row) => row.id === selected)
 
-    function search(event) {
-        params({ q: event.target.value })
-    }
+export default function RecordList({ model }) {
+    const { error, busy, result, selected, open } = model
+    const canOpen = selected && result.items.some((row) => row.id === selected)
 
     function openSelected(event) {
         open(selected, event)
@@ -38,19 +27,11 @@ export default function RecordList({ model }) {
         </Button>
     ) : null
 
-    const searchField = employees ? null : (
-        <label className={styles.label}>
-            Поиск
-            <Input value={state.q} onChange={search} />
-        </label>
-    )
-
     return (
         <>
-            {toolbar}
+            <RecordToolbar model={model} />
             {notice}
             {loading}
-            {searchField}
             <RecordTable model={model} />
             {emptyMessage}
             {touchButton}

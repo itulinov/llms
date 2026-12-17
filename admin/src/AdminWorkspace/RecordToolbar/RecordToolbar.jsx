@@ -1,16 +1,37 @@
 import React from 'react'
 import Button from '../../Button'
-
+import Input from '../../Input'
 import styles from './RecordToolbar.module.css'
+
 export default function RecordToolbar({ model }) {
-    const { entities, entity, createButton, open, result } = model
+    const { state, params, open, createButton } = model
+    const { q } = state
+
+    function search(event) {
+        params({ q: event.target.value })
+    }
+
+    function create(event) {
+        open(null, event)
+    }
+
     return (
         <header className={styles.root}>
-            <h1 className={styles.title}>{entities[entity]}</h1>
-            <Button ref={createButton} onClick={(e) => open(null, e)}>
-                Новая запись
+            <label className={styles.search}>
+                <Input
+                    className={styles.input}
+                    aria-label="Поиск"
+                    placeholder="Поиск"
+                    value={q}
+                    onChange={search}
+                />
+            </label>
+            <Button className={styles.create} ref={createButton} onClick={create}>
+                <span className={styles.plus} aria-hidden="true">
+                    +
+                </span>
+                <span>Новая запись</span>
             </Button>
-            <p>Всего: {result.total}</p>
         </header>
     )
 }

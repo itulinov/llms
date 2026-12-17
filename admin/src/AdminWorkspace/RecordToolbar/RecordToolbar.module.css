@@ -1,16 +1,71 @@
 .root {
     display: flex;
-    flex-wrap: wrap;
+    align-items: stretch;
+    min-height: 49px;
+    background: #fff;
+    border-bottom: 1px solid #d5deef;
+}
+
+.search {
+    flex: 0 1 245px;
+    min-width: 0;
+    border-right: 1px solid #d5deef;
+}
+
+.search .input {
+    height: 100%;
+    margin: 0;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 0;
+    font-size: 13px;
+    background: transparent;
+}
+
+.search .input:focus-visible {
+    outline: 2px solid #315cff;
+    outline-offset: -2px;
+}
+
+.root .create {
+    display: inline-flex;
     align-items: center;
-    gap: 12px;
+    justify-content: center;
+    gap: 14px;
+    margin: 0;
+    padding: 0 16px;
+    border-right: 1px solid #d5deef;
+    border-radius: 0;
+    color: #315cff;
+    background: #fff;
+    font-size: 12px;
+    white-space: nowrap;
 }
 
-.title {
-    font-size: clamp(26px, 4vw, 38px);
-    margin: 10px 0;
+.root .create:hover {
+    background: #f0f4ff;
 }
 
-.title {
-    font-size: 26px;
-    margin-right: auto;
+.root .create:focus-visible {
+    outline-offset: -2px;
+}
+
+.plus {
+    position: relative;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    font-size: 0;
+}
+
+.plus::before,
+.plus::after {
+    content: '';
+    position: absolute;
+    inset: 7px 0;
+    background: currentColor;
+}
+
+.plus::after {
+    transform: rotate(90deg);
 }

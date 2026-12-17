@@ -2,28 +2,17 @@
     overflow-x: auto;
     max-width: 100%;
     background: white;
-    border: 1px solid #dce3ef;
+    border-bottom: 1px solid #d5deef;
+}
+
+.root:focus-visible {
+    outline: 3px solid #5273a6;
+    outline-offset: -2px;
 }
 
 .root table {
     border-collapse: collapse;
     user-select: none;
-    min-width: 100%;
-    font-size: 14px;
-}
-
-.root:focus-visible {
-    outline: 3px solid #5273a6;
-    outline-offset: 3px;
-}
-
-.employees {
-    border-width: 0 0 1px;
-    border-color: #d5deef;
-    border-radius: 0;
-}
-
-.employees table {
     width: 100%;
     min-width: 680px;
     table-layout: fixed;
@@ -31,7 +20,7 @@
     line-height: 16px;
 }
 
-.employees :is(th, td) {
+.root :is(th, td) {
     padding: 2px 4px;
     border-right: 1px solid #fff;
     border-bottom: 1px solid #edf0f7;
@@ -40,20 +29,12 @@
     white-space: nowrap;
 }
 
-.employees th {
+.root th {
     background: #f4f6fb;
     color: #576b8b;
     font-weight: 400;
 }
 
-.employees th:nth-child(2) {
+.root th:nth-child(2) {
     width: 11%;
-}
-
-.employees th:not(:nth-child(2)) {
-    width: 22.25%;
-}
-
-.employees:focus-visible {
-    outline-offset: -2px;
 }
