@@ -1,4 +1,19 @@
+export const statusLabels = {
+    active: 'Действует',
+    plan: 'План',
+    archive: 'Архив',
+    project: 'Проект',
+    close: 'Закрыто',
+    cancel: 'Отменено'
+}
+
 export const configs = {
+    position_commons: {
+        title: 'Типовая должность',
+        newTitle: 'Новая типовая должность',
+        fields: { code: 'Код', name: 'Название', status: 'Статус' },
+        statuses: ['active', 'plan', 'archive']
+    },
     orgs: {
         title: 'Организация',
         newTitle: 'Новая организация',

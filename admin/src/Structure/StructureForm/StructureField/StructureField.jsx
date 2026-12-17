@@ -1,10 +1,11 @@
 import React from 'react'
 import Input from '../../../Input'
 import Select from '../../../Select'
+import { statusLabels } from '../../helpers'
 import CardField from '../../../RecordCard/CardField'
 import styles from './StructureField.module.css'
 
-export default function StructureField({ name, label, card, onChange }) {
+export default function StructureField({ name, label, card, onChange, statuses }) {
     function update(key, value) {
         onChange({ [key]: value })
     }
@@ -26,11 +27,9 @@ export default function StructureField({ name, label, card, onChange }) {
             <label className={styles.status}>
                 {label}
                 <Select value={card.status || 'active'} onChange={e => update(name, e.target.value)}>
-                    <option value="active">Действует</option>
-                    <option value="plan">План</option>
-                    <option value="project">Проект</option>
-                    <option value="close">Закрыто</option>
-                    <option value="cancel">Отменено</option>
+                    {(statuses || ['active', 'plan', 'project', 'close', 'cancel']).map(status => (
+                        <option key={status} value={status}>{statusLabels[status]}</option>
+                    ))}
                 </Select>
             </label>
         )

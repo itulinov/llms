@@ -19,14 +19,38 @@ type structureSpec struct {
 	immutable string
 }
 
-var structureSpecs = []structureSpec{{"orgs", []string{"code", "name", "disp_name"}, ""}, {"subdivisions", []string{"code", "name", "org_id", "parent_id", "status", "is_disbanded", "formed_date", "disbanded_date"}, "org_id"}, {"positions", []string{"code", "name", "subdivision_id", "status", "is_boss", "start_date", "finish_date"}, "subdivision_id"}}
+var structureSpecs = []structureSpec{
+	{"orgs", []string{"code", "name", "disp_name"}, ""},
+	{"subdivisions", []string{"code", "name", "org_id", "parent_id", "status", "is_disbanded", "formed_date", "disbanded_date"}, "org_id"},
+	{"positions", []string{"code", "name", "subdivision_id", "position_common_id", "status", "is_boss", "start_date", "finish_date"}, "subdivision_id"},
+	{"position_commons", []string{"code", "name", "status"}, ""},
+}
+
+func validStructureStatus(table, status string) bool {
+	if table == "position_commons" {
+		return status == "active" || status == "plan" || status == "archive"
+	}
+	switch status {
+	case "active", "plan", "project", "close", "cancel":
+		return true
+	}
+	return false
+}
 
 func structureJSON(alias string) string {
 	return "(to_jsonb(" + alias + ")-'data') || jsonb_build_object('updated_at',to_char(" + alias + ".updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'))"
 }
+func structureCardJSON(table string) string {
+	base := structureJSON("t")
+	if table == "positions" {
+		base += ` || jsonb_build_object('position_common_name',(SELECT name FROM position_commons WHERE id=t.position_common_id))`
+	}
+	return base
+}
+
 func structureRead(ctx context.Context, tx pgx.Tx, table, id string) (json.RawMessage, error) {
 	var b []byte
-	e := tx.QueryRow(ctx, "SELECT "+structureJSON("t")+" FROM "+table+" t WHERE id=$1", id).Scan(&b)
+	e := tx.QueryRow(ctx, "SELECT "+structureCardJSON(table)+" FROM "+table+" t WHERE id=$1", id).Scan(&b)
 	return b, e
 }
 func pagination(r *http.Request) (int, int, error) {
@@ -102,7 +126,7 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 				param := "$" + strconv.Itoa(len(args))
 				where += " AND " + cardSearch(structureSearchDocument(spec.table), param)
 			}
-			if spec.table == "subdivisions" {
+			if spec.table == "subdivisions" || spec.table == "position_commons" {
 				if v := r.URL.Query().Get("status"); v != "" && v != "all" {
 					args = append(args, v)
 					where += " AND status=$" + strconv.Itoa(len(args))
@@ -306,7 +330,7 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 					}
 					if f == "status" {
 						s, ok := v.(string)
-						if !ok || !strings.Contains("|active|plan|project|close|cancel|", "|"+s+"|") {
+						if !ok || !validStructureStatus(spec.table, s) {
 							fail(w, 400)
 							return
 						}
@@ -353,7 +377,7 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 }
 
 func structureListJSON(table string) string {
-	base := structureJSON("t")
+	base := structureCardJSON(table)
 	switch table {
 	case "subdivisions":
 		return base + ` || jsonb_build_object('org_name',(SELECT name FROM orgs WHERE id=t.org_id),'parent_name',(SELECT name FROM subdivisions WHERE id=t.parent_id))`

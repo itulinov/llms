@@ -9,10 +9,32 @@ const pendingCreation = new Promise(resolve => { releaseCreation = resolve })
 const audit={created_at:'2021-10-25T01:34:00Z',created_by:'creator',updated_by:'editor'}
 const org={...audit,id:'org',name:'Организация',updated_at:'2026-11-13T00:00:00.000001Z'};
 const sub={...audit,id:'sub',name:'Разработка',org_id:'org',parent_id:null,status:'active',updated_at:org.updated_at};
+const commons = [
+    {...audit,id:'a',code:'A1',name:'Эксперт',status:'archive',updated_at:org.updated_at},
+    {...audit,id:'b',code:'B2',name:'Эксперт',status:'plan',updated_at:org.updated_at},
+    {...audit,id:'c',code:'C3',name:'Инженер',status:'active',updated_at:org.updated_at}
+]
 let position={...audit,id:'pos',name:'Разработчик',subdivision_id:'sub',status:'active',collaborator_id:null,updated_at:org.updated_at};
 await page.route('**/api/**',async route=>{const r=route.request(),url=new URL(r.url()),path=url.pathname;let data;
 if(path==='/api/auth/me')data={login:'admin',role:'admin'};
 else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
+else if(path==='/api/admin/position_commons') {
+    if(r.method()==='POST') {
+        data={...audit,...r.postDataJSON(),id:'new',updated_at:org.updated_at}
+        commons.push(data)
+    } else {
+        const q=url.searchParams.get('q') || ''
+        const items=commons.filter(x=>x.name.includes(q)||x.code.includes(q))
+        data={items,total:items.length}
+    }
+}
+else if(path.startsWith('/api/admin/position_commons/')) data=commons.find(x=>path.endsWith('/'+x.id))
+else if(path==='/api/admin/positions/pos' && r.method()==='PUT') {
+    const body=r.postDataJSON()
+    const common=commons.find(x=>x.id===body.position_common_id)
+    position={...position,...body,position_common_name:common?.name || null}
+    data=position
+}
 else if(r.method()==='POST' && ['/api/admin/orgs','/api/admin/subdivisions','/api/admin/positions'].includes(path)){
     if (path==='/api/admin/orgs') {
         orgCreations++
@@ -53,7 +75,8 @@ for (const [name, row, count] of [
     ['Сотрудники', 'Иванов Иван', 5],
     ['Организации', 'Организация', 3],
     ['Подразделения', 'Разработка', 5],
-    ['Должности', 'Разработчик', 6]
+    ['Типовые должности', 'Инженер', 3],
+    ['Должности', 'Разработчик', 7]
 ]) {
     await menu.getByRole('button', {name, exact:true}).click();
     await main.getByRole('row', {name:row, exact:true}).waitFor();
@@ -92,6 +115,7 @@ async function checkFieldOrder(section) {
 }
 for (const [section,row,type] of [
     ['Организации','Организация','Организация'],
+    ['Типовые должности','Инженер','Типовая должность'],
     ['Подразделения','Разработка','Подразделение'],
     ['Должности','Разработчик','Должность']
 ]) {
@@ -118,6 +142,22 @@ for (const [section,row,type] of [
     }
     if (section==='Должности') {
         await dialog.locator('dd').getByText('Разработка').waitFor()
+        const picker = page.getByRole('dialog',{name:'Выбор типовой должности'})
+        const choose = page.getByRole('button',{name:'Выбрать типовую должность'})
+        await choose.click()
+        await picker.getByLabel('Поиск: Типовая должность').fill('B2')
+        await picker.getByRole('radio',{name:'Эксперт · B2 · План'}).check()
+        await page.keyboard.press('Escape')
+        await dialog.getByText('Не выбрано',{exact:true}).waitFor()
+        for (const [label,id] of [['Эксперт · A1 · Архив','a'],['Эксперт · B2 · План','b'],['Не выбрано',null]]) {
+            await choose.click()
+            await picker.getByRole('radio',{name:label,exact:true}).check()
+            await picker.getByRole('button',{name:'Выбрать',exact:true}).click()
+            const submitted=page.waitForRequest(r=>r.method()==='PUT' && r.url().endsWith('/positions/pos'))
+            await save.click()
+            assert.equal((await submitted).postDataJSON().position_common_id,id)
+            await dialog.locator('button[type=submit]:enabled').waitFor()
+        }
         await name.fill('')
         await nav.getByRole('button',{name:'Закрепление сотрудника'}).click()
         await close.click()
@@ -145,20 +185,33 @@ await page.setViewportSize({width:375,height:812});assert.equal(await page.evalu
 await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();
 for (const [section,title,type] of [
     ['Организации','Новая организация','Организация'],
+    ['Типовые должности','Новая типовая должность','Типовая должность'],
     ['Должности','Новая должность','Должность'],
     ['Подразделения','Новое подразделение','Подразделение']
 ]) {
     await menu.getByRole('button',{name:section,exact:true}).click()
     await main.getByRole('button',{name:'Новая запись'}).click()
     await dialog.getByRole('heading',{name:title}).waitFor()
-    assert.deepEqual(await dialog.locator('dl dd').allTextContents(),['—','—'])
+    assert.deepEqual(await dialog.locator('dl[aria-label="Сведения о карточке"] dd').allTextContents(),['—','—'])
     await checkFieldOrder(section)
     await dialog.getByLabel('Название',{exact:true}).fill('Пример')
-    if (section!=='Организации') {
+    if (section==='Типовые должности') {
+        const status = dialog.getByLabel('Статус')
+        assert.equal(await status.inputValue(),'active')
+        assert.deepEqual(await status.locator('option').allTextContents(),['Действует','План','Архив'])
+        await status.selectOption('archive')
+    } else if (section!=='Организации') {
         await dialog.getByRole('radio',{name:'Компания 0',exact:true}).check()
         const sub = dialog.getByRole('radio',{name:'Разработка'})
         await sub.waitFor()
-        if (section==='Должности') await sub.check()
+        if (section==='Должности') {
+            await sub.check()
+            await page.getByRole('button',{name:'Выбрать типовую должность'}).click()
+            const picker=page.getByRole('dialog',{name:'Выбор типовой должности'})
+            assert.ok(await picker.evaluate(el=>el.scrollWidth<=el.clientWidth))
+            await picker.getByRole('radio',{name:'Инженер · C3 · Действует'}).check()
+            await picker.getByRole('button',{name:'Выбрать',exact:true}).click()
+        }
     }
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth))
     if (section==='Организации') {
@@ -177,7 +230,11 @@ for (const [section,title,type] of [
         assert.equal(orgCreations,1)
         continue
     }
+    const created = page.waitForRequest(r=>r.method()==='POST')
     await save.click()
+    const body = (await created).postDataJSON()
+    if (section==='Должности') assert.equal(body.position_common_id,'c')
+    if (section==='Типовые должности') assert.equal(body.status,'archive')
     await dialog.getByRole('heading',{name:'Пример — '+type}).waitFor()
     await close.click()
 }

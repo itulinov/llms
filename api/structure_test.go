@@ -178,14 +178,69 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	if literal["total"].(float64) != 1 {
 		t.Fatal("literal underscore", literal)
 	}
+	testPositionCommons(t, expect, store, sid)
 	// Физическое удаление должностей запрещено: тестовая БД целиком удаляется fixture.
+}
+
+func testPositionCommons(t *testing.T, expect func(int, string, string, any) map[string]any, store *fakeStore, sid string) {
+	t.Helper()
+	const catalog = "position_commons"
+	store.u.Login = "Creator"
+	expect(400, "POST", catalog, map[string]any{"name": " "})
+	expect(400, "POST", catalog, map[string]any{"name": "Неверный статус", "status": "close"})
+	common := expect(201, "POST", catalog, map[string]any{"name": "Эксперт", "code": "EXP001"})
+	other := expect(201, "POST", catalog, map[string]any{"name": "Эксперт", "status": "plan"})
+	if common["status"] != "active" || common["created_by"] != "Creator" || common["updated_by"] != "Creator" {
+		t.Fatal(common)
+	}
+	path := catalog + "/" + common["id"].(string)
+	store.u.Login = "Editor"
+	update := map[string]any{"name": "Главный эксперт", "status": "archive", "updated_at": common["updated_at"]}
+	expect(200, "PUT", path, update)
+	expect(409, "PUT", path, update)
+	saved := expect(200, "GET", path, nil)
+	if saved["created_by"] != "Creator" || saved["updated_by"] != "Editor" || saved["status"] != "archive" {
+		t.Fatal(saved)
+	}
+	for _, q := range []string{"EXP001", "Главный", "Архив"} {
+		list := expect(200, "GET", catalog+"?q="+q, nil)
+		if list["total"] != float64(1) || list["items"].([]any)[0].(map[string]any)["id"] != common["id"] {
+			t.Fatal(q, list)
+		}
+	}
+	input := map[string]any{"name": "Специалист", "subdivision_id": sid, "position_common_id": "bad"}
+	expect(400, "POST", "positions", input)
+	input["position_common_id"] = sid
+	expect(409, "POST", "positions", input)
+	input["position_common_id"] = common["id"]
+	pos := expect(201, "POST", "positions", input)
+	expect(201, "POST", "positions", input)
+	list := expect(200, "GET", "positions?q=Главный", nil)
+	if list["total"] != float64(2) || list["items"].([]any)[0].(map[string]any)["position_common_name"] != saved["name"] {
+		t.Fatal(list)
+	}
+	posPath := "positions/" + pos["id"].(string)
+	delete(input, "position_common_id")
+	input["updated_at"] = pos["updated_at"]
+	pos = expect(200, "PUT", posPath, input)
+	if pos["position_common_id"] != common["id"] || pos["position_common_name"] != saved["name"] {
+		t.Fatal(pos)
+	}
+	for _, id := range []any{other["id"], nil} {
+		input["position_common_id"] = id
+		input["updated_at"] = pos["updated_at"]
+		pos = expect(200, "PUT", posPath, input)
+		if pos["position_common_id"] != id || (id == nil && pos["position_common_name"] != nil) {
+			t.Fatal(pos)
+		}
+	}
 }
 
 func TestStructurePermissions(t *testing.T) {
 	a := &authService{store: &fakeStore{u: user{Role: "employee"}}}
 	mux := http.NewServeMux()
 	registerStructure(mux, a, nil)
-	for _, route := range []struct{ method, path string }{{"GET", "orgs"}, {"POST", "orgs"}, {"PUT", "orgs/x"}, {"GET", "orgs/x"}, {"GET", "subdivisions"}, {"POST", "subdivisions"}, {"PUT", "subdivisions/x"}, {"GET", "positions"}, {"POST", "positions"}, {"PUT", "positions/x"}, {"POST", "positions/x/assign"}, {"POST", "positions/x/unassign"}, {"GET", "collaborators/x/positions"}, {"GET", "collaborators/x/position-history"}, {"PUT", "collaborators/x/main-position"}} {
+	for _, route := range []struct{ method, path string }{{"GET", "position_commons"}, {"GET", "position_commons/x"}, {"POST", "position_commons"}, {"PUT", "position_commons/x"}, {"GET", "orgs"}, {"POST", "orgs"}, {"PUT", "orgs/x"}, {"GET", "orgs/x"}, {"GET", "subdivisions"}, {"POST", "subdivisions"}, {"PUT", "subdivisions/x"}, {"GET", "positions"}, {"POST", "positions"}, {"PUT", "positions/x"}, {"POST", "positions/x/assign"}, {"POST", "positions/x/unassign"}, {"GET", "collaborators/x/positions"}, {"GET", "collaborators/x/position-history"}, {"PUT", "collaborators/x/main-position"}} {
 		r := httptest.NewRequest(route.method, "/admin/"+route.path, nil)
 		r.AddCookie(&http.Cookie{Name: "lms_session", Value: strings.Repeat("A", 43)})
 		w := httptest.NewRecorder()

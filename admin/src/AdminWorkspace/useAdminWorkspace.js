@@ -4,6 +4,7 @@ import { structureApi } from '../structure-api'
 const entities = {
     collaborators: 'Сотрудники',
     positions: 'Должности',
+    position_commons: 'Типовые должности',
     subdivisions: 'Подразделения',
     orgs: 'Организации'
 }
@@ -33,9 +34,15 @@ const columns = {
         ['parent_name', 'Родитель'],
         ['status', 'Статус']
     ],
+    position_commons: [
+        ['name', 'Название'],
+        ['code', 'Код'],
+        ['status', 'Статус']
+    ],
     positions: [
         ['name', 'Название'],
         ['code', 'Код'],
+        ['position_common_name', 'Типовая должность'],
         ['subdivision_name', 'Подразделение'],
         ['org_name', 'Организация'],
         ['collaborator_fullname', 'Сотрудник'],

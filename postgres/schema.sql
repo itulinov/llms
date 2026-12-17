@@ -261,6 +261,11 @@ CREATE TRIGGER set_card_authors BEFORE INSERT OR UPDATE ON collaborators
 CREATE TRIGGER set_card_authors BEFORE INSERT OR UPDATE ON positions
     FOR EACH ROW EXECUTE FUNCTION set_card_authors();
 
+ALTER TABLE position_commons ADD COLUMN created_by text, ADD COLUMN updated_by text;
+
+CREATE TRIGGER set_card_authors BEFORE INSERT OR UPDATE ON position_commons
+    FOR EACH ROW EXECUTE FUNCTION set_card_authors();
+
 CREATE TRIGGER set_updated_at BEFORE UPDATE ON orgs
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 CREATE TRIGGER set_updated_at BEFORE UPDATE ON cost_centers

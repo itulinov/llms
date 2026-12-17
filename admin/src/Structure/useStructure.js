@@ -143,6 +143,19 @@ export function useStructure(props) {
         setEmployeeSearch(null)
         setEmployee('')
     }
+    function openCommon(entity, id, origin) {
+        props.onOpenRelated(entity, id, origin, async () => {
+            try {
+                const common = await api('position_commons/' + id)
+                setEditor(current => current?.value.position_common_id === id
+                    ? { ...current, value: { ...current.value, position_common_name: common.name } }
+                    : current)
+            } catch (e) {
+                report(e)
+            }
+        })
+    }
+
     async function save(e) {
         e?.preventDefault()
         if (busy) return false
@@ -166,7 +179,10 @@ export function useStructure(props) {
                 body.org_id = value.org_id
                 body.parent_id = value.parent_id || null
             }
-            if (type === 'positions') body.subdivision_id = value.subdivision_id
+            if (type === 'positions') {
+                body.subdivision_id = value.subdivision_id
+                body.position_common_id = value.position_common_id || null
+            }
             if (value.id) body.updated_at = value.updated_at
             const saved = await api(
                 type + (value.id ? '/' + value.id : ''),
@@ -239,6 +255,7 @@ export function useStructure(props) {
         busy,
         editor,
         onOpenRelated: props.onOpenRelated,
+        openCommon: props.onOpenRelated && openCommon,
         save,
         setEditor,
         setDirty,

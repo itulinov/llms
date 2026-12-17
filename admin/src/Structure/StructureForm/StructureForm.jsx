@@ -1,4 +1,5 @@
 import React from 'react'
+import PositionCommonField from './PositionCommonField'
 import StructureField from './StructureField'
 import StructureRelations from './StructureRelations'
 import { configs } from '../helpers'
@@ -22,6 +23,7 @@ export default function StructureForm({ model, formId }) {
                         key={name}
                         name={name}
                         label={fields[name]}
+                        statuses={configs[type].statuses}
                         card={value}
                         onChange={updateFields}
                     />
@@ -33,6 +35,11 @@ export default function StructureForm({ model, formId }) {
     return (
         <form className={styles.root} id={formId} onSubmit={save}>
             {group(['code', 'name', type === 'orgs' ? 'disp_name' : 'status'])}
+            {type === 'positions' && (
+                <div className={styles.group}>
+                    <PositionCommonField value={value} onChange={updateFields} onOpen={model.openCommon} />
+                </div>
+            )}
             {type === 'subdivisions' && group(['formed_date', 'disbanded_date', 'is_disbanded'])}
             {type === 'positions' && group(['start_date', 'finish_date', 'is_boss'])}
             <StructureRelations

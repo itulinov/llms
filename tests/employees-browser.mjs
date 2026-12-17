@@ -4,7 +4,8 @@ const root=resolve(import.meta.dirname,'../admin/dist');
 const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.url==='/'?'/index.html':req.url));if(!path.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',extname(path)==='.js'?'application/javascript':extname(path)==='.css'?'text/css':'text/html');res.end(await readFile(path))}catch{res.statusCode=404;res.end()}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
 try{browser=await firefox.launch();const page=await browser.newPage({hasTouch:true,locale:'en-US',timezoneId:'Europe/Moscow'});page.setDefaultTimeout(10000);let record={id:'one',lastname:'Иванов',fullname:'Иванов',is_dismiss:true,created_at:'2021-10-24T22:34:20Z',created_by:'creator',updated_at:'2026-11-13T00:00:00.000001Z',account:null,sex:'legacy',birth_date:'1986-07-16'};let conflict=false;let warning=false;
 const related = {
-    '/api/admin/positions/p': {id:'p',name:'Инженер',subdivision_id:'s',status:'active'},
+    '/api/admin/position_commons/common': {id:'common',name:'Специалист',status:'active'},
+    '/api/admin/positions/p': {position_common_id:'common',position_common_name:'Специалист',id:'p',name:'Инженер',subdivision_id:'s',status:'active'},
     '/api/admin/subdivisions/s': {id:'s',name:'Отдел',org_id:'o',status:'active'},
     '/api/admin/orgs/o': {id:'o',name:'Компания'}
 }
@@ -20,10 +21,11 @@ else if(path.endsWith('/main-position')){
 else if (related[path]) {
     if (missingPosition && path.endsWith('/positions/p')) status = 404
     if (r.method()==='PUT') {
-        assert.ok(['/api/admin/orgs/o','/api/admin/subdivisions/s'].includes(path))
+        assert.ok(['/api/admin/orgs/o','/api/admin/subdivisions/s','/api/admin/position_commons/common'].includes(path))
         related[path].name = r.postDataJSON().name
         if (path.endsWith('/orgs/o')) record.org_name = related[path].name
-        else record.subdivision_name = related[path].name
+        else if (path.endsWith('/subdivisions/s')) record.subdivision_name = related[path].name
+        else related['/api/admin/positions/p'].position_common_name = related[path].name
     }
     data=related[path]
 } else if (path==='/api/admin/subdivisions') data={items:[],total:0}
@@ -99,6 +101,13 @@ const relation = (card,name) => card.getByRole('button',{name,exact:true})
 const codeField = card => card.getByLabel('Код',{exact:true})
 await position.dblclick()
 await codeField(positionCard).fill('draft-position')
+await relation(positionCard,'Специалист').dblclick()
+const commonCard = page.getByRole('dialog',{name:/ — Типовая должность$/})
+await commonCard.getByLabel('Название',{exact:true}).fill('Старший специалист')
+await page.keyboard.press('Escape')
+await page.getByRole('dialog',{name:'Внимание'}).getByRole('button',{name:'Да'}).click()
+await relation(positionCard,'Старший специалист').waitFor()
+assert.equal(await codeField(positionCard).inputValue(),'draft-position')
 await relation(positionCard,'Новая компания').dblclick()
 await companyCard.waitFor()
 await page.keyboard.press('Escape')

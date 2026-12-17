@@ -10,7 +10,7 @@ const employeeSearchDocument = `to_jsonb(c) || jsonb_build_object('employment_la
 func structureSearchDocument(table string) string {
 	base := `to_jsonb(t)`
 	if table != "orgs" {
-		base += ` || jsonb_build_object('status_label',CASE t.status WHEN 'active' THEN 'Действует Активна' WHEN 'plan' THEN 'План' WHEN 'project' THEN 'Проект' WHEN 'close' THEN 'Закрыто' WHEN 'cancel' THEN 'Отменено' ELSE '' END)`
+		base += ` || jsonb_build_object('status_label',CASE t.status WHEN 'active' THEN 'Действует Активна' WHEN 'plan' THEN 'План' WHEN 'archive' THEN 'Архив' WHEN 'project' THEN 'Проект' WHEN 'close' THEN 'Закрыто' WHEN 'cancel' THEN 'Отменено' ELSE '' END)`
 	}
 	switch table {
 	case "subdivisions":
