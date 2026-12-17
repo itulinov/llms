@@ -238,6 +238,7 @@ export function useStructure(props) {
         error,
         busy,
         editor,
+        onOpenRelated: props.onOpenRelated,
         save,
         setEditor,
         setDirty,

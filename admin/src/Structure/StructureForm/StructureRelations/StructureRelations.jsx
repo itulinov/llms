@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react'
 import { structureApi } from '../../../structure-api'
+import RelationField from '../../../RecordCard/RelationField'
 import EntityLookup from '../../../EntityLookup'
 import styles from './StructureRelations.module.css'
 
-export default function StructureRelations({ type, value, onChange }) {
+export default function StructureRelations({ type, value, onChange, onOpenRelated }) {
     const subdivision = type === 'subdivisions'
     const position = type === 'positions'
     if (!subdivision && !position) {
@@ -34,7 +35,11 @@ export default function StructureRelations({ type, value, onChange }) {
     if (existing) {
         return (
             <div className={styles.root}>
-                <FixedRelations orgId={value.org_id} subdivisionId={position ? value.subdivision_id : null} />
+                <FixedRelations
+                    orgId={value.org_id}
+                    subdivisionId={position ? value.subdivision_id : null}
+                    onOpenRelated={onOpenRelated}
+                />
                 {lookup}
             </div>
         )
@@ -53,33 +58,48 @@ export default function StructureRelations({ type, value, onChange }) {
     )
 }
 
-function FixedRelations({ orgId, subdivisionId }) {
-    const [org, setOrg] = useState('')
-    const [subdivision, setSubdivision] = useState('')
+function FixedRelations({ orgId, subdivisionId, onOpenRelated }) {
+    const [org, setOrg] = useState(null)
+    const [subdivision, setSubdivision] = useState(null)
+    const [revision, setRevision] = useState(0)
     const [error, setError] = useState('')
+
+    function open(entity, id, origin) {
+        onOpenRelated(entity, id, origin, () => setRevision(n => n + 1))
+    }
+
     useEffect(() => {
+        setError('')
         const controller = new AbortController()
         async function load() {
             const read = path => structureApi(path, 'GET', undefined, controller.signal)
             const sub = subdivisionId && await read('subdivisions/' + subdivisionId)
-            if (sub) setSubdivision(sub.name)
+            if (sub) setSubdivision(sub)
             const organization = await read('orgs/' + (sub?.org_id || orgId))
-            setOrg(organization.name)
+            setOrg(organization)
         }
         load().catch(e => {
             if (!controller.signal.aborted) setError(e.message)
         })
         return () => controller.abort()
-    }, [orgId, subdivisionId])
+    }, [orgId, subdivisionId, revision])
 
     return (
         <>
             <dl className={styles.fixed}>
-                <div><dt>Организация</dt><dd>{org || '—'}</dd></div>
+                <RelationField
+                    label="Организация" entity="orgs"
+                    id={org?.id} value={org?.name}
+                    onOpen={onOpenRelated && open}
+                />
             </dl>
             {subdivisionId && (
                 <dl className={styles.fixed}>
-                    <div><dt>Подразделение</dt><dd>{subdivision || '—'}</dd></div>
+                    <RelationField
+                        label="Подразделение" entity="subdivisions"
+                        id={subdivision?.id} value={subdivision?.name}
+                        onOpen={onOpenRelated && open}
+                    />
                 </dl>
             )}
             {error && <p role="alert">{error}</p>}

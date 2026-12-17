@@ -50,7 +50,12 @@ function DialogLayer({ editor, service, onClose, setRevision, onUnauthorized }) 
 
     function openRelated(entity, id, origin, refresh) {
         if (saving.current || related) return
-        setRelated({ entity, id, origin, refresh })
+        function refreshParent() {
+            // При возврате обновляем связи и на предыдущих уровнях вложенности.
+            changed.current = true
+            return refresh()
+        }
+        setRelated({ entity, id, origin, refresh: refreshParent })
     }
 
     function requestClose() {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useId, useState } from 'react'
 import Button from '../../Button'
 import RecordCard from '../../RecordCard'
 import CardHeader from '../../RecordCard/CardHeader'
@@ -9,6 +9,7 @@ import styles from './StructureEditor.module.css'
 
 export default function StructureEditor({ model, initialType, onClose, closePrompt }) {
     const { editor, busy, error, reload } = model
+    const formId = useId()
     const [page, setPage] = useState('general')
     if (!editor) {
         if (!initialType) return null
@@ -25,7 +26,7 @@ export default function StructureEditor({ model, initialType, onClose, closeProm
     const { type, value } = editor
     const { title, newTitle } = configs[type]
     const assignment = type === 'positions' && value.id
-    const form = <StructureForm model={model} />
+    const form = <StructureForm model={model} formId={formId} />
     const refresh = value.id && (
         <Button className={styles.reload} disabled={busy} onClick={reload}>
             Загрузить актуальную карточку
@@ -36,7 +37,7 @@ export default function StructureEditor({ model, initialType, onClose, closeProm
             <>
                 <h2>{title}</h2>
                 {form}
-                <Button form="structure-details" type="submit" disabled={busy}>Сохранить</Button>
+                <Button form={formId} type="submit" disabled={busy}>Сохранить</Button>
                 {refresh}
                 {assignment && <PositionAssignment model={model} />}
             </>
@@ -51,7 +52,7 @@ export default function StructureEditor({ model, initialType, onClose, closeProm
             closePrompt={closePrompt}
             save={model.save}
             dirty={model.dirty}
-            formId="structure-details"
+            formId={formId}
             busy={busy}
             sections={assignment ? { assignment: 'Закрепление сотрудника' } : undefined}
             page={page}

@@ -20,8 +20,10 @@ else if(path.endsWith('/main-position')){
 else if (related[path]) {
     if (missingPosition && path.endsWith('/positions/p')) status = 404
     if (r.method()==='PUT') {
-        assert.equal(path,'/api/admin/orgs/o')
-        record.org_name = related[path].name = r.postDataJSON().name
+        assert.ok(['/api/admin/orgs/o','/api/admin/subdivisions/s'].includes(path))
+        related[path].name = r.postDataJSON().name
+        if (path.endsWith('/orgs/o')) record.org_name = related[path].name
+        else record.subdivision_name = related[path].name
     }
     data=related[path]
 } else if (path==='/api/admin/subdivisions') data={items:[],total:0}
@@ -89,6 +91,38 @@ for (const [label,type] of [['Инженер','Должность'],['Отдел
     assert.equal(await birthDate.inputValue(),'03.02.1990')
     assert.equal(await sex.inputValue(),'female')
 }
+// Четыре уровня открыты одновременно. Сохраняем только организацию.
+const positionCard = page.getByRole('dialog',{name:'Инженер — Должность'})
+const departmentCard = page.getByRole('dialog',{name:'Отдел — Подразделение'})
+const companyCard = page.getByRole('dialog',{name:/ — Организация$/})
+const relation = (card,name) => card.getByRole('button',{name,exact:true})
+const codeField = card => card.getByLabel('Код',{exact:true})
+await position.dblclick()
+await codeField(positionCard).fill('draft-position')
+await relation(positionCard,'Новая компания').dblclick()
+await companyCard.waitFor()
+await page.keyboard.press('Escape')
+await relation(positionCard,'Отдел').dblclick()
+await codeField(departmentCard).fill('draft-department')
+await relation(departmentCard,'Новая компания').dblclick()
+await companyCard.waitFor()
+const forms = await page.locator('dialog[open] form').evaluateAll(nodes=>nodes.map(n=>n.id))
+assert.equal(forms.length,4)
+assert.equal(new Set(forms).size,4)
+await companyCard.getByLabel('Название',{exact:true}).fill('Головная компания')
+const savedOrg = page.waitForResponse(r=>r.request().method()==='PUT' && r.url().endsWith('/orgs/o'))
+await relation(companyCard,'Сохранить').click()
+await savedOrg
+await companyCard.locator('button[type=submit]:enabled').waitFor()
+await page.keyboard.press('Escape')
+for (const [card,draft] of [[departmentCard,'draft-department'],[positionCard,'draft-position']]) {
+    await relation(card,'Головная компания').waitFor()
+    assert.equal(await codeField(card).inputValue(),draft)
+    await page.keyboard.press('Escape')
+    await page.getByRole('dialog',{name:'Внимание'}).getByRole('button',{name:'Нет'}).click()
+}
+await relation(employee,'Головная компания').waitFor()
+assert.equal(await birthDate.inputValue(),'03.02.1990')
 missingPosition = true
 await position.press('Enter')
 await page.getByText('Объект не найден.').waitFor()
@@ -157,8 +191,16 @@ assert.equal(await page.getByRole('dialog').evaluate(node => node.scrollWidth <=
 await position.scrollIntoViewIfNeeded()
 const scrollBefore = await employee.evaluate(node => node.scrollTop)
 await position.tap()
-await page.getByRole('dialog',{name:'Инженер — Должность'}).waitFor()
+await relation(positionCard,'Отдел').tap()
+await relation(departmentCard,'Головная компания').press('Enter')
+await companyCard.waitFor()
 await page.keyboard.press('Escape')
+await departmentCard.getByLabel('Название',{exact:true}).fill('Новый отдел')
+await page.keyboard.press('Escape')
+await prompt.getByRole('button',{name:'Да'}).click()
+await relation(positionCard,'Новый отдел').waitFor()
+await page.keyboard.press('Escape')
+await relation(employee,'Новый отдел').waitFor()
 await page.waitForFunction(()=>document.activeElement?.textContent==='Инженер')
 assert.equal(await employee.evaluate(node=>node.scrollTop),scrollBefore)
 conflict = true;
