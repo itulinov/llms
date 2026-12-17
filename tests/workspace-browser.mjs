@@ -40,7 +40,7 @@ const personnel = navigation.getByRole('button',{name:'Персонал'})
 assert.equal(await personnel.getAttribute('aria-current'),'page')
 assert.equal((await personnel.locator('svg').boundingBox()).width,22)
 const items = page.getByRole('navigation',{name:'Меню персонала'}).getByRole('button')
-assert.deepEqual(await items.allTextContents(),['Сотрудники','Организации','Подразделения','Должности'])
+assert.deepEqual(await items.allTextContents(),['Сотрудники','Должности','Подразделения','Организации'])
 const bounds = await items.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect()))
 bounds.forEach(({top,height}, i) => {
     assert.equal(height,22)
