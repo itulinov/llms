@@ -6,9 +6,10 @@ try{browser=await firefox.launch();const page=await browser.newPage();page.setDe
 let releaseCreation
 let orgCreations = 0
 const pendingCreation = new Promise(resolve => { releaseCreation = resolve })
-const org={id:'org',name:'Организация',updated_at:'2026-11-13T00:00:00.000001Z'};
-const sub={id:'sub',name:'Разработка',org_id:'org',parent_id:null,status:'active',updated_at:org.updated_at};
-let position={id:'pos',name:'Разработчик',subdivision_id:'sub',status:'active',collaborator_id:null,updated_at:org.updated_at};
+const audit={created_at:'2021-10-25T01:34:00Z',created_by:'creator',updated_by:'editor'}
+const org={...audit,id:'org',name:'Организация',updated_at:'2026-11-13T00:00:00.000001Z'};
+const sub={...audit,id:'sub',name:'Разработка',org_id:'org',parent_id:null,status:'active',updated_at:org.updated_at};
+let position={...audit,id:'pos',name:'Разработчик',subdivision_id:'sub',status:'active',collaborator_id:null,updated_at:org.updated_at};
 await page.route('**/api/**',async route=>{const r=route.request(),url=new URL(r.url()),path=url.pathname;let data;
 if(path==='/api/auth/me')data={login:'admin',role:'admin'};
 else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
@@ -101,7 +102,8 @@ for (const [section,row,type] of [
     await dialog.locator('header').getByText('Сохранить').waitFor()
     const nav = dialog.getByRole('navigation',{name:'Разделы карточки'})
     assert.equal(await nav.locator('[aria-current=page]').innerText(),'Общие сведения')
-    assert.equal((await nav.boundingBox()).width,247)
+    assert.equal((await nav.locator('..').boundingBox()).width,247)
+    assert.deepEqual(await dialog.locator('dl span').allTextContents(),['creator','editor'])
     const name = dialog.getByLabel('Название',{exact:true})
     assert.equal((await name.boundingBox()).height,28)
     if (section==='Подразделения') {
@@ -149,6 +151,7 @@ for (const [section,title,type] of [
     await menu.getByRole('button',{name:section,exact:true}).click()
     await main.getByRole('button',{name:'Новая запись'}).click()
     await dialog.getByRole('heading',{name:title}).waitFor()
+    assert.deepEqual(await dialog.locator('dl dd').allTextContents(),['—','—'])
     await checkFieldOrder(section)
     await dialog.getByLabel('Название',{exact:true}).fill('Пример')
     if (section!=='Организации') {

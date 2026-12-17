@@ -1,4 +1,6 @@
 .root {
+    display: flex;
+    flex-direction: column;
     min-height: 100dvh;
     color: #202b3b;
     background: #fff;
@@ -6,9 +8,19 @@
 .layout {
     display: grid;
     grid-template-columns: 247px minmax(0, 1fr);
-    min-height: calc(100dvh - 78px);
+    flex: 1;
+}
+.sidebar {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border-right: 1px solid #d5deef;
 }
 @media (max-width: 700px) {
+    .sidebar {
+        border-right: 0;
+        border-bottom: 1px solid #d5deef;
+    }
     .layout {
         grid-template-columns: minmax(0, 1fr);
         grid-template-rows: auto 1fr;

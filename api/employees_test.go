@@ -52,7 +52,8 @@ func ptr(s string) *string { return &s }
 func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
-	a := &authService{store: &fakeStore{u: user{Role: "admin"}}}
+	sessionStore := &fakeStore{u: user{Role: "admin", Login: "Creator"}}
+	a := &authService{store: sessionStore}
 	mux := http.NewServeMux()
 	registerEmployees(mux, a, pool)
 	call := func(method, path string, body any) (int, map[string]any) {
@@ -93,6 +94,11 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	defer pool.Exec(ctx, "DELETE FROM collaborators WHERE id=$1", otherID)
 	otherPath := "/admin/collaborators/" + otherID
 	_, other = call("GET", otherPath, nil)
+	created := other["created_at"]
+	if created == nil || other["created_by"] != "Creator" || other["updated_by"] != "Creator" {
+		t.Fatal("creation metadata", other)
+	}
+	sessionStore.u.Login = "Editor"
 	otherInput := map[string]any{
 		"lastname": "Другой", "login": "LIFECYCLE.STAFF", "updated_at": other["updated_at"],
 	}
@@ -104,6 +110,9 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatal("existing login of the same employee", code, out)
 	}
 	_, other = call("GET", otherPath, nil)
+	if other["created_at"] != created || other["created_by"] != "Creator" || other["updated_by"] != "Editor" {
+		t.Fatal("edit metadata", other)
+	}
 	if other["login"] != "Another.Staff" {
 		t.Fatal(other)
 	}

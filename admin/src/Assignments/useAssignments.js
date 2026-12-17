@@ -30,12 +30,13 @@ export function useAssignments(props) {
     async function main(position_id) {
         setBusy(true)
         try {
-            setState(
-                await structureApi(`collaborators/${id}/main-position`, 'PUT', {
-                    position_id,
-                    updated_at: state.collaborator.updated_at
-                })
-            )
+            const previous = state.collaborator.updated_at
+            const result = await structureApi(`collaborators/${id}/main-position`, 'PUT', {
+                position_id,
+                updated_at: previous
+            })
+            setState(result)
+            props.onMainChange(result.collaborator, previous)
             setRevision(v => v + 1)
             setError('')
         } catch (e) {

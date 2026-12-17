@@ -15,7 +15,8 @@ import (
 func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
-	a := &authService{store: &fakeStore{u: user{Role: "admin"}}}
+	store := &fakeStore{u: user{Role: "admin", Login: "Creator"}}
+	a := &authService{store: store}
 	mux := http.NewServeMux()
 	registerStructure(mux, a, pool)
 	call := func(method, path string, body any) (int, map[string]any) {
@@ -64,6 +65,12 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		}
 		ids = append(ids, id)
 	}
+	for _, record := range []map[string]any{org, first, p} {
+		if record["created_by"] != "Creator" || record["updated_by"] != "Creator" {
+			t.Fatal("creation metadata", record)
+		}
+	}
+	store.u.Login = "Editor"
 	// Два сотрудника конкурируют за одну вакансию.
 	var wg sync.WaitGroup
 	for _, id := range ids {
@@ -83,6 +90,9 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	owner := p["collaborator_id"].(string)
 	state := expect(200, "GET", "collaborators/"+owner+"/positions", nil)
 	employee := state["collaborator"].(map[string]any)
+	if employee["created_by"] != nil || employee["updated_by"] != "Editor" || p["created_by"] != "Creator" || p["updated_by"] != "Editor" {
+		t.Fatal("assignment metadata", state)
+	}
 	if employee["main_position_id"] != pid {
 		t.Fatal("auto main", state)
 	}
@@ -90,6 +100,11 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	if e := pool.QueryRow(ctx, "SELECT date::text FROM collaborator_position_history WHERE collaborator_id=$1 AND event_type='assigned'", owner).Scan(&assignedDate); e != nil || assignedDate != "2020-01-02" {
 		t.Fatal(assignedDate, e)
 	}
+	var anonymous bool
+	if err := pool.QueryRow(ctx, "UPDATE orgs SET name=name WHERE id=$1 RETURNING created_by='Creator' AND updated_by IS NULL", orgID).Scan(&anonymous); err != nil || !anonymous {
+		t.Fatal("anonymous edit", anonymous, err)
+	}
+	org = expect(200, "GET", "orgs/"+orgID, nil)
 	// Переименование не меняет исторические снимки.
 	expect(200, "PUT", "orgs/"+orgID, map[string]any{"name": "Новое имя", "updated_at": org["updated_at"]})
 	first = expect(200, "GET", "subdivisions/"+sid, nil)

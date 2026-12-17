@@ -2,7 +2,6 @@
     display: flex;
     flex-direction: column;
     padding: 8px 0;
-    border-right: 1px solid #d5deef;
 }
 .root button {
     text-align: left;
@@ -29,6 +28,5 @@
     .root {
         flex-direction: row;
         flex-wrap: wrap;
-        border-bottom: 1px solid #d5deef;
     }
 }

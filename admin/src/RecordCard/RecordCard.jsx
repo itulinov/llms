@@ -1,12 +1,13 @@
 import React from 'react'
 import { flushSync } from 'react-dom'
+import CardMetadata from './CardMetadata'
 import CardHeader from './CardHeader'
 import CardNavigation from './CardNavigation'
 import SaveChangesDialog from './SaveChangesDialog'
 import styles from './RecordCard.module.css'
 
 export default function RecordCard({
-    title, onClose, formId, busy, sections, page, onChange, children,
+    record, title, onClose, formId, busy, sections, page, onChange, children,
     closePrompt, save, dirty, accessDraft = false
 }) {
     async function saveAndClose() {
@@ -30,7 +31,10 @@ export default function RecordCard({
                 busy={busy}
             />
             <div className={styles.layout} inert={busy}>
-                <CardNavigation page={page} onChange={onChange} sections={sections} />
+                <div className={styles.sidebar}>
+                    <CardNavigation page={page} onChange={onChange} sections={sections} />
+                    <CardMetadata record={record} />
+                </div>
                 <div className={styles.panel}>{children}</div>
             </div>
             {closePrompt && (

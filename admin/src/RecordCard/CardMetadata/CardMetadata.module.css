@@ -1,0 +1,33 @@
+.root {
+    position: sticky;
+    bottom: 0;
+    margin: auto 2px 0;
+    padding: 6px 7px 10px;
+    background: #fff;
+    border-top: 1px solid #c5d1e5;
+    font: 400 12px/19px "Segoe UI", Arial, sans-serif;
+    color: #536895;
+}
+.root div + div {
+    margin-top: 4px;
+}
+.root dd {
+    margin: 0 0 0 16px;
+    color: #001539;
+}
+.root span {
+    display: block;
+    overflow-wrap: anywhere;
+    color: #315cff;
+}
+@media (max-width: 700px) {
+    .root {
+        position: static;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+    }
+    .root div + div {
+        margin-top: 0;
+    }
+}

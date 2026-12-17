@@ -17,6 +17,13 @@ import (
 
 const adminLock int64 = 2026111301
 
+// Транзакционный параметр виден и вложенным кадровым триггерам.
+func lockCardWrite(ctx context.Context, tx pgx.Tx) error {
+	actor := ctx.Value(userKey{}).(user)
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1), set_config('lms.actor_login', $2, true)", adminLock, actor.Login)
+	return err
+}
+
 type employeeInput struct {
 	Code        *string         `json:"code"`
 	Lastname    string          `json:"lastname"`
@@ -124,7 +131,7 @@ func dbFail(w http.ResponseWriter, e error) {
 	}
 }
 
-const employeeJSON = `jsonb_build_object('id',c.id,'login',c.login,'code',c.code,'lastname',c.lastname,'firstname',c.firstname,'middlename',c.middlename,'fullname',c.fullname,'email',c.email,'sex',c.sex,'birth_date',c.birth_date,'hire_date',c.hire_date,'dismiss_date',c.dismiss_date,'is_dismiss',c.is_dismiss,'updated_at',to_char(c.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'position_name',v.position_name,'subdivision_name',v.position_parent_name,'org_name',v.org_name,'account',(SELECT jsonb_build_object('id',a.id,'login',a.login,'role',a.role,'is_active',a.is_active) FROM accounts a WHERE a.collaborator_id=c.id))`
+const employeeJSON = `jsonb_build_object('id',c.id,'login',c.login,'code',c.code,'lastname',c.lastname,'firstname',c.firstname,'middlename',c.middlename,'fullname',c.fullname,'email',c.email,'sex',c.sex,'birth_date',c.birth_date,'hire_date',c.hire_date,'dismiss_date',c.dismiss_date,'is_dismiss',c.is_dismiss,'created_at',c.created_at,'created_by',c.created_by,'updated_by',c.updated_by,'updated_at',to_char(c.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'position_name',v.position_name,'subdivision_name',v.position_parent_name,'org_name',v.org_name,'account',(SELECT jsonb_build_object('id',a.id,'login',a.login,'role',a.role,'is_active',a.is_active) FROM accounts a WHERE a.collaborator_id=c.id))`
 
 func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 	handle := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, a.RequireAuth(RequireRole("admin", h))) }
@@ -215,7 +222,7 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 				return
 			}
 			defer tx.Rollback(ctx)
-			if _, e = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", adminLock); e != nil {
+			if e = lockCardWrite(ctx, tx); e != nil {
 				dbFail(w, e)
 				return
 			}

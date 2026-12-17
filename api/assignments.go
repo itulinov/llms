@@ -123,7 +123,7 @@ func registerAssignments(handle func(string, http.HandlerFunc), pool *pgxpool.Po
 				return
 			}
 			defer tx.Rollback(ctx)
-			if _, e = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", adminLock); e != nil {
+			if e = lockCardWrite(ctx, tx); e != nil {
 				dbFail(w, e)
 				return
 			}
@@ -197,7 +197,7 @@ func registerAssignments(handle func(string, http.HandlerFunc), pool *pgxpool.Po
 			return
 		}
 		defer tx.Rollback(ctx)
-		if _, e = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", adminLock); e != nil {
+		if e = lockCardWrite(ctx, tx); e != nil {
 			dbFail(w, e)
 			return
 		}

@@ -24,6 +24,7 @@ export default function EmployeeCard({ model, onClose, closePrompt, onUnauthoriz
 
     return (
         <RecordCard
+            record={card}
             title={title}
             onClose={onClose || back}
             closePrompt={closePrompt}
