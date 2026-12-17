@@ -144,7 +144,8 @@ export function useStructure(props) {
         setEmployee('')
     }
     async function save(e) {
-        e.preventDefault()
+        e?.preventDefault()
+        if (busy) return false
         const { type, value, originalStatus } = editor
         if (
             value.status === 'close' &&
@@ -155,7 +156,7 @@ export function useStructure(props) {
                     : 'Закрытие должности не открепит сотрудника автоматически. Продолжить?'
             )
         )
-            return
+            return false
         setBusy(true)
         try {
             const body = {}
@@ -177,8 +178,10 @@ export function useStructure(props) {
             setVersion((v) => v + 1)
             onSaved()
             setError('')
+            return true
         } catch (e) {
             report(e)
+            return false
         } finally {
             setBusy(false)
         }

@@ -8,7 +8,7 @@ const sections = {
     access: 'Доступ в LMS'
 }
 
-export default function EmployeeCard({ model, onClose, onUnauthorized }) {
+export default function EmployeeCard({ model, onClose, closePrompt, onUnauthorized }) {
     const { card, busy, mayLeave, setCard, setDirty } = model
     const [page, setPage] = useState('general')
     const title = card.fullname
@@ -26,6 +26,10 @@ export default function EmployeeCard({ model, onClose, onUnauthorized }) {
         <RecordCard
             title={title}
             onClose={onClose || back}
+            closePrompt={closePrompt}
+            save={model.save}
+            accessDraft={Boolean(model.login || model.password || model.confirm)}
+            dirty={model.dirty}
             formId="employee-details"
             busy={busy}
             sections={card.id ? sections : undefined}

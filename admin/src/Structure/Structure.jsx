@@ -14,6 +14,7 @@ export default function Structure(props) {
                 model={model}
                 initialType={props.initialType}
                 onClose={props.onClose}
+                closePrompt={props.closePrompt}
             />
         )
     }

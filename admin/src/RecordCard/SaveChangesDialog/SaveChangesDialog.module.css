@@ -1,0 +1,78 @@
+.root {
+    width: 294px;
+    max-width: calc(100vw - 24px);
+    padding: 0;
+    margin: auto;
+    border: 1px solid #cbd6e9;
+    background: white;
+    color: #17243b;
+    box-shadow: 2px 3px 4px #17243b55;
+    font-size: 12px;
+}
+.root::backdrop {
+    background: transparent;
+}
+.root header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-left: 12px;
+    height: 30px;
+    background: #f5f7fc;
+}
+.root button {
+    margin: 0;
+    padding: 0 4px;
+    color: #425f9f;
+    background: white;
+    border: 1px solid #bfcde6;
+    border-radius: 3px;
+    min-height: 25px;
+    font: inherit;
+}
+.root header button {
+    width: 30px;
+    height: 30px;
+    border: 0;
+    background: transparent;
+    font-size: 18px;
+}
+.root button:hover {
+    background: #edf3ff;
+}
+.root button:focus-visible {
+    outline: 2px solid #315cff;
+    outline-offset: -2px;
+}
+.message {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 8px 18px;
+    min-height: 72px;
+}
+.message span {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: #3399df;
+    color: white;
+    font-size: 22px;
+}
+.message p {
+    margin: 0;
+}
+.root footer {
+    display: flex;
+    gap: 16px;
+    padding: 15px 13px 12px;
+}
+.root footer button {
+    flex: 1 1 0;
+}
+.root footer button:first-child:nth-last-child(2) {
+    flex: 2 1 0;
+}

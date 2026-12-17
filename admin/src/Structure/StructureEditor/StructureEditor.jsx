@@ -7,7 +7,7 @@ import PositionAssignment from '../PositionAssignment'
 import { configs } from '../helpers'
 import styles from './StructureEditor.module.css'
 
-export default function StructureEditor({ model, initialType, onClose }) {
+export default function StructureEditor({ model, initialType, onClose, closePrompt }) {
     const { editor, busy, error, reload } = model
     const [page, setPage] = useState('general')
     if (!editor) {
@@ -47,6 +47,9 @@ export default function StructureEditor({ model, initialType, onClose }) {
         <RecordCard
             title={value.id ? value.name + ' — ' + title : newTitle}
             onClose={onClose}
+            closePrompt={closePrompt}
+            save={model.save}
+            dirty={model.dirty}
             formId="structure-details"
             busy={busy}
             sections={assignment ? { assignment: 'Закрепление сотрудника' } : undefined}

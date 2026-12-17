@@ -94,9 +94,6 @@ export function useAdminWorkspace(props) {
         setEditor({ entity, id })
     }
     function close() {
-        if (saving.current) return
-        if (dirty.current && !window.confirm('Отменить несохранённые изменения?'))
-            return
         dialog.current.close()
         setEditor(null)
         requestAnimationFrame(() => {

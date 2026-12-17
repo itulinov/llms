@@ -26,6 +26,7 @@ export default function Employees(props) {
             <EmployeeCard
                 model={model}
                 onClose={onClose}
+                closePrompt={props.closePrompt}
                 onUnauthorized={onUnauthorized}
             />
         )

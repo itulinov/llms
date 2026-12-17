@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useState } from 'react'
 import Button from '../../Button'
 import RecordContent from './RecordContent'
 import { getEditorCallbacks } from './helpers'
@@ -16,10 +16,26 @@ export default function RecordDialog({ model, onUnauthorized }) {
         setRevision
     } = model
 
+    const [confirming, setConfirming] = useState(false)
+
+    function requestClose() {
+        if (saving.current) return
+        if (dirty.current) setConfirming(true)
+        else close()
+    }
+
     function cancel(event) {
         event.preventDefault()
-        close()
+        requestClose()
     }
+
+    const closePrompt = confirming ? {
+        cancel: () => setConfirming(false),
+        finish: () => {
+            setConfirming(false)
+            close()
+        }
+    } : null
     const callbacks = getEditorCallbacks({ dirty, saving, setRevision })
     const isCard = editor?.entity !== 'service'
     const contentClass = isCard ? styles.cardContent : styles.content
@@ -42,7 +58,8 @@ export default function RecordDialog({ model, onUnauthorized }) {
             <div className={contentClass}>
                 <RecordContent
                     editor={editor}
-                    onClose={close}
+                    onClose={requestClose}
+                    closePrompt={closePrompt}
                     service={service}
                     {...callbacks}
                     onUnauthorized={onUnauthorized}

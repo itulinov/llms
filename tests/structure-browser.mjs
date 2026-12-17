@@ -3,6 +3,9 @@ import {createServer} from 'node:http';import {readFile} from 'node:fs/promises'
 const root=resolve(import.meta.dirname,'../admin/dist');
 const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.url==='/'?'/index.html':req.url));if(!path.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',extname(path)==='.js'?'application/javascript':extname(path)==='.css'?'text/css':'text/html');res.end(await readFile(path))}catch{res.statusCode=404;res.end()}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
 try{browser=await firefox.launch();const page=await browser.newPage();page.setDefaultTimeout(10000);page.on('pageerror',e=>console.error(e.message));
+let releaseCreation
+let orgCreations = 0
+const pendingCreation = new Promise(resolve => { releaseCreation = resolve })
 const org={id:'org',name:'Организация',updated_at:'2026-11-13T00:00:00.000001Z'};
 const sub={id:'sub',name:'Разработка',org_id:'org',parent_id:null,status:'active',updated_at:org.updated_at};
 let position={id:'pos',name:'Разработчик',subdivision_id:'sub',status:'active',collaborator_id:null,updated_at:org.updated_at};
@@ -10,6 +13,10 @@ await page.route('**/api/**',async route=>{const r=route.request(),url=new URL(r
 if(path==='/api/auth/me')data={login:'admin',role:'admin'};
 else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
 else if(r.method()==='POST' && ['/api/admin/orgs','/api/admin/subdivisions','/api/admin/positions'].includes(path)){
+    if (path==='/api/admin/orgs') {
+        orgCreations++
+        await pendingCreation
+    }
     data={...r.postDataJSON(),id:'new',updated_at:org.updated_at}
 }
 else if(path==='/api/admin/orgs/org')data=org;
@@ -73,6 +80,8 @@ for (const [name, row, count] of [
 }
 const dialog = page.getByRole('dialog')
 const close = dialog.getByRole('button',{name:'Закрыть карточку'})
+const prompt = page.getByRole('dialog',{name:'Внимание'})
+const yes = prompt.getByRole('button',{name:'Да'})
 const save = dialog.getByRole('button',{name:'Сохранить',exact:true})
 async function checkFieldOrder(section) {
     const labels = await dialog.locator('form > div:first-child > label').evaluateAll(
@@ -97,7 +106,9 @@ for (const [section,row,type] of [
     assert.equal((await name.boundingBox()).height,28)
     if (section==='Подразделения') {
         await name.fill('Изменение')
-        await save.click()
+        await close.click()
+        await yes.click()
+        assert.equal(await name.inputValue(),'Изменение')
         await dialog.getByRole('alert').waitFor()
         page.once('dialog',d=>d.accept())
         await dialog.getByText('Загрузить актуальную карточку').click()
@@ -105,6 +116,14 @@ for (const [section,row,type] of [
     }
     if (section==='Должности') {
         await dialog.locator('dd').getByText('Разработка').waitFor()
+        await name.fill('')
+        await nav.getByRole('button',{name:'Закрепление сотрудника'}).click()
+        await close.click()
+        await yes.click()
+        assert.equal(await name.evaluate(el=>el.validity.valueMissing && document.activeElement===el),true)
+        await close.click()
+        await prompt.getByRole('button',{name:'Нет'}).click()
+        await main.getByRole('row',{name:row,exact:true}).dblclick()
         break
     }
     await close.click()
@@ -139,6 +158,22 @@ for (const [section,title,type] of [
         if (section==='Должности') await sub.check()
     }
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth))
+    if (section==='Организации') {
+        await close.click()
+        const creation = page.waitForRequest(r=>r.method()==='POST' && r.url().endsWith('/orgs'))
+        await yes.click()
+        assert.equal((await creation).postDataJSON().name,'Пример')
+        await dialog.getByText('Загрузка…',{exact:true}).waitFor()
+        assert.ok(await save.isDisabled())
+        await page.keyboard.press('Escape')
+        await close.click()
+        assert.equal(await prompt.count(),0)
+        assert.ok(await dialog.isVisible())
+        releaseCreation()
+        await dialog.waitFor({state:'hidden'})
+        assert.equal(orgCreations,1)
+        continue
+    }
     await save.click()
     await dialog.getByRole('heading',{name:'Пример — '+type}).waitFor()
     await close.click()

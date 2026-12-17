@@ -75,7 +75,26 @@ const position = await tableScroll.evaluate(el=>el.scrollTop)
 assert.ok(position>0)
 await page.getByRole('button',{name:'Организации',exact:true}).click();await page.getByRole('row',{name:'Компания',exact:true}).waitFor();await page.getByRole('navigation',{name:'Меню персонала'}).getByRole('button',{name:'Сотрудники',exact:true}).click();await page.getByRole('row',{name:'Иванов 250',exact:true}).waitFor();
 assert.equal(await tableScroll.evaluate(el=>el.scrollTop),position)
-await page.getByRole('row',{name:'Иванов 52',exact:true}).dblclick();await page.getByLabel('Фамилия',{exact:true}).fill('Петров');page.once('dialog',d=>d.dismiss());await page.keyboard.press('Escape');assert.equal(await page.locator('dialog').evaluate(d=>d.open),true);page.once('dialog',d=>d.accept());await page.keyboard.press('Escape');assert.equal(await page.locator('dialog').evaluate(d=>d.open),false);await page.getByRole('row',{name:'Иванов 52',exact:true}).waitFor();await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Иванов 52');
+await page.getByRole('row',{name:'Иванов 52',exact:true}).dblclick()
+const surname = page.getByLabel('Фамилия',{exact:true})
+await surname.fill('Петров')
+const prompt = page.getByRole('dialog',{name:'Внимание'})
+const dismiss = prompt.getByRole('button',{name:'Отмена'})
+await page.keyboard.press('Escape')
+await prompt.getByText('Сохранить изменения?').waitFor()
+assert.equal(await dismiss.evaluate(el=>document.activeElement===el),true)
+await page.keyboard.press('Escape')
+await prompt.waitFor({state:'hidden'})
+assert.equal(await surname.evaluate(el=>document.activeElement===el),true)
+for (const action of ['Закрыть подтверждение','Отмена']) {
+    await page.getByRole('button',{name:'Закрыть карточку'}).click()
+    await prompt.getByRole('button',{name:action}).click()
+    assert.equal(await surname.inputValue(),'Петров')
+}
+await page.keyboard.press('Escape')
+await prompt.getByRole('button',{name:'Нет'}).click()
+await page.getByRole('dialog').waitFor({state:'hidden'})
+await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Иванов 52')
 await page.getByRole('row',{name:'Иванов 52',exact:true}).focus();await page.keyboard.press('Enter');
 await page.getByRole('button',{name:'Должности и история'}).click()
 await page.locator('dialog li').filter({hasText:'#16 ·'}).scrollIntoViewIfNeeded()

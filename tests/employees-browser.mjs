@@ -67,6 +67,20 @@ await access.click();
 await page.getByLabel('Логин',{exact:true}).fill('ivanov');
 await page.getByLabel('Новый пароль',{exact:true}).fill('valid-password-123');
 await page.getByLabel('Подтверждение пароля',{exact:true}).fill('valid-password-123');
+const closeCard = page.getByRole('button',{name:'Закрыть карточку',exact:true})
+const prompt = page.getByRole('dialog',{name:'Внимание'})
+await general.click()
+await staffLogin.fill('ivanov.new')
+await access.click()
+await closeCard.click()
+await prompt.getByRole('button',{name:'Да'}).click()
+await page.getByRole('heading',{name:'Доступ в LMS'}).waitFor()
+assert.equal(record.login,'ivanov.new')
+assert.equal(record.account,null)
+await closeCard.click()
+await prompt.getByRole('button',{name:'Закрыть без сохранения'}).waitFor()
+await prompt.getByRole('button',{name:'Отмена'}).click()
+assert.equal(await page.getByLabel('Логин',{exact:true}).inputValue(),'ivanov')
 await page.getByRole('button',{name:'Создать доступ',exact:true}).click();
 await page.getByRole('button',{name:'Заблокировать',exact:true}).waitFor();
 await general.click();
@@ -77,7 +91,17 @@ await page.getByLabel('Фамилия',{exact:true}).fill('Петров');
 await page.getByRole('button',{name:'Сохранить',exact:true}).click();
 await page.getByRole('button',{name:'Загрузить актуальную карточку',exact:true}).waitFor();
 assert.equal(await page.getByLabel('Фамилия',{exact:true}).inputValue(),'Петров');
-await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();
+await closeCard.click()
+await prompt.getByRole('button',{name:'Нет'}).click()
 await page.waitForFunction(() => document.activeElement?.getAttribute('data-record-id') === 'one');
+conflict = false
+await row.dblclick()
+await staffLogin.fill('final')
+await nav.getByRole('button',{name:'Должности и история'}).click()
+await closeCard.click()
+assert.ok(await prompt.evaluate(node => node.scrollWidth <= node.clientWidth))
+await prompt.getByRole('button',{name:'Да'}).click()
+await page.getByRole('dialog').waitFor({state:'hidden'})
+assert.equal(record.login,'final')
 console.log('PASS Firefox employees: разделы, черновик, персональные поля, доступ, конфликт и фокус');
 }finally{await browser?.close();await new Promise(r=>server.close(r))}

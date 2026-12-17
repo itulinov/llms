@@ -129,7 +129,8 @@ export function useEmployees(props) {
     }
 
     async function save(e) {
-        e.preventDefault()
+        e?.preventDefault()
+        if (busy) return false
         if (
             card.id &&
             card.is_dismiss === false &&
@@ -138,7 +139,7 @@ export function useEmployees(props) {
                 'При возвращении сотрудника в штат его доступ к LMS будет автоматически восстановлен. Продолжить?'
             )
         )
-            return
+            return false
         setBusy(true)
         setError('')
         setLoginError('')
@@ -170,6 +171,7 @@ export function useEmployees(props) {
             setConflict(false)
             setVersion((v) => v + 1)
             onSaved()
+            return true
         } catch (e) {
             if (e.code === 'employee_login_taken') {
                 setLoginError('Этот кадровый логин уже используется.')
@@ -177,6 +179,7 @@ export function useEmployees(props) {
             } else {
                 report(e)
             }
+            return false
         } finally {
             setBusy(false)
         }
