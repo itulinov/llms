@@ -4,7 +4,7 @@ import Select from '../../../Select'
 import styles from './EmployeeFilters.module.css'
 
 export default function EmployeeFilters({ model }) {
-    const { q, setQ, setOffset, status, setStatus } = model
+    const { q, setQ, status, setStatus } = model
     return (
         <>
             <label className={styles.label}>
@@ -13,7 +13,6 @@ export default function EmployeeFilters({ model }) {
                     value={q}
                     onChange={(e) => {
                         setQ(e.target.value)
-                        setOffset(0)
                     }}
                 />
             </label>
@@ -23,7 +22,6 @@ export default function EmployeeFilters({ model }) {
                     value={status}
                     onChange={(e) => {
                         setStatus(e.target.value)
-                        setOffset(0)
                     }}>
                     <option value="all">Все</option>
                     <option value="active">Работающие</option>

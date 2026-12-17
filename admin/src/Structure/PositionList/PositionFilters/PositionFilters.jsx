@@ -3,7 +3,7 @@ import Select from '../../../Select'
 import styles from './PositionFilters.module.css'
 
 export default function PositionFilters({ model }) {
-    const { occupancy, status, setOccupancy, setStatus, setOffset } = model
+    const { occupancy, status, setOccupancy, setStatus } = model
 
     return (
         <>
@@ -13,7 +13,6 @@ export default function PositionFilters({ model }) {
                     value={occupancy}
                     onChange={(e) => {
                         setOccupancy(e.target.value)
-                        setOffset(0)
                     }}>
                     <option value="all">Все</option>
                     <option value="vacant">Вакантные</option>
@@ -26,7 +25,6 @@ export default function PositionFilters({ model }) {
                     value={status}
                     onChange={(e) => {
                         setStatus(e.target.value)
-                        setOffset(0)
                     }}>
                     <option value="">Все</option>
                     {['active', 'plan', 'project', 'close', 'cancel'].map((s) => (

@@ -1,3 +1,4 @@
+import { useInfiniteList } from '../useInfiniteList'
 import { useState, useEffect } from 'react'
 const empty = {
     code: '',
@@ -53,11 +54,8 @@ export function useEmployees(props) {
         onBusy = () => {}
     } = props
 
-    const [items, setItems] = useState([]),
-        [total, setTotal] = useState(0),
-        [q, setQ] = useState(''),
+    const [q, setQ] = useState(''),
         [status, setStatus] = useState('all'),
-        [offset, setOffset] = useState(0),
         [card, setCard] = useState(null),
         [dirty, setDirty] = useState(false),
         [error, setError] = useState(''),
@@ -82,29 +80,10 @@ export function useEmployees(props) {
         if (e.status === 401 || e.status === 403) onUnauthorized()
         if (e.status === 409) setConflict(true)
     }
-    useEffect(() => {
-        if (embedded) return
-        let active = true
-        setBusy(true)
-        api(
-            `?q=${encodeURIComponent(q)}&status=${status}&limit=25&offset=${offset}`
-        )
-            .then((d) => {
-                if (active) {
-                    setItems(d.items)
-                    setTotal(d.total)
-                }
-            })
-            .catch((e) => {
-                if (active) report(e)
-            })
-            .finally(() => {
-                if (active) setBusy(false)
-            })
-        return () => {
-            active = false
-        }
-    }, [q, status, offset, version])
+    const list = useInfiniteList(
+        embedded ? null : 'collaborators?' + new URLSearchParams({ q, status }),
+        { revision: version, delay: q ? 300 : 0, onUnauthorized }
+    )
     useEffect(() => {
         const fn = (e) => {
             if (dirty || password || confirm || login) {
@@ -249,13 +228,10 @@ export function useEmployees(props) {
         busy,
         q,
         setQ,
-        setOffset,
         status,
         setStatus,
         open,
-        total,
-        items,
-        offset,
+        list,
         setVersion,
         mayLeave,
         setCard,

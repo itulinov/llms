@@ -1,3 +1,4 @@
+import ListEnd from '../ListEnd'
 import React from 'react'
 import Button from '../Button'
 import styles from './Assignments.module.css'
@@ -5,8 +6,7 @@ import AssignedPositions from './AssignedPositions'
 import { useAssignments } from './useAssignments'
 export default function Assignments(props) {
     const { id, onUnauthorized } = props
-    const { error, busy, load, state, main, history, offset, setOffset } =
-        useAssignments(props)
+    const { error, busy, load, state, main, history } = useAssignments(props)
     return (
         <section className={styles.root}>
             <h2 className={styles.heading}>Должности и история</h2>
@@ -15,7 +15,7 @@ export default function Assignments(props) {
                     {error}
                 </p>
             )}
-            <Button disabled={busy} onClick={load}>
+            <Button disabled={busy} onClick={() => load()}>
                 Обновить назначения
             </Button>
             {state && <AssignedPositions state={state} busy={busy} main={main} />}
@@ -30,17 +30,8 @@ export default function Assignments(props) {
                     </li>
                 ))}
             </ul>
-            {!history.items.length && <p>Событий пока нет.</p>}
-            <Button
-                disabled={!offset || busy}
-                onClick={() => setOffset(offset - 25)}>
-                Предыдущие события
-            </Button>
-            <Button
-                disabled={offset + 25 >= history.total || busy}
-                onClick={() => setOffset(offset + 25)}>
-                Следующие события
-            </Button>
+            {!history.busy && !history.error && !history.items.length && <p>Событий пока нет.</p>}
+            <ListEnd list={history} />
         </section>
     )
 }

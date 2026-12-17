@@ -1,5 +1,7 @@
 .root {
-    overflow-x: auto;
+    min-height: 0;
+    overflow: auto;
+    scroll-padding-top: 24px;
     max-width: 100%;
     background: white;
     border-bottom: 1px solid #d5deef;
@@ -30,6 +32,9 @@
 }
 
 .root th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
     background: #f4f6fb;
     color: #576b8b;
     font-weight: 400;

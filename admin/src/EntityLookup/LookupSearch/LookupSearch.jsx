@@ -2,7 +2,7 @@ import React from 'react'
 import Input from '../../Input'
 import styles from './LookupSearch.module.css'
 
-export default function LookupSearch({ label, q, setQ, setOffset }) {
+export default function LookupSearch({ label, q, setQ }) {
     return (
         <label className={styles.root}>
             Поиск: {label}
@@ -10,7 +10,6 @@ export default function LookupSearch({ label, q, setQ, setOffset }) {
                 value={q}
                 onChange={(e) => {
                     setQ(e.target.value)
-                    setOffset(0)
                 }}
             />
         </label>

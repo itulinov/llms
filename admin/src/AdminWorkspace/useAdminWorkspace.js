@@ -1,3 +1,4 @@
+import { useInfiniteList } from '../useInfiniteList'
 import { useEffect, useRef, useState } from 'react'
 import { structureApi } from '../structure-api'
 const entities = {
@@ -43,7 +44,7 @@ const columns = {
 }
 const initial = () =>
     Object.fromEntries(
-        Object.keys(entities).map((k) => [k, { q: '', offset: 0, limit: 25 }])
+        Object.keys(entities).map((k) => [k, { q: '' }])
     )
 export function useAdminWorkspace(props) {
     const { onUnauthorized } = props
@@ -51,68 +52,21 @@ export function useAdminWorkspace(props) {
     const [section, setSection] = useState('structure'),
         [entity, setEntity] = useState('collaborators'),
         [states, setStates] = useState(initial),
-        [result, setResult] = useState({ items: [], total: 0 }),
-        [busy, setBusy] = useState(false),
-        [error, setError] = useState(''),
         [revision, setRevision] = useState(0),
         [editor, setEditor] = useState(null),
         [service, setService] = useState(''),
-        [selected, setSelected] = useState(null),
-        [debounced, setDebounced] = useState({ entity: 'collaborators', q: '' })
+        [selected, setSelected] = useState(null)
+    const scroll = useRef({})
     const dialog = useRef(null),
         origin = useRef(null),
         createButton = useRef(null),
         dirty = useRef(false),
         saving = useRef(false)
     const state = states[entity]
-    useEffect(() => {
-        const timer = setTimeout(() => setDebounced({ entity, q: state.q }), 300)
-        return () => clearTimeout(timer)
-    }, [entity, state.q])
-    const query = new URLSearchParams(
-        Object.entries({
-            ...state,
-            q: debounced.entity === entity ? debounced.q : state.q
-        }).filter(([, v]) => v !== '' && v !== null)
-    ).toString()
-    useEffect(() => {
-        if (
-            section !== 'structure' ||
-            debounced.entity !== entity ||
-            debounced.q !== state.q
-        )
-            return
-        let live = true
-        setBusy(true)
-        setError('')
-        structureApi(entity + '?' + query)
-            .then((data) => {
-                if (!live) return
-                const last =
-                    Math.max(0, Math.ceil(data.total / state.limit) - 1) *
-                    state.limit
-                if (state.offset > last) {
-                    setStates((s) => ({
-                        ...s,
-                        [entity]: { ...s[entity], offset: last }
-                    }))
-                    return
-                }
-                setResult(data)
-            })
-            .catch((e) => {
-                if (live) {
-                    setError(e.message)
-                    if (e.status === 401 || e.status === 403) onUnauthorized()
-                }
-            })
-            .finally(() => {
-                if (live) setBusy(false)
-            })
-        return () => {
-            live = false
-        }
-    }, [section, entity, query, revision, state.q, debounced])
+    const path = entity + (state.q ? '?' + new URLSearchParams({ q: state.q }) : '')
+    const result = useInfiniteList(section === 'structure' ? path : null, {
+        slot: entity, revision, delay: state.q ? 300 : 0, onUnauthorized
+    })
     useEffect(() => {
         if (editor) {
             dirty.current = false
@@ -120,10 +74,19 @@ export function useAdminWorkspace(props) {
             if (!dialog.current.open) dialog.current.showModal()
         }
     }, [editor])
+    useEffect(() => {
+        if (!editor && origin.current?.id && origin.current.entity === entity && !result.busy &&
+            document.activeElement === document.body &&
+            !result.items.some(row => row.id === origin.current.id)) {
+            createButton.current?.focus({ preventScroll: true })
+        }
+    }, [editor, entity, result.items, result.busy])
     function params(values) {
+        scroll.current[entity] = 0
+        setSelected(null)
         setStates((s) => ({
             ...s,
-            [entity]: { ...s[entity], ...values, offset: 0 }
+            [entity]: { ...s[entity], ...values }
         }))
     }
     function open(id, event) {
@@ -145,7 +108,7 @@ export function useAdminWorkspace(props) {
             const target = origin.current?.element?.isConnected
                 ? origin.current.element
                 : sameRow || createButton.current
-            target?.focus()
+            target?.focus({ preventScroll: true })
         })
     }
     function showService(event) {
@@ -170,19 +133,16 @@ export function useAdminWorkspace(props) {
         showService,
         entities,
         entity,
-        setResult,
+        scroll,
         setEntity,
         createButton,
         open,
         result,
-        error,
-        busy,
         state,
         params,
         columns,
         selected,
         setSelected,
-        setStates,
         dialog,
         close,
         editor,

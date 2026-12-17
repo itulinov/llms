@@ -9,10 +9,21 @@ let position={id:'pos',name:'Разработчик',subdivision_id:'sub',status
 await page.route('**/api/**',async route=>{const r=route.request(),url=new URL(r.url()),path=url.pathname;let data;
 if(path==='/api/auth/me')data={login:'admin',role:'admin'};
 else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
+else if(path==='/api/admin/orgs' && url.searchParams.has('q')){
+    const start = Number(url.searchParams.get('offset'))
+    const items = Array.from({length:60},(_,i)=>({id:'org'+i,name:'Компания '+i}))
+    data={items:items.slice(start,start+50),total:items.length}
+}
 else if(path==='/api/admin/orgs')data={items:[org],total:1};
 else if(path==='/api/admin/subdivisions')data={items:[sub],total:1};
 else if(path==='/api/admin/positions')data={items:[position],total:1};
-else if(path==='/api/admin/collaborators')data={items:[{id:'employee',fullname:'Иванов Иван'}],total:1};
+else if(path==='/api/admin/collaborators' && !url.searchParams.has('status'))data={items:[{id:'employee',fullname:'Иванов Иван'}],total:1};
+else if(path==='/api/admin/collaborators'){
+    const options = Array.from({length:105},(_,i)=>({id:'person'+i,fullname:'Кандидат '+i}))
+    options.push({id:'employee',fullname:'Иванов Иван'})
+    const start = Number(url.searchParams.get('offset'))
+    data={items:options.slice(start,start+50),total:options.length}
+}
 else if(path.endsWith('/assign')){position={...position,collaborator_id:'employee'};data={position,collaborator:{main_position_id:'pos'},positions:[position]};}
 else if(path.endsWith('/unassign')){position={...position,collaborator_id:null};data={position,collaborator:{main_position_id:null},positions:[]};}
 else data=position;
@@ -54,7 +65,10 @@ for (const [name, row, count] of [
 }
 await page.getByRole('row',{name:'Разработчик',exact:true}).dblclick();
 await page.getByRole('button',{name:'Найти сотрудника',exact:true}).click();
-await page.getByLabel('Сотрудник',{exact:true}).selectOption('employee');
+const picker = page.getByRole('radiogroup',{name:'Сотрудник'})
+for (const i of [49,99])
+    await picker.getByRole('radio',{name:'Кандидат '+i}).scrollIntoViewIfNeeded()
+await picker.getByRole('radio',{name:'Иванов Иван'}).check()
 await page.getByRole('button',{name:'Закрепить',exact:true}).click();
 await page.getByRole('button',{name:'Открепить',exact:true}).waitFor();
 await page.getByRole('button',{name:'Открепить',exact:true}).click();
@@ -63,5 +77,12 @@ await page.setViewportSize({width:375,height:812});assert.equal(await page.evalu
 await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();
 await page.getByRole('button',{name:'Подразделения',exact:true}).click();
 await page.getByRole('row',{name:'Разработка',exact:true}).waitFor();
+await main.getByRole('button',{name:'Новая запись'}).click()
+const orgs = page.getByRole('radiogroup',{name:'Организация'})
+await orgs.getByRole('radio',{name:'Компания 49'}).scrollIntoViewIfNeeded()
+const last = orgs.getByRole('radio',{name:'Компания 59'})
+await last.focus()
+await page.keyboard.press('Space')
+assert.ok(await last.isChecked())
 console.log('PASS Firefox: таблицы оргструктуры, назначения, мобильная навигация');
 }finally{await browser?.close();await new Promise(r=>server.close(r))}

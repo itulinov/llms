@@ -3,11 +3,24 @@ import {createServer} from 'node:http';import {readFile} from 'node:fs/promises'
 const root=resolve(import.meta.dirname,'../admin/dist');
 const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.url==='/'?'/index.html':req.url));if(!path.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',extname(path)==='.js'?'application/javascript':extname(path)==='.css'?'text/css':'text/html');res.end(await readFile(path))}catch{res.statusCode=404;res.end()}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
 try{browser=await firefox.launch();const page=await browser.newPage();page.setDefaultTimeout(10000);
-const rows=Array.from({length:60},(_,i)=>({id:'row'+i,fullname:'Иванов '+String(i+1).padStart(2,'0'),lastname:'Иванов',firstname:String(i+1).padStart(2,'0'),is_dismiss:false,updated_at:'2026-11-13T00:00:00.000001Z',account:null}));
+const rows=Array.from({length:250},(_,i)=>({id:'row'+i,fullname:'Иванов '+String(i+1).padStart(2,'0'),lastname:'Иванов',firstname:String(i+1).padStart(2,'0'),is_dismiss:false,updated_at:'2026-11-13T00:00:00.000001Z',account:null}));
+const requests = []
+let failOnce = true
 const mock=async route=>{const r=route.request(),u=new URL(r.url()),path=u.pathname;let data;
 if(path==='/api/auth/me')data={login:'admin',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
-else if(path==='/api/admin/collaborators'){let selected=rows.filter(x=>(!u.searchParams.get('q')||(u.searchParams.get('q')==='Работает'?!x.is_dismiss:x.fullname.includes(u.searchParams.get('q'))))&&(u.searchParams.get('status')!=='active'||!x.is_dismiss));const offset=Number(u.searchParams.get('offset')||0);data={items:selected.slice(offset,offset+25),total:selected.length};}
-else if(path.endsWith('/positions'))data={collaborator:{main_position_id:null},positions:[]};else if(path.endsWith('/position-history'))data={items:[],total:0};
+else if(path==='/api/admin/collaborators'){let selected=rows.filter(x=>(!u.searchParams.get('q')||(u.searchParams.get('q')==='Работает'?!x.is_dismiss:x.fullname.includes(u.searchParams.get('q'))))&&(u.searchParams.get('status')!=='active'||!x.is_dismiss));const offset=Number(u.searchParams.get('offset')||0);assert.equal(u.searchParams.get('limit'),'50')
+if (u.searchParams.get('q') === 'Работает') {
+    requests.push(offset)
+    if (offset === 50 && failOnce) {
+        failOnce = false
+        return route.fulfill({status:503,json:{}})
+    }
+}
+data={items:selected.slice(offset,offset+50),total:selected.length};}
+else if(path.endsWith('/positions'))data={collaborator:{main_position_id:null},positions:[]};else if(path.endsWith('/position-history')) {
+    const start = Number(u.searchParams.get('offset'))
+    data = {items:Array.from({length:65},(_,i)=>({id:i,event_seq:65-i,event_type:'assigned'})).slice(start,start+50),total:65}
+}
 else if(path.includes('/collaborators/')){const id=path.split('/').at(-1);const row=rows.find(x=>x.id===id);if(r.method()==='PUT'){Object.assign(row,r.postDataJSON());data={id}}else data=row;}
 else data={items:[{id:'org',name:'Компания'}],total:1};await route.fulfill({status:200,json:data});};await page.route('**/api/**',mock);
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
@@ -23,14 +36,39 @@ await page.getByRole('button', { name: 'Закрыть карточку', exact:
 await page.getByRole('heading',{name:'Оргструктура',exact:true}).click();assert.equal(await page.getByRole('navigation',{name:'Меню оргструктуры'}).getByRole('button').count(),4);
 const menu=page.getByRole('button',{name:'Организации',exact:true});const baseColor=await menu.evaluate(e=>getComputedStyle(e).backgroundColor);await menu.hover();await page.waitForTimeout(180);assert.notEqual(await menu.evaluate(e=>getComputedStyle(e).backgroundColor),baseColor);
 const rail=page.getByRole('button',{name:'Курсы',exact:true});const railBase=await rail.evaluate(e=>getComputedStyle(e).backgroundColor);await rail.hover();await page.waitForTimeout(180);assert.notEqual(await rail.evaluate(e=>getComputedStyle(e).backgroundColor),railBase);
-await page.getByLabel('Поиск',{exact:true}).fill('Работает');
-await page.getByRole('button',{name:'Следующая страница',exact:true}).click();await page.getByText('Страница 2 из 3',{exact:true}).waitFor();await page.getByRole('row',{name:'Иванов 26',exact:true}).waitFor();await page.getByRole('button',{name:'Следующая страница',exact:true}).click();await page.getByRole('row',{name:'Иванов 51',exact:true}).click();assert.equal(await page.locator('dialog').evaluate(d=>d.open),false);const blankCell=page.getByRole('row',{name:'Иванов 51',exact:true}).locator('td').nth(1);const box=await blankCell.boundingBox();await blankCell.dblclick({position:{x:box.width-3,y:box.height-3}});
+const tableScroll = workspace.locator('[data-list-scroll]')
+const bottom = () => tableScroll.evaluate(el => { el.scrollTop = el.scrollHeight })
+await page.getByLabel('Поиск',{exact:true}).fill('Работает')
+await page.waitForResponse(r => new URL(r.url()).searchParams.get('q') === 'Работает')
+await page.getByRole('row',{name:'Иванов 50'}).waitFor()
+assert.equal(await page.getByText(/страница/i).count(),0)
+await bottom()
+await page.getByRole('alert').waitFor()
+assert.equal(await workspace.locator('tbody tr').count(),50)
+await page.getByRole('button',{name:'Повторить',exact:true}).click()
+for (const n of [100,150,200,250]) {
+    await page.getByRole('row',{name:'Иванов '+n,exact:true}).waitFor()
+    await bottom()
+}
+await page.waitForTimeout(150)
+assert.deepEqual(requests,[0,50,50,100,150,200])
+assert.equal(await workspace.locator('tbody tr').count(),250)
+assert.equal(await workspace.locator('tbody tr').evaluateAll(rows=>new Set(rows.map(r=>r.dataset.recordId)).size),250)
+await page.getByRole('row',{name:'Иванов 51',exact:true}).click();assert.equal(await page.locator('dialog').evaluate(d=>d.open),false);const blankCell=page.getByRole('row',{name:'Иванов 51',exact:true}).locator('td').nth(1);const box=await blankCell.boundingBox();await blankCell.dblclick({position:{x:box.width-3,y:box.height-3}});
 assert.equal(await page.locator('dialog').evaluate(d=>d.open),true);
 await page.getByLabel('Уволен',{exact:true}).check();await page.getByRole('button',{name:'Сохранить',exact:true}).click();await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();
-await page.getByText('Страница 3 из 3',{exact:true}).waitFor();assert.equal(await page.getByLabel('Поиск',{exact:true}).inputValue(),'Работает');assert.equal(await page.getByLabel('Статус',{exact:true}).count(),0);assert.equal(await page.getByRole('row',{name:'Иванов 51',exact:true}).count(),0);
+await page.getByRole('row',{name:'Иванов 250',exact:true}).waitFor();assert.equal(await page.getByLabel('Поиск',{exact:true}).inputValue(),'Работает');assert.equal(await page.getByLabel('Статус',{exact:true}).count(),0);await page.getByRole('row',{name:'Иванов 51',exact:true}).waitFor({state:'detached'});
 assert.equal(await page.getByRole('button',{name:'Новая запись',exact:true}).evaluate(e=>document.activeElement===e),true);
-await page.getByRole('button',{name:'Организации',exact:true}).click();await page.getByRole('row',{name:'Компания',exact:true}).waitFor();await page.getByRole('navigation',{name:'Меню оргструктуры'}).getByRole('button',{name:'Сотрудники',exact:true}).click();await page.getByText('Страница 3 из 3',{exact:true}).waitFor();
+const position = await tableScroll.evaluate(el=>el.scrollTop)
+assert.ok(position>0)
+await page.getByRole('button',{name:'Организации',exact:true}).click();await page.getByRole('row',{name:'Компания',exact:true}).waitFor();await page.getByRole('navigation',{name:'Меню оргструктуры'}).getByRole('button',{name:'Сотрудники',exact:true}).click();await page.getByRole('row',{name:'Иванов 250',exact:true}).waitFor();
+assert.equal(await tableScroll.evaluate(el=>el.scrollTop),position)
 await page.getByRole('row',{name:'Иванов 52',exact:true}).dblclick();await page.getByLabel('Фамилия',{exact:true}).fill('Петров');page.once('dialog',d=>d.dismiss());await page.keyboard.press('Escape');assert.equal(await page.locator('dialog').evaluate(d=>d.open),true);page.once('dialog',d=>d.accept());await page.keyboard.press('Escape');assert.equal(await page.locator('dialog').evaluate(d=>d.open),false);await page.getByRole('row',{name:'Иванов 52',exact:true}).waitFor();await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Иванов 52');
-await page.getByRole('row',{name:'Иванов 52',exact:true}).focus();await page.keyboard.press('Enter');assert.equal(await page.locator('dialog').evaluate(d=>d.open),true);await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();await page.setViewportSize({width:375,height:812});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await page.getByRole('button',{name:'Курсы',exact:true}).click();await page.getByText('Раздел находится в разработке. Функциональность появится в следующих версиях LMS.',{exact:true}).waitFor();const touchContext=await browser.newContext({hasTouch:true,viewport:{width:375,height:812}});const touch=await touchContext.newPage();await touch.route('**/api/**',mock);await touch.goto(`http://127.0.0.1:${server.address().port}/`);await touch.getByRole('row',{name:'Иванов 01',exact:true}).tap();await touch.getByRole('button',{name:'Открыть выбранную запись',exact:true}).tap();assert.equal(await touch.locator('dialog').evaluate(d=>d.open),true);await touchContext.close();
+await page.getByRole('row',{name:'Иванов 52',exact:true}).focus();await page.keyboard.press('Enter');
+await page.getByRole('button',{name:'Должности и история'}).click()
+await page.locator('dialog li').filter({hasText:'#16 ·'}).scrollIntoViewIfNeeded()
+await page.locator('dialog li').filter({hasText:'#1 ·'}).waitFor()
+assert.equal(await page.locator('dialog').evaluate(d=>d.open),true);await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();await page.setViewportSize({width:375,height:812});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await page.getByRole('button',{name:'Курсы',exact:true}).click();await page.getByText('Раздел находится в разработке. Функциональность появится в следующих версиях LMS.',{exact:true}).waitFor();const touchContext=await browser.newContext({hasTouch:true,viewport:{width:375,height:812}});const touch=await touchContext.newPage();await touch.route('**/api/**',mock);await touch.goto(`http://127.0.0.1:${server.address().port}/`);await touch.getByRole('row',{name:'Иванов 50',exact:true}).scrollIntoViewIfNeeded()
+await touch.getByRole('row',{name:'Иванов 51',exact:true}).tap();await touch.getByRole('button',{name:'Открыть выбранную запись',exact:true}).tap();assert.equal(await touch.locator('dialog').evaluate(d=>d.open),true);await touchContext.close();
 console.log('PASS Firefox: таблицы, состояние, исчезновение строки, фокус, Escape и мобильная ширина');
 }finally{await browser?.close();await new Promise(r=>server.close(r))}

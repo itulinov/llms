@@ -1,3 +1,20 @@
 .root {
-    max-width: 100%;
+    max-height: 12rem;
+    overflow: auto;
+    border: 1px solid #d5deef;
+    background: white;
+    overflow-wrap: anywhere;
+}
+.root label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px;
+}
+.root label:has(:checked) {
+    background: #edf3ff;
+}
+.root input {
+    width: auto;
+    flex: none;
 }

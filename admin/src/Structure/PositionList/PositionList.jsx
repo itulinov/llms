@@ -1,3 +1,4 @@
+import ListEnd from '../../ListEnd'
 import React from 'react'
 import PositionFilters from './PositionFilters'
 import Button from '../../Button'
@@ -12,9 +13,7 @@ export default function PositionList({ model }) {
         setDirty,
         edit,
         subs,
-        setOffset,
-        positions,
-        offset
+        positions
     } = model
 
     function back() {
@@ -48,14 +47,7 @@ export default function PositionList({ model }) {
                     </li>
                 ))}
             </ul>
-            <Button disabled={!offset} onClick={() => setOffset(offset - 25)}>
-                Назад
-            </Button>
-            <Button
-                disabled={offset + 25 >= positions.total}
-                onClick={() => setOffset(offset + 25)}>
-                Далее
-            </Button>
+            <ListEnd list={positions} />
         </div>
     )
 }

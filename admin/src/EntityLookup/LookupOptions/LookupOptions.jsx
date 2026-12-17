@@ -1,27 +1,30 @@
 import React from 'react'
-import Select from '../../Select'
+import ListEnd from '../../ListEnd'
 import styles from './LookupOptions.module.css'
 
-export default function LookupOptions({ id, value, onChange, data, selected }) {
+export default function LookupOptions({ id, label, value, onChange, data, selected, employee = false }) {
+    function option(key, text) {
+        return (
+            <label key={key}>
+                <input type="radio" name={id} value={key}
+                    checked={(value || '') === key}
+                    onChange={() => onChange(key || null)} />
+                {text}
+            </label>
+        )
+    }
+
     return (
-        <Select
-            className={styles.root}
-            id={id}
-            value={value || ''}
-            onChange={(e) => onChange(e.target.value || null)}>
-            <option value="">Не выбрано</option>
-            {value && !data.items.some((x) => x.id === value) && (
-                <option value={value}>
-                    {selected?.id === value
-                        ? selected.name || selected.fullname
-                        : 'Текущее значение'}
-                </option>
-            )}
-            {data.items.map((x) => (
-                <option key={x.id} value={x.id}>
-                    {x.name || x.fullname}
-                </option>
-            ))}
-        </Select>
+        <div className={styles.root} data-list-scroll role="radiogroup" aria-label={label}>
+            {option('', 'Не выбрано')}
+            {value && !data.items.some(x => x.id === value) &&
+                option(value, selected?.id === value
+                    ? selected.name || selected.fullname
+                    : 'Текущее значение')}
+            {data.items.map(x => option(x.id, employee && x.code
+                ? x.fullname + ' · ' + x.code
+                : x.name || x.fullname))}
+            <ListEnd list={data} />
+        </div>
     )
 }

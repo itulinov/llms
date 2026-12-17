@@ -1,3 +1,4 @@
+import { useInfiniteList } from '../useInfiniteList'
 import { useEffect, useState } from 'react'
 import { structureApi as api, allStructure } from '../structure-api'
 import { configs } from './helpers'
@@ -16,8 +17,6 @@ export function useStructure(props) {
         [org, setOrg] = useState(null),
         [subs, setSubs] = useState([]),
         [sub, setSub] = useState(null),
-        [positions, setPositions] = useState({ items: [], total: 0 }),
-        [offset, setOffset] = useState(0),
         [occupancy, setOccupancy] = useState('all'),
         [status, setStatus] = useState(''),
         [editor, setEditor] = useState(null),
@@ -26,7 +25,7 @@ export function useStructure(props) {
         [error, setError] = useState(''),
         [version, setVersion] = useState(0),
         [employeeQuery, setEmployeeQuery] = useState(''),
-        [employees, setEmployees] = useState([]),
+        [employeeSearch, setEmployeeSearch] = useState(null),
         [employee, setEmployee] = useState(''),
         [date, setDate] = useState('')
     useEffect(() => {
@@ -98,22 +97,12 @@ export function useStructure(props) {
             live = false
         }
     }, [org, version])
-    useEffect(() => {
-        if (embedded) return
-        let live = true
-        if (sub)
-            api(
-                `positions?subdivision_id=${sub.id}&limit=25&offset=${offset}&occupancy=${occupancy}&status=${status}`
-            )
-                .then((d) => {
-                    if (live) setPositions(d)
-                })
-                .catch(report)
-        else setPositions({ items: [], total: 0 })
-        return () => {
-            live = false
-        }
-    }, [sub, version, offset, occupancy, status])
+    const positions = useInfiniteList(!embedded && sub
+        ? 'positions?' + new URLSearchParams({ subdivision_id: sub.id, occupancy, status })
+        : null, { revision: version, onUnauthorized })
+    const employees = useInfiniteList(employeeSearch &&
+        'collaborators?' + new URLSearchParams({ q: employeeSearch.q, status: 'active' }),
+        { revision: employeeSearch?.revision, onUnauthorized })
     useEffect(() => {
         const f = (e) => {
             if (dirty) {
@@ -151,7 +140,7 @@ export function useStructure(props) {
         setDirty(false)
         setError('')
         setDate('')
-        setEmployees([])
+        setEmployeeSearch(null)
         setEmployee('')
     }
     async function save(e) {
@@ -203,6 +192,8 @@ export function useStructure(props) {
                 ...(action === 'assign' ? { collaborator_id: employee } : {}),
                 date: date || null
             })
+            setEmployeeSearch(null)
+            setEmployee('')
             setEditor({ ...editor, value: result.position })
             setVersion((v) => v + 1)
             onSaved()
@@ -213,23 +204,11 @@ export function useStructure(props) {
             setBusy(false)
         }
     }
-    async function search() {
-        setBusy(true)
-        try {
-            setEmployees(
-                (
-                    await api(
-                        'collaborators?q=' +
-                            encodeURIComponent(employeeQuery) +
-                            '&status=active&limit=100'
-                    )
-                ).items
-            )
-        } catch (e) {
-            report(e)
-        } finally {
-            setBusy(false)
-        }
+    function search() {
+        setEmployee('')
+        setEmployeeSearch(previous => ({
+            q: employeeQuery, revision: (previous?.revision || 0) + 1
+        }))
     }
     async function reload() {
         if (!leave()) {
@@ -247,7 +226,6 @@ export function useStructure(props) {
     function selectSubdivision(subdivision) {
         if (leave()) {
             setSub(subdivision)
-            setOffset(0)
             setEditor(null)
             setDirty(false)
         }
@@ -272,6 +250,7 @@ export function useStructure(props) {
         employee,
         setEmployee,
         employees,
+        employeeSearch,
         sub,
         org,
         orgs,
@@ -282,10 +261,8 @@ export function useStructure(props) {
         subs,
         occupancy,
         setOccupancy,
-        setOffset,
         status,
         setStatus,
-        positions,
-        offset
+        positions
     }
 }

@@ -1,7 +1,7 @@
 import React from 'react'
 import Button from '../../../Button'
 import Input from '../../../Input'
-import Select from '../../../Select'
+import LookupOptions from '../../../EntityLookup/LookupOptions'
 import styles from './EmployeePicker.module.css'
 
 export default function EmployeePicker({ model }) {
@@ -14,6 +14,7 @@ export default function EmployeePicker({ model }) {
         search,
         employee,
         setEmployee,
+        employeeSearch,
         employees
     } = model
     const disabled = busy || dirty || !employee
@@ -29,21 +30,11 @@ export default function EmployeePicker({ model }) {
             <Button disabled={busy} onClick={search}>
                 Найти сотрудника
             </Button>
-            <label className={styles.label} htmlFor="assignment-employee">
-                Сотрудник
-            </label>
-            <Select
-                className={styles.select}
-                id="assignment-employee"
-                value={employee}
-                onChange={(e) => setEmployee(e.target.value)}>
-                <option value="">Выберите сотрудника</option>
-                {employees.map((c) => (
-                    <option key={c.id} value={c.id}>
-                        {c.fullname} · {c.code}
-                    </option>
-                ))}
-            </Select>
+            {employeeSearch && (
+                <LookupOptions key={employeeSearch.revision} id="assignment-employee"
+                    label="Сотрудник" employee value={employee}
+                    onChange={setEmployee} data={employees} />
+            )}
             <Button disabled={disabled} onClick={() => assign('assign')}>
                 Закрепить
             </Button>

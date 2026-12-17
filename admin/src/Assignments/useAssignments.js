@@ -1,22 +1,21 @@
+import { useInfiniteList } from '../useInfiniteList'
 import { useState, useEffect } from 'react'
 import { structureApi } from '../structure-api'
 
 export function useAssignments(props) {
     const { id, onUnauthorized } = props
     const [state, setState] = useState(null),
-        [history, setHistory] = useState({ items: [], total: 0 }),
-        [offset, setOffset] = useState(0),
+        [revision, setRevision] = useState(0),
         [error, setError] = useState(''),
         [busy, setBusy] = useState(false)
-    async function load() {
+    const history = useInfiniteList(`collaborators/${id}/position-history`, {
+        revision, onUnauthorized
+    })
+    async function load(refresh = true) {
         setBusy(true)
         try {
             setState(await structureApi(`collaborators/${id}/positions`))
-            setHistory(
-                await structureApi(
-                    `collaborators/${id}/position-history?offset=${offset}`
-                )
-            )
+            if (refresh) setRevision(v => v + 1)
             setError('')
         } catch (e) {
             setError(e.message)
@@ -26,8 +25,8 @@ export function useAssignments(props) {
         }
     }
     useEffect(() => {
-        load()
-    }, [id, offset])
+        load(false)
+    }, [id])
     async function main(position_id) {
         setBusy(true)
         try {
@@ -37,11 +36,7 @@ export function useAssignments(props) {
                     updated_at: state.collaborator.updated_at
                 })
             )
-            setHistory(
-                await structureApi(
-                    `collaborators/${id}/position-history?offset=${offset}`
-                )
-            )
+            setRevision(v => v + 1)
             setError('')
         } catch (e) {
             setError(e.message)
@@ -50,5 +45,5 @@ export function useAssignments(props) {
         }
     }
 
-    return { error, busy, load, state, main, history, offset, setOffset }
+    return { error, busy, load, state, main, history }
 }

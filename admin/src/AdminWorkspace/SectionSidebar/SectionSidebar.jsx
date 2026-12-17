@@ -3,7 +3,7 @@ import Button from '../../Button'
 
 import styles from './SectionSidebar.module.css'
 export default function SectionSidebar({ model }) {
-    const { section, sections, entities, entity, setResult, setEntity } = model
+    const { section, sections, entities, entity, setEntity } = model
     return (
         <aside className={styles.root}>
             <h2 className={styles.heading}>
@@ -18,11 +18,7 @@ export default function SectionSidebar({ model }) {
                             key={id}
                             className={entity === id ? styles.active : undefined}
                             aria-current={entity === id ? 'page' : undefined}
-                            onClick={() => {
-                                if (id !== entity)
-                                    setResult({ items: [], total: 0 })
-                                setEntity(id)
-                            }}>
+                            onClick={() => setEntity(id)}>
                             {title}
                         </Button>
                     ))}
