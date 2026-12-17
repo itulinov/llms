@@ -7,12 +7,10 @@ export default function SectionSidebar({ model }) {
     return (
         <aside className={styles.root}>
             <h2 className={styles.heading}>
-                {section === 'structure'
-                    ? 'Оргструктура'
-                    : sections.find((s) => s[0] === section)?.[2]}
+                {sections.find(([id]) => id === section)?.[2]}
             </h2>
             {section === 'structure' ? (
-                <nav aria-label="Меню оргструктуры">
+                <nav aria-label="Меню персонала">
                     {Object.entries(entities).map(([id, title]) => (
                         <Button
                             key={id}

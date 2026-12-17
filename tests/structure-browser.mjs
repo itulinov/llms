@@ -37,9 +37,9 @@ else if(path.endsWith('/unassign')){position={...position,collaborator_id:null};
 else data=position;
 await route.fulfill({status:200,json:data});});
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
-await page.getByRole('navigation',{name:'Разделы LMS'}).getByRole('button',{name:'Сотрудники',exact:true}).click();
+await page.getByRole('navigation',{name:'Разделы LMS'}).getByRole('button',{name:'Персонал',exact:true}).click();
 const main = page.getByRole('main');
-const menu = page.getByRole('navigation', {name:'Меню оргструктуры'});
+const menu = page.getByRole('navigation', {name:'Меню персонала'});
 let employeeLayout;
 for (const [name, row, count] of [
     ['Сотрудники', 'Иванов Иван', 5],
@@ -74,6 +74,12 @@ for (const [name, row, count] of [
 const dialog = page.getByRole('dialog')
 const close = dialog.getByRole('button',{name:'Закрыть карточку'})
 const save = dialog.getByRole('button',{name:'Сохранить',exact:true})
+async function checkFieldOrder(section) {
+    const labels = await dialog.locator('form > div:first-child > label').evaluateAll(
+        fields => fields.map(field => field.firstChild.textContent.trim())
+    )
+    assert.deepEqual(labels, ['Код', 'Название', section === 'Организации' ? 'Отображаемое название' : 'Статус'])
+}
 for (const [section,row,type] of [
     ['Организации','Организация','Организация'],
     ['Подразделения','Разработка','Подразделение'],
@@ -82,6 +88,7 @@ for (const [section,row,type] of [
     await menu.getByRole('button',{name:section,exact:true}).click()
     await main.getByRole('row',{name:row,exact:true}).dblclick()
     await dialog.getByRole('heading',{name:row+' — '+type}).waitFor()
+    await checkFieldOrder(section)
     await dialog.locator('header').getByText('Сохранить').waitFor()
     const nav = dialog.getByRole('navigation',{name:'Разделы карточки'})
     assert.equal(await nav.locator('[aria-current=page]').innerText(),'Общие сведения')
@@ -123,6 +130,7 @@ for (const [section,title,type] of [
     await menu.getByRole('button',{name:section,exact:true}).click()
     await main.getByRole('button',{name:'Новая запись'}).click()
     await dialog.getByRole('heading',{name:title}).waitFor()
+    await checkFieldOrder(section)
     await dialog.getByLabel('Название',{exact:true}).fill('Пример')
     if (section!=='Организации') {
         await dialog.getByRole('radio',{name:'Компания 0',exact:true}).check()

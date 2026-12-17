@@ -1,46 +1,29 @@
 .root {
     display: flex;
     flex-direction: column;
-    background: #17243b;
-    color: white;
-    padding: 12px 4px;
-    gap: 10px;
-}
-
-@media (max-width: 800px) {
-    .root {
-        flex-direction: row;
-        flex-wrap: wrap;
-        padding: 6px;
-    }
-}
-
-.root span {
-    display: block;
-    padding: 11px 12px;
-    border-radius: 8px;
-    font-size: 24px;
-    color: #dae2ef;
-    text-decoration: none;
-    opacity: 0.58;
+    background: #f7f8fd;
+    color: #141622;
+    border-right: 1px solid #d5deef;
+    overflow-y: auto;
 }
 
 .root button {
-    margin: 0;
-    padding: 10px 2px;
-    background: transparent;
+    display: grid;
+    place-items: center;
+    flex: none;
     width: 100%;
-    transition:
-        background-color 150ms,
-        color 150ms;
-    cursor: pointer;
-    border-radius: 6px;
+    height: 64px;
+    margin: 0;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 24px;
+    transition: background-color 150ms, color 150ms;
 }
 
-.brand {
-    text-align: center;
-    font-weight: 700;
-    padding: 10px 0;
+.root svg {
+    display: block;
 }
 
 .user {
@@ -50,27 +33,27 @@
 
 .user > span {
     font-size: 11px;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    color: #536884;
 }
 
 .root button:hover {
-    background: #3b5277;
-    color: #fff;
+    background: #edf1ff;
+    color: #294dce;
 }
 
 .root button.active {
-    background: #295cb5;
-    box-shadow: inset 3px 0 #8ab4ff;
+    background: white;
+    color: #315cff;
+    box-shadow: inset 3px 0 currentColor;
 }
 
 .root button.active:hover {
-    background: #3973d1;
+    background: #eff3ff;
 }
 
 .root button:focus-visible {
-    outline: 3px solid #8ab4ff;
-    outline-offset: 2px;
+    outline: 2px solid #315cff;
+    outline-offset: -3px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -80,20 +63,24 @@
 }
 
 @media (max-width: 800px) {
+    .root {
+        flex-direction: row;
+        flex-wrap: wrap;
+        flex-shrink: 0;
+        border-right: 0;
+        border-bottom: 1px solid #d5deef;
+    }
     .root button {
-        width: auto;
-        padding: 8px;
+        width: 44px;
+        height: 44px;
+        font-size: 20px;
     }
-    .root span {
-        font-size: 16px;
-    }
-    .brand {
-        display: none;
+    .root button.active {
+        box-shadow: inset 0 -3px currentColor;
     }
     .user {
         display: flex;
         align-items: center;
-        gap: 8px;
         margin: 0 0 0 auto;
     }
 }

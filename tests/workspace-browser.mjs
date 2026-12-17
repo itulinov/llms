@@ -33,7 +33,19 @@ assert.deepEqual(await workspace.getByRole('columnheader').allTextContents(), [
 await workspace.getByRole('button', { name: 'Новая запись', exact: true }).click();
 await page.getByRole('heading', { name: 'Новый сотрудник', exact: true }).waitFor();
 await page.getByRole('button', { name: 'Закрыть карточку', exact: true }).click();
-await page.getByRole('heading',{name:'Оргструктура',exact:true}).click();assert.equal(await page.getByRole('navigation',{name:'Меню оргструктуры'}).getByRole('button').count(),4);
+await page.getByRole('heading',{name:'Персонал',exact:true}).waitFor()
+const navigation = page.getByRole('navigation',{name:'Разделы LMS'})
+assert.equal(await navigation.getByText('LMS',{exact:true}).count(),0)
+const personnel = navigation.getByRole('button',{name:'Персонал'})
+assert.equal(await personnel.getAttribute('aria-current'),'page')
+assert.equal((await personnel.locator('svg').boundingBox()).width,22)
+const items = page.getByRole('navigation',{name:'Меню персонала'}).getByRole('button')
+assert.deepEqual(await items.allTextContents(),['Сотрудники','Организации','Подразделения','Должности'])
+const bounds = await items.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect()))
+bounds.forEach(({top,height}, i) => {
+    assert.equal(height,22)
+    assert.equal(top,bounds[0].top + i * 22)
+})
 const menu=page.getByRole('button',{name:'Организации',exact:true});const baseColor=await menu.evaluate(e=>getComputedStyle(e).backgroundColor);await menu.hover();await page.waitForTimeout(180);assert.notEqual(await menu.evaluate(e=>getComputedStyle(e).backgroundColor),baseColor);
 const rail=page.getByRole('button',{name:'Курсы',exact:true});const railBase=await rail.evaluate(e=>getComputedStyle(e).backgroundColor);await rail.hover();await page.waitForTimeout(180);assert.notEqual(await rail.evaluate(e=>getComputedStyle(e).backgroundColor),railBase);
 const tableScroll = workspace.locator('[data-list-scroll]')
@@ -61,7 +73,7 @@ await page.getByRole('row',{name:'Иванов 250',exact:true}).waitFor();asser
 assert.equal(await page.getByRole('button',{name:'Новая запись',exact:true}).evaluate(e=>document.activeElement===e),true);
 const position = await tableScroll.evaluate(el=>el.scrollTop)
 assert.ok(position>0)
-await page.getByRole('button',{name:'Организации',exact:true}).click();await page.getByRole('row',{name:'Компания',exact:true}).waitFor();await page.getByRole('navigation',{name:'Меню оргструктуры'}).getByRole('button',{name:'Сотрудники',exact:true}).click();await page.getByRole('row',{name:'Иванов 250',exact:true}).waitFor();
+await page.getByRole('button',{name:'Организации',exact:true}).click();await page.getByRole('row',{name:'Компания',exact:true}).waitFor();await page.getByRole('navigation',{name:'Меню персонала'}).getByRole('button',{name:'Сотрудники',exact:true}).click();await page.getByRole('row',{name:'Иванов 250',exact:true}).waitFor();
 assert.equal(await tableScroll.evaluate(el=>el.scrollTop),position)
 await page.getByRole('row',{name:'Иванов 52',exact:true}).dblclick();await page.getByLabel('Фамилия',{exact:true}).fill('Петров');page.once('dialog',d=>d.dismiss());await page.keyboard.press('Escape');assert.equal(await page.locator('dialog').evaluate(d=>d.open),true);page.once('dialog',d=>d.accept());await page.keyboard.press('Escape');assert.equal(await page.locator('dialog').evaluate(d=>d.open),false);await page.getByRole('row',{name:'Иванов 52',exact:true}).waitFor();await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Иванов 52');
 await page.getByRole('row',{name:'Иванов 52',exact:true}).focus();await page.keyboard.press('Enter');

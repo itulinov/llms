@@ -8,7 +8,7 @@ const entities = {
     positions: 'Должности'
 }
 const sections = [
-    ['structure', '⌘', 'Сотрудники'],
+    ['structure', null, 'Персонал'],
     ['courses', '▤', 'Курсы'],
     ['tests', '✓', 'Тесты'],
     ['surveys', '☷', 'Опросы']

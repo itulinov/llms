@@ -6,7 +6,6 @@ export default function NavigationRail({ model, user, onLogout }) {
     const { sections, section, setSection, showService } = model
     return (
         <nav className={styles.root} aria-label="Разделы LMS">
-            <div className={styles.brand}>LMS</div>
             {sections.map(([id, icon, title]) => (
                 <Button
                     key={id}
@@ -15,7 +14,9 @@ export default function NavigationRail({ model, user, onLogout }) {
                     title={title}
                     aria-current={section === id ? 'page' : undefined}
                     onClick={() => setSection(id)}>
-                    <span aria-hidden="true">{icon}</span>
+                    <span aria-hidden="true">
+                        {id === 'structure' ? <PersonnelIcon /> : icon}
+                    </span>
                 </Button>
             ))}
             <div className={styles.user}>
@@ -33,5 +34,18 @@ export default function NavigationRail({ model, user, onLogout }) {
                 </Button>
             </div>
         </nav>
+    )
+}
+
+function PersonnelIcon() {
+    return (
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round">
+            <circle cx="12" cy="4.5" r="2.5" />
+            <circle cx="4.5" cy="6" r="2" />
+            <circle cx="19.5" cy="6" r="2" />
+            <path d="M8 16V9h8v7h-1.5v6h-5v-6z" />
+            <path d="M8 10H2v6h1.5v5H8m8-11h6v6h-1.5v5H16" />
+        </svg>
     )
 }

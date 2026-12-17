@@ -32,7 +32,7 @@ export default function StructureForm({ model }) {
 
     return (
         <form className={styles.root} id="structure-details" onSubmit={save}>
-            {group(['name', 'code', type === 'orgs' ? 'disp_name' : 'status'])}
+            {group(['code', 'name', type === 'orgs' ? 'disp_name' : 'status'])}
             {type === 'subdivisions' && group(['formed_date', 'disbanded_date', 'is_disbanded'])}
             {type === 'positions' && group(['start_date', 'finish_date', 'is_boss'])}
             <StructureRelations type={type} value={value} onChange={updateFields} />
