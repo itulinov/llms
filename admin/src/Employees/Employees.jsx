@@ -1,7 +1,7 @@
 import React from 'react'
 import EmployeeList from './EmployeeList'
 import EmployeeCard from './EmployeeCard'
-import CardHeader from './EmployeeCard/CardHeader'
+import CardHeader from '../RecordCard/CardHeader'
 import { useEmployees } from './useEmployees'
 import styles from './Employees.module.css'
 

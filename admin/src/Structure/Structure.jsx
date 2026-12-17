@@ -8,26 +8,22 @@ export default function Structure(props) {
     const { embedded = false } = props
     const model = useStructure(props)
     const { error, busy } = model
-    const busyMessage = embedded ? 'Загрузка…' : 'Сохранение…'
-    const title = embedded ? null : <h1 className={styles.title}>Оргструктура</h1>
-    const notice = error ? (
-        <p role="alert" className={styles.error}>
-            {error}
-        </p>
-    ) : null
-    const loading = busy ? <p role="status">{busyMessage}</p> : null
-    const content = embedded ? (
-        <StructureEditor model={model} />
-    ) : (
-        <StructureColumns model={model} />
-    )
+    if (embedded) {
+        return (
+            <StructureEditor
+                model={model}
+                initialType={props.initialType}
+                onClose={props.onClose}
+            />
+        )
+    }
 
     return (
         <section className={styles.root}>
-            {title}
-            {notice}
-            {loading}
-            {content}
+            <h1 className={styles.title}>Оргструктура</h1>
+            {error && <p role="alert" className={styles.error}>{error}</p>}
+            {busy && <p role="status">Сохранение…</p>}
+            <StructureColumns model={model} />
         </section>
     )
 }

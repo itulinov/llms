@@ -1,6 +1,7 @@
 export const configs = {
     orgs: {
         title: 'Организация',
+        newTitle: 'Новая организация',
         fields: {
             code: 'Код',
             name: 'Название',
@@ -9,6 +10,7 @@ export const configs = {
     },
     subdivisions: {
         title: 'Подразделение',
+        newTitle: 'Новое подразделение',
         fields: {
             code: 'Код',
             name: 'Название',
@@ -19,7 +21,8 @@ export const configs = {
         }
     },
     positions: {
-        title: 'Штатная единица',
+        title: 'Должность',
+        newTitle: 'Новая должность',
         fields: {
             code: 'Код',
             name: 'Название',

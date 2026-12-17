@@ -1,4 +1,31 @@
-.root {
+.flag {
+    display: flex;
+    align-items: center;
+    min-height: 28px;
+}
+.flag input {
+    margin-top: 0;
+}
+.flag input:focus-visible {
+    outline: 1px solid #66717e;
+}
+.status {
+    width: 150px;
+    color: #536884;
+}
+.status select {
     display: block;
-    margin: 16px 0;
+    width: 100%;
+    min-height: 28px;
+    padding: 4px 6px;
+    margin-top: 4px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    color: #202b3b;
+    background: white;
+}
+@media (max-width: 700px) {
+    .status {
+        width: 100%;
+    }
 }

@@ -1,5 +1,5 @@
 import React from 'react'
-import EmployeeField from './EmployeeField'
+import CardField from '../../RecordCard/CardField'
 import SexField from './SexField'
 import EmploymentFields from './EmploymentFields'
 import WorkRelations from './WorkRelations'
@@ -18,11 +18,11 @@ export default function EmployeeForm({ model }) {
         <form className={styles.root} id="employee-details" onSubmit={save}>
             <div className={styles.group}>
                 {nameFields.map((field) => (
-                    <EmployeeField key={field.name} {...fieldProps} {...field} />
+                    <CardField key={field.name} {...fieldProps} {...field} />
                 ))}
                 <SexField value={card.sex} update={update} />
                 <div className={styles.birthDate}>
-                    <EmployeeField
+                    <CardField
                         {...fieldProps}
                         name="birth_date"
                         label="Дата рождения"
@@ -31,19 +31,19 @@ export default function EmployeeForm({ model }) {
                 </div>
             </div>
             <div className={styles.group}>
-                <EmployeeField
+                <CardField
                     {...fieldProps}
                     name="login"
                     label="Кадровый логин"
                     error={loginError}
                 />
-                <EmployeeField
+                <CardField
                     {...fieldProps}
                     name="email"
                     label="Email"
                     type="email"
                 />
-                <EmployeeField {...fieldProps} name="code" label="Код" />
+                <CardField {...fieldProps} name="code" label="Код" />
             </div>
             <EmploymentFields {...fieldProps} />
             <WorkRelations card={card} />

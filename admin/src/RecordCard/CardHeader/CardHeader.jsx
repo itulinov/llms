@@ -1,15 +1,15 @@
 import React from 'react'
-import Button from '../../../Button'
+import Button from '../../Button'
 import styles from './CardHeader.module.css'
 
 export default function CardHeader({
     title,
     onClose,
-    saveVisible = false,
+    formId,
     busy
 }) {
-    const save = saveVisible ? (
-        <Button type="submit" form="employee-details" disabled={busy}>
+    const save = formId ? (
+        <Button type="submit" form={formId} disabled={busy}>
             Сохранить
         </Button>
     ) : null

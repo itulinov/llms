@@ -10,26 +10,23 @@ export default function RecordDialog({ model, onUnauthorized }) {
         dialog,
         close,
         editor,
-        entities,
         service,
         dirty,
         saving,
         setRevision
     } = model
-    const title =
-        editor?.entity === 'service' ? 'Состояние API' : entities[editor?.entity]
 
     function cancel(event) {
         event.preventDefault()
         close()
     }
     const callbacks = getEditorCallbacks({ dirty, saving, setRevision })
-    const employee = editor?.entity === 'collaborators'
-    const contentClass = employee ? styles.employeeContent : styles.content
-    const header = employee ? null : (
+    const isCard = editor?.entity !== 'service'
+    const contentClass = isCard ? styles.cardContent : styles.content
+    const header = isCard ? null : (
         <header className={styles.header}>
             <h1 className={styles.title} id="editor-title">
-                {title}
+                Состояние API
             </h1>
             <Button onClick={close}>Закрыть карточку</Button>
         </header>

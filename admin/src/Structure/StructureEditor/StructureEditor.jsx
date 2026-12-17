@@ -1,32 +1,61 @@
-import React from 'react'
+import React, { useState } from 'react'
 import Button from '../../Button'
-import styles from './StructureEditor.module.css'
+import RecordCard from '../../RecordCard'
+import CardHeader from '../../RecordCard/CardHeader'
 import StructureForm from '../StructureForm'
 import PositionAssignment from '../PositionAssignment'
 import { configs } from '../helpers'
+import styles from './StructureEditor.module.css'
 
-export default function StructureEditor({ model }) {
-    const { editor, busy, reload, save, setEditor, setDirty } = model
+export default function StructureEditor({ model, initialType, onClose }) {
+    const { editor, busy, error, reload } = model
+    const [page, setPage] = useState('general')
     if (!editor) {
-        return null
+        if (!initialType) return null
+        return (
+            <>
+                <CardHeader title={configs[initialType].title} onClose={onClose} />
+                <p className={styles.message} role={error ? 'alert' : 'status'}>
+                    {error || 'Загрузка карточки…'}
+                </p>
+            </>
+        )
     }
-    const reloadDisabled = busy || !editor.value.id
+
+    const { type, value } = editor
+    const { title, newTitle } = configs[type]
+    const assignment = type === 'positions' && value.id
+    const form = <StructureForm model={model} />
+    const refresh = value.id && (
+        <Button className={styles.reload} disabled={busy} onClick={reload}>
+            Загрузить актуальную карточку
+        </Button>
+    )
+    if (!initialType) {
+        return (
+            <>
+                <h2>{title}</h2>
+                {form}
+                <Button form="structure-details" type="submit" disabled={busy}>Сохранить</Button>
+                {refresh}
+                {assignment && <PositionAssignment model={model} />}
+            </>
+        )
+    }
+
     return (
-        <div className={styles.root}>
-            <h2 className={styles.heading}>{configs[editor.type].title}</h2>
-            <StructureForm
-                save={save}
-                editor={editor}
-                setEditor={setEditor}
-                setDirty={setDirty}
-                busy={busy}
-            />
-            <Button disabled={reloadDisabled} onClick={reload}>
-                Загрузить актуальную карточку
-            </Button>
-            {editor.type === 'positions' && editor.value.id && (
-                <PositionAssignment model={model} />
-            )}
-        </div>
+        <RecordCard
+            title={value.id ? value.name + ' — ' + title : newTitle}
+            onClose={onClose}
+            formId="structure-details"
+            busy={busy}
+            sections={assignment ? { assignment: 'Закрепление сотрудника' } : undefined}
+            page={page}
+            onChange={setPage}>
+            {error && <p className={styles.error} role="alert">{error}</p>}
+            {error && refresh}
+            {busy && <p role="status">Загрузка…</p>}
+            {page === 'general' ? form : <PositionAssignment model={model} />}
+        </RecordCard>
     )
 }

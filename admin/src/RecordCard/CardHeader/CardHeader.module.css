@@ -5,6 +5,7 @@
     background: #fff;
 }
 .title {
+    overflow-wrap: anywhere;
     margin: 0;
     padding: 8px 16px;
     background: #f4f6fb;

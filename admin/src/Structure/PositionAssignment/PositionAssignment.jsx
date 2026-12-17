@@ -20,7 +20,7 @@ export default function PositionAssignment({ model }) {
 
     return (
         <section className={styles.root}>
-            <h3>Закрепление сотрудника</h3>
+            {dirty && <p>Сохраните изменения в разделе «Общие сведения», чтобы изменить закрепление.</p>}
             <p>{title}</p>
             <label className={styles.label}>
                 Кадровая дата

@@ -1,3 +1,8 @@
 .root {
-    max-width: 650px;
+    min-width: 0;
+    font-size: 13px;
+}
+.group {
+    composes: group from '../../RecordCard/Fields.module.css';
+    align-items: flex-end;
 }

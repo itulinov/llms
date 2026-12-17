@@ -1,0 +1,15 @@
+.group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 0 0 16px;
+    margin-bottom: 16px;
+    border-bottom: 1px solid #e1e7f0;
+}
+@media (max-width: 700px) {
+    .group {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

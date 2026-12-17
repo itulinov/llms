@@ -1,15 +1,16 @@
 import React, { useId } from 'react'
 import DateField from './DateField'
-import Input from '../../../Input'
-import styles from './EmployeeField.module.css'
+import Input from '../../Input'
+import styles from './CardField.module.css'
 
-export default function EmployeeField({
+export default function CardField({
     card,
     name,
     label,
     update,
     type = 'text',
     required,
+    wide,
     error
 }) {
     const errorId = useId()
@@ -38,7 +39,7 @@ export default function EmployeeField({
     ) : null
 
     return (
-        <label className={styles.root}>
+        <label className={wide ? styles.wide : styles.root}>
             {label}
             <Input
                 aria-label={label}

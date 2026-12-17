@@ -124,14 +124,14 @@ export function useStructure(props) {
                 code: '',
                 ...(type === 'subdivisions'
                     ? {
-                          org_id: org.id,
+                          org_id: org?.id,
                           parent_id: null,
                           status: 'active',
                           is_disbanded: false
                       }
                     : {}),
                 ...(type === 'positions'
-                    ? { subdivision_id: sub.id, status: 'active', is_boss: false }
+                    ? { subdivision_id: sub?.id, status: 'active', is_boss: false }
                     : {}),
                 ...value
             },
@@ -211,15 +211,15 @@ export function useStructure(props) {
         }))
     }
     async function reload() {
-        if (!leave()) {
-            return
-        }
+        setBusy(true)
         try {
             const { type, value } = editor
             const current = await api(type + '/' + value.id)
             edit(type, current)
         } catch (error) {
             report(error)
+        } finally {
+            setBusy(false)
         }
     }
 

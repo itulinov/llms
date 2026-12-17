@@ -1,8 +1,8 @@
 import React from 'react'
-import Button from '../../../../../../Button'
+import Button from '../../../../../Button'
 import CalendarYear from './CalendarYear'
 import { months } from './helpers'
-import Select from '../../../../../../Select'
+import Select from '../../../../../Select'
 import styles from './CalendarHeader.module.css'
 
 export default function CalendarHeader({ month, onChange }) {

@@ -1,42 +1,49 @@
 import React from 'react'
 import Input from '../../../Input'
 import Select from '../../../Select'
+import CardField from '../../../RecordCard/CardField'
 import styles from './StructureField.module.css'
 
-export default function StructureField({ name, label, value, onChange }) {
-    const checkbox = name.startsWith('is_')
-    const date = name.endsWith('_date')
-    const inputType = checkbox ? 'checkbox' : date ? 'date' : 'text'
-    const inputValue = checkbox ? undefined : (value ?? '')
-    const required = name === 'name'
-
-    function change(event) {
-        const nextValue = checkbox ? event.target.checked : event.target.value
-        onChange({ [name]: nextValue })
+export default function StructureField({ name, label, card, onChange }) {
+    function update(key, value) {
+        onChange({ [key]: value })
     }
 
-    const control =
-        name === 'status' ? (
-            <Select value={value || 'active'} onChange={change}>
-                <option>active</option>
-                <option>plan</option>
-                <option>project</option>
-                <option>close</option>
-                <option>cancel</option>
-            </Select>
-        ) : (
-            <Input
-                type={inputType}
-                checked={Boolean(value)}
-                value={inputValue}
-                required={required}
-                onChange={change}
-            />
+    if (name.startsWith('is_')) {
+        return (
+            <label className={styles.flag}>
+                <Input
+                    type="checkbox"
+                    checked={Boolean(card[name])}
+                    onChange={event => update(name, event.target.checked)}
+                />
+                {label}
+            </label>
         )
+    }
+    if (name === 'status') {
+        return (
+            <label className={styles.status}>
+                {label}
+                <Select value={card.status || 'active'} onChange={e => update(name, e.target.value)}>
+                    <option value="active">Действует</option>
+                    <option value="plan">План</option>
+                    <option value="project">Проект</option>
+                    <option value="close">Закрыто</option>
+                    <option value="cancel">Отменено</option>
+                </Select>
+            </label>
+        )
+    }
     return (
-        <label className={styles.root}>
-            {label}
-            {control}
-        </label>
+        <CardField
+            card={card}
+            name={name}
+            label={label}
+            update={update}
+            required={name === 'name'}
+            wide={name === 'name' || name === 'disp_name'}
+            type={name.endsWith('_date') ? 'date' : 'text'}
+        />
     )
 }

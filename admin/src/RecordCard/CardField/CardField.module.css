@@ -32,3 +32,12 @@
     margin-top: 4px;
     color: #ac3434;
 }
+.wide {
+    composes: root;
+    width: min(312px, 100%);
+}
+@media (max-width: 700px) {
+    .wide {
+        width: 100%;
+    }
+}

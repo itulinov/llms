@@ -1,5 +1,5 @@
 import React from 'react'
-import Button from '../../../../../../Button'
+import Button from '../../../../../Button'
 import { getDays, todayISO } from '../../helpers'
 import styles from './CalendarDays.module.css'
 

@@ -1,3 +1,15 @@
 .root {
-    display: contents;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: flex-start;
+}
+.fixed {
+    composes: root from '../../../RecordCard/Relations.module.css';
+    width: min(312px, 100%);
+}
+@media (max-width: 700px) {
+    .fixed {
+        width: 100%;
+    }
 }

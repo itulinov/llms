@@ -1,5 +1,5 @@
 import React from 'react'
-import styles from './WorkRelations.module.css'
+import styles from '../../../RecordCard/Relations.module.css'
 
 export default function WorkRelations({ card }) {
     const position = card.position_name || 'Должность не назначена'

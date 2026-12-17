@@ -1,5 +1,5 @@
 import React from 'react'
-import Input from '../../../../../../../Input'
+import Input from '../../../../../../Input'
 import styles from './CalendarYear.module.css'
 
 export default function CalendarYear({ year, onChange }) {

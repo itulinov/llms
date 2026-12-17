@@ -4,7 +4,6 @@
     scroll-padding-top: 24px;
     max-width: 100%;
     background: white;
-    border-bottom: 1px solid #d5deef;
 }
 
 .root:focus-visible {

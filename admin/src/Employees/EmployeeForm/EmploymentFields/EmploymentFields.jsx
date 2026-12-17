@@ -1,6 +1,6 @@
 import React from 'react'
 import Input from '../../../Input'
-import EmployeeField from '../EmployeeField'
+import CardField from '../../../RecordCard/CardField'
 import styles from './EmploymentFields.module.css'
 
 export default function EmploymentFields({ card, update }) {
@@ -10,14 +10,14 @@ export default function EmploymentFields({ card, update }) {
 
     return (
         <div className={styles.root}>
-            <EmployeeField
+            <CardField
                 card={card}
                 update={update}
                 name="hire_date"
                 label="Дата приёма"
                 type="date"
             />
-            <EmployeeField
+            <CardField
                 card={card}
                 update={update}
                 name="dismiss_date"

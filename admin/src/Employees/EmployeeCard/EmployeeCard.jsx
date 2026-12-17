@@ -1,9 +1,12 @@
 import React from 'react'
 import { useState } from 'react'
-import CardHeader from './CardHeader'
-import CardNavigation from './CardNavigation'
+import RecordCard from '../../RecordCard'
 import CardPanel from './CardPanel'
-import styles from './EmployeeCard.module.css'
+
+const sections = {
+    positions: 'Должности и история',
+    access: 'Доступ в LMS'
+}
 
 export default function EmployeeCard({ model, onClose, onUnauthorized }) {
     const { card, busy, mayLeave, setCard, setDirty } = model
@@ -11,7 +14,6 @@ export default function EmployeeCard({ model, onClose, onUnauthorized }) {
     const title = card.fullname
         ? card.fullname + ' — Сотрудник'
         : 'Новый сотрудник'
-    const saveVisible = page === 'general'
 
     function back() {
         if (mayLeave()) {
@@ -21,25 +23,15 @@ export default function EmployeeCard({ model, onClose, onUnauthorized }) {
     }
 
     return (
-        <section className={styles.root}>
-            <CardHeader
-                title={title}
-                onClose={onClose || back}
-                saveVisible={saveVisible}
-                busy={busy}
-            />
-            <div className={styles.layout}>
-                <CardNavigation
-                    page={page}
-                    onChange={setPage}
-                    persisted={Boolean(card.id)}
-                />
-                <CardPanel
-                    page={page}
-                    model={model}
-                    onUnauthorized={onUnauthorized}
-                />
-            </div>
-        </section>
+        <RecordCard
+            title={title}
+            onClose={onClose || back}
+            formId="employee-details"
+            busy={busy}
+            sections={card.id ? sections : undefined}
+            page={page}
+            onChange={setPage}>
+            <CardPanel page={page} model={model} onUnauthorized={onUnauthorized} />
+        </RecordCard>
     )
 }

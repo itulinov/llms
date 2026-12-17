@@ -1,4 +1,5 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
+import { structureApi } from '../../../structure-api'
 import EntityLookup from '../../../EntityLookup'
 import styles from './StructureRelations.module.css'
 
@@ -30,10 +31,14 @@ export default function StructureRelations({ type, value, onChange }) {
                 onChange={changeSubdivision}
             />
         ) : null
-    const note =
-        position && existing ? (
-            <p>Подразделение закреплено при создании.</p>
-        ) : null
+    if (existing) {
+        return (
+            <div className={styles.root}>
+                <FixedRelations orgId={value.org_id} subdivisionId={position ? value.subdivision_id : null} />
+                {lookup}
+            </div>
+        )
+    }
 
     return (
         <div className={styles.root}>
@@ -41,11 +46,43 @@ export default function StructureRelations({ type, value, onChange }) {
                 label="Организация"
                 path="orgs"
                 value={value.org_id}
-                disabled={existing}
                 onChange={changeOrg}
             />
             {lookup}
-            {note}
         </div>
+    )
+}
+
+function FixedRelations({ orgId, subdivisionId }) {
+    const [org, setOrg] = useState('')
+    const [subdivision, setSubdivision] = useState('')
+    const [error, setError] = useState('')
+    useEffect(() => {
+        const controller = new AbortController()
+        async function load() {
+            const read = path => structureApi(path, 'GET', undefined, controller.signal)
+            const sub = subdivisionId && await read('subdivisions/' + subdivisionId)
+            if (sub) setSubdivision(sub.name)
+            const organization = await read('orgs/' + (sub?.org_id || orgId))
+            setOrg(organization.name)
+        }
+        load().catch(e => {
+            if (!controller.signal.aborted) setError(e.message)
+        })
+        return () => controller.abort()
+    }, [orgId, subdivisionId])
+
+    return (
+        <>
+            <dl className={styles.fixed}>
+                <div><dt>Организация</dt><dd>{org || '—'}</dd></div>
+            </dl>
+            {subdivisionId && (
+                <dl className={styles.fixed}>
+                    <div><dt>Подразделение</dt><dd>{subdivision || '—'}</dd></div>
+                </dl>
+            )}
+            {error && <p role="alert">{error}</p>}
+        </>
     )
 }

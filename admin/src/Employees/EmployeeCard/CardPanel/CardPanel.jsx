@@ -25,7 +25,7 @@ export default function CardPanel({ page, model, onUnauthorized }) {
     ) : null
 
     return (
-        <div className={styles.root}>
+        <>
             {notice}
             {loading}
             {refresh}
@@ -34,6 +34,6 @@ export default function CardPanel({ page, model, onUnauthorized }) {
                 <Assignments id={card.id} onUnauthorized={onUnauthorized} />
             )}
             {page === 'access' && card.id && <EmployeeAccess model={model} />}
-        </div>
+        </>
     )
 }

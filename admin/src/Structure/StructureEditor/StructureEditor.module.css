@@ -1,8 +1,13 @@
-.heading {
-    margin: 0 0 20px;
-    font-size: 19px;
+.message {
+    padding: 0 16px;
 }
-
-.root {
-    display: contents;
+.error {
+    color: #ac3434;
+    overflow-wrap: anywhere;
+}
+button.reload {
+    margin: 0 0 16px;
+    padding: 6px 12px;
+    border-radius: 2px;
+    font-size: 13px;
 }

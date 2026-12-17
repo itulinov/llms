@@ -9,6 +9,14 @@ let position={id:'pos',name:'Разработчик',subdivision_id:'sub',status
 await page.route('**/api/**',async route=>{const r=route.request(),url=new URL(r.url()),path=url.pathname;let data;
 if(path==='/api/auth/me')data={login:'admin',role:'admin'};
 else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
+else if(r.method()==='POST' && ['/api/admin/orgs','/api/admin/subdivisions','/api/admin/positions'].includes(path)){
+    data={...r.postDataJSON(),id:'new',updated_at:org.updated_at}
+}
+else if(path==='/api/admin/orgs/org')data=org;
+else if(path==='/api/admin/subdivisions/sub'){
+    if(r.method()==='PUT')return route.fulfill({status:409,json:{}})
+    data=sub
+}
 else if(path==='/api/admin/orgs' && url.searchParams.has('q')){
     const start = Number(url.searchParams.get('offset'))
     const items = Array.from({length:60},(_,i)=>({id:'org'+i,name:'Компания '+i}))
@@ -63,7 +71,39 @@ for (const [name, row, count] of [
     assert.ok(await main.locator('table').evaluate(t=>t.parentElement.scrollWidth>t.parentElement.clientWidth));
     await page.setViewportSize({width:1280,height:720});
 }
-await page.getByRole('row',{name:'Разработчик',exact:true}).dblclick();
+const dialog = page.getByRole('dialog')
+const close = dialog.getByRole('button',{name:'Закрыть карточку'})
+const save = dialog.getByRole('button',{name:'Сохранить',exact:true})
+for (const [section,row,type] of [
+    ['Организации','Организация','Организация'],
+    ['Подразделения','Разработка','Подразделение'],
+    ['Должности','Разработчик','Должность']
+]) {
+    await menu.getByRole('button',{name:section,exact:true}).click()
+    await main.getByRole('row',{name:row,exact:true}).dblclick()
+    await dialog.getByRole('heading',{name:row+' — '+type}).waitFor()
+    await dialog.locator('header').getByText('Сохранить').waitFor()
+    const nav = dialog.getByRole('navigation',{name:'Разделы карточки'})
+    assert.equal(await nav.locator('[aria-current=page]').innerText(),'Общие сведения')
+    assert.equal((await nav.boundingBox()).width,247)
+    const name = dialog.getByLabel('Название',{exact:true})
+    assert.equal((await name.boundingBox()).height,28)
+    if (section==='Подразделения') {
+        await name.fill('Изменение')
+        await save.click()
+        await dialog.getByRole('alert').waitFor()
+        page.once('dialog',d=>d.accept())
+        await dialog.getByText('Загрузить актуальную карточку').click()
+        await page.waitForFunction(()=>document.querySelector('dialog input[aria-label="Название"]').value==='Разработка')
+    }
+    if (section==='Должности') {
+        await dialog.locator('dd').getByText('Разработка').waitFor()
+        break
+    }
+    await close.click()
+}
+await dialog.getByRole('button',{name:'Закрепление сотрудника'}).click()
+assert.equal(await save.count(),0)
 await page.getByRole('button',{name:'Найти сотрудника',exact:true}).click();
 const picker = page.getByRole('radiogroup',{name:'Сотрудник'})
 for (const i of [49,99])
@@ -75,6 +115,26 @@ await page.getByRole('button',{name:'Открепить',exact:true}).click();
 await page.getByRole('button',{name:'Закрепить',exact:true}).waitFor();
 await page.setViewportSize({width:375,height:812});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();
+for (const [section,title,type] of [
+    ['Организации','Новая организация','Организация'],
+    ['Должности','Новая должность','Должность'],
+    ['Подразделения','Новое подразделение','Подразделение']
+]) {
+    await menu.getByRole('button',{name:section,exact:true}).click()
+    await main.getByRole('button',{name:'Новая запись'}).click()
+    await dialog.getByRole('heading',{name:title}).waitFor()
+    await dialog.getByLabel('Название',{exact:true}).fill('Пример')
+    if (section!=='Организации') {
+        await dialog.getByRole('radio',{name:'Компания 0',exact:true}).check()
+        const sub = dialog.getByRole('radio',{name:'Разработка'})
+        await sub.waitFor()
+        if (section==='Должности') await sub.check()
+    }
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth))
+    await save.click()
+    await dialog.getByRole('heading',{name:'Пример — '+type}).waitFor()
+    await close.click()
+}
 await page.getByRole('button',{name:'Подразделения',exact:true}).click();
 await page.getByRole('row',{name:'Разработка',exact:true}).waitFor();
 await main.getByRole('button',{name:'Новая запись'}).click()
