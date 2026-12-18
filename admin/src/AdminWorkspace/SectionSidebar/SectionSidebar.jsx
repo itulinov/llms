@@ -4,6 +4,7 @@ import Button from '../../Button'
 import styles from './SectionSidebar.module.css'
 export default function SectionSidebar({ model }) {
     const { section, sections, entities, entity, setEntity } = model
+    const ids = Object.keys(entities)
     return (
         <aside className={styles.root}>
             <h2 className={styles.heading}>
@@ -11,14 +12,18 @@ export default function SectionSidebar({ model }) {
             </h2>
             {section === 'structure' ? (
                 <nav aria-label="Меню персонала">
-                    {Object.entries(entities).map(([id, title]) => (
-                        <Button
-                            key={id}
-                            className={entity === id ? styles.active : undefined}
-                            aria-current={entity === id ? 'page' : undefined}
-                            onClick={() => setEntity(id)}>
-                            {title}
-                        </Button>
+                    {[ids.slice(0, 2), ids.slice(2)].map(group => (
+                        <div className={styles.group} key={group[0]}>
+                            {group.map(id => (
+                                <Button
+                                    key={id}
+                                    className={entity === id ? styles.active : undefined}
+                                    aria-current={entity === id ? 'page' : undefined}
+                                    onClick={() => setEntity(id)}>
+                                    {entities[id]}
+                                </Button>
+                            ))}
+                        </div>
                     ))}
                 </nav>
             ) : (

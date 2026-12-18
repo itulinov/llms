@@ -16,6 +16,11 @@
 
 .root nav {
     display: grid;
+    gap: 16px;
+}
+
+.group {
+    display: grid;
 }
 
 .root nav button {
@@ -62,7 +67,7 @@
         height: 36px;
         padding: 0 8px;
     }
-    .root nav {
+    .group {
         display: flex;
         flex-wrap: wrap;
     }

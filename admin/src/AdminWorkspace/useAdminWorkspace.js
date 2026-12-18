@@ -3,11 +3,11 @@ import { useEffect, useRef, useState } from 'react'
 import { structureApi } from '../structure-api'
 const entities = {
     collaborators: 'Сотрудники',
+    accounts: 'Администраторы',
     positions: 'Должности',
     position_commons: 'Типовые должности',
     subdivisions: 'Подразделения',
-    orgs: 'Организации',
-    accounts: 'Администраторы'
+    orgs: 'Организации'
 }
 const sections = [
     ['structure', null, 'Персонал'],
