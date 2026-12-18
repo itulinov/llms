@@ -1,9 +1,14 @@
-.root {
-    min-width: 0;
+input.root {
+    width: 5ch;
     margin: 0;
-    padding: 3px;
+    padding: 6px 0;
+    border: 0;
+    border-radius: 3px;
+    color: inherit;
+    text-align: center;
+    font: inherit;
 }
-.root:focus-visible {
-    outline: none;
-    background: #eef0f2;
+input.root:hover,
+input.root:focus {
+    background: #edf3ff;
 }

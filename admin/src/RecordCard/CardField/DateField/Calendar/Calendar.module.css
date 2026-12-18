@@ -1,14 +1,30 @@
 .root {
-    position: absolute;
-    inset-inline-end: 0;
-    top: calc(100% + 4px);
-    z-index: 1;
-    width: 252px;
-    max-width: calc(100vw - 32px);
-    padding: 8px;
-    background: #fff;
-    color: #202b3b;
-    border: 1px solid #bac8db;
+    position: fixed;
+    z-index: 10;
+    width: min(288px, 100vw - 16px);
+    background: white;
+    color: #262626;
+    font-size: 14px;
     border-radius: 4px;
-    box-shadow: 0 4px 14px #25386426;
+    box-shadow: 0 4px 18px #202b3b26;
+}
+.content {
+    max-height: var(--available);
+    overflow: auto;
+}
+.root::before {
+    content: '';
+    position: absolute;
+    top: -5px;
+    left: clamp(14px, var(--pointer), 100% - 14px);
+    width: 10px;
+    height: 10px;
+    transform: translateX(-50%) rotate(45deg);
+    background: white;
+}
+.root[data-above='true'] {
+    transform: translateY(-100%);
+}
+.root[data-above='true']::before {
+    top: calc(100% - 5px);
 }

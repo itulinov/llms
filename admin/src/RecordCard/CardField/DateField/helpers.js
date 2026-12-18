@@ -38,14 +38,12 @@ export function getMonth(value) {
 
 export function getDays(month) {
     const offset = (month.getUTCDay() + 6) % 7
-    const end = new Date(month)
-    end.setUTCMonth(end.getUTCMonth() + 1, 0)
-    const days = Array.from({ length: end.getUTCDate() }, (_, offset) => {
+    return Array.from({ length: 42 }, (_, index) => {
         const date = new Date(month)
-        date.setUTCDate(offset + 1)
-        return date
+        date.setUTCDate(index + 1 - offset)
+        const year = date.getUTCFullYear()
+        return year >= 1 && year <= 9999 ? date : null
     })
-    return [...Array(offset).fill(null), ...days]
 }
 
 export function setDateValidity(element, invalid) {

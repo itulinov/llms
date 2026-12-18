@@ -1,19 +1,52 @@
 .root {
     display: grid;
-    grid-template-columns: 24px minmax(0, 1fr) 62px 24px;
-    gap: 4px;
+    grid-template-columns: 28px 28px 1fr 28px 28px;
     align-items: center;
-}
-.root :is(button, select) {
-    margin: 0;
-    padding: 3px;
-    min-width: 0;
+    padding: 0 8px;
+    height: 56px;
+    border-bottom: 1px solid #f0f0f0;
 }
 .root button {
-    font-size: 17px;
+    margin: 0;
+    padding: 0;
+    height: 36px;
+    background: transparent;
+    color: #888;
+    font: 20px Arial, sans-serif;
 }
-
-.root select:focus-visible {
-    outline: none;
-    background: #eef0f2;
+.root button:hover:enabled {
+    background: #edf3ff;
+    color: #202b3b;
+}
+.root button:disabled {
+    cursor: default;
+}
+.forward {
+    display: block;
+    transform: scaleX(-1);
+}
+.title {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    font-weight: 700;
+}
+.month {
+    position: relative;
+    padding: 6px 2px;
+    border-radius: 3px;
+}
+.month select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+.month:hover,
+.month:focus-within {
+    background: #edf3ff;
 }

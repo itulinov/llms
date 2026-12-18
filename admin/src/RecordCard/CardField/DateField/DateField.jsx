@@ -1,5 +1,5 @@
 import React from 'react'
-import { useId } from 'react'
+import { useId, useRef } from 'react'
 import Input from '../../../Input'
 import Button from '../../../Button'
 import Calendar from './Calendar'
@@ -9,6 +9,7 @@ import styles from './DateField.module.css'
 
 export default function DateField({ label, value, onChange, required }) {
     const id = useId()
+    const controls = useRef(null)
     const { expanded, root, trigger, toggle, close } = useDateCalendar()
     const date = displayDate(value)
     const triggerLabel = 'Открыть календарь: ' + label
@@ -25,7 +26,7 @@ export default function DateField({ label, value, onChange, required }) {
     }
 
     const calendar = expanded ? (
-        <Calendar id={id + '-calendar'} value={value} onChoose={choose} />
+        <Calendar anchor={controls} id={id + '-calendar'} value={value} onChoose={choose} />
     ) : null
 
     const connectInput = (element) => setDateValidity(element, invalid)
@@ -33,7 +34,7 @@ export default function DateField({ label, value, onChange, required }) {
     return (
         <div className={styles.root} ref={root}>
             <label htmlFor={id}>{label}</label>
-            <div className={styles.controls}>
+            <div ref={controls} className={styles.controls}>
                 <Input
                     id={id}
                     ref={connectInput}

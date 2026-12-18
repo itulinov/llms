@@ -30,28 +30,40 @@ export default function CalendarHeader({ month, onChange }) {
         onChange(next)
     }
 
+    function arrow(step, label) {
+        const targetYear = year + Math.floor((index + step) / 12)
+        return (
+            <Button
+                type="button"
+                aria-label={label}
+                disabled={targetYear < 1 || targetYear > 9999}
+                onClick={() => move(step)}>
+                <span aria-hidden="true" className={step > 0 ? styles.forward : undefined}>
+                    {Math.abs(step) === 12 ? '«' : '‹'}
+                </span>
+            </Button>
+        )
+    }
+
     return (
         <div className={styles.root}>
-            <Button
-                type="button"
-                aria-label="Предыдущий месяц"
-                onClick={() => move(-1)}>
-                ‹
-            </Button>
-            <Select aria-label="Месяц" value={index} onChange={changeMonth}>
-                {months.map((label, number) => (
-                    <option key={label} value={number}>
-                        {label}
-                    </option>
-                ))}
-            </Select>
-            <CalendarYear key={year} year={year} onChange={changeYear} />
-            <Button
-                type="button"
-                aria-label="Следующий месяц"
-                onClick={() => move(1)}>
-                ›
-            </Button>
+            {arrow(-12, 'Предыдущий год')}
+            {arrow(-1, 'Предыдущий месяц')}
+            <div className={styles.title}>
+                <div className={styles.month}>
+                    <span aria-hidden="true">{months[index].slice(0, 3)}</span>
+                    <Select aria-label="Месяц" value={index} onChange={changeMonth}>
+                        {months.map((label, number) => (
+                            <option key={label} value={number}>
+                                {label}
+                            </option>
+                        ))}
+                    </Select>
+                </div>
+                <CalendarYear key={year} year={year} onChange={changeYear} />
+            </div>
+            {arrow(1, 'Следующий месяц')}
+            {arrow(12, 'Следующий год')}
         </div>
     )
 }

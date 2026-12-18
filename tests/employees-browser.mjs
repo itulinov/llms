@@ -147,6 +147,31 @@ assert.deepEqual(await calendar.locator('span').filter({hasText:/^(Пн|Вт|С�
     'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'
 ]);
 assert.equal(await calendar.getByRole('option', {name:'Июль'}).evaluate(option => option.selected), true);
+assert.equal(await calendar.locator('button[aria-pressed]').count(), 42)
+assert.equal(await calendar.getByRole('button', {name:/16 июля 1986/}).getAttribute('aria-pressed'), 'true')
+const year = calendar.getByLabel('Год', {exact:true})
+await calendar.getByRole('button', {name:'Следующий год'}).click()
+assert.equal(await year.inputValue(), '1987')
+await year.fill('2024')
+await year.press('Enter')
+await calendar.getByLabel('Месяц', {exact:true}).selectOption('1')
+await calendar.getByRole('button', {name:/29 февраля 2024/}).waitFor()
+await calendar.getByRole('button', {name:'Следующий месяц'}).click()
+const leapDay = calendar.getByRole('button', {name:/29 февраля 2024/})
+assert.equal(await leapDay.getAttribute('data-outside'), 'true')
+await leapDay.click()
+assert.equal(await birthDate.inputValue(), '29.02.2024')
+await calendar.waitFor({state:'hidden'})
+await birthDate.fill('16.07.1986')
+for (const size of [{width:375,height:812}, desktop]) {
+    await page.setViewportSize(size)
+    await calendarButton.click()
+    const box = await calendar.boundingBox()
+    assert.ok(box.x >= 0 && box.x + box.width <= size.width)
+    assert.ok(box.y >= 0 && box.y + box.height <= size.height)
+    await page.keyboard.press('Escape')
+}
+await calendarButton.click()
 await page.keyboard.press('Escape');
 await calendar.waitFor({state:'hidden'});
 assert.equal(await page.getByRole('dialog').evaluate(dialog => dialog.open), true);

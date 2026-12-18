@@ -31,11 +31,12 @@ export default function CalendarDays({ month, selected, onChoose }) {
                         key={value}
                         type="button"
                         className={styles.day}
+                        data-outside={date.getUTCMonth() !== month.getUTCMonth()}
                         aria-label={fullDate.format(date)}
                         aria-current={current}
                         aria-pressed={value === selected}
                         onClick={() => onChoose(value)}>
-                        {date.getUTCDate()}
+                        <span>{date.getUTCDate()}</span>
                     </Button>
                 )
             })}
