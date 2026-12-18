@@ -72,7 +72,7 @@ assert.deepEqual(await items.allTextContents(),['Сотрудники','Адми
 const bounds = await items.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect()))
 bounds.forEach(({top,height}, i) => {
     assert.equal(height,22)
-    assert.equal(top,bounds[0].top + i * 22 + (i >= 2 ? 16 : 0))
+    assert.equal(top,bounds[0].top + i * 22 + (i >= 2 ? 8 : 0))
 })
 const menu=page.getByRole('button',{name:'Организации',exact:true});const baseColor=await menu.evaluate(e=>getComputedStyle(e).backgroundColor);await menu.hover();await page.waitForTimeout(180);assert.notEqual(await menu.evaluate(e=>getComputedStyle(e).backgroundColor),baseColor);
 const rail=page.getByRole('button',{name:'Курсы',exact:true});const railBase=await rail.evaluate(e=>getComputedStyle(e).backgroundColor);await rail.hover();await page.waitForTimeout(180);assert.notEqual(await rail.evaluate(e=>getComputedStyle(e).backgroundColor),railBase);
@@ -179,7 +179,7 @@ await page.locator('dialog li').filter({hasText:'#1 ·'}).waitFor()
 assert.equal(await page.locator('dialog').evaluate(d=>d.open),true);await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();await page.setViewportSize({width:375,height:812});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 const mobileMenu = await items.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect()))
 assert.equal(mobileMenu[0].top, mobileMenu[1].top)
-assert.equal(mobileMenu[2].top - mobileMenu[1].bottom, 16)
+assert.equal(mobileMenu[2].top - mobileMenu[1].bottom, 8)
 await page.getByRole('button',{name:'Курсы',exact:true}).click();await page.getByText('Раздел находится в разработке. Функциональность появится в следующих версиях LMS.',{exact:true}).waitFor();const touchContext=await browser.newContext({hasTouch:true,viewport:{width:375,height:812}});const touch=await touchContext.newPage();await touch.route('**/api/**',mock);await touch.goto(`http://127.0.0.1:${server.address().port}/`);await touch.getByRole('row',{name:'Иванов 50',exact:true}).scrollIntoViewIfNeeded()
 await touch.getByRole('row',{name:'Иванов 51',exact:true}).tap();await touch.getByRole('button',{name:'Открыть выбранную запись',exact:true}).tap();assert.equal(await touch.locator('dialog').evaluate(d=>d.open),true);await touchContext.close();
 console.log('PASS Firefox: таблицы, состояние, исчезновение строки, фокус, Escape и мобильная ширина');

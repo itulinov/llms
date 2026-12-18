@@ -16,7 +16,7 @@
 
 .root nav {
     display: grid;
-    gap: 16px;
+    gap: 8px;
 }
 
 .group {
