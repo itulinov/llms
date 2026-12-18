@@ -1,4 +1,5 @@
 import React, { useEffect, useEffectEvent, useId, useState } from 'react'
+import Select from '../Select'
 import RecordCard from '../RecordCard'
 import CardField from '../RecordCard/CardField'
 import RelationField from '../RecordCard/RelationField'
@@ -13,10 +14,12 @@ const columns = [
     ['Подразделение', item => item.subdivision_name]
 ]
 const emptyCredentials = { login: '', password: '', confirm: '' }
+const passwordLengthError = 'Пароль должен содержать от 12 до 128 символов.'
 const conflicts = {
+    last_active_admin: 'Нельзя заблокировать последнего активного администратора.',
     account_login_taken: 'Этот логин администратора уже используется.',
     employee_linked: 'Сотрудник уже привязан к другому администратору.',
-    employee_dismissed: 'Уволенного сотрудника нельзя привязать.',
+    employee_dismissed: 'Сотрудник уволен. Нельзя привязать его или активировать связанного администратора.',
     account_changed: 'Карточка изменена. Откройте её заново.'
 }
 
@@ -69,10 +72,15 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
         setError('')
     }
 
-    function choose(item) {
-        const id = item?.id ?? null
-        setDraft(id === account.collaborator_id ? null : { collaborator_id: id, fullname: item?.fullname })
+    function changeAccount(changes) {
+        const next = { ...current, ...changes }
+        const unchanged = next.collaborator_id === account.collaborator_id && next.is_active === account.is_active
+        setDraft(unchanged ? null : next)
         setError('')
+    }
+
+    function choose(item) {
+        changeAccount({ collaborator_id: item?.id ?? null, fullname: item?.fullname })
     }
 
     async function save(event) {
@@ -85,7 +93,7 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
                 return false
             }
             if ([...password].length < 12 || [...password].length > 128) {
-                setError('Пароль должен содержать от 12 до 128 символов.')
+                setError(passwordLengthError)
                 return false
             }
             if (password !== confirm) {
@@ -97,18 +105,19 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
         onBusy(true)
         setError('')
         try {
+            const changes = { collaborator_id: current.collaborator_id, is_active: current.is_active }
             const saved = creating
                 ? await structureApi('accounts', 'POST', {
-                    login: credentials.login.trim(), password: credentials.password,
-                    collaborator_id: current.collaborator_id
+                    login: credentials.login.trim(), password: credentials.password, ...changes
                 })
-                : await structureApi('accounts/' + account.id + '/collaborator', 'PUT', {
-                    collaborator_id: draft.collaborator_id, updated_at: account.updated_at
+                : await structureApi('accounts/' + account.id, 'PUT', {
+                    ...changes, updated_at: account.updated_at
                 })
             setCredentials(emptyCredentials)
             setAccount(saved)
             setDraft(null)
             onSaved()
+            if (!creating && account.is_active && !saved.is_active) onUnauthorized?.()
             return true
         } catch (e) {
             if (e.status === 401 || e.status === 403) onUnauthorized?.()
@@ -140,7 +149,7 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
         <RecordCard record={account || {}} title={creating ? 'Новый администратор' : (account?.login || login) + ' — Пользователь'}
             onClose={onClose} page="general" onChange={() => {}} busy={busy}
             formId={account ? formId : undefined} dirty={dirty} save={save} closePrompt={closePrompt}>
-            {error && <p role="alert">{error}</p>}
+            {error && error !== passwordLengthError && <p role="alert">{error}</p>}
             {!account && !error && <p role="status">Загрузка…</p>}
             {account && (
                 <form id={formId} onSubmit={save} className={styles.form}>
@@ -151,12 +160,25 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
                                 type="password" required wide />
                             <CardField card={credentials} update={update} name="confirm" label="Подтверждение пароля"
                                 type="password" required wide />
+                            {error === passwordLengthError && (
+                                <span className={styles.passwordError} role="alert">{error}</span>
+                            )}
                         </div>
                     )}
                     <dl className={styles.fields}>
                         {!creating && <RelationField label="Логин" value={account.login} />}
                         <RelationField label="Роль" value="Администратор" />
-                        <RelationField label="Статус" value={account.is_active ? 'Активен' : 'Заблокирован'} />
+                        <div>
+                            <dt><label htmlFor={formId + '-status'}>Статус</label></dt>
+                            <dd className={styles.status}>
+                                <Select id={formId + '-status'} disabled={busy}
+                                    value={current.is_active ? 'active' : 'blocked'}
+                                    onChange={event => changeAccount({ is_active: event.target.value === 'active' })}>
+                                    <option value="active">Активен</option>
+                                    <option value="blocked">Заблокирован</option>
+                                </Select>
+                            </dd>
+                        </div>
                     </dl>
                     <RelationPicker label="Сотрудник" objectName="сотрудника" entity="collaborators"
                         path={'collaborators?available_for=' + (account.id || 'new')} columns={columns}

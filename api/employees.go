@@ -406,18 +406,26 @@ func transitionAccess(ctx context.Context, tx pgx.Tx, collaborator string, resto
 	if err != nil {
 		return err
 	}
+	if err := prepareAccountBlock(ctx, tx, id, active); err != nil {
+		return err
+	}
+	if active {
+		_, err = tx.Exec(ctx, "UPDATE accounts SET is_active=false,blocked_by_dismissal=true WHERE id=$1", id)
+	}
+	return err
+}
+
+// Под adminLock и блокировкой строки accounts в транзакции смены статуса.
+func prepareAccountBlock(ctx context.Context, tx pgx.Tx, id string, active bool) error {
 	if active {
 		var other bool
-		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM accounts WHERE id<>$1 AND is_active AND role='admin')", id).Scan(&other); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM accounts WHERE id<>$1 AND is_active AND role='admin')", id).Scan(&other); err != nil {
 			return err
 		}
 		if !other {
 			return errConflict
 		}
-		if _, err = tx.Exec(ctx, "UPDATE accounts SET is_active=false,blocked_by_dismissal=true WHERE id=$1", id); err != nil {
-			return err
-		}
 	}
-	_, err = tx.Exec(ctx, "DELETE FROM auth_sessions WHERE account_id=$1", id)
+	_, err := tx.Exec(ctx, "DELETE FROM auth_sessions WHERE account_id=$1", id)
 	return err
 }

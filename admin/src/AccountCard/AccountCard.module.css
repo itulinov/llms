@@ -10,3 +10,25 @@
 .group {
     composes: group from '../RecordCard/Fields.module.css';
 }
+.passwordError {
+    flex: 1 1 140px;
+    align-self: center;
+    color: #ac3434;
+}
+.fields dd.status {
+    padding: 0;
+    border: 0;
+}
+.status select {
+    width: 100%;
+    min-height: 28px;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    color: #202b3b;
+    background: white;
+}
+.status select:focus-visible {
+    outline: none;
+    background: #eef0f2;
+}

@@ -22,8 +22,10 @@ func registerAccountWrites(handle func(string, http.HandlerFunc), pool *pgxpool.
 		var target *string
 		var login, hash string
 		var updatedAt time.Time
+		var active *bool
 		if creating {
 			var in struct {
+				Active       *bool   `json:"is_active"`
 				Login        string  `json:"login"`
 				Password     string  `json:"password"`
 				Collaborator *string `json:"collaborator_id"`
@@ -44,8 +46,10 @@ func registerAccountWrites(handle func(string, http.HandlerFunc), pool *pgxpool.
 				return
 			}
 			target = in.Collaborator
+			active = in.Active
 		} else {
 			var in struct {
+				Active       *bool           `json:"is_active"`
 				Collaborator json.RawMessage `json:"collaborator_id"`
 				UpdatedAt    time.Time       `json:"updated_at"`
 			}
@@ -54,6 +58,7 @@ func registerAccountWrites(handle func(string, http.HandlerFunc), pool *pgxpool.
 				return
 			}
 			updatedAt = in.UpdatedAt
+			active = in.Active
 		}
 		ctx := r.Context()
 		tx, err := pool.Begin(ctx)
@@ -81,11 +86,12 @@ func registerAccountWrites(handle func(string, http.HandlerFunc), pool *pgxpool.
 		status := http.StatusOK
 		if creating {
 			status = http.StatusCreated
-			err = tx.QueryRow(ctx, `INSERT INTO accounts(login,password_hash,role,collaborator_id)
-                VALUES($1,$2,'admin',$3) RETURNING id::text`, login, hash, target).Scan(&id)
+			err = tx.QueryRow(ctx, `INSERT INTO accounts(login,password_hash,role,collaborator_id,is_active)
+                VALUES($1,$2,'admin',$3,COALESCE($4,true)) RETURNING id::text`, login, hash, target, active).Scan(&id)
 		} else {
 			var version time.Time
-			if err = tx.QueryRow(ctx, "SELECT updated_at FROM accounts WHERE id=$1 FOR UPDATE", id).Scan(&version); err != nil {
+			var wasActive bool
+			if err = tx.QueryRow(ctx, "SELECT updated_at,is_active FROM accounts WHERE id=$1 FOR UPDATE", id).Scan(&version, &wasActive); err != nil {
 				dbFail(w, err)
 				return
 			}
@@ -93,8 +99,22 @@ func registerAccountWrites(handle func(string, http.HandlerFunc), pool *pgxpool.
 				reply(w, 409, map[string]string{"error": "account_changed"})
 				return
 			}
-			// Отвязка не восстанавливает доступ и не переносит причину блокировки.
-			_, err = tx.Exec(ctx, "UPDATE accounts SET collaborator_id=$2,blocked_by_dismissal=false WHERE id=$1 AND collaborator_id IS DISTINCT FROM $2", id, target)
+			if active == nil {
+				active = &wasActive
+			}
+			if wasActive && !*active {
+				err = prepareAccountBlock(ctx, tx, id, wasActive)
+				if errors.Is(err, errConflict) {
+					reply(w, 409, map[string]string{"error": "last_active_admin"})
+					return
+				}
+				if err != nil {
+					dbFail(w, err)
+					return
+				}
+			}
+			_, err = tx.Exec(ctx, `UPDATE accounts SET collaborator_id=$2,is_active=$3,blocked_by_dismissal=false
+				WHERE id=$1 AND (collaborator_id IS DISTINCT FROM $2 OR is_active <> $3)`, id, target, *active)
 		}
 		var account json.RawMessage
 		if err == nil {
@@ -119,5 +139,6 @@ func registerAccountWrites(handle func(string, http.HandlerFunc), pool *pgxpool.
 		reply(w, status, account)
 	}
 	handle("POST /admin/accounts", write)
+	handle("PUT /admin/accounts/{id}", write)
 	handle("PUT /admin/accounts/{id}/collaborator", write)
 }

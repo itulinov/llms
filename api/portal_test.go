@@ -105,6 +105,25 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatal("employee relation", got)
 	}
 	expect(409, link(one, nil))
+	setActive := func(user obj, active bool) *httptest.ResponseRecorder {
+		return request("PUT", accounts+"/"+user["id"].(string), obj{
+			"is_active": active, "collaborator_id": user["collaborator_id"], "updated_at": user["updated_at"],
+		}, b)
+	}
+	before := account("same")
+	blocked := expect(200, setActive(before, false))
+	if blocked["is_active"] != false || blocked["collaborator_id"] != id {
+		t.Fatal(blocked)
+	}
+	expect(401, request("GET", "/auth/me", nil, a))
+	expect(200, request("GET", "/portal/auth/me", nil, p))
+	if expect(409, setActive(account("other"), false))["error"] != "last_active_admin" {
+		t.Fatal("last admin")
+	}
+	expect(409, setActive(before, true))
+	expect(200, setActive(blocked, true))
+	expect(401, request("GET", "/auth/me", nil, a))
+	a = login("/auth", "same", "admin-password-1")
 	expect(401, request("POST", accounts, newAdmin, p))
 	freeID := expect(201, request("POST", "/admin/collaborators", obj{"lastname": "Кандидат"}, b))["id"].(string)
 	available := expect(200, request("GET", "/admin/collaborators?available_for=new&q=Кандидат", nil, b))
@@ -114,7 +133,7 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	for _, name := range []string{"first.link", "second.link"} {
 		go func() {
-			responses <- request("POST", accounts, obj{"login": name, "password": "first-password", "collaborator_id": freeID}, b)
+			responses <- request("POST", accounts, obj{"login": name, "password": "first-password", "collaborator_id": freeID, "is_active": false}, b)
 		}()
 	}
 	success, conflict := <-responses, <-responses
@@ -122,7 +141,7 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 		success, conflict = conflict, success
 	}
 	linked := expect(201, success)
-	if linked["collaborator_id"] != freeID || linked["fullname"] != "Кандидат" {
+	if linked["is_active"] != false || linked["collaborator_id"] != freeID || linked["fullname"] != "Кандидат" {
 		t.Fatal(linked)
 	}
 	if expect(409, conflict)["error"] != "employee_linked" {
@@ -142,6 +161,9 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 		expect(200, request("PUT", path, obj{"lastname": "Связь", "updated_at": saved["updated_at"], "is_dismiss": dismiss}, b))
 	}
 	update(true)
+	if expect(409, setActive(account("same"), true))["error"] != "employee_dismissed" {
+		t.Fatal("dismissed account reactivation")
+	}
 	if expect(409, request("POST", accounts, obj{"login": "dismissed", "password": "admin-password-1", "collaborator_id": id}, b))["error"] != "employee_dismissed" {
 		t.Fatal("dismissed")
 	}
