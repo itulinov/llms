@@ -126,7 +126,9 @@ const chooseEmployee=async()=>{
 }
 await chooseEmployee()
 assert.equal(accounts[0].collaborator_id,null)
-await adminCard.getByRole('button',{name:'Очистить сотрудника'}).click()
+const clearEmployee=adminCard.getByRole('button',{name:'Очистить сотрудника'})
+assert.equal(await clearEmployee.locator('svg circle').count(),0)
+await clearEmployee.click()
 await chooseEmployee()
 await page.keyboard.press('Escape')
 await page.getByRole('dialog',{name:'Внимание'}).getByRole('button',{name:'Отмена'}).click()
@@ -229,6 +231,7 @@ async function checkIndicator(input,message){
     assert.equal(await tooltip.isVisible(),false)
     const field=await input.boundingBox()
     const icon=await indicator.boundingBox()
+    assert.equal(await indicator.locator('svg circle').count(),1)
     assert.ok(icon.x >= field.x+field.width-30 && icon.x+icon.width <= field.x+field.width)
     assert.ok(icon.y >= field.y && icon.y+icon.height <= field.y+field.height)
     await indicator.hover()

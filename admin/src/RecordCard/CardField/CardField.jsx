@@ -79,8 +79,10 @@ function FieldHint({ id, label, message, below }) {
         <>
             <button className={styles.indicator} type="button" aria-label={'Ошибка в поле «' + label + '»'}
                 aria-describedby={id} onClick={event => event.currentTarget.focus()}>
-                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                    <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.6" />
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
+                    fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <circle cx="8" cy="8" r="7" />
+                    <path d="M5.5 5.5L10.5 10.5M10.5 5.5L5.5 10.5" strokeLinecap="round" />
                 </svg>
             </button>
             <span id={id} role="tooltip" className={below ? styles.below : styles.hint}>{message}</span>

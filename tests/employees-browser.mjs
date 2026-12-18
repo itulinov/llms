@@ -335,6 +335,7 @@ for (const password of ['valid-password-123','']) {
         assert.equal(await indicators.count(),2)
         for (const [label,input] of [['Фамилия',surname],['Логин',staffLogin]]) {
             const icon=card.getByRole('button',{name:'Ошибка в поле «'+label+'»'})
+            assert.equal(await icon.locator('svg circle').count(),1)
             await icon.hover()
             const hint=card.getByRole('tooltip')
             await hint.waitFor()
