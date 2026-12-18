@@ -1,4 +1,5 @@
 .root {
+    position: relative;
     display: block;
     min-width: 0;
     width: 168px;
@@ -35,4 +36,45 @@
     .wide {
         width: 100%;
     }
+}
+.root:has(> .indicator) .input {
+    padding-right: 30px;
+}
+.root button.indicator {
+    position: absolute;
+    bottom: 1px;
+    right: 1px;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    color: #ce2836;
+    background: transparent;
+    cursor: help;
+}
+.hint {
+    position: absolute;
+    z-index: 1;
+    right: 0;
+    bottom: 28px;
+    max-width: 100%;
+    padding: 7px 10px;
+    border: 1px solid #cbd6e9;
+    border-radius: 3px;
+    background: white;
+    box-shadow: 1px 3px 8px #17243b33;
+    color: #202b3b;
+    visibility: hidden;
+}
+.indicator:hover + .hint,
+.indicator:focus + .hint,
+.hint:hover {
+    visibility: visible;
+}
+.below {
+    composes: hint;
+    top: 100%;
+    bottom: auto;
 }

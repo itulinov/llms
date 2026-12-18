@@ -45,3 +45,18 @@
     outline: 1px dashed #66717e;
     outline-offset: -2px;
 }
+.singleLine {
+    composes: root;
+}
+.singleLine > div {
+    min-width: 0;
+}
+.singleLine dd {
+    height: 28px;
+}
+.singleLine dd,
+.singleLine dd button {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+}

@@ -263,7 +263,7 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 	for _, method := range []string{"POST", "PUT"} {
 		handle(method+" /admin/collaborators"+map[bool]string{true: "/{id}"}[method == "PUT"], func(w http.ResponseWriter, r *http.Request) {
 			var input employeeInput
-			if decode(r, &input) != nil || !input.validate() {
+			if decode(r, &input) != nil || !input.validate() || (r.Method == http.MethodPost && input.login == nil) {
 				fail(w, 400)
 				return
 			}

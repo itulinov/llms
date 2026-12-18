@@ -206,6 +206,18 @@ async function openPasswordDialog(){
     assert.equal(await passwordField.inputValue(),'')
 }
 await openPasswordDialog()
+const desktopSize=page.viewportSize()
+for (const size of [desktopSize,{width:375,height:812}]) {
+    await page.setViewportSize(size)
+    const button=await applyPassword.boundingBox()
+    for (const input of [passwordField,confirmField]) {
+        const field=await input.boundingBox()
+        assert.ok(Math.abs(button.x+button.width-field.x-field.width)<1)
+        if (size.width===375) assert.equal(button.width,field.width)
+        else assert.ok(button.width<field.width)
+    }
+}
+await page.setViewportSize(desktopSize)
 await passwordField.fill('cancelled-password')
 await page.keyboard.press('Escape')
 await passwordDialog.waitFor({state:'hidden'})

@@ -98,6 +98,15 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		json.Unmarshal(w.Body.Bytes(), &out)
 		return w.Code, out
 	}
+	for _, invalid := range []map[string]any{
+		{"lastname": "Иванов"}, {"lastname": "Иванов", "login": nil},
+		{"lastname": "Иванов", "login": ""}, {"lastname": "Иванов", "login": "   "},
+		{"lastname": "  ", "login": "staff"},
+	} {
+		if code, _ := call("POST", "/admin/collaborators", invalid); code != http.StatusBadRequest {
+			t.Fatal("missing employee fields", invalid, code)
+		}
+	}
 	input := map[string]any{"lastname": "Ёлкин_%", "email": "test@example.org", "is_dismiss": false, "sex": "male", "birth_date": "1986-07-16", "login": " lifecycle.staff "}
 	code, out := call("POST", "/admin/collaborators", input)
 	if code != 201 {

@@ -4,7 +4,7 @@ import styles from '../../../RecordCard/Relations.module.css'
 
 export default function WorkRelations({ card, onOpen }) {
     return (
-        <dl className={styles.root}>
+        <dl className={styles.singleLine}>
             <RelationField
                 label="Основная должность" entity="positions"
                 id={card.position_id} value={card.position_name}

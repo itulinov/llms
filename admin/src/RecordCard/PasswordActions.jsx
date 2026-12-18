@@ -55,29 +55,6 @@ export default function PasswordActions({ path, name, version, disabled, onChang
     )
 }
 
-function PasswordField({ name, label, fields, update, problem }) {
-    const hintId = useId()
-    const invalid = problem?.field === name
-
-    return (
-        <div className={styles.field}>
-            <CardField card={fields} update={update} name={name} label={label} type="password"
-                required wide externalErrorId={invalid ? hintId : undefined} />
-            {invalid && (
-                <>
-                    <button className={styles.indicator} type="button" aria-label={'Ошибка в поле «' + label + '»'}
-                        aria-describedby={hintId} onClick={event => event.currentTarget.focus()}>
-                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                            <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.6" />
-                        </svg>
-                    </button>
-                    <span id={hintId} role="tooltip" className={styles.hint}>{problem.message}</span>
-                </>
-            )}
-        </div>
-    )
-}
-
 function PasswordDialog({ path, name, version, onChanged, onUnauthorized, onClose }) {
     const dialog = useRef(null)
     const titleId = useId()
@@ -134,8 +111,10 @@ function PasswordDialog({ path, name, version, onChanged, onUnauthorized, onClos
             </header>
             <form noValidate onSubmit={submit}>
                 <fieldset disabled={busy}>
-                    <PasswordField name="password" label="Новый пароль" fields={fields} update={update} problem={problem} />
-                    <PasswordField name="confirm" label="Подтверждение пароля" fields={fields} update={update} problem={problem} />
+                    <CardField name="password" label="Новый пароль" card={fields} update={update} type="password"
+                        required wide hint={problem?.field === 'password' ? problem.message : ''} />
+                    <CardField name="confirm" label="Подтверждение пароля" card={fields} update={update} type="password"
+                        required wide hint={problem?.field === 'confirm' ? problem.message : ''} />
                     {error && <div role="alert">{error}</div>}
                     <footer>
                         <Button type="submit">Сохранить</Button>

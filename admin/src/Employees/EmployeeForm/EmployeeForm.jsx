@@ -6,7 +6,7 @@ import WorkRelations from './WorkRelations'
 import styles from './EmployeeForm.module.css'
 
 const nameFields = [
-    { name: 'lastname', label: 'Фамилия', required: true },
+    { name: 'lastname', label: 'Фамилия', required: true, requiredHint: true },
     { name: 'firstname', label: 'Имя' },
     { name: 'middlename', label: 'Отчество' }
 ]
@@ -35,6 +35,8 @@ export default function EmployeeForm({ model }) {
                     {...fieldProps}
                     name="login"
                     label="Логин"
+                    required={!card.id}
+                    requiredHint={!card.id}
                     error={loginError}
                 />
                 <CardField
@@ -49,7 +51,6 @@ export default function EmployeeForm({ model }) {
                 <div className={styles.group}>
                     <CardField {...fieldProps} wide name="portal_password" type="password" label="Новый пароль портала" />
                     <CardField {...fieldProps} wide name="portal_confirm" type="password" label="Подтверждение пароля" />
-                    <small>От 12 до 128 символов. Пароль можно задать позже через меню «…».</small>
                 </div>
             )}
             <EmploymentFields {...fieldProps} />

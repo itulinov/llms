@@ -126,7 +126,7 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 	expect(401, request("GET", "/auth/me", nil, a))
 	a = login("/auth", "same", "admin-password-1")
 	expect(401, request("POST", accounts, newAdmin, p))
-	freeID := expect(201, request("POST", "/admin/collaborators", obj{"lastname": "Кандидат"}, b))["id"].(string)
+	freeID := expect(201, request("POST", "/admin/collaborators", obj{"lastname": "Кандидат", "login": "candidate.initial"}, b))["id"].(string)
 	available := expect(200, request("GET", "/admin/collaborators?available_for=new&q=Кандидат", nil, b))
 	if available["total"] != float64(1) {
 		t.Fatal(available)
@@ -233,6 +233,8 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 	expect(401, request("POST", "/portal/auth/login", obj{"login": "same", "password": "portal-password-3"}))
 	candidatePath := "/admin/collaborators/" + freeID
 	candidate := expect(200, request("GET", candidatePath, nil, b))
+	expect(200, request("PUT", candidatePath, obj{"lastname": "Кандидат", "login": nil, "updated_at": candidate["updated_at"]}, b))
+	candidate = expect(200, request("GET", candidatePath, nil, b))
 	if expect(409, request("PUT", candidatePath+"/password", obj{"password": "candidate-password", "updated_at": candidate["updated_at"]}, b))["error"] != "portal_login_required" {
 		t.Fatal("missing portal login")
 	}

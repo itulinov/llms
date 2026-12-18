@@ -1,4 +1,4 @@
-import React, { useId } from 'react'
+import React, { useId, useState } from 'react'
 import CardMessage from '../CardMessage'
 import DateField from './DateField'
 import Input from '../../Input'
@@ -12,10 +12,12 @@ export default function CardField({
     type = 'text',
     required,
     wide,
-    externalErrorId,
+    requiredHint = false,
+    hint,
     error
 }) {
     const errorId = useId()
+    const [showRequired, setShowRequired] = useState(false)
     const value = card[name] ?? ''
 
     function change(event) {
@@ -33,9 +35,18 @@ export default function CardField({
         )
     }
 
-    const description = error ? errorId : externalErrorId
-    return (
-        <label className={wide ? styles.wide : styles.root}>
+    const message = requiredHint && showRequired && !value.trim() ? 'Поле должно быть заполнено' : hint
+    const description = message || error ? errorId : undefined
+
+    function invalid(event) {
+        event.preventDefault()
+        setShowRequired(true)
+    }
+
+    const className = wide ? styles.wide : styles.root
+    const withHint = requiredHint || hint !== undefined
+    const field = (
+        <label className={withHint ? undefined : className}>
             {label}
             <Input
                 aria-label={label}
@@ -45,10 +56,34 @@ export default function CardField({
                 type={type}
                 autoComplete={type === 'password' ? 'new-password' : undefined}
                 required={required}
+                pattern={requiredHint ? String.raw`.*\S.*` : undefined}
+                onInvalid={requiredHint ? invalid : undefined}
                 value={value}
                 onChange={change}
             />
-            <CardMessage id={errorId} error={error} />
+            {!message && <CardMessage id={errorId} error={error} />}
         </label>
+    )
+    if (!withHint) return field
+
+    return (
+        <div className={className}>
+            {field}
+            {message && <FieldHint id={errorId} label={label} message={message} below={requiredHint} />}
+        </div>
+    )
+}
+
+function FieldHint({ id, label, message, below }) {
+    return (
+        <>
+            <button className={styles.indicator} type="button" aria-label={'Ошибка в поле «' + label + '»'}
+                aria-describedby={id} onClick={event => event.currentTarget.focus()}>
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                    <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.6" />
+                </svg>
+            </button>
+            <span id={id} role="tooltip" className={below ? styles.below : styles.hint}>{message}</span>
+        </>
     )
 }
