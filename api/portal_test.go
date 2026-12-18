@@ -18,10 +18,10 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `INSERT INTO accounts(login,password_hash,role) VALUES('same',$1,'admin'),('other',$1,'admin')`, hash); err != nil {
+	if _, err = pool.Exec(ctx, `INSERT INTO accounts(login,password_hash,role) VALUES('same',$1,'admin')`, hash); err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Exec(ctx, "DELETE FROM accounts WHERE login IN ('same','other')")
+	defer pool.Exec(ctx, "DELETE FROM accounts WHERE login IN ('same','other','first.link','second.link')")
 	mux := http.NewServeMux()
 	admin := &authService{store: pgAuthStore{pool}, config: authConfig{ttl: time.Hour}, limiter: newLimiter(), dummy: hash}
 	portal := &authService{portal: true, store: portalStore{pool}, config: admin.config, limiter: newLimiter(), dummy: hash}
@@ -55,6 +55,19 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 		return w.Result().Cookies()[0]
 	}
 	a := login("/auth", "same", "admin-password-1")
+	const accounts = "/admin/accounts"
+	newAdmin := obj{"login": " Other ", "password": "admin-password-1"}
+	expect(401, request("POST", accounts, newAdmin))
+	expect(400, request("POST", accounts, obj{"login": "bad name", "password": "admin-password-1"}, a))
+	expect(400, request("POST", accounts, obj{"login": "other", "password": "short"}, a))
+	expect(400, request("POST", accounts, obj{"login": "other", "password": "admin-password-1", "role": "admin"}, a))
+	created := expect(201, request("POST", accounts, newAdmin, a))
+	if created["login"] != "other" || created["is_active"] != true || created["role"] != "admin" || created["collaborator_id"] != nil || len(created) != 8 {
+		t.Fatal("new admin", created)
+	}
+	if conflict := expect(409, request("POST", accounts, obj{"login": "OTHER", "password": "another-password"}, a)); conflict["error"] != "account_login_taken" {
+		t.Fatal(conflict)
+	}
 	b := login("/auth", "other", "admin-password-1")
 	create := obj{"login": "same", "lastname": "Связь", "portal_password": "portal-password-1"}
 	id := expect(201, request("POST", "/admin/collaborators", create, a))["id"].(string)
@@ -92,6 +105,33 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatal("employee relation", got)
 	}
 	expect(409, link(one, nil))
+	expect(401, request("POST", accounts, newAdmin, p))
+	freeID := expect(201, request("POST", "/admin/collaborators", obj{"lastname": "Кандидат"}, b))["id"].(string)
+	available := expect(200, request("GET", "/admin/collaborators?available_for=new&q=Кандидат", nil, b))
+	if available["total"] != float64(1) {
+		t.Fatal(available)
+	}
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	for _, name := range []string{"first.link", "second.link"} {
+		go func() {
+			responses <- request("POST", accounts, obj{"login": name, "password": "first-password", "collaborator_id": freeID}, b)
+		}()
+	}
+	success, conflict := <-responses, <-responses
+	if success.Code != 201 {
+		success, conflict = conflict, success
+	}
+	linked := expect(201, success)
+	if linked["collaborator_id"] != freeID || linked["fullname"] != "Кандидат" {
+		t.Fatal(linked)
+	}
+	if expect(409, conflict)["error"] != "employee_linked" {
+		t.Fatal("missing employee conflict")
+	}
+	available = expect(200, request("GET", "/admin/collaborators?available_for=new&q=Кандидат", nil, b))
+	if available["total"] != float64(0) {
+		t.Fatal(available)
+	}
 	expect(409, link(account("other"), id))
 	candidates := expect(200, request("GET", "/admin/collaborators?available_for="+two["id"].(string)+"&q=Связь", nil, b))
 	if candidates["total"] != float64(0) {
@@ -102,6 +142,9 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 		expect(200, request("PUT", path, obj{"lastname": "Связь", "updated_at": saved["updated_at"], "is_dismiss": dismiss}, b))
 	}
 	update(true)
+	if expect(409, request("POST", accounts, obj{"login": "dismissed", "password": "admin-password-1", "collaborator_id": id}, b))["error"] != "employee_dismissed" {
+		t.Fatal("dismissed")
+	}
 	expect(401, request("GET", "/auth/me", nil, a))
 	expect(401, request("GET", "/portal/auth/me", nil, p))
 	expect(200, request("GET", "/auth/me", nil, b))

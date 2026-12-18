@@ -1,5 +1,6 @@
 import React, { useEffect, useEffectEvent, useId, useState } from 'react'
 import RecordCard from '../RecordCard'
+import CardField from '../RecordCard/CardField'
 import RelationField from '../RecordCard/RelationField'
 import RelationPicker from '../EntityLookup/RelationPicker'
 import { structureApi } from '../structure-api'
@@ -11,7 +12,9 @@ const columns = [
     ['Должность', item => item.position_name],
     ['Подразделение', item => item.subdivision_name]
 ]
+const emptyCredentials = { login: '', password: '', confirm: '' }
 const conflicts = {
+    account_login_taken: 'Этот логин администратора уже используется.',
     employee_linked: 'Сотрудник уже привязан к другому администратору.',
     employee_dismissed: 'Уволенного сотрудника нельзя привязать.',
     account_changed: 'Карточка изменена. Откройте её заново.'
@@ -20,12 +23,14 @@ const conflicts = {
 export default function AccountCard({ login, onClose, onOpenRelated, onUnauthorized,
     onDirty, onBusy, onSaved, closePrompt }) {
     const formId = useId()
-    const [account, setAccount] = useState(null)
+    const [account, setAccount] = useState(login ? null : { is_active: true, collaborator_id: null })
+    const [credentials, setCredentials] = useState(emptyCredentials)
+    const creating = Boolean(account && !account.id)
     const [draft, setDraft] = useState(null)
     const [error, setError] = useState('')
     const [busy, setBusy] = useState(false)
     const [revision, setRevision] = useState(0)
-    const dirty = Boolean(draft)
+    const dirty = Boolean(draft) || Object.values(credentials).some(Boolean)
     const current = draft || account
     const checkSession = useEffectEvent(() => onUnauthorized?.())
 
@@ -40,10 +45,13 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
         return () => window.removeEventListener('beforeunload', protect)
     }, [dirty])
 
+    const savedLogin = useEffectEvent(() => account?.login || login)
     useEffect(() => {
+        const name = savedLogin()
+        if (!name) return
         const controller = new AbortController()
         const { signal } = controller
-        const query = new URLSearchParams({ login })
+        const query = new URLSearchParams({ login: name })
         structureApi('accounts/by-login?' + query, 'GET', undefined, signal)
             .then(result => {
                 if (!signal.aborted) setAccount(result)
@@ -56,6 +64,11 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
         return () => controller.abort()
     }, [login, revision])
 
+    function update(field, value) {
+        setCredentials(previous => ({ ...previous, [field]: value }))
+        setError('')
+    }
+
     function choose(item) {
         const id = item?.id ?? null
         setDraft(id === account.collaborator_id ? null : { collaborator_id: id, fullname: item?.fullname })
@@ -65,14 +78,34 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
     async function save(event) {
         event?.preventDefault()
         if (busy) return false
-        if (!dirty) return true
+        if (creating) {
+            const { login, password, confirm } = credentials
+            if (!/^[a-zA-Z0-9._@+-]{3,128}$/.test(login.trim())) {
+                setError('Логин должен содержать от 3 до 128 символов. Допустимы латинские буквы, цифры и . _ @ + -')
+                return false
+            }
+            if ([...password].length < 12 || [...password].length > 128) {
+                setError('Пароль должен содержать от 12 до 128 символов.')
+                return false
+            }
+            if (password !== confirm) {
+                setError('Пароли должны совпадать.')
+                return false
+            }
+        } else if (!dirty) return true
         setBusy(true)
         onBusy(true)
         setError('')
         try {
-            const saved = await structureApi('accounts/' + account.id + '/collaborator', 'PUT', {
-                collaborator_id: draft.collaborator_id, updated_at: account.updated_at
-            })
+            const saved = creating
+                ? await structureApi('accounts', 'POST', {
+                    login: credentials.login.trim(), password: credentials.password,
+                    collaborator_id: current.collaborator_id
+                })
+                : await structureApi('accounts/' + account.id + '/collaborator', 'PUT', {
+                    collaborator_id: draft.collaborator_id, updated_at: account.updated_at
+                })
+            setCredentials(emptyCredentials)
             setAccount(saved)
             setDraft(null)
             onSaved()
@@ -104,20 +137,29 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
     }
 
     return (
-        <RecordCard record={account || {}} title={(account?.login || login) + ' — Пользователь'}
+        <RecordCard record={account || {}} title={creating ? 'Новый администратор' : (account?.login || login) + ' — Пользователь'}
             onClose={onClose} page="general" onChange={() => {}} busy={busy}
             formId={account ? formId : undefined} dirty={dirty} save={save} closePrompt={closePrompt}>
             {error && <p role="alert">{error}</p>}
             {!account && !error && <p role="status">Загрузка…</p>}
             {account && (
                 <form id={formId} onSubmit={save} className={styles.form}>
+                    {creating && (
+                        <div className={styles.group}>
+                            <CardField card={credentials} update={update} name="login" label="Логин" required />
+                            <CardField card={credentials} update={update} name="password" label="Пароль"
+                                type="password" required wide />
+                            <CardField card={credentials} update={update} name="confirm" label="Подтверждение пароля"
+                                type="password" required wide />
+                        </div>
+                    )}
                     <dl className={styles.fields}>
-                        <RelationField label="Логин" value={account.login} />
+                        {!creating && <RelationField label="Логин" value={account.login} />}
                         <RelationField label="Роль" value="Администратор" />
                         <RelationField label="Статус" value={account.is_active ? 'Активен' : 'Заблокирован'} />
                     </dl>
                     <RelationPicker label="Сотрудник" objectName="сотрудника" entity="collaborators"
-                        path={'collaborators?available_for=' + account.id} columns={columns}
+                        path={'collaborators?available_for=' + (account.id || 'new')} columns={columns}
                         isAvailable={item => !item.is_dismiss && (!item.account || item.account.id === account.id)}
                         id={current.collaborator_id} name={current.fullname}
                         onChange={choose} onOpen={openEmployee} />

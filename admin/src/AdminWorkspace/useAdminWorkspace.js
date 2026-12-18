@@ -95,7 +95,7 @@ export function useAdminWorkspace(props) {
     }
     function open(id, event) {
         origin.current = { element: event.currentTarget, id, entity }
-        if (entity === 'accounts') {
+        if (entity === 'accounts' && id !== null) {
             const account = result.items.find(row => row.id === id)
             if (account) setEditor({ entity, id: account.login })
             return

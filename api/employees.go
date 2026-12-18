@@ -215,7 +215,7 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 		where := " WHERE ($1='' OR " + cardSearch(employeeSearchDocument, "$1") + ") AND ($2 IN ('','all') OR c.is_dismiss=($2='dismissed'))"
 		availableFor := r.URL.Query().Get("available_for")
 		where += ` AND ($3::text='' OR (NOT c.is_dismiss AND NOT EXISTS (
-            SELECT FROM accounts a WHERE a.collaborator_id=c.id AND a.id<>nullif($3,'')::uuid)))`
+            SELECT FROM accounts a WHERE a.collaborator_id=c.id AND a.id IS DISTINCT FROM nullif(nullif($3,''),'new')::uuid)))`
 		if q != "" {
 			q = "%" + q + "%"
 		}
@@ -376,7 +376,7 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 			reply(w, map[bool]int{true: 201, false: 200}[r.Method == "POST"], map[string]string{"id": id})
 		})
 	}
-	registerAccountLink(handle, pool)
+	registerAccountWrites(handle, pool)
 }
 
 var errConflict = errors.New("conflict")

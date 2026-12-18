@@ -7,3 +7,6 @@
     padding-bottom: 16px;
     border-bottom: 1px solid #e1e7f0;
 }
+.group {
+    composes: group from '../RecordCard/Fields.module.css';
+}
