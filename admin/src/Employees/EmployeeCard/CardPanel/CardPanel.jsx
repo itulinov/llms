@@ -33,7 +33,8 @@ export default function CardPanel({ page, model, onUnauthorized, onChange }) {
                 <EmployeeForm model={model} onShowPositions={() => onChange('positions')} />
             </div>
             {page === 'positions' && card.id && (
-                <Assignments key={model.version} id={card.id} onMainChange={model.mainChanged} onUnauthorized={onUnauthorized} />
+                <Assignments key={model.version} id={card.id} onMainChange={model.mainChanged}
+                    onOpenRelated={model.openRelated} onUnauthorized={onUnauthorized} />
             )}
         </>
     )

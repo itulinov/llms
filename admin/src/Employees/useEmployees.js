@@ -154,8 +154,8 @@ export function useEmployees(props) {
         }
     }
 
-    function openRelated(entity, id, origin) {
-        props.onOpenRelated(entity, id, origin, refreshRelations)
+    function openRelated(entity, id, origin, refreshSection) {
+        props.onOpenRelated(entity, id, origin, () => Promise.all([refreshRelations(), refreshSection?.()]))
     }
 
     function openPassword() {

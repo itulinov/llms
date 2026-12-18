@@ -21,6 +21,21 @@
     outline-offset: -2px;
     outline-width: 1px;
 }
+.root button.positionLink {
+    display: block;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+.positionLink:hover, .positionLink:focus-visible {
+    text-decoration: underline;
+}
 .scroll {
     composes: root from '../AdminWorkspace/RecordTable/RecordTable.module.css';
     margin: 4px 0 16px;

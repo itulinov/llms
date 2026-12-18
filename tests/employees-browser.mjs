@@ -13,12 +13,17 @@ const longDepartment = 'Департамент по обучению сотру�
 record.has_multiple_positions=true
 let mainWrites=0
 const assigned=[{id:'p',name:'Инженер'},{id:'other',name:'Эксперт'}]
+const historyEvents=[]
 record.subdivision_id='s'
 record.subdivision_name=longDepartment
 let missingPosition = false
 page.on('dialog',async d=>{if(d.message().includes('При возвращении'))warning=true;await d.accept()});
 await page.route('**/api/**',async route=>{const r=route.request(),path=new URL(r.url()).pathname;let status=200,data;
-if(path==='/api/auth/me')data={id:'a',login:'creator',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};else if(path.endsWith('/position-history'))data={items:[],total:0};else if(path.endsWith('/positions'))data={collaborator:record,positions:assigned};
+if(path==='/api/auth/me')data={id:'a',login:'creator',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};else if(path.endsWith('/position-history'))data={items:historyEvents,total:historyEvents.length};else if(path.endsWith('/positions'))data={collaborator:record,positions:assigned};
+else if(path==='/api/admin/positions/other'){
+    if(r.method()==='PUT') assigned[1].name=r.postDataJSON().name
+    data={...assigned[1],status:'active',subdivision_id:'s',org_id:'o',updated_at:record.updated_at}
+}
 else if(path==='/api/admin/accounts/by-login'){
     const login=new URL(r.url()).searchParams.get('login')
     assert.equal(login,'creator')
@@ -161,7 +166,23 @@ const engineerRadio=engineerRow.getByRole('radio')
 const expertRadio=positionsTable.getByRole('radio',{name:/Эксперт/})
 await engineerRadio.waitFor()
 assert.deepEqual(await positionsTable.locator('th').allTextContents(),['Основная','Должность'])
-assert.equal(await positionsTable.getByRole('button').count(),0)
+assert.equal(await positionsTable.getByRole('button').count(),2)
+const expertLink=positionsTable.getByRole('button',{name:'Эксперт',exact:true})
+await expertLink.hover()
+assert.equal(await expertLink.evaluate(el=>getComputedStyle(el).textDecorationLine),'underline')
+await expertLink.click()
+const expertCard=page.getByRole('dialog',{name:'Эксперт — Должность'})
+historyEvents.push({id:'h',event_seq:1,event_type:'assigned',date:'2026-11-13',
+    created_at:record.updated_at,position_id:'other',position_name:'Эксперт'})
+await expertCard.getByLabel('Название',{exact:true}).fill('Эксперт отдела')
+await page.locator('dialog[open]').last().getByRole('button',{name:'Сохранить и закрыть'}).click()
+await positionsTable.getByRole('button',{name:'Эксперт отдела'}).waitFor()
+const pastPosition=page.getByRole('table',{name:'Кадровая история'}).getByRole('button',{name:'Эксперт',exact:true})
+await pastPosition.tap()
+await page.getByRole('dialog',{name:'Эксперт отдела — Должность'}).waitFor()
+await page.keyboard.press('Escape')
+await pastPosition.waitFor()
+assert.equal(mainWrites,0)
 assert.equal(await page.getByText('Обновить назначения').count(),0)
 assert.equal(await positionsTable.locator(':checked').count(),0)
 await engineerRadio.click()

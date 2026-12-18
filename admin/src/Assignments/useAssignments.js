@@ -45,5 +45,12 @@ export function useAssignments(props) {
         }
     }
 
-    return { error, busy, state, main, history }
+    function openPosition(positionId, origin) {
+        props.onOpenRelated('positions', positionId, origin, () => {
+            setRevision(v => v + 1)
+            return load()
+        })
+    }
+
+    return { error, busy, state, main, history, openPosition: props.onOpenRelated && openPosition }
 }

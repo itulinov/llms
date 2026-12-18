@@ -3,6 +3,7 @@ import ListEnd from '../ListEnd'
 import CardMessage from '../RecordCard/CardMessage'
 import styles from './Assignments.module.css'
 import AssignedPositions from './AssignedPositions'
+import PositionLink from './PositionLink'
 import { useAssignments } from './useAssignments'
 
 const events = {
@@ -16,12 +17,12 @@ const recordedAt = new Intl.DateTimeFormat('ru-RU', {
 })
 
 export default function Assignments(props) {
-    const { error, busy, state, main, history } = useAssignments(props)
+    const { error, busy, state, main, history, openPosition } = useAssignments(props)
     return (
         <section className={styles.root}>
             <h2>Должности</h2>
             <CardMessage error={error} />
-            {state && <AssignedPositions state={state} busy={busy} main={main} />}
+            {state && <AssignedPositions state={state} busy={busy} main={main} onOpen={openPosition} />}
             <h2>Кадровая история</h2>
             <div className={styles.scroll}>
                 <table className={styles.history} aria-label="Кадровая история">
@@ -42,7 +43,9 @@ export default function Assignments(props) {
                                 <td>{h.event_seq}</td>
                                 <td>{events[h.event_type] ?? h.event_type}</td>
                                 <td>{h.date.split('-').reverse().join('.')}</td>
-                                <td title={h.position_name}>{h.position_name || '—'}</td>
+                                <td title={h.position_name}>
+                                    <PositionLink id={h.position_id} name={h.position_name} onOpen={openPosition} />
+                                </td>
                                 <td title={h.subdivision_name}>{h.subdivision_name || '—'}</td>
                                 <td title={h.org_name}>{h.org_name || '—'}</td>
                                 <td>{recordedAt.format(new Date(h.created_at)).replace(',', '')}</td>

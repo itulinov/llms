@@ -1,8 +1,9 @@
 import React, { useId } from 'react'
+import PositionLink from '../PositionLink'
 import styles from '../Assignments.module.css'
 import fields from './AssignedPositions.module.css'
 
-export default function AssignedPositions({ state, busy, main }) {
+export default function AssignedPositions({ state, busy, main, onOpen }) {
     const group = useId()
     return (
         <div className={styles.scroll}>
@@ -29,7 +30,9 @@ export default function AssignedPositions({ state, busy, main }) {
                                     />
                                 </label>
                             </td>
-                            <td title={p.name}>{p.name}</td>
+                            <td title={p.name}>
+                                <PositionLink id={p.id} name={p.name} onOpen={onOpen} />
+                            </td>
                         </tr>
                     ))}
                     {!state.positions.length && (
