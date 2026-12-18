@@ -81,7 +81,7 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
-			code, _ := call("POST", "positions/"+pid+"/assign", map[string]any{"collaborator_id": id, "updated_at": p["updated_at"], "date": "2020-01-02"})
+			code, _ := call("POST", "positions/"+pid+"/assign", map[string]any{"collaborator_id": id, "updated_at": p["updated_at"]})
 			result <- code
 		}(id)
 	}
@@ -112,20 +112,20 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	move := map[string]any{"name": p["name"], "subdivision_id": targetSub["id"], "org_id": orgID, "updated_at": p["updated_at"]}
 	expect(400, "PUT", "positions/"+pid, move)
 	move["org_id"] = targetOrg["id"]
+	expect(409, "PUT", "positions/"+pid, move)
+	delete(move, "org_id")
+	expect(409, "PUT", "positions/"+pid, move)
+	move["subdivision_id"] = second["id"]
 	moved := expect(200, "PUT", "positions/"+pid, move)
-	if moved["org_name"] != targetOrg["name"] || moved["subdivision_name"] != targetSub["name"] || moved["collaborator_id"] != owner {
+	if moved["org_name"] != org["name"] || moved["subdivision_name"] != second["name"] || moved["collaborator_id"] != owner {
 		t.Fatal("position transfer", moved)
 	}
 	expect(409, "PUT", "positions/"+pid, move)
 	transferred := expect(200, "GET", "collaborators/"+owner, nil)
-	if transferred["position_id"] != pid || transferred["org_id"] != targetOrg["id"] || transferred["subdivision_id"] != targetSub["id"] {
+	if transferred["position_id"] != pid || transferred["org_id"] != orgID || transferred["subdivision_id"] != second["id"] {
 		t.Fatal("employee transfer", transferred)
 	}
 	p = expect(200, "PUT", "positions/"+pid, map[string]any{"name": p["name"], "subdivision_id": sid, "updated_at": moved["updated_at"]})
-	var assignedDate string
-	if e := pool.QueryRow(ctx, "SELECT date::text FROM collaborator_position_history WHERE collaborator_id=$1 AND event_type='assigned'", owner).Scan(&assignedDate); e != nil || assignedDate != "2020-01-02" {
-		t.Fatal(assignedDate, e)
-	}
 	var anonymous bool
 	if err := pool.QueryRow(ctx, "UPDATE orgs SET name=name WHERE id=$1 RETURNING created_by='Creator' AND updated_by IS NULL", orgID).Scan(&anonymous); err != nil || !anonymous {
 		t.Fatal("anonymous edit", anonymous, err)
@@ -157,7 +157,7 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatal(state)
 	}
 	p2 = expect(200, "GET", "positions/"+id2, nil)
-	state = expect(200, "POST", "positions/"+id2+"/unassign", map[string]any{"updated_at": p2["updated_at"], "date": "2020-02-01"})
+	state = expect(200, "POST", "positions/"+id2+"/unassign", map[string]any{"updated_at": p2["updated_at"]})
 	employee = state["collaborator"].(map[string]any)
 	if employee["has_multiple_positions"] != false || employee["main_position_id"] != nil || employee["position_id"] != nil || employee["subdivision_id"] != nil || employee["org_id"] != nil {
 		t.Fatal("stale main response", state)
@@ -172,9 +172,9 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	if len(events) != 7 {
 		t.Fatal("unexpected history event count", len(events))
 	}
-	var recordedLater bool
-	if e := pool.QueryRow(ctx, "SELECT created_at::date <> date FROM collaborator_position_history WHERE collaborator_id=$1 AND event_type='assigned' ORDER BY event_seq LIMIT 1", owner).Scan(&recordedLater); e != nil || !recordedLater {
-		t.Fatal("HR date vs registration time", e)
+	var datesOK bool
+	if e := pool.QueryRow(ctx, "SELECT bool_and(date=current_date) FROM collaborator_position_history WHERE collaborator_id=$1", owner).Scan(&datesOK); e != nil || !datesOK {
+		t.Fatal("expected current HR dates", e)
 	}
 	p = expect(200, "GET", "positions/"+pid, nil)
 	closed := expect(200, "PUT", "positions/"+pid, map[string]any{"name": p["name"], "subdivision_id": sid, "status": "close", "updated_at": p["updated_at"]})
@@ -260,6 +260,7 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatal("expected root")
 	}
 	testPositionCommons(t, expect, store, sid)
+	testPositionEmployee(t, pool, expect, sid)
 	// Физическое удаление должностей запрещено: тестовая БД целиком удаляется fixture.
 }
 
@@ -329,5 +330,61 @@ func TestStructurePermissions(t *testing.T) {
 		if w.Code != 403 {
 			t.Fatal(route, w.Code)
 		}
+	}
+}
+
+func testPositionEmployee(t *testing.T, pool *pgxpool.Pool, expect func(int, string, string, any) map[string]any, sid string) {
+	t.Helper()
+	ctx := context.Background()
+	var active, dismissed string
+	for id, fired := range map[*string]bool{&active: false, &dismissed: true} {
+		if err := pool.QueryRow(ctx, "INSERT INTO collaborators(lastname,is_dismiss) VALUES ('Тест', $1) RETURNING id::text", fired).Scan(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := map[string]any{"name": "Новая роль", "subdivision_id": sid, "collaborator_id": active, "status": "plan"}
+	expect(409, "POST", "positions", body)
+	body["status"] = "active"
+	card := expect(201, "POST", "positions", body)
+	id := card["id"].(string)
+	path := "positions/" + id
+	if card["collaborator_fullname"] != "Тест" || expect(200, "GET", "collaborators/"+active, nil)["position_id"] != id {
+		t.Fatal(card)
+	}
+	body["updated_at"] = card["updated_at"]
+	body["collaborator_id"] = dismissed
+	body["status"] = "close"
+	expect(409, "PUT", path, body)
+	body["status"] = "active"
+	saved := expect(200, "PUT", path, body)
+	if saved["collaborator_id"] != dismissed || expect(200, "GET", "collaborators/"+active, nil)["position_id"] != nil {
+		t.Fatal(saved)
+	}
+	employee := expect(200, "GET", "collaborators/"+dismissed, nil)
+	if employee["is_dismiss"] != true || employee["position_id"] != id {
+		t.Fatal(employee)
+	}
+	body["collaborator_id"] = nil
+	expect(409, "PUT", path, body)
+	body["updated_at"] = saved["updated_at"]
+	delete(body, "collaborator_id")
+	saved = expect(200, "PUT", path, body)
+	if saved["collaborator_id"] != dismissed {
+		t.Fatal(saved)
+	}
+	body["updated_at"] = saved["updated_at"]
+	body["collaborator_id"] = dismissed
+	saved = expect(200, "PUT", path, body)
+	body["updated_at"] = saved["updated_at"]
+	body["collaborator_id"] = nil
+	saved = expect(200, "PUT", path, body)
+	if saved["collaborator_id"] != nil || saved["collaborator_fullname"] != nil {
+		t.Fatal(saved)
+	}
+	var historyOK bool
+	if err := pool.QueryRow(ctx, `SELECT bool_and(date=current_date)
+		AND array_agg(event_type ORDER BY event_seq)=ARRAY['assigned','unassigned','assigned','unassigned']
+		FROM collaborator_position_history WHERE position_id=$1 AND event_type IN ('assigned','unassigned')`, id).Scan(&historyOK); err != nil || !historyOK {
+		t.Fatal("assignment history", err)
 	}
 }

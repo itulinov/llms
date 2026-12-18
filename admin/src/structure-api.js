@@ -26,6 +26,12 @@ export async function structureApi(path, method = 'GET', body, signal) {
             if (response.status === 409) {
                 const details = await response.json().catch(() => null)
                 error.code = details?.error
+                if (error.code === 'position_not_active') {
+                    error.message = 'Назначить сотрудника можно только на действующую должность.'
+                }
+                if (error.code === 'position_org_change') {
+                    error.message = 'Выберите подразделение текущей организации должности.'
+                }
             }
             throw error
         }

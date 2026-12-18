@@ -22,7 +22,7 @@ type structureSpec struct {
 var structureSpecs = []structureSpec{
 	{"orgs", []string{"code", "name", "disp_name"}, ""},
 	{"subdivisions", []string{"code", "name", "org_id", "parent_id", "status", "is_disbanded", "formed_date", "disbanded_date"}, "org_id"},
-	{"positions", []string{"code", "name", "subdivision_id", "position_common_id", "status", "is_boss", "start_date", "finish_date"}, "subdivision_id"},
+	{"positions", []string{"code", "name", "subdivision_id", "position_common_id", "collaborator_id", "status", "is_boss", "start_date", "finish_date"}, "subdivision_id"},
 	{"position_commons", []string{"code", "name", "status"}, ""},
 }
 
@@ -46,7 +46,12 @@ func structureCardJSON(table string) string {
 		return base + ` || jsonb_build_object('org_name',(SELECT name FROM orgs WHERE id=t.org_id),'parent_name',(SELECT name FROM subdivisions WHERE id=t.parent_id))`
 	}
 	if table == "positions" {
-		base += ` || jsonb_build_object('subdivision_name',(SELECT name FROM subdivisions WHERE id=t.subdivision_id),'org_id',(SELECT org_id FROM subdivisions WHERE id=t.subdivision_id),'org_name',(SELECT o.name FROM orgs o JOIN subdivisions s ON s.org_id=o.id WHERE s.id=t.subdivision_id),'position_common_name',(SELECT name FROM position_commons WHERE id=t.position_common_id))`
+		base += ` || jsonb_build_object(
+            'collaborator_fullname',(SELECT fullname FROM collaborators WHERE id=t.collaborator_id),
+            'subdivision_name',(SELECT name FROM subdivisions WHERE id=t.subdivision_id),
+            'org_id',(SELECT org_id FROM subdivisions WHERE id=t.subdivision_id),
+            'org_name',(SELECT o.name FROM orgs o JOIN subdivisions s ON s.org_id=o.id WHERE s.id=t.subdivision_id),
+            'position_common_name',(SELECT name FROM position_commons WHERE id=t.position_common_id))`
 	}
 	return base
 }
@@ -173,7 +178,7 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 				return
 			}
 			args = append(args, limit, offset)
-			rows, e := tx.Query(r.Context(), "SELECT "+structureListJSON(spec.table)+" FROM "+spec.table+" t WHERE "+where+" ORDER BY name,id LIMIT $"+strconv.Itoa(len(args)-1)+" OFFSET $"+strconv.Itoa(len(args)), args...)
+			rows, e := tx.Query(r.Context(), "SELECT "+structureCardJSON(spec.table)+" FROM "+spec.table+" t WHERE "+where+" ORDER BY name,id LIMIT $"+strconv.Itoa(len(args)-1)+" OFFSET $"+strconv.Itoa(len(args)), args...)
 			if e != nil {
 				dbFail(w, e)
 				return
@@ -288,6 +293,29 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 					return
 				}
 				id := r.PathValue("id")
+				if next, supplied := input["collaborator_id"]; spec.table == "positions" && supplied {
+					// Под adminLock сначала блокируем прежнего и нового сотрудников, затем должность.
+					var old *string
+					status := "active"
+					if id != "" {
+						e = tx.QueryRow(ctx, "SELECT collaborator_id::text,status FROM positions WHERE id=$1", id).Scan(&old, &status)
+						if e != nil {
+							dbFail(w, e)
+							return
+						}
+					}
+					if requested, ok := input["status"].(string); ok {
+						status = requested
+					}
+					if next != nil && (old == nil || *old != next) && status != "active" {
+						reply(w, 409, map[string]string{"error": "position_not_active"})
+						return
+					}
+					if _, e = tx.Exec(ctx, "SELECT id FROM collaborators WHERE id IN ($1,$2) ORDER BY id FOR UPDATE", old, next); e != nil {
+						dbFail(w, e)
+						return
+					}
+				}
 				if id != "" {
 					var version time.Time
 					e = tx.QueryRow(ctx, "SELECT updated_at FROM "+spec.table+" WHERE id=$1 FOR UPDATE", id).Scan(&version)
@@ -327,6 +355,24 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 					}
 					if !belongs {
 						fail(w, 400)
+						return
+					}
+				}
+				if spec.table == "positions" && id != "" {
+					// Организация должности определяется её текущим подразделением.
+					var sameOrg bool
+					e = tx.QueryRow(ctx, `SELECT EXISTS (
+						SELECT FROM positions p
+						JOIN subdivisions src ON src.id=p.subdivision_id
+						JOIN subdivisions dst ON dst.org_id=src.org_id
+						WHERE p.id=$1 AND dst.id=$2
+					)`, id, input["subdivision_id"]).Scan(&sameOrg)
+					if e != nil {
+						dbFail(w, e)
+						return
+					}
+					if !sameOrg {
+						reply(w, 409, map[string]string{"error": "position_org_change"})
 						return
 					}
 				}
@@ -408,13 +454,4 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 	}
 	registerAssignments(handle, pool)
 	registerTransfers(handle, pool)
-}
-
-func structureListJSON(table string) string {
-	base := structureCardJSON(table)
-	switch table {
-	case "positions":
-		return base + ` || jsonb_build_object('collaborator_fullname',(SELECT fullname FROM collaborators WHERE id=t.collaborator_id))`
-	}
-	return base
 }

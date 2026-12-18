@@ -8,8 +8,8 @@ function structureErrors(editor) {
     const position = editor.type === 'positions'
     const { name, org_id, subdivision_id } = editor.value
     if (!name?.trim()) errors.name = position ? 'Укажите название должности' : 'Укажите название подразделения'
-    if (!org_id) errors.org = 'Выберите организацию'
-    if (position && !subdivision_id) errors.subdivision = 'Выберите подразделение организации'
+    if (!position && !org_id) errors.org = 'Выберите организацию'
+    if (position && !subdivision_id) errors.subdivision = 'Выберите подразделение'
     return errors
 }
 
@@ -34,11 +34,7 @@ export function useStructure(props) {
         [dirty, setDirty] = useState(false),
         [busy, setBusy] = useState(false),
         [error, setError] = useState(''),
-        [version, setVersion] = useState(0),
-        [employeeQuery, setEmployeeQuery] = useState(''),
-        [employeeSearch, setEmployeeSearch] = useState(null),
-        [employee, setEmployee] = useState(''),
-        [date, setDate] = useState('')
+        [version, setVersion] = useState(0)
     useEffect(() => {
         onDirty(dirty)
     }, [dirty])
@@ -111,9 +107,6 @@ export function useStructure(props) {
     const positions = useInfiniteList(!embedded && sub
         ? 'positions?' + new URLSearchParams({ subdivision_id: sub.id, occupancy, status })
         : null, { revision: version, onUnauthorized })
-    const employees = useInfiniteList(employeeSearch &&
-        'collaborators?' + new URLSearchParams({ q: employeeSearch.q, status: 'active' }),
-        { revision: employeeSearch?.revision, onUnauthorized })
     useEffect(() => {
         const f = (e) => {
             if (dirty) {
@@ -151,13 +144,14 @@ export function useStructure(props) {
         })
         setDirty(false)
         setError('')
-        setDate('')
-        setEmployeeSearch(null)
-        setEmployee('')
     }
     function openStructureRelation(entity, id, origin) {
-        const key = entity === 'orgs' ? 'org' : entity === 'position_commons' ? 'position_common'
-            : editor.type === 'positions' ? 'subdivision' : 'parent'
+        const key = {
+            orgs: 'org',
+            position_commons: 'position_common',
+            collaborators: 'collaborator',
+            subdivisions: editor.type === 'positions' ? 'subdivision' : 'parent'
+        }[entity]
         props.onOpenRelated(entity, id, origin, async () => {
             try {
                 const item = await api(entity + '/' + id)
@@ -176,8 +170,10 @@ export function useStructure(props) {
                 }
                 setEditor(current => {
                     if (current?.value[key + '_id'] !== id) return current
-                    const value = { ...current.value, [key + '_name']: item.name }
-                    if (entity === 'subdivisions') {
+                    const value = { ...current.value }
+                    if (key === 'collaborator') value.collaborator_fullname = item.fullname
+                    else value[key + '_name'] = item.name
+                    if (key === 'parent' || (key === 'subdivision' && current.value.id)) {
                         value.org_id = item.org_id
                         value.org_name = item.org_name
                     }
@@ -232,7 +228,7 @@ export function useStructure(props) {
                 body.parent_id = value.parent_id || null
             }
             if (type === 'positions') {
-                body.org_id = value.org_id
+                body.collaborator_id = value.collaborator_id ?? null
                 body.subdivision_id = value.subdivision_id
                 body.position_common_id = value.position_common_id || null
             }
@@ -254,33 +250,6 @@ export function useStructure(props) {
         } finally {
             setBusy(false)
         }
-    }
-    async function assign(action) {
-        setBusy(true)
-        try {
-            const v = editor.value
-            const result = await api(`positions/${v.id}/${action}`, 'POST', {
-                updated_at: v.updated_at,
-                ...(action === 'assign' ? { collaborator_id: employee } : {}),
-                date: date || null
-            })
-            setEmployeeSearch(null)
-            setEmployee('')
-            setEditor({ ...editor, value: result.position })
-            setVersion((v) => v + 1)
-            onSaved()
-            setError('')
-        } catch (e) {
-            report(e)
-        } finally {
-            setBusy(false)
-        }
-    }
-    function search() {
-        setEmployee('')
-        setEmployeeSearch(previous => ({
-            q: employeeQuery, revision: (previous?.revision || 0) + 1
-        }))
     }
     async function reload() {
         setBusy(true)
@@ -318,17 +287,7 @@ export function useStructure(props) {
         setDirty,
         leave,
         edit,
-        date,
-        setDate,
         dirty,
-        assign,
-        employeeQuery,
-        setEmployeeQuery,
-        search,
-        employee,
-        setEmployee,
-        employees,
-        employeeSearch,
         sub,
         org,
         orgs,

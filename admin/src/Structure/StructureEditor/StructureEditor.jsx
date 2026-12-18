@@ -7,7 +7,6 @@ import TransferDialog from '../Transfer/TransferDialog'
 import TransferHistory from '../Transfer/TransferHistory'
 import CardHeader from '../../RecordCard/CardHeader'
 import StructureForm from '../StructureForm'
-import PositionAssignment from '../PositionAssignment'
 import { configs } from '../helpers'
 import styles from './StructureEditor.module.css'
 
@@ -27,7 +26,6 @@ export default function StructureEditor({ model, initialType, onClose, closeProm
 
     const { type, value } = editor
     const { title, newTitle } = configs[type]
-    const assignment = type === 'positions' && value.id
     const subdivision = type === 'subdivisions' && value.id
 
     async function openTransfer() {
@@ -52,7 +50,6 @@ export default function StructureEditor({ model, initialType, onClose, closeProm
                 {form}
                 <Button form={formId} type="submit" disabled={busy}>Сохранить</Button>
                 {refresh}
-                {assignment && <PositionAssignment model={model} />}
             </>
         )
     }
@@ -71,14 +68,12 @@ export default function StructureEditor({ model, initialType, onClose, closeProm
             extraActions={subdivision && (
                 <CardActions disabled={busy} onSelect={openTransfer}>Перенести в другую организацию</CardActions>
             )}
-            sections={assignment ? { assignment: 'Закрепление сотрудника' }
-                : subdivision ? { history: 'История переносов' } : undefined}
+            sections={subdivision ? { history: 'История переносов' } : undefined}
             page={page}
             onChange={setPage}>
             <CardMessage error={model.hints ? 'Проверьте поля.' : error} status={busy && 'Загрузка…'} />
             {error && refresh}
             {page === 'general' && form}
-            {page === 'assignment' && <PositionAssignment model={model} />}
             {page === 'history' && <TransferHistory card={value} onUnauthorized={model.onUnauthorized} />}
             {moving && <TransferDialog card={value} onUnauthorized={model.onUnauthorized}
                 onClose={() => setMoving(false)}

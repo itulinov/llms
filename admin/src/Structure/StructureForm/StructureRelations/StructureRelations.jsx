@@ -9,22 +9,13 @@ const columns = [
 ]
 
 export default function StructureRelations({ hints, type, value, onChange, onOpenRelated }) {
-    const path = 'subdivisions?org_id=' + value.org_id
     if (type === 'positions') {
+        const path = value.id ? 'subdivisions?org_id=' + value.org_id : 'subdivisions'
         return (
             <div className={styles.root}>
-                <RelationPicker label="Организация" objectName="организацию"
-                    entity="orgs" columns={columns} hint={hints?.org}
-                    id={value.org_id} name={value.org_name} onOpen={onOpenRelated}
-                    onChange={org => onChange({
-                        org_id: org?.id ?? null,
-                        org_name: org?.name ?? null,
-                        subdivision_id: null,
-                        subdivision_name: null
-                    })} />
                 <RelationPicker label="Подразделение" objectName="подразделение"
-                    entity="subdivisions" path={path} columns={columns} hint={hints?.subdivision}
-                    disabled={!value.org_id} id={value.subdivision_id}
+                    entity="subdivisions" path={path} columns={value.id ? columns : subdivisionColumns} hint={hints?.subdivision}
+                    id={value.subdivision_id}
                     name={value.subdivision_name} onOpen={onOpenRelated}
                     onChange={sub => onChange({
                         subdivision_id: sub?.id ?? null,
@@ -55,7 +46,7 @@ export default function StructureRelations({ hints, type, value, onChange, onOpe
     )
 }
 
-const parentColumns = [['Название', item => item.name], ['Организация', item => item.org_name]]
+const subdivisionColumns = [['Название', item => item.name], ['Организация', item => item.org_name]]
 
 export function ParentPicker({ value, onChange, onOpen, disabled }) {
     const params = new URLSearchParams()
@@ -64,7 +55,7 @@ export function ParentPicker({ value, onChange, onOpen, disabled }) {
     return (
         <RelationPicker label="Родительское подразделение" objectName="родительское подразделение"
             entity="subdivisions" path={params.size ? 'subdivisions?' + params : 'subdivisions'}
-            columns={parentColumns} disabled={disabled} onOpen={onOpen}
+            columns={subdivisionColumns} disabled={disabled} onOpen={onOpen}
             id={value.parent_id} name={value.parent_name}
             onChange={item => onChange({
                 parent_id: item?.id ?? null, parent_name: item?.name ?? null,

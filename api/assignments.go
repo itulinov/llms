@@ -111,10 +111,8 @@ func registerAssignments(handle func(string, http.HandlerFunc), pool *pgxpool.Po
 				return
 			}
 			if in.Date != nil {
-				if _, e := time.Parse("2006-01-02", *in.Date); e != nil {
-					fail(w, 400)
-					return
-				}
+				fail(w, 400)
+				return
 			}
 			ctx := r.Context()
 			tx, e := pool.Begin(ctx)
@@ -142,8 +140,8 @@ func registerAssignments(handle func(string, http.HandlerFunc), pool *pgxpool.Po
 				}
 				cid = *current
 			}
-			var dismissed bool
-			if e = tx.QueryRow(ctx, "SELECT is_dismiss FROM collaborators WHERE id=$1 FOR UPDATE", cid).Scan(&dismissed); e != nil {
+			var lockedID string
+			if e = tx.QueryRow(ctx, "SELECT id::text FROM collaborators WHERE id=$1 FOR UPDATE", cid).Scan(&lockedID); e != nil {
 				dbFail(w, e)
 				return
 			}
@@ -154,14 +152,14 @@ func registerAssignments(handle func(string, http.HandlerFunc), pool *pgxpool.Po
 				dbFail(w, e)
 				return
 			}
-			if !checkVersion(in.UpdatedAt, version) || action == "assign" && (current != nil || dismissed || status != "active") || action == "unassign" && (current == nil || *current != cid) {
+			if !checkVersion(in.UpdatedAt, version) || action == "assign" && (current != nil || status != "active") || action == "unassign" && (current == nil || *current != cid) {
 				fail(w, 409)
 				return
 			}
 			if action == "assign" {
-				_, e = tx.Exec(ctx, "UPDATE positions SET collaborator_id=$2,assignment_start_date=coalesce($3::date,current_date) WHERE id=$1", pid, cid, in.Date)
+				_, e = tx.Exec(ctx, "UPDATE positions SET collaborator_id=$2 WHERE id=$1", pid, cid)
 			} else {
-				_, e = tx.Exec(ctx, "UPDATE positions SET collaborator_id=NULL,assignment_finish_date=coalesce($2::date,current_date) WHERE id=$1", pid, in.Date)
+				_, e = tx.Exec(ctx, "UPDATE positions SET collaborator_id=NULL WHERE id=$1", pid)
 			}
 			if e != nil {
 				structureError(w, e)

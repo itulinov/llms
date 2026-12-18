@@ -23,6 +23,10 @@
 .root > button:disabled {
     cursor: default;
 }
+.root > button:focus-visible {
+    outline: none;
+    background: #dce8ff;
+}
 .root > button:enabled:hover {
     background: #edf3ff;
 }
