@@ -9,7 +9,7 @@ export default function WorkRelations({ card, onOpen, onShowPositions }) {
             <RelationField
                 label="Основная должность" entity="positions"
                 id={card.position_id} value={card.position_name}
-                empty="Должность не назначена" onOpen={onOpen}
+                empty="" onOpen={onOpen}
                 suffix={card.has_multiple_positions && (
                     <button type="button" className={styles.positions} onClick={onShowPositions}
                         title="Должности и история" aria-label="Должности и история">
@@ -18,11 +18,11 @@ export default function WorkRelations({ card, onOpen, onShowPositions }) {
                 )}
             />
             <RelationField
-                label="Подразделение" entity="subdivisions"
+                label="Подразделение" entity="subdivisions" empty=""
                 id={card.subdivision_id} value={card.subdivision_name} onOpen={onOpen}
             />
             <RelationField
-                label="Организация" entity="orgs"
+                label="Организация" entity="orgs" empty=""
                 id={card.org_id} value={card.org_name} onOpen={onOpen}
             />
         </dl>

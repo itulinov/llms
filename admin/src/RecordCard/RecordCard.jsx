@@ -9,7 +9,7 @@ import styles from './RecordCard.module.css'
 
 export default function RecordCard({
     record, title, onClose, onOpenRelated, formId, busy, sections, page, onChange, children,
-    closePrompt, save, dirty, extraActions
+    closePrompt, save, dirty, extraActions, showSave = page === 'general'
 }) {
     const [messageTarget, setMessageTarget] = useState(null)
 
@@ -38,7 +38,7 @@ export default function RecordCard({
                 messageRef={setMessageTarget}
                 onClose={onClose}
                 onSaveAndClose={formId ? saveAndClose : undefined}
-                formId={page === 'general' ? formId : undefined}
+                formId={showSave ? formId : undefined}
                 busy={busy}
             />
             <div className={styles.layout} inert={busy}>

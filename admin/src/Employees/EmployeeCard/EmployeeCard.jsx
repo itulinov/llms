@@ -36,12 +36,13 @@ export default function EmployeeCard({ model, onClose, closePrompt, onUnauthoriz
                     onUnauthorized={onUnauthorized} />
             )}
             formId={model.formId}
+            showSave
             onOpenRelated={model.openRelated}
             busy={busy}
             sections={card.id ? sections : undefined}
             page={page}
             onChange={setPage}>
-            <CardPanel page={page} onShowPositions={() => setPage('positions')} model={model} onUnauthorized={onUnauthorized} />
+            <CardPanel page={page} onChange={setPage} model={model} onUnauthorized={onUnauthorized} />
         </RecordCard>
     )
 }

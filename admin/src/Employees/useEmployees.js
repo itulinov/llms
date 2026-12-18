@@ -256,6 +256,7 @@ export function useEmployees(props) {
     }
     return {
         formId,
+        version,
         canChangePassword: Boolean(card?.id && props.currentUserId && card.account?.id !== props.currentUserId),
         openPassword,
         passwordChanged,
