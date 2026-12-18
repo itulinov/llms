@@ -1,0 +1,105 @@
+.picker {
+    width: 960px;
+    height: 740px;
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+    padding: 0;
+    border: 1px solid #cbd6e9;
+    color: inherit;
+    box-shadow: 2px 3px 4px #17243b55;
+}
+.picker[open] {
+    display: grid;
+    grid-template-rows: 48px 48px minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
+}
+.picker::backdrop {
+    background: #17243b40;
+}
+.picker header, .search, .picker footer {
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid #d5deef;
+}
+.picker header {
+    justify-content: space-between;
+    padding-left: 24px;
+    background: #f5f7fc;
+    font-size: 14px;
+}
+.picker button {
+    margin: 0;
+    border-radius: 2px;
+    background: white;
+    color: #294dce;
+    font: inherit;
+}
+.picker header button {
+    width: 48px;
+    height: 100%;
+    padding: 0;
+    background: transparent;
+    font-size: 28px;
+}
+.picker button:hover { background: #edf3ff; }
+.picker button:focus-visible { outline-offset: -3px; }
+.search {
+    width: min(100%, 300px);
+    border-right: 1px solid #d5deef;
+    padding: 0 14px;
+    color: #294dce;
+    cursor: text;
+}
+.search input {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 8px 0;
+    border: 0;
+}
+.search:focus-within { border-bottom-color: #375ff5; }
+.results {
+    overflow: auto;
+    scroll-padding-top: 26px;
+}
+.results table {
+    width: 100%;
+    table-layout: fixed;
+    border-spacing: 0;
+    text-align: left;
+}
+.results th, .results td {
+    padding: 4px 8px;
+    overflow-wrap: anywhere;
+}
+.results th {
+    position: sticky;
+    top: 0;
+    background: #eff3fb;
+    color: #506990;
+    font-weight: 400;
+    border-bottom: 1px solid #d5deef;
+}
+.results th:last-child { width: clamp(100px, 36%, 350px); }
+.results tbody tr { cursor: pointer; }
+.results tbody tr:hover { background: #f3f6ff; }
+.results tr[aria-selected='true'] { background: #dce8ff; }
+.results tr:focus-visible { outline: 1px solid #375ff5; outline-offset: -1px; }
+.results p { text-align: center; color: #506990; }
+.picker footer {
+    justify-content: flex-end;
+    gap: 16px;
+    padding: 23px;
+    border-top: 1px solid #d5deef;
+    border-bottom: 0;
+}
+.picker footer button {
+    min-width: 100px;
+    padding: 7px 12px;
+    border: 1px solid #bac8db;
+}
+.picker footer button:disabled { cursor: default; }
+@media (max-width: 600px), (max-height: 500px) {
+    .picker footer { padding: 12px; gap: 8px; }
+    .results td { padding-block: 10px; }
+}

@@ -25,7 +25,8 @@ else if(path==='/api/admin/position_commons') {
     } else {
         const q=url.searchParams.get('q') || ''
         const items=commons.filter(x=>x.name.includes(q)||x.code.includes(q))
-        data={items,total:items.length}
+        const start=Number(url.searchParams.get('offset'))
+        data={items:items.slice(start,start+50),total:items.length}
     }
 }
 else if(path.startsWith('/api/admin/position_commons/')) data=commons.find(x=>path.endsWith('/'+x.id))
@@ -142,17 +143,54 @@ for (const [section,row,type] of [
     }
     if (section==='Должности') {
         await dialog.locator('dd').getByText('Разработка').waitFor()
-        const picker = page.getByRole('dialog',{name:'Выбор типовой должности'})
+        const picker = page.getByRole('dialog',{name:'Выбор объекта'})
         const choose = page.getByRole('button',{name:'Выбрать типовую должность'})
+        const search = picker.getByLabel('Поиск: Типовая должность')
+        const rowFor = name => picker.getByRole('row',{name})
+        await page.setViewportSize({width:1600,height:900})
         await choose.click()
-        await picker.getByLabel('Поиск: Типовая должность').fill('B2')
-        await picker.getByRole('radio',{name:'Эксперт · B2 · План'}).check()
+        assert.ok(await search.evaluate(el=>document.activeElement===el))
+        assert.deepEqual(await picker.getByRole('columnheader').allTextContents(),['Название','Статус'])
+        assert.deepEqual(await picker.evaluate(el=>[el.offsetWidth,el.offsetHeight]),[960,740])
+        assert.equal(await picker.getByRole('button').count(),3)
+        assert.equal(await picker.locator('svg').count(),1)
+        await search.fill('B2')
+        await rowFor('Эксперт План').waitFor()
+        assert.equal(await rowFor('Эксперт Архив').count(),0)
+        await search.press('ArrowDown')
+        assert.equal(await rowFor('Эксперт План').getAttribute('aria-selected'),'true')
         await page.keyboard.press('Escape')
         await dialog.getByText('Не выбрано',{exact:true}).waitFor()
-        for (const [label,id] of [['Эксперт · A1 · Архив','a'],['Эксперт · B2 · План','b'],['Не выбрано',null]]) {
+        await choose.click()
+        await rowFor('Эксперт План').click()
+        await picker.getByRole('button',{name:'Отмена'}).click()
+        await dialog.getByText('Не выбрано',{exact:true}).waitFor()
+        await choose.click()
+        const originalLength=commons.length
+        commons.push(...Array.from({length:60},(_,i)=>({id:'extra'+i,code:'T'+i,name:'Пример '+i,status:'active'})))
+        await search.fill('Пример')
+        await rowFor('Пример 49 Действует').scrollIntoViewIfNeeded()
+        await rowFor('Пример 59 Действует').waitFor()
+        commons.length=originalLength
+        await search.fill('missing')
+        await picker.getByText('Ничего не найдено').waitFor()
+        await picker.getByRole('button',{name:'Закрыть окно выбора'}).click()
+        await page.setViewportSize({width:1280,height:720})
+        let previous='Не выбрано'
+        for (const [label,id] of [['Эксперт Архив','a'],['Эксперт План','b'],['Не выбрано',null]]) {
             await choose.click()
-            await picker.getByRole('radio',{name:label,exact:true}).check()
-            await picker.getByRole('button',{name:'Выбрать',exact:true}).click()
+            await rowFor(previous).waitFor()
+            assert.equal(await rowFor(previous).getAttribute('aria-selected'),'true')
+            previous=label
+            if (id==='b') {
+                await search.fill('B2')
+                await rowFor(label).waitFor()
+                await search.press('ArrowDown')
+                await page.keyboard.press('Enter')
+            } else {
+                await rowFor(label).click()
+                await picker.getByRole('button',{name:'Применить'}).click()
+            }
             const submitted=page.waitForRequest(r=>r.method()==='PUT' && r.url().endsWith('/positions/pos'))
             await save.click()
             assert.equal((await submitted).postDataJSON().position_common_id,id)
@@ -207,10 +245,9 @@ for (const [section,title,type] of [
         if (section==='Должности') {
             await sub.check()
             await page.getByRole('button',{name:'Выбрать типовую должность'}).click()
-            const picker=page.getByRole('dialog',{name:'Выбор типовой должности'})
+            const picker=page.getByRole('dialog',{name:'Выбор объекта'})
             assert.ok(await picker.evaluate(el=>el.scrollWidth<=el.clientWidth))
-            await picker.getByRole('radio',{name:'Инженер · C3 · Действует'}).check()
-            await picker.getByRole('button',{name:'Выбрать',exact:true}).click()
+            await picker.getByRole('row',{name:'Инженер Действует'}).dblclick()
         }
     }
     assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth))

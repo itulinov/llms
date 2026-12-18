@@ -9,8 +9,7 @@
     flex: 1;
     min-width: 0;
 }
-.root > button,
-.picker footer button {
+.root > button {
     margin: 0;
     min-width: 28px;
     min-height: 28px;
@@ -21,23 +20,6 @@
     color: #294dce;
     font: inherit;
 }
-.root > button:hover,
-.picker footer button:hover {
+.root > button:hover {
     background: #edf3ff;
-}
-.picker {
-    max-width: calc(100vw - 24px);
-    padding: 16px;
-    border: 1px solid #cbd6e9;
-    color: inherit;
-    box-shadow: 2px 3px 4px #17243b55;
-}
-.picker::backdrop {
-    background: #17243b40;
-}
-.picker footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    margin-top: 12px;
 }
