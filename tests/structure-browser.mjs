@@ -18,6 +18,13 @@ let position={...audit,id:'pos',name:'Разработчик',subdivision_id:'su
 await page.route('**/api/**',async route=>{const r=route.request(),url=new URL(r.url()),path=url.pathname;let data;
 if(path==='/api/auth/me')data={login:'admin',role:'admin'};
 else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
+else if(path==='/api/admin/accounts/by-login') {
+    const login=url.searchParams.get('login')
+    if(login==='creator') return route.fulfill({status:404,json:{}})
+    assert.equal(login,'editor')
+    data={login,role:'admin',is_active:true,created_at:audit.created_at,updated_at:org.updated_at,
+        collaborator_id:null,fullname:null}
+}
 else if(path==='/api/admin/position_commons') {
     if(r.method()==='POST') {
         data={...audit,...r.postDataJSON(),id:'new',updated_at:org.updated_at}
@@ -128,7 +135,7 @@ for (const [section,row,type] of [
     const nav = dialog.getByRole('navigation',{name:'Разделы карточки'})
     assert.equal(await nav.locator('[aria-current=page]').innerText(),'Общие сведения')
     assert.equal((await nav.locator('..').boundingBox()).width,247)
-    assert.deepEqual(await dialog.locator('dl span').allTextContents(),['creator','editor'])
+    assert.deepEqual(await dialog.locator('dl[aria-label="Сведения о карточке"] button').allTextContents(),['creator','editor'])
     const name = dialog.getByLabel('Название',{exact:true})
     assert.equal((await name.boundingBox()).height,28)
     if (section==='Подразделения') {
@@ -142,6 +149,18 @@ for (const [section,row,type] of [
         await page.waitForFunction(()=>document.querySelector('dialog input[aria-label="Название"]').value==='Разработка')
     }
     if (section==='Должности') {
+        const editorLink=dialog.getByRole('button',{name:'editor',exact:true})
+        await editorLink.click()
+        const account=page.getByRole('dialog',{name:'editor — Пользователь'})
+        await account.getByText('Администратор',{exact:true}).waitFor()
+        assert.equal(await account.getByRole('button',{name:'Сохранить'}).count(),0)
+        assert.equal(await account.locator('time').count(),2)
+        assert.equal(await account.locator('dt').filter({hasText:'Сотрудник'}).locator('+ dd').textContent(),'')
+        await page.keyboard.press('Escape')
+        await page.waitForFunction(()=>document.activeElement.textContent==='editor')
+        await dialog.getByRole('button',{name:'creator',exact:true}).click()
+        await page.getByText('Пользователь не найден',{exact:true}).waitFor()
+        await page.keyboard.press('Escape')
         await dialog.locator('dd').getByText('Разработка').waitFor()
         const picker = page.getByRole('dialog',{name:'Выбор объекта'})
         const choose = page.getByRole('button',{name:'Выбрать типовую должность'})
@@ -208,6 +227,16 @@ for (const [section,row,type] of [
         await saveCommon('b')
 
         const expert=field.getByRole('button',{name:'Эксперт',exact:true})
+        const department=dialog.getByRole('button',{name:'Разработка',exact:true})
+        const border=button=>button.evaluate(el=>getComputedStyle(el.closest('dd')).borderColor)
+        const normal=await border(expert)
+        await expert.hover()
+        assert.equal(await border(expert),normal)
+        await expert.click()
+        await department.hover()
+        assert.equal(await border(expert),normal)
+        assert.equal(await border(department),normal)
+        assert.equal(await expert.evaluate(el=>getComputedStyle(el).outlineStyle),'none')
         await expert.click({button:'right'})
         await menuItem.waitFor()
         await page.keyboard.press('Escape')

@@ -47,6 +47,7 @@ export default function StructureEditor({ model, initialType, onClose, closeProm
     return (
         <RecordCard
             record={value}
+            onOpenRelated={model.onOpenRelated}
             title={value.id ? value.name + ' — ' + title : newTitle}
             onClose={onClose}
             closePrompt={closePrompt}

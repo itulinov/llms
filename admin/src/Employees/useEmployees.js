@@ -1,5 +1,5 @@
 import { useInfiniteList } from '../useInfiniteList'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useId } from 'react'
 const empty = {
     code: '',
     login: '',
@@ -50,6 +50,7 @@ async function api(path, method = 'GET', body) {
     }
 }
 export function useEmployees(props) {
+    const formId = 'employee-details-' + useId()
     const {
         onUnauthorized,
         embedded = false,
@@ -266,6 +267,7 @@ export function useEmployees(props) {
     }
 
     return {
+        formId,
         card,
         error,
         busy,

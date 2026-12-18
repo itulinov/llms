@@ -1,0 +1,6 @@
+.fields {
+    composes: root from '../RecordCard/Relations.module.css';
+}
+.fields > div:last-child {
+    grid-column: 1 / -1;
+}

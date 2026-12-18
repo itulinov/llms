@@ -31,7 +31,8 @@ export default function EmployeeCard({ model, onClose, closePrompt, onUnauthoriz
             save={model.save}
             accessDraft={Boolean(model.login || model.password || model.confirm)}
             dirty={model.dirty}
-            formId="employee-details"
+            formId={model.formId}
+            onOpenRelated={model.openRelated}
             busy={busy}
             sections={card.id ? sections : undefined}
             page={page}

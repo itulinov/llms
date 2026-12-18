@@ -15,7 +15,7 @@ export default function EmployeeForm({ model }) {
     const { save, card, update, loginError } = model
     const fieldProps = { card, update }
     return (
-        <form className={styles.root} id="employee-details" onSubmit={save}>
+        <form className={styles.root} id={model.formId} onSubmit={save}>
             <div className={styles.group}>
                 {nameFields.map((field) => (
                     <CardField key={field.name} {...fieldProps} {...field} />

@@ -15,10 +15,22 @@
     margin: 0 0 0 16px;
     color: #001539;
 }
-.root span {
+.root span, .root button {
     display: block;
     overflow-wrap: anywhere;
     color: #315cff;
+}
+.root button {
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.root button:hover, .root button:focus-visible {
+    text-decoration: underline;
 }
 @media (max-width: 700px) {
     .root {

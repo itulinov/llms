@@ -53,7 +53,7 @@ function DialogLayer({ editor, service, onClose, setRevision, onUnauthorized }) 
         function refreshParent() {
             // При возврате обновляем связи и на предыдущих уровнях вложенности.
             changed.current = true
-            return refresh()
+            return refresh?.()
         }
         setRelated({ entity, id, origin, refresh: refreshParent })
     }

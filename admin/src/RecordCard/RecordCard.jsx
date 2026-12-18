@@ -7,7 +7,7 @@ import SaveChangesDialog from './SaveChangesDialog'
 import styles from './RecordCard.module.css'
 
 export default function RecordCard({
-    record, title, onClose, formId, busy, sections, page, onChange, children,
+    record, title, onClose, onOpenRelated, formId, busy, sections, page, onChange, children,
     closePrompt, save, dirty, accessDraft = false
 }) {
     async function saveAndClose() {
@@ -33,7 +33,7 @@ export default function RecordCard({
             <div className={styles.layout} inert={busy}>
                 <div className={styles.sidebar}>
                     <CardNavigation page={page} onChange={onChange} sections={sections} />
-                    <CardMetadata record={record} />
+                    <CardMetadata record={record} onOpenRelated={onOpenRelated} />
                 </div>
                 <div className={styles.panel}>{children}</div>
             </div>

@@ -48,6 +48,32 @@ func TestEmployeePersonalFields(t *testing.T) {
 	}
 }
 
+func TestAccountLookupAccess(t *testing.T) {
+	store := &fakeStore{u: user{Role: "employee"}}
+	mux := http.NewServeMux()
+	registerEmployees(mux, &authService{store: store}, nil)
+	for _, tc := range []struct {
+		role, query string
+		want        int
+	}{
+		{"", "?login=admin", 401},
+		{"employee", "?login=admin", 403},
+		{"admin", "", 400},
+		{"admin", "?login=bad%20login", 400},
+	} {
+		store.u.Role = tc.role
+		r := httptest.NewRequest("GET", "/admin/accounts/by-login"+tc.query, nil)
+		if tc.role != "" {
+			r.AddCookie(&http.Cookie{Name: "lms_session", Value: strings.Repeat("A", 43)})
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("role %q query %q: got %d, want %d", tc.role, tc.query, w.Code, tc.want)
+		}
+	}
+}
+
 func ptr(s string) *string { return &s }
 func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
@@ -154,6 +180,25 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	code, _ = call("POST", path+"/account", map[string]any{"login": "lifecycle2", "password": "valid-password-123"})
 	if code != 409 {
 		t.Fatal("duplicate", code)
+	}
+	const lookup = "/admin/accounts/by-login?login="
+	if status, _ := call("GET", lookup+"missing", nil); status != 404 {
+		t.Fatal("missing account", status)
+	}
+	status, linked := call("GET", lookup+"LifeCycle", nil)
+	if status != 200 || linked["login"] != "lifecycle" || linked["collaborator_id"] != id ||
+		linked["fullname"] == nil || linked["role"] != "employee" || linked["is_active"] != true ||
+		linked["created_at"] == nil || linked["updated_at"] == nil || len(linked) != 7 {
+		t.Fatal("linked account", status, linked)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO accounts(login,password_hash,role,is_active) VALUES('author+test','test','admin',false)"); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(ctx, "DELETE FROM accounts WHERE login='author+test'")
+	status, author := call("GET", lookup+"author%2Btest", nil)
+	if status != 200 || author["role"] != "admin" || author["is_active"] != false ||
+		author["collaborator_id"] != nil || author["fullname"] != nil || len(author) != 7 {
+		t.Fatal("unlinked account", status, author)
 	}
 	var account string
 	pool.QueryRow(ctx, "SELECT id::text FROM accounts WHERE collaborator_id=$1", id).Scan(&account)

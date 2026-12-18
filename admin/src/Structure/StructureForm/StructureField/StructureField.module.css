@@ -24,6 +24,10 @@
     color: #202b3b;
     background: white;
 }
+.status select:focus-visible {
+    outline: none;
+    background: #eef0f2;
+}
 @media (max-width: 700px) {
     .status {
         width: 100%;

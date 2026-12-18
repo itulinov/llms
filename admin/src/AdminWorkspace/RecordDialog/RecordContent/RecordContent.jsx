@@ -1,5 +1,6 @@
 import React from 'react'
 import styles from './RecordContent.module.css'
+import AccountCard from '../../../AccountCard'
 import Employees from '../../../Employees'
 import Structure from '../../../Structure'
 
@@ -13,6 +14,9 @@ export default function RecordContent({ editor, service, ...callbacks }) {
                 {service}
             </p>
         )
+    }
+    if (editor.entity === 'accounts') {
+        return <AccountCard login={editor.id} {...callbacks} />
     }
     if (editor.entity === 'collaborators') {
         return <Employees embedded initialId={editor.id} {...callbacks} />

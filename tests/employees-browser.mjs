@@ -13,6 +13,12 @@ let missingPosition = false
 page.on('dialog',async d=>{if(d.message().includes('автоматически восстановлен'))warning=true;await d.accept()});
 await page.route('**/api/**',async route=>{const r=route.request(),path=new URL(r.url()).pathname;let status=200,data;
 if(path==='/api/auth/me')data={login:'admin',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};else if(path.endsWith('/position-history'))data={items:[],total:0};else if(path.endsWith('/positions'))data={collaborator:record,positions:[{id:'p',name:'Инженер'}]};
+else if(path==='/api/admin/accounts/by-login'){
+    const login=new URL(r.url()).searchParams.get('login')
+    assert.equal(login,'creator')
+    data={login,role:'admin',is_active:true,collaborator_id:record.id,fullname:record.fullname,
+        created_at:record.created_at,updated_at:record.updated_at}
+}
 else if(path.endsWith('/main-position')){
     record={...record,position_id:'p',position_name:'Инженер',subdivision_id:'s',
         subdivision_name:'Отдел',org_id:'o',org_name:'Компания',main_position_id:'p',updated_by:'manager',updated_at:'2026-11-14T01:15:00Z'}
@@ -44,7 +50,22 @@ assert.equal(await birthDate.inputValue(), '16.07.1986');
 const metadata = page.locator('dl[aria-label="Сведения о карточке"]')
 assert.deepEqual(await metadata.locator('dt').allTextContents(), ['Создана', 'Изменена'])
 assert.deepEqual(await metadata.locator('time').allTextContents(), ['25.10.2021 01:34', '13.11.2026 03:00'])
-assert.deepEqual(await metadata.locator('span').allTextContents(), ['creator'])
+assert.deepEqual(await metadata.locator('button').allTextContents(), ['creator'])
+const surname=page.getByLabel('Фамилия',{exact:true})
+await surname.fill('Черновик')
+const author=metadata.getByRole('button',{name:'creator'})
+await author.click()
+const userCard=page.getByRole('dialog',{name:'creator — Пользователь'})
+await userCard.getByRole('button',{name:'Иванов',exact:true}).dblclick()
+await page.locator('dialog[open] form').nth(1).waitFor()
+const employeeForms=await page.locator('dialog[open] form').evaluateAll(forms=>forms.map(f=>f.id))
+assert.equal(new Set(employeeForms).size,2)
+assert.equal(await page.locator('dialog[open]').last().getByRole('button',{name:'Сохранить',exact:true}).evaluate(b=>b.form.id),employeeForms[1])
+await page.keyboard.press('Escape')
+await userCard.getByRole('button',{name:'Закрыть карточку'}).click()
+await author.waitFor()
+assert.equal(await surname.inputValue(),'Черновик')
+await surname.fill('Иванов')
 await page.getByText('Должность не назначена').dblclick()
 assert.equal(await page.locator('dialog[open]').count(),1)
 const calendarButton = page.getByRole('button', {name:'Открыть календарь: Дата рождения'});
@@ -166,7 +187,7 @@ assert.equal(requestBody.updated_at, '2026-11-14T01:15:00Z')
 assert.ok(!('created_by' in requestBody || 'updated_by' in requestBody))
 await metadata.getByText('editor', {exact:true}).waitFor()
 assert.deepEqual(await metadata.locator('time').allTextContents(), ['25.10.2021 01:34', '17.12.2026 05:13'])
-assert.deepEqual(await metadata.locator('span').allTextContents(), ['creator', 'editor'])
+assert.deepEqual(await metadata.locator('button').allTextContents(), ['creator', 'editor'])
 const box = await metadata.boundingBox()
 assert.equal(box.x, 2)
 assert.ok(Math.abs(box.y + box.height - page.viewportSize().height) < 1)

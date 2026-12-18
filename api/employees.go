@@ -140,6 +140,25 @@ const employeeJSON = `jsonb_build_object('id',c.id,'login',c.login,'code',c.code
 
 func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 	handle := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, a.RequireAuth(RequireRole("admin", h))) }
+	handle("GET /admin/accounts/by-login", func(w http.ResponseWriter, r *http.Request) {
+		login, err := normalizeLogin(r.URL.Query().Get("login"))
+		if err != nil {
+			fail(w, http.StatusBadRequest)
+			return
+		}
+		var account json.RawMessage
+		err = pool.QueryRow(r.Context(), `SELECT jsonb_build_object(
+			'login', a.login, 'role', a.role, 'is_active', a.is_active,
+			'created_at', a.created_at, 'updated_at', a.updated_at,
+			'collaborator_id', a.collaborator_id, 'fullname', c.fullname)
+			FROM accounts a LEFT JOIN collaborators c ON c.id = a.collaborator_id
+			WHERE lower(a.login) = $1`, login).Scan(&account)
+		if err != nil {
+			dbFail(w, err)
+			return
+		}
+		reply(w, http.StatusOK, account)
+	})
 	handle("GET /admin/collaborators", func(w http.ResponseWriter, r *http.Request) {
 		limit, offset := 25, 0
 		var err error
