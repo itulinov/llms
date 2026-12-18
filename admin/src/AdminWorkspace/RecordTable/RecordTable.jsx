@@ -19,7 +19,7 @@ export default function RecordTable({ model }) {
         <div ref={container} data-list-scroll
              onScroll={event => { scroll.current[entity] = event.currentTarget.scrollTop }}
              className={styles.root} tabIndex="0" aria-label={title}>
-            <table>
+            <table className={entity === 'accounts' ? styles.accounts : undefined}>
                 <thead>
                     <tr>
                         {visibleColumns.map(([field, label]) => (
@@ -32,6 +32,7 @@ export default function RecordTable({ model }) {
                         <RecordRow
                             key={row.id}
                             row={row}
+                            label={entity === 'accounts' ? row.login : row.fullname || row.name}
                             dismissed={employees && row.is_dismiss}
                             columns={visibleColumns}
                             selectedId={selected}

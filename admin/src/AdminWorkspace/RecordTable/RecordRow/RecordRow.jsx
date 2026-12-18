@@ -4,13 +4,13 @@ import RecordCell from './RecordCell'
 
 export default function RecordRow({
     row,
+    label,
     dismissed,
     columns,
     selectedId,
     onSelect,
     onOpen
 }) {
-    const label = row.fullname || row.name
     const className = dismissed
         ? styles.root + ' ' + styles.dismissed
         : styles.root

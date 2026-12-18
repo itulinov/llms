@@ -4,10 +4,26 @@ const root=resolve(import.meta.dirname,'../admin/dist');
 const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.url==='/'?'/index.html':req.url));if(!path.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',extname(path)==='.js'?'application/javascript':extname(path)==='.css'?'text/css':'text/html');res.end(await readFile(path))}catch{res.statusCode=404;res.end()}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
 try{browser=await firefox.launch();const page=await browser.newPage();page.setDefaultTimeout(10000);
 const rows=Array.from({length:250},(_,i)=>({id:'row'+i,fullname:'Иванов '+String(i+1).padStart(2,'0'),lastname:'Иванов',firstname:String(i+1).padStart(2,'0'),is_dismiss:false,updated_at:'2026-11-13T00:00:00.000001Z',account:null}));
+const accounts = [
+    {id:'a',login:'admin',fullname:null,role:'admin',is_active:true},
+    {id:'b',login:'ivanov+1',fullname:'Иванов Иван',role:'employee',is_active:false,collaborator_id:'row0'},
+    ...Array.from({length:50},(_,i)=>({id:'c'+i,login:'user'+i,role:'employee',is_active:true,fullname:'Имя '+i}))
+]
 const requests = []
 let failOnce = true
 const mock=async route=>{const r=route.request(),u=new URL(r.url()),path=u.pathname;let data;
 if(path==='/api/auth/me')data={login:'admin',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
+else if(path==='/api/admin/accounts'){
+    assert.equal(r.method(),'GET')
+    assert.equal(u.searchParams.get('limit'),'50')
+    const offset=Number(u.searchParams.get('offset'))
+    const matches=accounts.filter(a=>a.login.includes(u.searchParams.get('q')||''))
+    data={items:matches.slice(offset,offset+50),total:matches.length}
+}
+else if(path==='/api/admin/accounts/by-login'){
+    data=accounts.find(a=>a.login===u.searchParams.get('login'))
+    assert.ok(data)
+}
 else if(path==='/api/admin/collaborators'){let selected=rows.filter(x=>(!u.searchParams.get('q')||(u.searchParams.get('q')==='Работает'?!x.is_dismiss:x.fullname.includes(u.searchParams.get('q'))))&&(u.searchParams.get('status')!=='active'||!x.is_dismiss));const offset=Number(u.searchParams.get('offset')||0);assert.equal(u.searchParams.get('limit'),'50')
 if (u.searchParams.get('q') === 'Работает') {
     requests.push(offset)
@@ -40,7 +56,7 @@ const personnel = navigation.getByRole('button',{name:'Персонал'})
 assert.equal(await personnel.getAttribute('aria-current'),'page')
 assert.equal((await personnel.locator('svg').boundingBox()).width,22)
 const items = page.getByRole('navigation',{name:'Меню персонала'}).getByRole('button')
-assert.deepEqual(await items.allTextContents(),['Сотрудники','Должности','Типовые должности','Подразделения','Организации'])
+assert.deepEqual(await items.allTextContents(),['Сотрудники','Должности','Типовые должности','Подразделения','Организации','Администраторы'])
 const bounds = await items.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect()))
 bounds.forEach(({top,height}, i) => {
     assert.equal(height,22)
@@ -50,6 +66,34 @@ const menu=page.getByRole('button',{name:'Организации',exact:true});c
 const rail=page.getByRole('button',{name:'Курсы',exact:true});const railBase=await rail.evaluate(e=>getComputedStyle(e).backgroundColor);await rail.hover();await page.waitForTimeout(180);assert.notEqual(await rail.evaluate(e=>getComputedStyle(e).backgroundColor),railBase);
 const tableScroll = workspace.locator('[data-list-scroll]')
 const bottom = () => tableScroll.evaluate(el => { el.scrollTop = el.scrollHeight })
+const administrators=items.filter({hasText:'Администраторы'})
+await administrators.click()
+const adminRow=workspace.getByRole('row',{name:'admin',exact:true})
+await adminRow.waitFor()
+assert.deepEqual(await workspace.getByRole('columnheader').allTextContents(),['Логин','ФИО сотрудника','Роль','Статус'])
+assert.equal(await workspace.getByRole('button',{name:'Новая запись'}).count(),0)
+assert.deepEqual(await adminRow.locator('td').allTextContents(),['admin','','Администратор','Активен'])
+await adminRow.dblclick()
+const adminCard=page.getByRole('dialog',{name:'admin — Пользователь'})
+await adminCard.getByText('Активен',{exact:true}).waitFor()
+assert.equal(await adminCard.getByRole('button',{name:'Сохранить'}).count(),0)
+await page.keyboard.press('Escape')
+await page.waitForFunction(()=>document.activeElement.dataset.recordId==='a')
+await bottom()
+await workspace.getByRole('row',{name:'user49',exact:true}).waitFor()
+await workspace.getByLabel('Поиск').fill('ivanov+1')
+await adminRow.waitFor({state:'detached'})
+const employeeAccount=workspace.getByRole('row',{name:'ivanov+1',exact:true})
+await employeeAccount.waitFor()
+assert.deepEqual(await employeeAccount.locator('td').allTextContents(),['ivanov+1','Иванов Иван','Сотрудник','Заблокирован'])
+await employeeAccount.press('Enter')
+await page.getByRole('dialog',{name:'ivanov+1 — Пользователь'}).getByText('Заблокирован').waitFor()
+await page.keyboard.press('Escape')
+await items.filter({hasText:'Сотрудники'}).click()
+assert.equal(await workspace.getByLabel('Поиск').inputValue(),'')
+await administrators.click()
+assert.equal(await workspace.getByLabel('Поиск').inputValue(),'ivanov+1')
+await items.filter({hasText:'Сотрудники'}).click()
 await page.getByLabel('Поиск',{exact:true}).fill('Работает')
 await page.waitForResponse(r => new URL(r.url()).searchParams.get('q') === 'Работает')
 await page.getByRole('row',{name:'Иванов 50'}).waitFor()

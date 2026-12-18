@@ -6,7 +6,8 @@ const entities = {
     positions: 'Должности',
     position_commons: 'Типовые должности',
     subdivisions: 'Подразделения',
-    orgs: 'Организации'
+    orgs: 'Организации',
+    accounts: 'Администраторы'
 }
 const sections = [
     ['structure', null, 'Персонал'],
@@ -15,6 +16,12 @@ const sections = [
     ['surveys', '☷', 'Опросы']
 ]
 const columns = {
+    accounts: [
+        ['login', 'Логин'],
+        ['fullname', 'ФИО сотрудника'],
+        ['role', 'Роль'],
+        ['is_active', 'Статус']
+    ],
     collaborators: [
         ['fullname', 'ФИО'],
         ['email', 'Почта'],
@@ -65,7 +72,7 @@ export function useAdminWorkspace(props) {
         [selected, setSelected] = useState(null)
     const scroll = useRef({})
     const origin = useRef(null)
-    const createButton = useRef(null)
+    const fallbackFocus = useRef(null)
     const state = states[entity]
     const path = entity + (state.q ? '?' + new URLSearchParams({ q: state.q }) : '')
     const result = useInfiniteList(section === 'structure' ? path : null, {
@@ -75,7 +82,7 @@ export function useAdminWorkspace(props) {
         if (!editor && origin.current?.id && origin.current.entity === entity && !result.busy &&
             document.activeElement === document.body &&
             !result.items.some(row => row.id === origin.current.id)) {
-            createButton.current?.focus({ preventScroll: true })
+            fallbackFocus.current?.focus({ preventScroll: true })
         }
     }, [editor, entity, result.items, result.busy])
     function params(values) {
@@ -88,6 +95,11 @@ export function useAdminWorkspace(props) {
     }
     function open(id, event) {
         origin.current = { element: event.currentTarget, id, entity }
+        if (entity === 'accounts') {
+            const account = result.items.find(row => row.id === id)
+            if (account) setEditor({ entity, id: account.login })
+            return
+        }
         setEditor({ entity, id })
     }
     function close() {
@@ -100,7 +112,7 @@ export function useAdminWorkspace(props) {
                 : null
             const target = origin.current?.element?.isConnected
                 ? origin.current.element
-                : sameRow || createButton.current
+                : sameRow || fallbackFocus.current
             target?.focus({ preventScroll: true })
         })
     }
@@ -128,7 +140,7 @@ export function useAdminWorkspace(props) {
         entity,
         scroll,
         setEntity,
-        createButton,
+        fallbackFocus,
         open,
         result,
         state,

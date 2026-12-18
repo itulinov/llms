@@ -7,6 +7,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -53,23 +55,27 @@ func TestAccountLookupAccess(t *testing.T) {
 	mux := http.NewServeMux()
 	registerEmployees(mux, &authService{store: store}, nil)
 	for _, tc := range []struct {
-		role, query string
-		want        int
+		role, path string
+		want       int
 	}{
-		{"", "?login=admin", 401},
-		{"employee", "?login=admin", 403},
-		{"admin", "", 400},
-		{"admin", "?login=bad%20login", 400},
+		{"", "/by-login?login=admin", 401},
+		{"employee", "/by-login?login=admin", 403},
+		{"admin", "/by-login", 400},
+		{"", "", 401},
+		{"employee", "", 403},
+		{"admin", "?limit=101", 400},
+		{"admin", "?offset=-1", 400},
+		{"admin", "/by-login?login=bad%20login", 400},
 	} {
 		store.u.Role = tc.role
-		r := httptest.NewRequest("GET", "/admin/accounts/by-login"+tc.query, nil)
+		r := httptest.NewRequest("GET", "/admin/accounts"+tc.path, nil)
 		if tc.role != "" {
 			r.AddCookie(&http.Cookie{Name: "lms_session", Value: strings.Repeat("A", 43)})
 		}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
 		if w.Code != tc.want {
-			t.Fatalf("role %q query %q: got %d, want %d", tc.role, tc.query, w.Code, tc.want)
+			t.Fatalf("role %q query %q: got %d, want %d", tc.role, tc.path, w.Code, tc.want)
 		}
 	}
 }
@@ -199,6 +205,36 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	if status != 200 || author["role"] != "admin" || author["is_active"] != false ||
 		author["collaborator_id"] != nil || author["fullname"] != nil || len(author) != 7 {
 		t.Fatal("unlinked account", status, author)
+	}
+	for _, tc := range []struct {
+		q             string
+		offset, total int
+		login         string
+	}{
+		{"", 0, 2, "author+test"},
+		{"", 1, 2, "lifecycle"},
+		{"", 2, 2, ""},
+		{"AUTHOR+", 0, 1, "author+test"},
+		{"ёлкин_%", 0, 1, "lifecycle"},
+		{"Администратор", 0, 1, "author+test"},
+		{"сотрудник", 0, 1, "lifecycle"},
+		{"ЗАБЛОКИРОВАН", 0, 1, "author+test"},
+		{"активен", 0, 1, "lifecycle"},
+		{"password_hash", 0, 0, ""},
+	} {
+		query := url.Values{"limit": {"1"}, "offset": {strconv.Itoa(tc.offset)}, "q": {tc.q}}
+		status, result := call("GET", "/admin/accounts?"+query.Encode(), nil)
+		items, ok := result["items"].([]any)
+		if status != 200 || !ok || result["total"] != float64(tc.total) || len(items) > 1 || (len(items) == 0) != (tc.login == "") {
+			t.Fatal("account list", tc, status, result)
+		}
+		if len(items) > 0 {
+			row := items[0].(map[string]any)
+			if len(row) != 5 || row["id"] == nil || row["login"] != tc.login || row["role"] == nil ||
+				row["is_active"] != (tc.login == "lifecycle") || row["fullname"] != map[string]any{"lifecycle": linked["fullname"]}[tc.login] {
+				t.Fatal("account row", tc, row)
+			}
+		}
 	}
 	var account string
 	pool.QueryRow(ctx, "SELECT id::text FROM accounts WHERE collaborator_id=$1", id).Scan(&account)

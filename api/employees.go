@@ -140,6 +140,34 @@ const employeeJSON = `jsonb_build_object('id',c.id,'login',c.login,'code',c.code
 
 func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 	handle := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, a.RequireAuth(RequireRole("admin", h))) }
+	handle("GET /admin/accounts", func(w http.ResponseWriter, r *http.Request) {
+		limit, offset, err := pagination(r)
+		if err != nil {
+			fail(w, http.StatusBadRequest)
+			return
+		}
+		q := strings.TrimSpace(r.URL.Query().Get("q"))
+		var result json.RawMessage
+		err = pool.QueryRow(r.Context(), `WITH matches AS (
+			SELECT a.id, a.login, c.fullname, a.role, a.is_active
+			FROM accounts a LEFT JOIN collaborators c ON c.id = a.collaborator_id
+			WHERE $1 = '' OR strpos(lower(a.login), lower($1)) > 0
+				OR strpos(lower(c.fullname), lower($1)) > 0
+				OR strpos(a.role, lower($1)) > 0
+				OR strpos(lower(CASE WHEN a.role='admin' THEN 'Администратор' ELSE 'Сотрудник' END), lower($1)) > 0
+				OR strpos(lower(CASE WHEN a.is_active THEN 'Активен' ELSE 'Заблокирован' END), lower($1)) > 0
+		), page AS (
+			SELECT * FROM matches ORDER BY lower(login), id LIMIT $2 OFFSET $3
+		)
+		SELECT jsonb_build_object('total', (SELECT count(*) FROM matches),
+			'items', coalesce(jsonb_agg(page ORDER BY lower(login), id), '[]'::jsonb)) FROM page`,
+			q, limit, offset).Scan(&result)
+		if err != nil {
+			dbFail(w, err)
+			return
+		}
+		reply(w, http.StatusOK, result)
+	})
 	handle("GET /admin/accounts/by-login", func(w http.ResponseWriter, r *http.Request) {
 		login, err := normalizeLogin(r.URL.Query().Get("login"))
 		if err != nil {

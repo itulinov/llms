@@ -42,3 +42,7 @@
 .root th:nth-child(2) {
     width: 11%;
 }
+
+.root .accounts th:nth-child(2) {
+    width: 40%;
+}
