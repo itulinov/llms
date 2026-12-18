@@ -20,7 +20,10 @@
     color: #294dce;
     font: inherit;
 }
-.root > button:hover {
+.root > button:disabled {
+    cursor: default;
+}
+.root > button:enabled:hover {
     background: #edf3ff;
 }
 .relation dd .clear {

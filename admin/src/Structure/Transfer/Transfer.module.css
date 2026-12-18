@@ -1,0 +1,54 @@
+.dialog {
+    composes: dialog from '../../RecordCard/PasswordActions.module.css';
+    width: min(380px, calc(100vw - 24px));
+}
+.dialog > fieldset > label {
+    color: #536884;
+}
+.dialog input[readonly] {
+    display: block;
+    margin-top: 4px;
+    width: 100%;
+    padding: 4px 6px;
+    border: 1px solid #c8d3e4;
+    border-radius: 2px;
+    background: #f4f6fb;
+    color: #202b3b;
+    font: inherit;
+    height: 28px;
+}
+.dialog button:disabled {
+    opacity: .5;
+    cursor: default;
+}
+.counts {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px;
+    margin: 6px 0 0;
+    padding-top: 8px;
+    border-top: 1px solid #d5deef;
+}
+.counts dt {
+    color: #536884;
+}
+.counts dd {
+    margin: 0;
+    text-align: right;
+}
+.scroll {
+    composes: root from '../../AdminWorkspace/RecordTable/RecordTable.module.css';
+    border: 1px solid #d5deef;
+}
+.scroll th {
+    text-align: left;
+}
+.scroll table {
+    min-width: 860px;
+}
+.scroll thead th:nth-child(2) {
+    width: auto;
+}
+.scroll th:first-child {
+    width: 130px;
+}

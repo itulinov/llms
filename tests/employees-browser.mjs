@@ -47,6 +47,9 @@ else if (related[path]) {
         else related['/api/admin/positions/p'].position_common_name = related[path].name
     }
     data=related[path]
+    if (path.endsWith('/subdivisions/s')) data={...data,org_name:related['/api/admin/orgs/o'].name}
+    if (path.endsWith('/positions/p')) data={...data,org_id:'o',org_name:related['/api/admin/orgs/o'].name,
+        subdivision_name:related['/api/admin/subdivisions/s'].name}
 } else if (path==='/api/admin/subdivisions') data={items:[],total:0}
 else if(path==='/api/admin/collaborators/one/password'){
     assert.equal(r.method(),'PUT')

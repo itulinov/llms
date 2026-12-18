@@ -14,9 +14,9 @@ import (
 )
 
 type structureSpec struct {
-	table     string
-	fields    []string
-	immutable string
+	table       string
+	fields      []string
+	parentField string
 }
 
 var structureSpecs = []structureSpec{
@@ -42,8 +42,11 @@ func structureJSON(alias string) string {
 }
 func structureCardJSON(table string) string {
 	base := structureJSON("t")
+	if table == "subdivisions" {
+		return base + ` || jsonb_build_object('org_name',(SELECT name FROM orgs WHERE id=t.org_id),'parent_name',(SELECT name FROM subdivisions WHERE id=t.parent_id))`
+	}
 	if table == "positions" {
-		base += ` || jsonb_build_object('position_common_name',(SELECT name FROM position_commons WHERE id=t.position_common_id))`
+		base += ` || jsonb_build_object('subdivision_name',(SELECT name FROM subdivisions WHERE id=t.subdivision_id),'org_id',(SELECT org_id FROM subdivisions WHERE id=t.subdivision_id),'org_name',(SELECT o.name FROM orgs o JOIN subdivisions s ON s.org_id=o.id WHERE s.id=t.subdivision_id),'position_common_name',(SELECT name FROM position_commons WHERE id=t.position_common_id))`
 	}
 	return base
 }
@@ -99,9 +102,18 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 			orgFilter := r.URL.Query().Get("org_id")
 			subFilter := r.URL.Query().Get("subdivision_id")
 			args := []any{}
-			if spec.immutable != "" && r.URL.Query().Get(spec.immutable) != "" {
-				args = append(args, r.URL.Query().Get(spec.immutable))
-				where = spec.immutable + "=$1"
+			if spec.parentField != "" && r.URL.Query().Get(spec.parentField) != "" {
+				args = append(args, r.URL.Query().Get(spec.parentField))
+				where = spec.parentField + "=$1"
+			}
+			if excluded := r.URL.Query().Get("exclude_id"); excluded != "" && (spec.table == "orgs" || spec.table == "subdivisions") {
+				args = append(args, excluded)
+				param := "$" + strconv.Itoa(len(args))
+				if spec.table == "orgs" {
+					where += " AND t.id <> " + param
+				} else {
+					where += " AND t.id NOT IN (" + branchSQL(param) + " SELECT id FROM branch)"
+				}
 			}
 			if spec.table == "positions" {
 				if v := r.URL.Query().Get("occupancy"); v != "" && v != "all" {
@@ -213,6 +225,9 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 					return
 				}
 				allowed := map[string]bool{"updated_at": true}
+				if spec.table == "positions" {
+					allowed["org_id"] = true
+				}
 				for _, f := range spec.fields {
 					allowed[f] = true
 				}
@@ -254,8 +269,8 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 						input[k] = nil
 					}
 				}
-				if spec.immutable != "" {
-					value, ok := input[spec.immutable].(string)
+				if spec.parentField != "" {
+					value, ok := input[spec.parentField].(string)
 					if !ok || value == "" {
 						fail(w, 400)
 						return
@@ -284,17 +299,35 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 						fail(w, 409)
 						return
 					}
-					if spec.immutable != "" {
+					if spec.table == "subdivisions" {
 						var old string
-						e = tx.QueryRow(ctx, "SELECT "+spec.immutable+"::text FROM "+spec.table+" WHERE id=$1", id).Scan(&old)
+						e = tx.QueryRow(ctx, "SELECT "+spec.parentField+"::text FROM "+spec.table+" WHERE id=$1", id).Scan(&old)
 						if e != nil {
 							dbFail(w, e)
 							return
 						}
-						if input[spec.immutable] != old {
+						if input[spec.parentField] != old {
 							fail(w, 409)
 							return
 						}
+					}
+				}
+				if org, supplied := input["org_id"]; spec.table == "positions" && supplied {
+					var orgID pgtype.UUID
+					raw, ok := org.(string)
+					if !ok || orgID.Scan(raw) != nil || !orgID.Valid {
+						fail(w, 400)
+						return
+					}
+					var belongs bool
+					e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM subdivisions WHERE id=$1 AND org_id=$2)", input["subdivision_id"], orgID).Scan(&belongs)
+					if e != nil {
+						dbFail(w, e)
+						return
+					}
+					if !belongs {
+						fail(w, 400)
+						return
 					}
 				}
 				if spec.table == "subdivisions" && input["parent_id"] != nil {
@@ -374,15 +407,14 @@ func registerStructure(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 		}
 	}
 	registerAssignments(handle, pool)
+	registerTransfers(handle, pool)
 }
 
 func structureListJSON(table string) string {
 	base := structureCardJSON(table)
 	switch table {
-	case "subdivisions":
-		return base + ` || jsonb_build_object('org_name',(SELECT name FROM orgs WHERE id=t.org_id),'parent_name',(SELECT name FROM subdivisions WHERE id=t.parent_id))`
 	case "positions":
-		return base + ` || jsonb_build_object('subdivision_name',(SELECT name FROM subdivisions WHERE id=t.subdivision_id),'org_id',(SELECT org_id FROM subdivisions WHERE id=t.subdivision_id),'org_name',(SELECT o.name FROM orgs o JOIN subdivisions s ON s.org_id=o.id WHERE s.id=t.subdivision_id),'collaborator_fullname',(SELECT fullname FROM collaborators WHERE id=t.collaborator_id))`
+		return base + ` || jsonb_build_object('collaborator_fullname',(SELECT fullname FROM collaborators WHERE id=t.collaborator_id))`
 	}
 	return base
 }

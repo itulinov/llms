@@ -106,6 +106,22 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 			t.Fatal("wrong employee relations", card)
 		}
 	}
+	// Перенос занятой должности не меняет закрепление и снимки истории.
+	targetOrg := expect(201, "POST", "orgs", map[string]any{"name": "Целевая компания"})
+	targetSub := expect(201, "POST", "subdivisions", map[string]any{"name": "Целевой отдел", "org_id": targetOrg["id"]})
+	move := map[string]any{"name": p["name"], "subdivision_id": targetSub["id"], "org_id": orgID, "updated_at": p["updated_at"]}
+	expect(400, "PUT", "positions/"+pid, move)
+	move["org_id"] = targetOrg["id"]
+	moved := expect(200, "PUT", "positions/"+pid, move)
+	if moved["org_name"] != targetOrg["name"] || moved["subdivision_name"] != targetSub["name"] || moved["collaborator_id"] != owner {
+		t.Fatal("position transfer", moved)
+	}
+	expect(409, "PUT", "positions/"+pid, move)
+	transferred := expect(200, "GET", "collaborators/"+owner, nil)
+	if transferred["position_id"] != pid || transferred["org_id"] != targetOrg["id"] || transferred["subdivision_id"] != targetSub["id"] {
+		t.Fatal("employee transfer", transferred)
+	}
+	p = expect(200, "PUT", "positions/"+pid, map[string]any{"name": p["name"], "subdivision_id": sid, "updated_at": moved["updated_at"]})
 	var assignedDate string
 	if e := pool.QueryRow(ctx, "SELECT date::text FROM collaborator_position_history WHERE collaborator_id=$1 AND event_type='assigned'", owner).Scan(&assignedDate); e != nil || assignedDate != "2020-01-02" {
 		t.Fatal(assignedDate, e)
@@ -183,6 +199,65 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	literal = expect(200, "GET", "orgs?q=%5F", nil)
 	if literal["total"].(float64) != 1 {
 		t.Fatal("literal underscore", literal)
+	}
+	// Сотрудник занимает две должности в ветке и учитывается один раз.
+	p2 = expect(200, "GET", "positions/"+id2, nil)
+	expect(200, "POST", "positions/"+id2+"/assign", map[string]any{"collaborator_id": owner, "updated_at": p2["updated_at"]})
+	detail = expect(200, "GET", "collaborators/"+owner, nil)
+	expect(200, "PUT", "collaborators/"+owner+"/main-position", map[string]any{"position_id": id2, "updated_at": detail["updated_at"]})
+	before := expect(200, "GET", "collaborators/"+owner+"/position-history", nil)
+	// После конкурентной смены родителей одно подразделение находится внутри другого.
+	root, child := sid, second["id"].(string)
+	if first["parent_id"] != nil {
+		root, child = child, root
+	}
+	path := "subdivisions/" + root
+	unit := expect(200, "GET", path, nil)
+	filtered := expect(200, "GET", "subdivisions?org_id="+orgID+"&exclude_id="+root, nil)
+	if filtered["total"] != float64(0) {
+		t.Fatal(filtered)
+	}
+	expect(409, "PUT", path, map[string]any{"name": unit["name"], "org_id": targetOrg["id"], "updated_at": unit["updated_at"]})
+	in := map[string]any{"org_id": targetOrg["id"], "updated_at": unit["updated_at"], "parent_id": child}
+	expect(404, "POST", path+"/transfer-preview", in)
+	expect(404, "POST", path+"/transfer-preview", map[string]any{"org_id": orgID, "updated_at": unit["updated_at"]})
+	in["parent_id"] = targetSub["id"]
+	preview := expect(200, "POST", path+"/transfer-preview", in)
+	if preview["employees"] != float64(1) || preview["positions"] != float64(2) || preview["subdivisions"] != float64(2) {
+		t.Fatal(preview)
+	}
+	in["revision"] = preview["revision"]
+	expect(201, "POST", "subdivisions", map[string]any{"name": "Новая группа", "org_id": orgID, "parent_id": child})
+	expect(409, "POST", path+"/transfer", in)
+	if expect(200, "GET", path+"/transfer-history", nil)["total"] != float64(0) {
+		t.Fatal("unexpected transfer")
+	}
+	in["revision"] = expect(200, "POST", path+"/transfer-preview", in)["revision"]
+	movedUnit := expect(200, "POST", path+"/transfer", in)
+	if movedUnit["org_id"] != targetOrg["id"] || movedUnit["parent_id"] != targetSub["id"] {
+		t.Fatal(movedUnit)
+	}
+	detail = expect(200, "GET", "collaborators/"+owner, nil)
+	if detail["position_id"] != id2 || detail["org_id"] != targetOrg["id"] || expect(200, "GET", "collaborators/"+owner+"/position-history", nil)["total"] != before["total"] {
+		t.Fatal("transfer changed main position or assignment history", detail)
+	}
+	desc := expect(200, "GET", "subdivisions/"+child, nil)
+	if desc["org_id"] != targetOrg["id"] || desc["parent_id"] != root {
+		t.Fatal(desc)
+	}
+	for _, id := range []string{root, child} {
+		h := expect(200, "GET", "subdivisions/"+id+"/transfer-history", nil)["items"].([]any)[0].(map[string]any)
+		if h["actor_login"] != "Editor" || h["old_org_name"] != "Новое имя" || h["new_org_id"] != targetOrg["id"] {
+			t.Fatal(h)
+		}
+	}
+	if expect(200, "GET", "positions/"+pid, nil)["collaborator_id"] != owner {
+		t.Fatal("lost assignment")
+	}
+	in = map[string]any{"org_id": orgID, "updated_at": movedUnit["updated_at"]}
+	in["revision"] = expect(200, "POST", path+"/transfer-preview", in)["revision"]
+	if expect(200, "POST", path+"/transfer", in)["parent_id"] != nil {
+		t.Fatal("expected root")
 	}
 	testPositionCommons(t, expect, store, sid)
 	// Физическое удаление должностей запрещено: тестовая БД целиком удаляется fixture.

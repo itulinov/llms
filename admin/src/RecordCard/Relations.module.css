@@ -75,3 +75,7 @@
     overflow: hidden;
     text-overflow: clip;
 }
+.root dd[aria-invalid="true"] {
+    position: relative;
+    border-color: #ac3434;
+}

@@ -1,5 +1,6 @@
 import React, { useId, useLayoutEffect, useRef, useState } from 'react'
 import Button from '../Button'
+import CardActions from './CardActions'
 import CardField from './CardField'
 import { structureApi } from '../structure-api'
 import styles from './PasswordActions.module.css'
@@ -21,34 +22,12 @@ export function validatePassword(password, confirm) {
 }
 
 export default function PasswordActions({ path, name, version, disabled, onChanged, onUnauthorized, onOpen }) {
-    const trigger = useRef(null)
-    const menuId = useId()
     const [editing, setEditing] = useState(false)
-
-    function positionMenu(event) {
-        const menu = event.currentTarget
-        if (!menu.matches(':popover-open')) return
-        const rect = trigger.current.getBoundingClientRect()
-        menu.style.left = Math.max(0, Math.min(rect.left, innerWidth - menu.offsetWidth)) + 'px'
-        menu.style.top = rect.bottom + 'px'
-        menu.querySelector('button').focus()
-    }
-
-    function open(event) {
-        event.currentTarget.parentElement.hidePopover()
-        trigger.current.focus()
-        if (onOpen() === false) return
-        setEditing(true)
-    }
-
     return (
         <>
-            <Button type="button" ref={trigger} disabled={disabled} className={styles.trigger}
-                aria-label="Дополнительные действия" title="Дополнительные действия"
-                aria-haspopup="menu" popoverTarget={menuId}>…</Button>
-            <div id={menuId} popover="auto" role="menu" onToggle={positionMenu} className={styles.menu}>
-                <Button type="button" role="menuitem" onClick={open}>Изменить пароль</Button>
-            </div>
+            <CardActions disabled={disabled} onSelect={() => {
+                if (onOpen() !== false) setEditing(true)
+            }}>Изменить пароль</CardActions>
             {editing && <PasswordDialog path={path} name={name} version={version} onUnauthorized={onUnauthorized}
                 onChanged={onChanged} onClose={() => setEditing(false)} />}
         </>

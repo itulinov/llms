@@ -1,10 +1,11 @@
-import React, { useRef, useState } from 'react'
+import React, { useId, useRef, useState } from 'react'
 import Button from '../Button'
 import ObjectPicker from './ObjectPicker'
 import RelationField from '../RecordCard/RelationField'
 import styles from './RelationPicker.module.css'
 
-export default function RelationPicker({ label, objectName, entity, path = entity, columns, isAvailable, id, name, onChange, onOpen }) {
+export default function RelationPicker({ label, objectName, entity, path = entity, columns, isAvailable, id, name, onChange, onOpen, disabled = false, hint }) {
+    const hintId = useId()
     const [picking, setPicking] = useState(false)
     const trigger = useRef(null)
     const menu = useRef(null)
@@ -47,6 +48,8 @@ export default function RelationPicker({ label, objectName, entity, path = entit
                     id={id}
                     value={name}
                     empty=""
+                    hint={hint}
+                    hintId={hintId}
                     prefix={filled && (
                         <Button type="button" className={styles.clear} title="Очистить"
                             aria-label={'Очистить ' + objectName} onClick={clear}>
@@ -67,6 +70,8 @@ export default function RelationPicker({ label, objectName, entity, path = entit
             )}
             <Button
                 ref={trigger}
+                disabled={disabled}
+                aria-describedby={hint ? hintId : undefined}
                 type="button"
                 aria-label={'Выбрать ' + objectName}
                 title={'Выбрать ' + objectName}
