@@ -31,7 +31,7 @@ export default function EmployeeCard({ model, onClose, closePrompt, onUnauthoriz
             save={model.save}
             dirty={model.dirty}
             extraActions={model.canChangePassword && (
-                <PasswordActions path={'collaborators/' + card.id} name={card.fullname} version={card.updated_at}
+                <PasswordActions path={'collaborators/' + card.id} version={card.updated_at}
                     disabled={busy} onOpen={model.openPassword} onChanged={model.passwordChanged}
                     onUnauthorized={onUnauthorized} />
             )}

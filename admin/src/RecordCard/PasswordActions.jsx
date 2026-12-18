@@ -106,7 +106,7 @@ function PasswordDialog({ path, name, version, onChanged, onUnauthorized, onClos
     return (
         <dialog ref={dialog} className={styles.dialog} aria-labelledby={titleId} onCancel={cancel}>
             <header>
-                <strong id={titleId}>Изменить пароль — {name}</strong>
+                <strong id={titleId}>Изменить пароль{name && ' — ' + name}</strong>
                 <Button type="button" aria-label="Закрыть окно смены пароля" disabled={busy} onClick={cancel}>×</Button>
             </header>
             <form noValidate onSubmit={submit}>

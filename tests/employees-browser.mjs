@@ -246,7 +246,7 @@ async function passwordMenu(){
 }
 await surname.fill('Черновик')
 await passwordMenu()
-const passwordDialog=page.getByRole('dialog',{name:'Изменить пароль — Иванов'})
+const passwordDialog=page.getByRole('dialog',{name:'Изменить пароль',exact:true})
 const newPassword=passwordDialog.getByLabel('Новый пароль',{exact:true})
 await newPassword.fill('cancelled-password')
 assert.equal(await passwordDialog.getByRole('button',{name:'Отмена'}).count(),0)
