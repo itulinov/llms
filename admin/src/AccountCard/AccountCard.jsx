@@ -104,7 +104,7 @@ export default function AccountCard({ currentUserId, login, onClose, onOpenRelat
             }
             const problem = validatePassword(password, confirm)
             if (problem) {
-                setError(problem)
+                setError(problem.message)
                 return false
             }
         } else if (!dirty) return true

@@ -6,9 +6,11 @@ import styles from './PasswordActions.module.css'
 
 export function validatePassword(password, confirm) {
     const length = [...password].length
-    if (length < 12 || length > 128) return 'Пароль должен содержать от 12 до 128 символов.'
-    if (password !== confirm) return 'Пароли должны совпадать.'
-    return ''
+    if (length < 12 || length > 128) {
+        return { field: 'password', message: 'Пароль должен содержать от 12 до 128 символов.' }
+    }
+    if (password !== confirm) return { field: 'confirm', message: 'Пароли должны совпадать.' }
+    return null
 }
 
 export default function PasswordActions({ account, disabled, onChanged, onUnauthorized, onOpen }) {
@@ -46,12 +48,38 @@ export default function PasswordActions({ account, disabled, onChanged, onUnauth
     )
 }
 
+function PasswordField({ name, label, fields, update, problem }) {
+    const hintId = useId()
+    const invalid = problem?.field === name
+
+    return (
+        <div className={styles.field}>
+            <CardField card={fields} update={update} name={name} label={label} type="password"
+                required wide externalErrorId={invalid ? hintId : undefined} />
+            {invalid && (
+                <>
+                    <button className={styles.indicator} type="button" aria-label={'Ошибка в поле «' + label + '»'}
+                        aria-describedby={hintId} onClick={event => event.currentTarget.focus()}>
+                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                            <path d="M2 2L10 10M10 2L2 10" stroke="currentColor" strokeWidth="1.6" />
+                        </svg>
+                    </button>
+                    <span id={hintId} role="tooltip" className={styles.hint}>{problem.message}</span>
+                </>
+            )}
+        </div>
+    )
+}
+
 function PasswordDialog({ account, onChanged, onUnauthorized, onClose }) {
     const dialog = useRef(null)
     const titleId = useId()
     const [fields, setFields] = useState({ password: '', confirm: '' })
+    const [validated, setValidated] = useState(false)
     const [error, setError] = useState('')
     const [busy, setBusy] = useState(false)
+
+    const problem = validated ? validatePassword(fields.password, fields.confirm) : null
 
     useLayoutEffect(() => {
         const node = dialog.current
@@ -74,11 +102,8 @@ function PasswordDialog({ account, onChanged, onUnauthorized, onClose }) {
     async function submit(event) {
         event.preventDefault()
         if (busy) return
-        const problem = validatePassword(fields.password, fields.confirm)
-        if (problem) {
-            setError(problem)
-            return
-        }
+        setValidated(true)
+        if (validatePassword(fields.password, fields.confirm)) return
         setBusy(true)
         setError('')
         try {
@@ -100,14 +125,14 @@ function PasswordDialog({ account, onChanged, onUnauthorized, onClose }) {
                 <strong id={titleId}>Изменить пароль — {account.login}</strong>
                 <Button type="button" aria-label="Закрыть окно смены пароля" disabled={busy} onClick={cancel}>×</Button>
             </header>
-            <form onSubmit={submit}>
+            <form noValidate onSubmit={submit}>
                 <fieldset disabled={busy}>
-                    <CardField card={fields} update={update} name="password" label="Новый пароль" type="password" required wide />
-                    <CardField card={fields} update={update} name="confirm" label="Подтверждение пароля" type="password" required wide />
+                    <PasswordField name="password" label="Новый пароль" fields={fields} update={update} problem={problem} />
+                    <PasswordField name="confirm" label="Подтверждение пароля" fields={fields} update={update} problem={problem} />
                     {error && <div role="alert">{error}</div>}
                     <footer>
                         <Button type="button" onClick={cancel}>Отмена</Button>
-                        <Button type="submit">Изменить пароль</Button>
+                        <Button type="submit">Сохранить</Button>
                     </footer>
                 </fieldset>
             </form>

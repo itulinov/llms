@@ -12,6 +12,7 @@ export default function CardField({
     type = 'text',
     required,
     wide,
+    externalErrorId,
     error
 }) {
     const errorId = useId()
@@ -32,13 +33,13 @@ export default function CardField({
         )
     }
 
-    const description = error ? errorId : undefined
+    const description = error ? errorId : externalErrorId
     return (
         <label className={wide ? styles.wide : styles.root}>
             {label}
             <Input
                 aria-label={label}
-                aria-invalid={Boolean(error)}
+                aria-invalid={Boolean(description)}
                 aria-describedby={description}
                 className={styles.input}
                 type={type}
