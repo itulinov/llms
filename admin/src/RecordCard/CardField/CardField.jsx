@@ -1,4 +1,5 @@
 import React, { useId } from 'react'
+import CardMessage from '../CardMessage'
 import DateField from './DateField'
 import Input from '../../Input'
 import styles from './CardField.module.css'
@@ -32,12 +33,6 @@ export default function CardField({
     }
 
     const description = error ? errorId : undefined
-    const notice = error ? (
-        <span className={styles.error} id={errorId} role="alert">
-            {error}
-        </span>
-    ) : null
-
     return (
         <label className={wide ? styles.wide : styles.root}>
             {label}
@@ -52,7 +47,7 @@ export default function CardField({
                 value={value}
                 onChange={change}
             />
-            {notice}
+            <CardMessage id={errorId} error={error} />
         </label>
     )
 }

@@ -4,14 +4,37 @@
     z-index: 1;
     background: #fff;
 }
+.titleBar {
+    display: flex;
+    background: #f4f6fb;
+    border-bottom: 1px solid #d5deef;
+}
 .title {
+    flex: 1;
+    min-width: 0;
     overflow-wrap: anywhere;
     margin: 0;
     padding: 8px 16px;
-    background: #f4f6fb;
     font-size: 13px;
     font-weight: 600;
-    border-bottom: 1px solid #d5deef;
+}
+.close {
+    display: grid;
+    place-items: center;
+    width: 46px;
+    min-height: 32px;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    cursor: pointer;
+}
+.close:hover {
+    background: #c42b1c;
+    color: white;
+}
+.close:focus-visible {
+    outline: 1px dashed currentColor;
+    outline-offset: -4px;
 }
 .actions {
     display: flex;
@@ -31,4 +54,28 @@
 }
 .actions button:focus-visible {
     outline-offset: -3px;
+}
+.messages {
+    flex: 1;
+    min-width: 0;
+    align-self: center;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+.messages:not(:empty) {
+    padding: 6px 16px;
+}
+.messages [role='alert'] {
+    color: #ac3434;
+}
+@media (max-width: 520px) {
+    .actions {
+        flex-wrap: wrap;
+    }
+    .actions > button {
+        min-height: 43px;
+    }
+    .messages:not(:empty) {
+        flex-basis: 100%;
+    }
 }

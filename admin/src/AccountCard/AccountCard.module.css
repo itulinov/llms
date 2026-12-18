@@ -10,11 +10,6 @@
 .group {
     composes: group from '../RecordCard/Fields.module.css';
 }
-.passwordError {
-    flex: 1 1 140px;
-    align-self: center;
-    color: #ac3434;
-}
 .fields dd.status {
     padding: 0;
     border: 0;

@@ -1,5 +1,6 @@
 import ListEnd from '../ListEnd'
 import React from 'react'
+import CardMessage from '../RecordCard/CardMessage'
 import Button from '../Button'
 import styles from './Assignments.module.css'
 import AssignedPositions from './AssignedPositions'
@@ -10,11 +11,7 @@ export default function Assignments(props) {
     return (
         <section className={styles.root}>
             <h2 className={styles.heading}>Должности и история</h2>
-            {error && (
-                <p role="alert" className={styles.error}>
-                    {error}
-                </p>
-            )}
+            <CardMessage error={error} />
             <Button disabled={busy} onClick={() => load()}>
                 Обновить назначения
             </Button>
@@ -31,7 +28,7 @@ export default function Assignments(props) {
                 ))}
             </ul>
             {!history.busy && !history.error && !history.items.length && <p>Событий пока нет.</p>}
-            <ListEnd list={history} />
+            <ListEnd list={history} inCard />
         </section>
     )
 }

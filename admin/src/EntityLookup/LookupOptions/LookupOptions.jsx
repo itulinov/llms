@@ -27,7 +27,7 @@ export default function LookupOptions({ id, label, value, onChange, data, select
                     ? display(selected)
                     : 'Текущее значение', selected)}
             {data.items.map(item => option(item.id, display(item), item))}
-            <ListEnd list={data} />
+            <ListEnd list={data} inCard />
         </div>
     )
 }

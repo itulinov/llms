@@ -1,6 +1,5 @@
 import React, { useId, useLayoutEffect, useRef, useState } from 'react'
-import { CardTitleId } from '../../RecordCard/CardHeader'
-import Button from '../../Button'
+import CardHeader, { CardTitleId } from '../../RecordCard/CardHeader'
 import RecordContent from './RecordContent'
 import { getEditorCallbacks } from './helpers'
 
@@ -70,25 +69,17 @@ function DialogLayer({ editor, service, onClose, setRevision, onUnauthorized }) 
         requestClose()
     }
 
-    const closePrompt = confirming ? {
+    const closePrompt = {
+        confirming,
         cancel: () => setConfirming(false),
         finish: () => {
             setConfirming(false)
             close()
         }
-    } : null
+    }
     const callbacks = getEditorCallbacks({ dirty, saving, changed, setRevision })
     const isCard = editor?.entity !== 'service'
     const contentClass = isCard ? styles.cardContent : styles.content
-    const header = isCard ? null : (
-        <header className={styles.header}>
-            <h1 className={styles.title} id={titleId}>
-                Состояние API
-            </h1>
-            <Button onClick={close}>Закрыть карточку</Button>
-        </header>
-    )
-
     return (
         <CardTitleId.Provider value={titleId}>
             <dialog
@@ -96,7 +87,7 @@ function DialogLayer({ editor, service, onClose, setRevision, onUnauthorized }) 
                 ref={dialog}
                 aria-labelledby={titleId}
                 onCancel={cancel}>
-                {header}
+                {!isCard && <CardHeader title="Состояние API" onClose={close} />}
                 <div className={contentClass}>
                     <RecordContent
                         editor={editor}

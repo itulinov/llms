@@ -7,27 +7,37 @@ export const CardTitleId = React.createContext('editor-title')
 export default function CardHeader({
     title,
     onClose,
+    onSaveAndClose,
     formId,
-    busy
+    busy,
+    messageRef,
+    children
 }) {
-    const save = formId ? (
-        <Button type="submit" form={formId} disabled={busy}>
-            Сохранить
-        </Button>
-    ) : null
-
     const titleId = React.useContext(CardTitleId)
     return (
         <header className={styles.root}>
-            <h1 className={styles.title} id={titleId}>
-                {title}
-            </h1>
-            <div className={styles.actions}>
-                {save}
-                <Button type="button" onClick={onClose}>
-                    Закрыть карточку
-                </Button>
+            <div className={styles.titleBar}>
+                <h1 className={styles.title} id={titleId}>{title}</h1>
+                <button className={styles.close} type="button" aria-label="Закрыть карточку"
+                    title="Закрыть карточку" onClick={onClose}>
+                    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12">
+                        <path d="M1 1L11 11M11 1L1 11" stroke="currentColor" strokeWidth="1.25" />
+                    </svg>
+                </button>
             </div>
+            {(onSaveAndClose || messageRef || children) && (
+                <div className={styles.actions}>
+                    {formId && (
+                        <Button type="submit" form={formId} disabled={busy}>Сохранить</Button>
+                    )}
+                    {onSaveAndClose && (
+                        <Button type="button" onClick={onSaveAndClose} disabled={busy}>
+                            Сохранить и закрыть
+                        </Button>
+                    )}
+                    <div className={styles.messages} ref={messageRef}>{children}</div>
+                </div>
+            )}
         </header>
     )
 }

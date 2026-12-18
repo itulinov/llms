@@ -2,7 +2,7 @@ import React from 'react'
 import Button from '../../../Button'
 import Assignments from '../../../Assignments'
 import EmployeeForm from '../../EmployeeForm'
-import styles from './CardPanel.module.css'
+import CardMessage from '../../../RecordCard/CardMessage'
 
 export default function CardPanel({ page, model, onUnauthorized }) {
     const { card, error, busy, conflict, open } = model
@@ -11,12 +11,6 @@ export default function CardPanel({ page, model, onUnauthorized }) {
         open(card.id)
     }
 
-    const notice = error ? (
-        <p role="alert" className={styles.error}>
-            {error}
-        </p>
-    ) : null
-    const loading = busy ? <p role="status">Загрузка…</p> : null
     const refresh = conflict ? (
         <Button disabled={busy} onClick={reload}>
             Загрузить актуальную карточку
@@ -25,8 +19,7 @@ export default function CardPanel({ page, model, onUnauthorized }) {
 
     return (
         <>
-            {notice}
-            {loading}
+            <CardMessage error={error} status={busy && 'Загрузка…'} />
             {refresh}
             {page === 'general' && <EmployeeForm model={model} />}
             {page === 'positions' && card.id && (

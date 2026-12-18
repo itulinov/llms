@@ -1,5 +1,6 @@
 import React from 'react'
 import EmployeePicker from './EmployeePicker'
+import CardMessage from '../../RecordCard/CardMessage'
 import Button from '../../Button'
 import Input from '../../Input'
 import styles from './PositionAssignment.module.css'
@@ -20,7 +21,7 @@ export default function PositionAssignment({ model }) {
 
     return (
         <section className={styles.root}>
-            {dirty && <p>Сохраните изменения в разделе «Общие сведения», чтобы изменить закрепление.</p>}
+            {dirty && <CardMessage status="Сохраните изменения в разделе «Общие сведения», чтобы изменить закрепление." />}
             <p>{title}</p>
             <label className={styles.label}>
                 Кадровая дата

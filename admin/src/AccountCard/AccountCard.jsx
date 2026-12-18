@@ -1,4 +1,5 @@
 import React, { useEffect, useEffectEvent, useId, useState } from 'react'
+import CardMessage from '../RecordCard/CardMessage'
 import Select from '../Select'
 import RecordCard from '../RecordCard'
 import CardField from '../RecordCard/CardField'
@@ -149,8 +150,7 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
         <RecordCard record={account || {}} title={creating ? 'Новый администратор' : (account?.login || login) + ' — Пользователь'}
             onClose={onClose} page="general" onChange={() => {}} busy={busy}
             formId={account ? formId : undefined} dirty={dirty} save={save} closePrompt={closePrompt}>
-            {error && error !== passwordLengthError && <p role="alert">{error}</p>}
-            {!account && !error && <p role="status">Загрузка…</p>}
+            <CardMessage error={error} status={!account && 'Загрузка…'} />
             {account && (
                 <form id={formId} onSubmit={save} className={styles.form}>
                     {creating && (
@@ -160,9 +160,6 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
                                 type="password" required wide />
                             <CardField card={credentials} update={update} name="confirm" label="Подтверждение пароля"
                                 type="password" required wide />
-                            {error === passwordLengthError && (
-                                <span className={styles.passwordError} role="alert">{error}</span>
-                            )}
                         </div>
                     )}
                     <dl className={styles.fields}>

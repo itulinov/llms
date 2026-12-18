@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { structureApi } from '../../../structure-api'
+import CardMessage from '../../../RecordCard/CardMessage'
 import RelationField from '../../../RecordCard/RelationField'
 import EntityLookup from '../../../EntityLookup'
 import styles from './StructureRelations.module.css'
@@ -102,7 +103,7 @@ function FixedRelations({ orgId, subdivisionId, onOpenRelated }) {
                     />
                 </dl>
             )}
-            {error && <p role="alert">{error}</p>}
+            <CardMessage error={error} />
         </>
     )
 }

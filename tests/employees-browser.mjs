@@ -145,10 +145,9 @@ assert.equal(forms.length,4)
 assert.equal(new Set(forms).size,4)
 await companyCard.getByLabel('Название',{exact:true}).fill('Головная компания')
 const savedOrg = page.waitForResponse(r=>r.request().method()==='PUT' && r.url().endsWith('/orgs/o'))
-await relation(companyCard,'Сохранить').click()
+await relation(companyCard,'Сохранить и закрыть').click()
 await savedOrg
-await companyCard.locator('button[type=submit]:enabled').waitFor()
-await page.keyboard.press('Escape')
+await companyCard.waitFor({state:'hidden'})
 for (const [card,draft] of [[departmentCard,'draft-department'],[positionCard,'draft-position']]) {
     await relation(card,'Головная компания').waitFor()
     assert.equal(await codeField(card).inputValue(),draft)
@@ -174,8 +173,8 @@ await page.keyboard.press('Tab');
 assert.equal(await page.getByLabel('Код', {exact:true}).evaluate(field => field === document.activeElement), true);
 
 await staffLogin.fill('taken');
-await page.getByRole('button', {name:'Сохранить', exact:true}).click();
-await page.getByRole('alert').getByText('Этот кадровый логин уже используется.').waitFor();
+await page.getByRole('button', {name:'Сохранить и закрыть', exact:true}).click();
+await page.locator('header').getByRole('alert').getByText('Этот кадровый логин уже используется.').waitFor();
 assert.equal(await staffLogin.getAttribute('aria-invalid'), 'true');
 assert.equal(await staffLogin.inputValue(), 'taken');
 assert.equal(await birthDate.inputValue(), '03.02.1990');

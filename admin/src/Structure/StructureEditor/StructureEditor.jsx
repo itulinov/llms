@@ -1,6 +1,7 @@
 import React, { useId, useState } from 'react'
 import Button from '../../Button'
 import RecordCard from '../../RecordCard'
+import CardMessage from '../../RecordCard/CardMessage'
 import CardHeader from '../../RecordCard/CardHeader'
 import StructureForm from '../StructureForm'
 import PositionAssignment from '../PositionAssignment'
@@ -14,12 +15,9 @@ export default function StructureEditor({ model, initialType, onClose, closeProm
     if (!editor) {
         if (!initialType) return null
         return (
-            <>
-                <CardHeader title={configs[initialType].title} onClose={onClose} />
-                <p className={styles.message} role={error ? 'alert' : 'status'}>
-                    {error || 'Загрузка карточки…'}
-                </p>
-            </>
+            <CardHeader title={configs[initialType].title} onClose={onClose}>
+                <CardMessage error={error} status="Загрузка карточки…" />
+            </CardHeader>
         )
     }
 
@@ -58,9 +56,8 @@ export default function StructureEditor({ model, initialType, onClose, closeProm
             sections={assignment ? { assignment: 'Закрепление сотрудника' } : undefined}
             page={page}
             onChange={setPage}>
-            {error && <p className={styles.error} role="alert">{error}</p>}
+            <CardMessage error={error} status={busy && 'Загрузка…'} />
             {error && refresh}
-            {busy && <p role="status">Загрузка…</p>}
             {page === 'general' ? form : <PositionAssignment model={model} />}
         </RecordCard>
     )
