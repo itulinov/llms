@@ -23,3 +23,40 @@
 .root > button:hover {
     background: #edf3ff;
 }
+.relation dd .clear {
+    display: grid;
+    place-items: center;
+    flex: 0 0 24px;
+    margin: 0;
+    padding: 0;
+    color: #ce2836;
+    background: transparent;
+}
+.relation dd .clear:hover {
+    color: #a20d19;
+    background: #ffe6e9;
+}
+.menu {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 3px;
+    border: 1px solid #bac8db;
+    box-shadow: 1px 3px 8px #17243b33;
+    color: inherit;
+}
+.menu button {
+    margin: 0;
+    padding: 6px 12px;
+    min-width: 128px;
+    text-align: left;
+    font: inherit;
+    border-radius: 0;
+    color: inherit;
+    background: white;
+}
+.menu button:hover, .menu button:focus-visible {
+    outline: none;
+    background: #edf3ff;
+    color: #294dce;
+}

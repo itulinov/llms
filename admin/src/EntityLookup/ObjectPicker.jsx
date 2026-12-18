@@ -5,8 +5,6 @@ import ListEnd from '../ListEnd'
 import { useEntityLookup } from './useEntityLookup'
 import styles from './ObjectPicker.module.css'
 
-const empty = { id: null, name: null }
-
 export default function ObjectPicker({ label, path, value, statusLabels, onChoose, onClose }) {
     const dialog = useRef(null)
     const search = useRef(null)
@@ -14,10 +12,7 @@ export default function ObjectPicker({ label, path, value, statusLabels, onChoos
     const { q, setQ, data, selected } = useEntityLookup({ path, value })
     const [choice, setChoice] = useState(value || null)
     const rows = [...data.items]
-    if (!q) {
-        if (selected && !rows.some(item => item.id === value)) rows.unshift(selected)
-        rows.unshift(empty)
-    }
+    if (!q && selected && !rows.some(item => item.id === value)) rows.unshift(selected)
     const index = rows.findIndex(item => item.id === choice)
 
     useLayoutEffect(() => {
@@ -75,18 +70,18 @@ export default function ObjectPicker({ label, path, value, statusLabels, onChoos
                     <thead><tr><th>Название</th><th>Статус</th></tr></thead>
                     <tbody ref={body}>
                         {rows.map((item, i) => (
-                            <tr key={item.id ?? 'empty'} aria-selected={i === index}
+                            <tr key={item.id} aria-selected={i === index}
                                 tabIndex={i === Math.max(index, 0) ? 0 : -1}
                                 onFocus={() => setChoice(item.id)}
                                 onClick={() => setChoice(item.id)}
                                 onDoubleClick={() => onChoose(item)}>
-                                <td>{item.name ?? 'Не выбрано'}</td>
+                                <td>{item.name}</td>
                                 <td>{statusLabels[item.status]}</td>
                             </tr>
                         ))}
                     </tbody>
                 </table>
-                {!data.busy && !data.error && !data.items.length &&
+                {!data.busy && !data.error && !rows.length &&
                     <p role="status">Ничего не найдено</p>}
                 <ListEnd list={data} />
             </div>
