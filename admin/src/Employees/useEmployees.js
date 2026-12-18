@@ -69,12 +69,9 @@ export function useEmployees(props) {
         [conflict, setConflict] = useState(false),
         [version, setVersion] = useState(0)
     const [loginError, setLoginError] = useState('')
-    const [login, setLogin] = useState(''),
-        [password, setPassword] = useState(''),
-        [confirm, setConfirm] = useState('')
     useEffect(() => {
-        onDirty(dirty || Boolean(password) || Boolean(confirm) || Boolean(login))
-    }, [dirty, password, confirm, login])
+        onDirty(dirty)
+    }, [dirty])
     useEffect(() => {
         onBusy(busy)
     }, [busy])
@@ -92,14 +89,14 @@ export function useEmployees(props) {
     )
     useEffect(() => {
         const fn = (e) => {
-            if (dirty || password || confirm || login) {
+            if (dirty) {
                 e.preventDefault()
                 e.returnValue = ''
             }
         }
         window.addEventListener('beforeunload', fn)
         return () => window.removeEventListener('beforeunload', fn)
-    }, [dirty, password, confirm, login])
+    }, [dirty])
     function mayLeave() {
         return !dirty || window.confirm('Отменить несохранённые изменения?')
     }
@@ -117,9 +114,6 @@ export function useEmployees(props) {
             setDirty(false)
             setConflict(false)
             setLoginError('')
-            setLogin('')
-            setPassword('')
-            setConfirm('')
         } catch (e) {
             report(e)
         } finally {
@@ -143,7 +137,7 @@ export function useEmployees(props) {
             const saved = await api('/' + card.id)
             setCard(current => {
                 if (current?.id !== saved.id) return current
-                if (dirty) return { ...current, ...workRelations(saved) }
+                if (dirty) return { ...current, ...workRelations(saved), account: saved.account }
                 return {
                     ...saved,
                     _originalDismiss: saved.is_dismiss,
@@ -172,12 +166,25 @@ export function useEmployees(props) {
     async function save(e) {
         e?.preventDefault()
         if (busy) return false
+        const password = card.portal_password || ''
+        if (password !== (card.portal_confirm || '')) {
+            setError('Пароли должны совпадать.')
+            return false
+        }
+        if (password && !card.login?.trim()) {
+            setError('Для установки пароля портала укажите логин.')
+            return false
+        }
+        if (password && ([...password].length < 12 || [...password].length > 128)) {
+            setError('Пароль должен содержать от 12 до 128 символов.')
+            return false
+        }
         if (
             card.id &&
             card.is_dismiss === false &&
             card._originalDismiss &&
             !window.confirm(
-                'При возвращении сотрудника в штат его доступ к LMS будет автоматически восстановлен. Продолжить?'
+                'При возвращении в штат будут сняты блокировки сотрудника и связанного администратора, вызванные увольнением. Продолжить?'
             )
         )
             return false
@@ -188,6 +195,7 @@ export function useEmployees(props) {
             const body = Object.fromEntries(
                 Object.keys(empty).map((k) => [k, card[k] ?? ''])
             )
+            if (password) body.portal_password = password
             if (body.sex && body.sex !== 'male' && body.sex !== 'female') {
                 delete body.sex
             }
@@ -214,7 +222,10 @@ export function useEmployees(props) {
             onSaved()
             return true
         } catch (e) {
-            if (e.code === 'employee_login_taken') {
+            if (e.code === 'last_active_admin') {
+                setError('Увольнение заблокирует последнего активного администратора. Сначала назначьте другого администратора.')
+                setConflict(false)
+            } else if (e.code === 'employee_login_taken') {
                 setLoginError('Этот кадровый логин уже используется.')
                 setConflict(false)
             } else {
@@ -225,47 +236,6 @@ export function useEmployees(props) {
             setBusy(false)
         }
     }
-    async function access(action) {
-        if (action !== 'status' && (password !== confirm || !password)) {
-            setError('Пароли должны совпадать.')
-            return
-        }
-        setBusy(true)
-        setError('')
-        try {
-            const suffix =
-                action === 'create'
-                    ? ''
-                    : action === 'status'
-                      ? '/status'
-                      : '/password'
-            await api(
-                '/' + card.id + '/account' + suffix,
-                action === 'status' ? 'PUT' : 'POST',
-                action === 'status'
-                    ? { is_active: !card.account.is_active }
-                    : action === 'create'
-                      ? { login, password }
-                      : { password }
-            )
-            const saved = await api('/' + card.id)
-            setCard({
-                ...saved,
-                _originalDismiss: saved.is_dismiss,
-                _originalLogin: saved.login
-            })
-            setVersion((v) => v + 1)
-            setLogin('')
-            onSaved()
-        } catch (e) {
-            report(e)
-        } finally {
-            setPassword('')
-            setConfirm('')
-            setBusy(false)
-        }
-    }
-
     return {
         formId,
         card,
@@ -287,13 +257,6 @@ export function useEmployees(props) {
         conflict,
         loginError,
         update,
-        login,
-        setLogin,
-        password,
-        setPassword,
-        confirm,
-        setConfirm,
-        dirty,
-        access
+        dirty
     }
 }

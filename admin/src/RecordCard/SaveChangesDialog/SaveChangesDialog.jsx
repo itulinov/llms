@@ -33,13 +33,13 @@ export default function SaveChangesDialog({ onSave, onDiscard, onCancel }) {
             <div className={styles.message}>
                 <span aria-hidden="true">?</span>
                 <p id="save-question">
-                    {onSave ? 'Сохранить изменения?' : 'Закрыть без сохранения данных доступа к LMS?'}
+                    Сохранить изменения?
                 </p>
             </div>
             <footer>
                 {onSave && <Button type="button" onClick={onSave}>Да</Button>}
                 <Button type="button" onClick={onDiscard}>
-                    {onSave ? 'Нет' : 'Закрыть без сохранения'}
+                    Нет
                 </Button>
                 <Button type="button" ref={cancelButton} onClick={cancel}>Отмена</Button>
             </footer>

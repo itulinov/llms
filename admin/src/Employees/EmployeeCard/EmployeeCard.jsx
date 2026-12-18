@@ -4,8 +4,7 @@ import RecordCard from '../../RecordCard'
 import CardPanel from './CardPanel'
 
 const sections = {
-    positions: 'Должности и история',
-    access: 'Доступ в LMS'
+    positions: 'Должности и история'
 }
 
 export default function EmployeeCard({ model, onClose, closePrompt, onUnauthorized }) {
@@ -29,7 +28,6 @@ export default function EmployeeCard({ model, onClose, closePrompt, onUnauthoriz
             onClose={onClose || back}
             closePrompt={closePrompt}
             save={model.save}
-            accessDraft={Boolean(model.login || model.password || model.confirm)}
             dirty={model.dirty}
             formId={model.formId}
             onOpenRelated={model.openRelated}

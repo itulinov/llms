@@ -34,7 +34,7 @@ export default function EmployeeForm({ model }) {
                 <CardField
                     {...fieldProps}
                     name="login"
-                    label="Кадровый логин"
+                    label="Логин"
                     error={loginError}
                 />
                 <CardField
@@ -44,6 +44,11 @@ export default function EmployeeForm({ model }) {
                     type="email"
                 />
                 <CardField {...fieldProps} name="code" label="Код" />
+            </div>
+            <div className={styles.group}>
+                <CardField {...fieldProps} wide name="portal_password" type="password" label="Новый пароль портала" />
+                <CardField {...fieldProps} wide name="portal_confirm" type="password" label="Подтверждение пароля" />
+                <small>От 12 до 128 символов. Оставьте оба поля пустыми, чтобы сохранить текущий пароль.</small>
             </div>
             <EmploymentFields {...fieldProps} />
             <WorkRelations card={card} onOpen={model.openRelated} />

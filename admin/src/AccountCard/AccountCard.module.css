@@ -1,6 +1,9 @@
+.form {
+    font-size: 13px;
+}
 .fields {
     composes: root from '../RecordCard/Relations.module.css';
-}
-.fields > div:last-child {
-    grid-column: 1 / -1;
+    margin-bottom: 16px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid #e1e7f0;
 }

@@ -5,14 +5,17 @@ import ListEnd from '../ListEnd'
 import { useEntityLookup } from './useEntityLookup'
 import styles from './ObjectPicker.module.css'
 
-export default function ObjectPicker({ label, path, value, statusLabels, onChoose, onClose }) {
+export default function ObjectPicker({ label, path, value, columns, isAvailable, onChoose, onClose }) {
     const dialog = useRef(null)
     const search = useRef(null)
     const body = useRef(null)
     const { q, setQ, data, selected } = useEntityLookup({ path, value })
     const [choice, setChoice] = useState(value || null)
     const rows = [...data.items]
-    if (!q && selected && !rows.some(item => item.id === value)) rows.unshift(selected)
+    if (!q && selected && selected.id === value && (!isAvailable || isAvailable(selected)) &&
+        !rows.some(item => item.id === value)) {
+        rows.unshift(selected)
+    }
     const index = rows.findIndex(item => item.id === choice)
 
     useLayoutEffect(() => {
@@ -67,7 +70,7 @@ export default function ObjectPicker({ label, path, value, statusLabels, onChoos
             </label>
             <div className={styles.results} data-list-scroll key={q}>
                 <table role="grid" aria-label={label}>
-                    <thead><tr><th>Название</th><th>Статус</th></tr></thead>
+                    <thead><tr>{columns.map(([title]) => <th key={title}>{title}</th>)}</tr></thead>
                     <tbody ref={body}>
                         {rows.map((item, i) => (
                             <tr key={item.id} aria-selected={i === index}
@@ -75,8 +78,7 @@ export default function ObjectPicker({ label, path, value, statusLabels, onChoos
                                 onFocus={() => setChoice(item.id)}
                                 onClick={() => setChoice(item.id)}
                                 onDoubleClick={() => onChoose(item)}>
-                                <td>{item.name}</td>
-                                <td>{statusLabels[item.status]}</td>
+                                {columns.map(([title, display]) => <td key={title}>{display(item)}</td>)}
                             </tr>
                         ))}
                     </tbody>

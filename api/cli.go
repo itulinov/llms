@@ -46,8 +46,11 @@ func createFirstAdmin(ctx context.Context, pool *pgxpool.Pool, login, password s
 	return tx.Commit(ctx)
 }
 func cleanupSessions(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
-	result, err := pool.Exec(ctx, "DELETE FROM auth_sessions WHERE expires_at<=now()")
-	return result.RowsAffected(), err
+	var count int64
+	err := pool.QueryRow(ctx, `WITH admin AS (DELETE FROM auth_sessions WHERE expires_at<=now() RETURNING 1),
+ portal AS (DELETE FROM portal_sessions WHERE expires_at<=now() RETURNING 1)
+ SELECT (SELECT count(*) FROM admin)+(SELECT count(*) FROM portal)`).Scan(&count)
+	return count, err
 }
 
 // CLI не требует браузерных AUTH_* настроек и не запускает HTTP-сервер.

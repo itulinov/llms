@@ -80,7 +80,7 @@
     font-weight: 400;
     border-bottom: 1px solid #d5deef;
 }
-.results th:last-child { width: clamp(100px, 36%, 350px); }
+.results th:nth-child(2):last-child { width: clamp(100px, 36%, 350px); }
 .results tbody tr { cursor: pointer; }
 .results tbody tr:hover { background: #f3f6ff; }
 .results tr[aria-selected='true'] { background: #dce8ff; }
@@ -102,4 +102,11 @@
 @media (max-width: 600px), (max-height: 500px) {
     .picker footer { padding: 12px; gap: 8px; }
     .results td { padding-block: 10px; }
+}
+
+.results table:has(th:nth-child(4)) {
+    min-width: 580px;
+}
+.results th:nth-child(2):nth-last-child(3) {
+    width: 15%;
 }

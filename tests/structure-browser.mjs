@@ -22,7 +22,7 @@ else if(path==='/api/admin/accounts/by-login') {
     const login=url.searchParams.get('login')
     if(login==='creator') return route.fulfill({status:404,json:{}})
     assert.equal(login,'editor')
-    data={login,role:'admin',is_active:true,created_at:audit.created_at,updated_at:org.updated_at,
+    data={id:'a',login,role:'admin',is_active:true,created_at:audit.created_at,updated_at:org.updated_at,
         collaborator_id:null,fullname:null}
 }
 else if(path==='/api/admin/position_commons') {
@@ -153,7 +153,7 @@ for (const [section,row,type] of [
         await editorLink.click()
         const account=page.getByRole('dialog',{name:'editor — Пользователь'})
         await account.getByText('Администратор',{exact:true}).waitFor()
-        assert.equal(await account.getByRole('button',{name:'Сохранить'}).count(),0)
+        assert.equal(await account.getByRole('button',{name:'Сохранить'}).count(),1)
         assert.equal(await account.locator('time').count(),2)
         assert.equal(await account.locator('dt').filter({hasText:'Сотрудник'}).locator('+ dd').textContent(),'')
         await page.keyboard.press('Escape')

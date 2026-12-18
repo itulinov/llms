@@ -14,7 +14,7 @@ function render(s) {
  el('retry').hidden=Boolean(s.busy||!s.unavailable);
  el('login').querySelector('button').disabled=s.busy||Date.now()<lockedUntil;
 }
-const client=createAuth(render);
+const client=createAuth(render, 'portal/auth/');
 el('login').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;try{await client.login(f.elements.login.value,f.elements.password.value);}finally{f.elements.password.value='';}});
 el('logout').onclick=()=>client.logout();
 el('retry').onclick=()=>state.logoutPending?client.logout():client.check();

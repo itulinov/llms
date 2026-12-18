@@ -1,4 +1,4 @@
-export function createAuth(onChange) {
+export function createAuth(onChange, prefix = 'auth/') {
  let generation = 0, controller, user = null;
  async function request(path, body, method = 'GET') {
   controller = new AbortController(); const current = controller;
@@ -24,7 +24,7 @@ export function createAuth(onChange) {
   if (action === 'logout') user = null;
   if (!anonymousBackground) onChange({user, busy:true, error:'', action});
   try {
-   const data = await request(action === 'check' ? 'auth/me' : 'auth/' + action, body, action === 'check' ? 'GET' : 'POST');
+   const data = await request(prefix + (action === 'check' ? 'me' : action), body, action === 'check' ? 'GET' : 'POST');
    if (mine !== generation) return;
    user = action === 'logout' ? null : data;
    onChange({user, busy:false, error:'', action});

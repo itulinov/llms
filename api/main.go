@@ -40,6 +40,8 @@ func main() {
 	}
 	auth := &authService{store: pgAuthStore{pool}, config: config, limiter: newLimiter(), dummy: dummy}
 	auth.register(mux)
+	portal := &authService{portal: true, store: portalStore{pool}, config: config, limiter: newLimiter(), dummy: dummy}
+	portal.register(mux)
 	registerEmployees(mux, auth, pool)
 	registerStructure(mux, auth, pool)
 

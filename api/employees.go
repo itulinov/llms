@@ -25,21 +25,22 @@ func lockCardWrite(ctx context.Context, tx pgx.Tx) error {
 }
 
 type employeeInput struct {
-	Code        *string         `json:"code"`
-	Lastname    string          `json:"lastname"`
-	Firstname   *string         `json:"firstname"`
-	Middlename  *string         `json:"middlename"`
-	Email       *string         `json:"email"`
-	HireDate    *string         `json:"hire_date"`
-	DismissDate *string         `json:"dismiss_date"`
-	IsDismiss   bool            `json:"is_dismiss"`
-	UpdatedAt   string          `json:"updated_at"`
-	Login       json.RawMessage `json:"login"`
-	Sex         json.RawMessage `json:"sex"`
-	BirthDate   json.RawMessage `json:"birth_date"`
-	login       *string
-	sex         *string
-	birthDate   *string
+	PortalPassword string          `json:"portal_password"`
+	Code           *string         `json:"code"`
+	Lastname       string          `json:"lastname"`
+	Firstname      *string         `json:"firstname"`
+	Middlename     *string         `json:"middlename"`
+	Email          *string         `json:"email"`
+	HireDate       *string         `json:"hire_date"`
+	DismissDate    *string         `json:"dismiss_date"`
+	IsDismiss      bool            `json:"is_dismiss"`
+	UpdatedAt      string          `json:"updated_at"`
+	Login          json.RawMessage `json:"login"`
+	Sex            json.RawMessage `json:"sex"`
+	BirthDate      json.RawMessage `json:"birth_date"`
+	login          *string
+	sex            *string
+	birthDate      *string
 }
 
 func decode(r *http.Request, v any) error {
@@ -154,7 +155,7 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 			WHERE $1 = '' OR strpos(lower(a.login), lower($1)) > 0
 				OR strpos(lower(c.fullname), lower($1)) > 0
 				OR strpos(a.role, lower($1)) > 0
-				OR strpos(lower(CASE WHEN a.role='admin' THEN 'Администратор' ELSE 'Сотрудник' END), lower($1)) > 0
+				OR strpos(lower('Администратор'), lower($1)) > 0
 				OR strpos(lower(CASE WHEN a.is_active THEN 'Активен' ELSE 'Заблокирован' END), lower($1)) > 0
 		), page AS (
 			SELECT * FROM matches ORDER BY lower(login), id LIMIT $2 OFFSET $3
@@ -175,12 +176,7 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 			return
 		}
 		var account json.RawMessage
-		err = pool.QueryRow(r.Context(), `SELECT jsonb_build_object(
-			'login', a.login, 'role', a.role, 'is_active', a.is_active,
-			'created_at', a.created_at, 'updated_at', a.updated_at,
-			'collaborator_id', a.collaborator_id, 'fullname', c.fullname)
-			FROM accounts a LEFT JOIN collaborators c ON c.id = a.collaborator_id
-			WHERE lower(a.login) = $1`, login).Scan(&account)
+		err = pool.QueryRow(r.Context(), accountQuery+" WHERE lower(a.login) = $1", login).Scan(&account)
 		if err != nil {
 			dbFail(w, err)
 			return
@@ -217,15 +213,18 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 		}
 		defer tx.Rollback(r.Context())
 		where := " WHERE ($1='' OR " + cardSearch(employeeSearchDocument, "$1") + ") AND ($2 IN ('','all') OR c.is_dismiss=($2='dismissed'))"
+		availableFor := r.URL.Query().Get("available_for")
+		where += ` AND ($3::text='' OR (NOT c.is_dismiss AND NOT EXISTS (
+            SELECT FROM accounts a WHERE a.collaborator_id=c.id AND a.id<>nullif($3,'')::uuid)))`
 		if q != "" {
 			q = "%" + q + "%"
 		}
 		var total int
-		if e = tx.QueryRow(r.Context(), "SELECT count(*) FROM collaborators c"+where, q, status).Scan(&total); e != nil {
+		if e = tx.QueryRow(r.Context(), "SELECT count(*) FROM collaborators c"+where, q, status, availableFor).Scan(&total); e != nil {
 			dbFail(w, e)
 			return
 		}
-		rows, e := tx.Query(r.Context(), "SELECT "+employeeJSON+" FROM collaborators c LEFT JOIN v_collaborators v ON v.id=c.id"+where+" ORDER BY c.fullname,c.id LIMIT $3 OFFSET $4", q, status, limit, offset)
+		rows, e := tx.Query(r.Context(), "SELECT "+employeeJSON+" FROM collaborators c LEFT JOIN v_collaborators v ON v.id=c.id"+where+" ORDER BY c.fullname,c.id LIMIT $4 OFFSET $5", q, status, availableFor, limit, offset)
 		if e != nil {
 			dbFail(w, e)
 			return
@@ -267,6 +266,15 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 				fail(w, 400)
 				return
 			}
+			var passwordHash string
+			if input.PortalPassword != "" {
+				hash, err := hashPassword(input.PortalPassword)
+				if err != nil {
+					fail(w, 400)
+					return
+				}
+				passwordHash = hash
+			}
 			ctx := r.Context()
 			tx, e := pool.Begin(ctx)
 			if e != nil {
@@ -291,8 +299,9 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 				).Scan(&id)
 			} else {
 				var old bool
+				var oldLogin *string
 				var updated time.Time
-				e = tx.QueryRow(ctx, "SELECT is_dismiss,updated_at FROM collaborators WHERE id=$1 FOR UPDATE", id).Scan(&old, &updated)
+				e = tx.QueryRow(ctx, "SELECT is_dismiss,updated_at,login FROM collaborators WHERE id=$1 FOR UPDATE", id).Scan(&old, &updated, &oldLogin)
 				if e != nil {
 					dbFail(w, e)
 					return
@@ -306,10 +315,16 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 					fail(w, 409)
 					return
 				}
+				if input.Login != nil && !sameLogin(oldLogin, input.login) {
+					if _, e = tx.Exec(ctx, "DELETE FROM portal_sessions WHERE collaborator_id=$1", id); e != nil {
+						dbFail(w, e)
+						return
+					}
+				}
 				if old != input.IsDismiss {
 					if e = transitionAccess(ctx, tx, id, !input.IsDismiss); e != nil {
 						if errors.Is(e, errConflict) {
-							fail(w, 409)
+							reply(w, 409, map[string]string{"error": "last_active_admin"})
 						} else {
 							dbFail(w, e)
 						}
@@ -330,6 +345,21 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 					input.Login != nil, input.login,
 				)
 			}
+			if e == nil && passwordHash != "" {
+				var ready bool
+				e = tx.QueryRow(ctx, "SELECT nullif(btrim(login),'') IS NOT NULL FROM collaborators WHERE id=$1", id).Scan(&ready)
+				if e == nil && !ready {
+					fail(w, 400)
+					return
+				}
+				if e == nil {
+					_, e = tx.Exec(ctx, `INSERT INTO portal_credentials(collaborator_id,password_hash) VALUES($1,$2)
+                        ON CONFLICT(collaborator_id) DO UPDATE SET password_hash=excluded.password_hash`, id, passwordHash)
+				}
+				if e == nil {
+					_, e = tx.Exec(ctx, "DELETE FROM portal_sessions WHERE collaborator_id=$1", id)
+				}
+			}
 			if e == nil {
 				e = tx.Commit(ctx)
 			}
@@ -346,129 +376,48 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 			reply(w, map[bool]int{true: 201, false: 200}[r.Method == "POST"], map[string]string{"id": id})
 		})
 	}
-	registerAccountManagement(handle, pool)
+	registerAccountLink(handle, pool)
 }
 
 var errConflict = errors.New("conflict")
 
-func transitionAccess(ctx context.Context, tx pgx.Tx, collaborator string, active bool) error {
-	var id, role string
-	var was bool
-	e := tx.QueryRow(ctx, "SELECT id::text,role,is_active FROM accounts WHERE collaborator_id=$1 FOR UPDATE", collaborator).Scan(&id, &role, &was)
-	if errors.Is(e, pgx.ErrNoRows) {
+func sameLogin(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// Вызывается под adminLock после блокировки сотрудника.
+func transitionAccess(ctx context.Context, tx pgx.Tx, collaborator string, restoring bool) error {
+	if restoring {
+		_, err := tx.Exec(ctx, "UPDATE accounts SET is_active=true,blocked_by_dismissal=false WHERE collaborator_id=$1 AND blocked_by_dismissal", collaborator)
+		return err
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM portal_sessions WHERE collaborator_id=$1", collaborator); err != nil {
+		return err
+	}
+	var id string
+	var active bool
+	err := tx.QueryRow(ctx, "SELECT id::text,is_active FROM accounts WHERE collaborator_id=$1 FOR UPDATE", collaborator).Scan(&id, &active)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
-	if e != nil {
-		return e
+	if err != nil {
+		return err
 	}
-	if role == "admin" && was && !active {
-		var n int
-		if e = tx.QueryRow(ctx, "SELECT count(*) FROM accounts WHERE role='admin' AND is_active").Scan(&n); e != nil {
-			return e
+	if active {
+		var other bool
+		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM accounts WHERE id<>$1 AND is_active AND role='admin')", id).Scan(&other); err != nil {
+			return err
 		}
-		if n <= 1 {
+		if !other {
 			return errConflict
 		}
-	}
-	if _, e = tx.Exec(ctx, "UPDATE accounts SET is_active=$2 WHERE id=$1", id, active); e != nil {
-		return e
-	}
-	if !active {
-		_, e = tx.Exec(ctx, "DELETE FROM auth_sessions WHERE account_id=$1", id)
-	}
-	return e
-}
-func registerAccountManagement(handle func(string, http.HandlerFunc), pool *pgxpool.Pool) {
-	for _, action := range []string{"create", "status", "password"} {
-		suffix, method := "/account", "POST"
-		if action == "status" {
-			suffix += "/status"
-			method = "PUT"
+		if _, err = tx.Exec(ctx, "UPDATE accounts SET is_active=false,blocked_by_dismissal=true WHERE id=$1", id); err != nil {
+			return err
 		}
-		if action == "password" {
-			suffix += "/password"
-		}
-		action := action
-		handle(method+" /admin/collaborators/{id}"+suffix, func(w http.ResponseWriter, r *http.Request) {
-			var in struct {
-				Login    string `json:"login"`
-				Password string `json:"password"`
-				IsActive *bool  `json:"is_active"`
-			}
-			if decode(r, &in) != nil {
-				fail(w, 400)
-				return
-			}
-			var hash string
-			var e error
-			if action != "status" {
-				hash, e = hashPassword(in.Password)
-				if e != nil {
-					fail(w, 400)
-					return
-				}
-			}
-			if action == "create" {
-				in.Login, e = normalizeLogin(in.Login)
-				if e != nil {
-					fail(w, 400)
-					return
-				}
-			}
-			ctx := r.Context()
-			tx, e := pool.Begin(ctx)
-			if e != nil {
-				dbFail(w, e)
-				return
-			}
-			defer tx.Rollback(ctx)
-			if _, e = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", adminLock); e != nil {
-				dbFail(w, e)
-				return
-			}
-			var dismissed bool
-			collab := r.PathValue("id")
-			if e = tx.QueryRow(ctx, "SELECT is_dismiss FROM collaborators WHERE id=$1 FOR UPDATE", collab).Scan(&dismissed); e != nil {
-				dbFail(w, e)
-				return
-			}
-			if action == "create" {
-				_, e = tx.Exec(ctx, "INSERT INTO accounts(login,password_hash,role,is_active,collaborator_id) VALUES($1,$2,'employee',$3,$4)", in.Login, hash, !dismissed, collab)
-			} else {
-				var id, role string
-				if e = tx.QueryRow(ctx, "SELECT id::text,role FROM accounts WHERE collaborator_id=$1 FOR UPDATE", collab).Scan(&id, &role); e != nil {
-					dbFail(w, e)
-					return
-				}
-				if role != "employee" {
-					fail(w, 409)
-					return
-				}
-				if action == "status" {
-					if in.IsActive == nil {
-						fail(w, 400)
-						return
-					}
-					if dismissed && *in.IsActive {
-						fail(w, 409)
-						return
-					}
-					e = transitionAccess(ctx, tx, collab, *in.IsActive)
-				} else {
-					_, e = tx.Exec(ctx, "UPDATE accounts SET password_hash=$2 WHERE id=$1", id, hash)
-					if e == nil {
-						_, e = tx.Exec(ctx, "DELETE FROM auth_sessions WHERE account_id=$1", id)
-					}
-				}
-			}
-			if e == nil {
-				e = tx.Commit(ctx)
-			}
-			if e != nil {
-				dbFail(w, e)
-				return
-			}
-			reply(w, 200, map[string]bool{"ok": true})
-		})
 	}
+	_, err = tx.Exec(ctx, "DELETE FROM auth_sessions WHERE account_id=$1", id)
+	return err
 }

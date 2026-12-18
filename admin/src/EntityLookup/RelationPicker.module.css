@@ -5,7 +5,7 @@
     width: min(346px, 100%);
 }
 .relation {
-    composes: root from '../../../RecordCard/Relations.module.css';
+    composes: root from '../RecordCard/Relations.module.css';
     flex: 1;
     min-width: 0;
 }

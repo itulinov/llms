@@ -23,6 +23,10 @@ export async function structureApi(path, method = 'GET', body, signal) {
                 messages[response.status] || 'Сервис временно недоступен.'
             )
             error.status = response.status
+            if (response.status === 409) {
+                const details = await response.json().catch(() => null)
+                error.code = details?.error
+            }
             throw error
         }
         return await response.json()

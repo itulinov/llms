@@ -8,7 +8,7 @@ import styles from './RecordCard.module.css'
 
 export default function RecordCard({
     record, title, onClose, onOpenRelated, formId, busy, sections, page, onChange, children,
-    closePrompt, save, dirty, accessDraft = false
+    closePrompt, save, dirty
 }) {
     async function saveAndClose() {
         // Сначала показываем форму, чтобы браузер мог сфокусировать ошибочное поле.
@@ -18,8 +18,7 @@ export default function RecordCard({
         })
         if (!document.getElementById(formId)?.reportValidity()) return
         if (!await save()) return
-        if (accessDraft) onChange('access')
-        else closePrompt.finish()
+        closePrompt.finish()
     }
 
     return (

@@ -47,6 +47,7 @@ export default function CardField({
                 aria-describedby={description}
                 className={styles.input}
                 type={type}
+                autoComplete={type === 'password' ? 'new-password' : undefined}
                 required={required}
                 value={value}
                 onChange={change}

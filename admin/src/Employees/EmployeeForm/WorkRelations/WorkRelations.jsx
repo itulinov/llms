@@ -18,6 +18,10 @@ export default function WorkRelations({ card, onOpen }) {
                 label="Организация" entity="orgs"
                 id={card.org_id} value={card.org_name} onOpen={onOpen}
             />
+            <RelationField
+                label="Администратор" entity="accounts" empty=""
+                id={card.account?.login} value={card.account?.login} onOpen={onOpen}
+            />
         </dl>
     )
 }

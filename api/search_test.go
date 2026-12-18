@@ -23,7 +23,8 @@ func testFullCardSearch(t *testing.T, pool *pgxpool.Pool) {
 	must(pool.QueryRow(ctx, `INSERT INTO orgs(name,data) VALUES('SEARCHORG','{"hidden_key_needle":{"array":["deep_value_needle"]}}') RETURNING id::text`).Scan(&org))
 	must(pool.QueryRow(ctx, `INSERT INTO subdivisions(name,org_id,status) VALUES('SEARCHSUB',$1,'project') RETURNING id::text`, org).Scan(&sub))
 	must(pool.QueryRow(ctx, `INSERT INTO collaborators(lastname,login,birth_date,data) VALUES('SEARCHPERSON','cadre_needle','2000-02-01','{"nested":{"list":["person_extra_needle"]}}') RETURNING id::text`).Scan(&cid))
-	must(pool.QueryRow(ctx, `INSERT INTO accounts(login,password_hash,role,collaborator_id,is_active) VALUES('account_needle','secret_hash_needle','employee',$1,false) RETURNING id::text`, cid).Scan(new(string)))
+	must(pool.QueryRow(ctx, `INSERT INTO accounts(login,password_hash,role,collaborator_id,is_active) VALUES('account_needle','secret_hash_needle','admin',$1,false) RETURNING id::text`, cid).Scan(new(string)))
+	defer pool.Exec(ctx, "DELETE FROM accounts WHERE collaborator_id=$1", cid)
 	must(pool.QueryRow(ctx, `INSERT INTO positions(name,subdivision_id,collaborator_id,is_boss,data) VALUES('SEARCHPOSITION',$1,$2,true,'{"nested":["position_extra_needle"]}') RETURNING id::text`, sub, cid).Scan(&pid))
 	mux := http.NewServeMux()
 	a := &authService{store: &fakeStore{u: user{Role: "admin"}}}

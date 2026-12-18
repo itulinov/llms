@@ -5,9 +5,9 @@ const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.
 try{browser=await firefox.launch();const page=await browser.newPage();page.setDefaultTimeout(10000);
 const rows=Array.from({length:250},(_,i)=>({id:'row'+i,fullname:'Иванов '+String(i+1).padStart(2,'0'),lastname:'Иванов',firstname:String(i+1).padStart(2,'0'),is_dismiss:false,updated_at:'2026-11-13T00:00:00.000001Z',account:null}));
 const accounts = [
-    {id:'a',login:'admin',fullname:null,role:'admin',is_active:true},
-    {id:'b',login:'ivanov+1',fullname:'Иванов Иван',role:'employee',is_active:false,collaborator_id:'row0'},
-    ...Array.from({length:50},(_,i)=>({id:'c'+i,login:'user'+i,role:'employee',is_active:true,fullname:'Имя '+i}))
+    {id:'a',collaborator_id:null,updated_at:'2026-10-10T00:00:00Z',login:'admin',fullname:null,role:'admin',is_active:true},
+    {id:'b',login:'ivanov+1',fullname:'Иванов Иван',role:'admin',is_active:false,collaborator_id:'row0'},
+    ...Array.from({length:50},(_,i)=>({id:'c'+i,login:'user'+i,role:'admin',is_active:true,fullname:'Имя '+i}))
 ]
 const requests = []
 let failOnce = true
@@ -23,6 +23,18 @@ else if(path==='/api/admin/accounts'){
 else if(path==='/api/admin/accounts/by-login'){
     data=accounts.find(a=>a.login===u.searchParams.get('login'))
     assert.ok(data)
+}
+else if(path==='/api/admin/accounts/a/collaborator'){
+    const body=r.postDataJSON()
+    assert.equal(r.method(),'PUT')
+    assert.equal(body.updated_at,accounts[0].updated_at)
+    const person=rows.find(row=>row.id===body.collaborator_id)
+    accounts[0]={...accounts[0],collaborator_id:body.collaborator_id,fullname:person?.fullname??null,updated_at:'2026-10-11T00:00:00Z'}
+    data=accounts[0]
+}
+else if(path==='/api/admin/collaborators' && u.searchParams.has('available_for')){
+    assert.equal(u.searchParams.get('available_for'),'a')
+    data={items:[rows[1]],total:1}
 }
 else if(path==='/api/admin/collaborators'){let selected=rows.filter(x=>(!u.searchParams.get('q')||(u.searchParams.get('q')==='Работает'?!x.is_dismiss:x.fullname.includes(u.searchParams.get('q'))))&&(u.searchParams.get('status')!=='active'||!x.is_dismiss));const offset=Number(u.searchParams.get('offset')||0);assert.equal(u.searchParams.get('limit'),'50')
 if (u.searchParams.get('q') === 'Работает') {
@@ -76,7 +88,28 @@ assert.deepEqual(await adminRow.locator('td').allTextContents(),['admin','','А�
 await adminRow.dblclick()
 const adminCard=page.getByRole('dialog',{name:'admin — Пользователь'})
 await adminCard.getByText('Активен',{exact:true}).waitFor()
-assert.equal(await adminCard.getByRole('button',{name:'Сохранить'}).count(),0)
+const pickEmployee=adminCard.getByRole('button',{name:'Выбрать сотрудника'})
+const chooseEmployee=async()=>{
+    await pickEmployee.click()
+    const picker=page.getByRole('dialog',{name:'Выбор объекта'})
+    await picker.getByLabel('Поиск: Сотрудник').fill('Иванов')
+    await picker.getByRole('row',{name:'Иванов 02'}).dblclick()
+}
+await chooseEmployee()
+assert.equal(accounts[0].collaborator_id,null)
+await adminCard.getByRole('button',{name:'Очистить сотрудника'}).click()
+await chooseEmployee()
+await page.keyboard.press('Escape')
+await page.getByRole('dialog',{name:'Внимание'}).getByRole('button',{name:'Отмена'}).click()
+const saveLink=adminCard.getByRole('button',{name:'Сохранить',exact:true})
+await saveLink.click()
+await adminCard.locator('button[type=submit]:enabled').waitFor()
+assert.equal(accounts[0].collaborator_id,'row1')
+await adminCard.getByRole('button',{name:'Иванов 02'}).click({button:'right'})
+await page.getByRole('menuitem',{name:'Очистить'}).click()
+await saveLink.click()
+await adminCard.locator('button[type=submit]:enabled').waitFor()
+assert.equal(accounts[0].collaborator_id,null)
 await page.keyboard.press('Escape')
 await page.waitForFunction(()=>document.activeElement.dataset.recordId==='a')
 await bottom()
@@ -85,7 +118,7 @@ await workspace.getByLabel('Поиск').fill('ivanov+1')
 await adminRow.waitFor({state:'detached'})
 const employeeAccount=workspace.getByRole('row',{name:'ivanov+1',exact:true})
 await employeeAccount.waitFor()
-assert.deepEqual(await employeeAccount.locator('td').allTextContents(),['ivanov+1','Иванов Иван','Сотрудник','Заблокирован'])
+assert.deepEqual(await employeeAccount.locator('td').allTextContents(),['ivanov+1','Иванов Иван','Администратор','Заблокирован'])
 await employeeAccount.press('Enter')
 await page.getByRole('dialog',{name:'ivanov+1 — Пользователь'}).getByText('Заблокирован').waitFor()
 await page.keyboard.press('Escape')

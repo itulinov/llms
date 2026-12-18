@@ -179,13 +179,11 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	delete(input, "birth_date")
 	_, out = call("GET", path, nil)
 	version := out["updated_at"]
-	code, out = call("POST", path+"/account", map[string]any{"login": "lifecycle", "password": "valid-password-123"})
-	if code != 200 {
-		t.Fatal(code, out)
+	if code, _ := call("POST", path+"/account", nil); code != 404 {
+		t.Fatal("obsolete employee account route", code)
 	}
-	code, _ = call("POST", path+"/account", map[string]any{"login": "lifecycle2", "password": "valid-password-123"})
-	if code != 409 {
-		t.Fatal("duplicate", code)
+	if _, err := pool.Exec(ctx, "INSERT INTO accounts(login,password_hash,role,collaborator_id) VALUES('lifecycle','test','admin',$1)", id); err != nil {
+		t.Fatal(err)
 	}
 	const lookup = "/admin/accounts/by-login?login="
 	if status, _ := call("GET", lookup+"missing", nil); status != 404 {
@@ -193,8 +191,8 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	}
 	status, linked := call("GET", lookup+"LifeCycle", nil)
 	if status != 200 || linked["login"] != "lifecycle" || linked["collaborator_id"] != id ||
-		linked["fullname"] == nil || linked["role"] != "employee" || linked["is_active"] != true ||
-		linked["created_at"] == nil || linked["updated_at"] == nil || len(linked) != 7 {
+		linked["fullname"] == nil || linked["role"] != "admin" || linked["is_active"] != true ||
+		linked["created_at"] == nil || linked["updated_at"] == nil || len(linked) != 8 {
 		t.Fatal("linked account", status, linked)
 	}
 	if _, err := pool.Exec(ctx, "INSERT INTO accounts(login,password_hash,role,is_active) VALUES('author+test','test','admin',false)"); err != nil {
@@ -203,7 +201,7 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	defer pool.Exec(ctx, "DELETE FROM accounts WHERE login='author+test'")
 	status, author := call("GET", lookup+"author%2Btest", nil)
 	if status != 200 || author["role"] != "admin" || author["is_active"] != false ||
-		author["collaborator_id"] != nil || author["fullname"] != nil || len(author) != 7 {
+		author["collaborator_id"] != nil || author["fullname"] != nil || len(author) != 8 {
 		t.Fatal("unlinked account", status, author)
 	}
 	for _, tc := range []struct {
@@ -216,8 +214,8 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		{"", 2, 2, ""},
 		{"AUTHOR+", 0, 1, "author+test"},
 		{"ёлкин_%", 0, 1, "lifecycle"},
-		{"Администратор", 0, 1, "author+test"},
-		{"сотрудник", 0, 1, "lifecycle"},
+		{"Администратор", 0, 2, "author+test"},
+		{"сотрудник", 0, 0, ""},
 		{"ЗАБЛОКИРОВАН", 0, 1, "author+test"},
 		{"активен", 0, 1, "lifecycle"},
 		{"password_hash", 0, 0, ""},
@@ -243,20 +241,19 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	if err := store.create(ctx, account, token, time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	code, _ = call("PUT", path+"/account/status", map[string]any{"is_active": false})
-	if code != 200 {
-		t.Fatal(code)
-	}
-	var n int
-	pool.QueryRow(ctx, "SELECT count(*) FROM auth_sessions WHERE account_id=$1", account).Scan(&n)
-	if n != 0 {
-		t.Fatal("sessions survived", n)
+	if _, err := pool.Exec(ctx, "UPDATE accounts SET is_active=false WHERE id=$1", account); err != nil {
+		t.Fatal(err)
 	}
 	input["updated_at"] = version
 	input["is_dismiss"] = true
 	code, _ = call("PUT", path, input)
 	if code != 200 {
 		t.Fatal("dismiss", code)
+	}
+	var n int
+	pool.QueryRow(ctx, "SELECT count(*) FROM auth_sessions WHERE account_id=$1", account).Scan(&n)
+	if n != 0 {
+		t.Fatal("sessions survived", n)
 	}
 	code, _ = call("PUT", path, input)
 	if code != 409 {
@@ -282,8 +279,8 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	}
 	var active bool
 	pool.QueryRow(ctx, "SELECT is_active FROM accounts WHERE id=$1", account).Scan(&active)
-	if !active {
-		t.Fatal("manual block not removed")
+	if active {
+		t.Fatal("manual block removed")
 	}
 	code, out = call("GET", "/admin/collaborators?q=%25&status=all&limit=25", nil)
 	if code != 200 || out["total"].(float64) != 1 {
@@ -337,6 +334,9 @@ func testEmployeeLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	first, second := <-adminCodes, <-adminCodes
 	if !(first == 200 && second == 409 || first == 409 && second == 200) {
 		t.Fatal("last admin protection", first, second)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE accounts SET is_active=true WHERE id=$1", account); err != nil {
+		t.Fatal(err)
 	}
 	// Вход ожидает блокировки accounts и затем видит неактивность.
 	tx, err := pool.Begin(ctx)

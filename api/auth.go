@@ -17,6 +17,7 @@ import (
 )
 
 type authService struct {
+	portal  bool
 	store   authStore
 	config  authConfig
 	limiter *loginLimiter
@@ -35,16 +36,22 @@ func reply(w http.ResponseWriter, status int, v any) {
 func fail(w http.ResponseWriter, status int) {
 	reply(w, status, map[string]string{"error": http.StatusText(status)})
 }
+func (a *authService) cookieName() string {
+	if a.portal {
+		return "lms_portal_session"
+	}
+	return "lms_session"
+}
 func (a *authService) cookie(w http.ResponseWriter, value string, clear bool) {
-	c := &http.Cookie{Name: "lms_session", Value: value, Path: "/", HttpOnly: true, Secure: a.config.secure, SameSite: http.SameSiteLaxMode}
+	c := &http.Cookie{Name: a.cookieName(), Value: value, Path: "/", HttpOnly: true, Secure: a.config.secure, SameSite: http.SameSiteLaxMode}
 	if clear {
 		c.MaxAge = -1
 		c.Expires = time.Unix(1, 0)
 	}
 	http.SetCookie(w, c)
 }
-func token(r *http.Request) ([]byte, error) {
-	c, e := r.Cookie("lms_session")
+func (a *authService) token(r *http.Request) ([]byte, error) {
+	c, e := r.Cookie(a.cookieName())
 	if e != nil {
 		return nil, e
 	}
@@ -57,7 +64,7 @@ func token(r *http.Request) ([]byte, error) {
 func (a *authService) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		t, e := token(r)
+		t, e := a.token(r)
 		if e != nil {
 			fail(w, 401)
 			return
@@ -162,23 +169,27 @@ func (a *authService) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400)
 		return
 	}
-	login, e := normalizeLogin(input.Login)
-	if e != nil {
-		login = strings.ToLower(strings.TrimSpace(input.Login))
+	login := strings.TrimSpace(input.Login)
+	valid := login != "" && !strings.ContainsRune(login, 0)
+	key := strings.ToLower(login)
+	if !a.portal {
+		_, err := normalizeLogin(login)
+		valid = err == nil
+		login = key
 	}
-	id, ok := a.limiter.reserve(a.clientIP(r), login)
+	id, ok := a.limiter.reserve(a.clientIP(r), key)
 	if !ok {
 		w.Header().Set("Retry-After", "300")
 		fail(w, 429)
 		return
 	}
-	if e != nil || !validPassword(input.Password) {
+	if !valid || !validPassword(input.Password) {
 		fail(w, 401)
 		return
 	}
 	u, hash, active, e := a.store.credentials(r.Context(), login)
 	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
-		a.limiter.release(login, id)
+		a.limiter.release(key, id)
 		fail(w, 503)
 		return
 	}
@@ -191,13 +202,15 @@ func (a *authService) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401)
 		return
 	}
-	a.limiter.release(login, id)
+	a.limiter.release(key, id)
 	t := make([]byte, 32)
 	if _, e = rand.Read(t); e != nil {
 		fail(w, 503)
 		return
 	}
-	if e = a.store.create(context.WithValue(r.Context(), verifiedHashKey{}, hash), u.ID, t, a.config.ttl); e != nil {
+	ctx := context.WithValue(r.Context(), verifiedHashKey{}, hash)
+	ctx = context.WithValue(ctx, verifiedLoginKey{}, u.Login)
+	if e = a.store.create(ctx, u.ID, t, a.config.ttl); e != nil {
 		if errors.Is(e, pgx.ErrNoRows) {
 			fail(w, 401)
 			return
@@ -210,7 +223,7 @@ func (a *authService) login(w http.ResponseWriter, r *http.Request) {
 }
 func (a *authService) logout(w http.ResponseWriter, r *http.Request) {
 	a.cookie(w, "", true)
-	if t, e := token(r); e == nil {
+	if t, e := a.token(r); e == nil {
 		if a.store.revoke(r.Context(), t) != nil {
 			fail(w, 503)
 			return
@@ -219,9 +232,16 @@ func (a *authService) logout(w http.ResponseWriter, r *http.Request) {
 	reply(w, 204, nil)
 }
 func (a *authService) register(mux *http.ServeMux) {
-	mux.HandleFunc("POST /auth/login", a.login)
-	mux.HandleFunc("POST /auth/logout", a.logout)
-	mux.Handle("GET /auth/me", a.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reply(w, 200, r.Context().Value(userKey{})) })))
+	prefix := "/auth/"
+	if a.portal {
+		prefix = "/portal/auth/"
+	}
+	mux.HandleFunc("POST "+prefix+"login", a.login)
+	mux.HandleFunc("POST "+prefix+"logout", a.logout)
+	mux.Handle("GET "+prefix+"me", a.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reply(w, 200, r.Context().Value(userKey{})) })))
+	if a.portal {
+		return
+	}
 	mux.Handle("GET /admin/health", a.RequireAuth(RequireRole("admin", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()

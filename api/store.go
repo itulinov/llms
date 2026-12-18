@@ -11,7 +11,7 @@ import (
 type user struct {
 	ID             string  `json:"id"`
 	Login          string  `json:"login"`
-	Role           string  `json:"role"`
+	Role           string  `json:"role,omitempty"`
 	CollaboratorID *string `json:"collaborator_id"`
 	Fullname       *string `json:"fullname"`
 }
@@ -26,12 +26,12 @@ type pgAuthStore struct{ pool *pgxpool.Pool }
 const userColumns = "a.id::text,a.login,a.role,a.collaborator_id::text,c.fullname"
 
 func (s pgAuthStore) credentials(ctx context.Context, login string) (u user, hash string, active bool, err error) {
-	err = s.pool.QueryRow(ctx, "SELECT "+userColumns+",a.password_hash,a.is_active FROM accounts a LEFT JOIN v_collaborators c ON c.id=a.collaborator_id WHERE lower(a.login)=$1", login).Scan(&u.ID, &u.Login, &u.Role, &u.CollaboratorID, &u.Fullname, &hash, &active)
+	err = s.pool.QueryRow(ctx, "SELECT "+userColumns+",a.password_hash,a.is_active FROM accounts a LEFT JOIN v_collaborators c ON c.id=a.collaborator_id WHERE a.role='admin' AND lower(a.login)=$1", login).Scan(&u.ID, &u.Login, &u.Role, &u.CollaboratorID, &u.Fullname, &hash, &active)
 	return
 }
 func (s pgAuthStore) session(ctx context.Context, token []byte) (u user, err error) {
 	h := sha256.Sum256(token)
-	err = s.pool.QueryRow(ctx, "SELECT "+userColumns+" FROM auth_sessions s JOIN accounts a ON a.id=s.account_id LEFT JOIN v_collaborators c ON c.id=a.collaborator_id WHERE s.token_hash=$1 AND s.expires_at>now() AND a.is_active", h[:]).Scan(&u.ID, &u.Login, &u.Role, &u.CollaboratorID, &u.Fullname)
+	err = s.pool.QueryRow(ctx, "SELECT "+userColumns+" FROM auth_sessions s JOIN accounts a ON a.id=s.account_id LEFT JOIN v_collaborators c ON c.id=a.collaborator_id WHERE s.token_hash=$1 AND s.expires_at>now() AND a.is_active AND a.role='admin'", h[:]).Scan(&u.ID, &u.Login, &u.Role, &u.CollaboratorID, &u.Fullname)
 	return
 }
 func (s pgAuthStore) create(ctx context.Context, id string, token []byte, ttl time.Duration) error {

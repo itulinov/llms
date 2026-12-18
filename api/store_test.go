@@ -63,6 +63,7 @@ func TestPostgresSessions(t *testing.T) {
 	}
 
 	testEmployeeLifecycle(t, pool)
+	testSplitAccess(t, pool)
 	testStructureLifecycle(t, pool)
 	testFullCardSearch(t, pool)
 	// Два отдельных процесса используют разные пулы и общую advisory-блокировку.
@@ -120,11 +121,11 @@ func TestPostgresSessions(t *testing.T) {
 		t.Fatal(e)
 	}
 	hash, _ := hashPassword("test-password-123")
-	if e = pool.QueryRow(ctx, "INSERT INTO accounts(login,password_hash,role,collaborator_id) VALUES('employee',$1,'employee',$2) RETURNING id::text", hash, c).Scan(&id); e != nil {
+	if e = pool.QueryRow(ctx, "INSERT INTO accounts(login,password_hash,role,collaborator_id) VALUES('tester',$1,'admin',$2) RETURNING id::text", hash, c).Scan(&id); e != nil {
 		t.Fatal(e)
 	}
 	s := pgAuthStore{pool}
-	u, h, active, e := s.credentials(ctx, "employee")
+	u, h, active, e := s.credentials(ctx, "tester")
 	if e != nil || h != hash || !active || u.Fullname == nil || *u.Fullname != "Иванов Иван" {
 		t.Fatal(u, e)
 	}

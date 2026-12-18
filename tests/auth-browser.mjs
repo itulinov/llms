@@ -30,6 +30,7 @@ try {
  const admin={id:'a',login:'admin',role:'admin',fullname:null,collaborator_id:null};
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url());
+  if(url.pathname.includes('/auth/'))assert.ok(url.pathname.startsWith(path==='/'?'/api/auth/':'/api/portal/auth/'))
   let status=200,data;
   if(url.pathname.endsWith('/login')){if(mode!==200){status=mode;data={error:'error'};}else{user={...admin};data=user;}}
   else if(url.pathname.endsWith('/logout')){user=null;status=204;}

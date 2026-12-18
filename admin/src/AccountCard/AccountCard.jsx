@@ -1,14 +1,44 @@
-import React, { useEffect, useEffectEvent, useState } from 'react'
+import React, { useEffect, useEffectEvent, useId, useState } from 'react'
 import RecordCard from '../RecordCard'
 import RelationField from '../RecordCard/RelationField'
+import RelationPicker from '../EntityLookup/RelationPicker'
 import { structureApi } from '../structure-api'
 import styles from './AccountCard.module.css'
 
-export default function AccountCard({ login, onClose, onOpenRelated, onUnauthorized }) {
+const columns = [
+    ['ФИО', item => item.fullname],
+    ['Код', item => item.code],
+    ['Должность', item => item.position_name],
+    ['Подразделение', item => item.subdivision_name]
+]
+const conflicts = {
+    employee_linked: 'Сотрудник уже привязан к другому администратору.',
+    employee_dismissed: 'Уволенного сотрудника нельзя привязать.',
+    account_changed: 'Карточка изменена. Откройте её заново.'
+}
+
+export default function AccountCard({ login, onClose, onOpenRelated, onUnauthorized,
+    onDirty, onBusy, onSaved, closePrompt }) {
+    const formId = useId()
     const [account, setAccount] = useState(null)
+    const [draft, setDraft] = useState(null)
     const [error, setError] = useState('')
+    const [busy, setBusy] = useState(false)
     const [revision, setRevision] = useState(0)
+    const dirty = Boolean(draft)
+    const current = draft || account
     const checkSession = useEffectEvent(() => onUnauthorized?.())
+
+    useEffect(() => {
+        onDirty(dirty)
+        if (!dirty) return
+        function protect(event) {
+            event.preventDefault()
+            event.returnValue = ''
+        }
+        window.addEventListener('beforeunload', protect)
+        return () => window.removeEventListener('beforeunload', protect)
+    }, [dirty])
 
     useEffect(() => {
         const controller = new AbortController()
@@ -26,21 +56,72 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
         return () => controller.abort()
     }, [login, revision])
 
+    function choose(item) {
+        const id = item?.id ?? null
+        setDraft(id === account.collaborator_id ? null : { collaborator_id: id, fullname: item?.fullname })
+        setError('')
+    }
+
+    async function save(event) {
+        event?.preventDefault()
+        if (busy) return false
+        if (!dirty) return true
+        setBusy(true)
+        onBusy(true)
+        setError('')
+        try {
+            const saved = await structureApi('accounts/' + account.id + '/collaborator', 'PUT', {
+                collaborator_id: draft.collaborator_id, updated_at: account.updated_at
+            })
+            setAccount(saved)
+            setDraft(null)
+            onSaved()
+            return true
+        } catch (e) {
+            if (e.status === 401 || e.status === 403) onUnauthorized?.()
+            setError(conflicts[e.code] || e.message)
+            return false
+        } finally {
+            setBusy(false)
+            onBusy(false)
+        }
+    }
+
     function openEmployee(entity, id, origin) {
-        onOpenRelated(entity, id, origin, () => setRevision(n => n + 1))
+        onOpenRelated(entity, id, origin, async () => {
+            if (!dirty) {
+                setRevision(n => n + 1)
+                return
+            }
+            try {
+                const employee = await structureApi('collaborators/' + id)
+                setDraft(previous => previous?.collaborator_id === id
+                    ? { ...previous, fullname: employee.fullname } : previous)
+            } catch (e) {
+                setError(e.message)
+            }
+        })
     }
 
     return (
         <RecordCard record={account || {}} title={(account?.login || login) + ' — Пользователь'}
-            onClose={onClose} page="general" onChange={() => {}}>
-            {error ? <p role="alert">{error}</p> : !account ? <p role="status">Загрузка…</p> : (
-                <dl className={styles.fields}>
-                    <RelationField label="Логин" value={account.login} />
-                    <RelationField label="Роль" value={account.role === 'admin' ? 'Администратор' : 'Сотрудник'} />
-                    <RelationField label="Статус" value={account.is_active ? 'Активен' : 'Заблокирован'} />
-                    <RelationField label="Сотрудник" entity="collaborators" empty=""
-                        id={account.collaborator_id} value={account.fullname} onOpen={openEmployee} />
-                </dl>
+            onClose={onClose} page="general" onChange={() => {}} busy={busy}
+            formId={account ? formId : undefined} dirty={dirty} save={save} closePrompt={closePrompt}>
+            {error && <p role="alert">{error}</p>}
+            {!account && !error && <p role="status">Загрузка…</p>}
+            {account && (
+                <form id={formId} onSubmit={save} className={styles.form}>
+                    <dl className={styles.fields}>
+                        <RelationField label="Логин" value={account.login} />
+                        <RelationField label="Роль" value="Администратор" />
+                        <RelationField label="Статус" value={account.is_active ? 'Активен' : 'Заблокирован'} />
+                    </dl>
+                    <RelationPicker label="Сотрудник" objectName="сотрудника" entity="collaborators"
+                        path={'collaborators?available_for=' + account.id} columns={columns}
+                        isAvailable={item => !item.is_dismiss && (!item.account || item.account.id === account.id)}
+                        id={current.collaborator_id} name={current.fullname}
+                        onChange={choose} onOpen={openEmployee} />
+                </form>
             )}
         </RecordCard>
     )

@@ -515,12 +515,13 @@ CREATE TABLE accounts (
         AND login COLLATE "C" !~ '[^A-Za-z0-9._@+-]'
     ),
     password_hash text NOT NULL CHECK (length(password_hash) > 0),
-    role text NOT NULL CHECK (role IN ('admin', 'employee')),
+    role text NOT NULL CHECK (role='admin'),
     is_active boolean NOT NULL DEFAULT true,
     collaborator_id uuid UNIQUE REFERENCES collaborators(id) ON DELETE RESTRICT,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    CHECK (role <> 'employee' OR collaborator_id IS NOT NULL)
+    blocked_by_dismissal boolean NOT NULL DEFAULT false,
+    CONSTRAINT accounts_dismissal_check CHECK (NOT blocked_by_dismissal OR (NOT is_active AND collaborator_id IS NOT NULL))
 );
 
 CREATE UNIQUE INDEX accounts_login_lower_idx ON accounts (lower(login));
@@ -541,6 +542,21 @@ CREATE TABLE auth_sessions (
 CREATE INDEX auth_sessions_account_id_idx ON auth_sessions (account_id);
 CREATE INDEX auth_sessions_expires_at_idx ON auth_sessions (expires_at);
 
+
+CREATE TABLE portal_credentials (
+    collaborator_id uuid PRIMARY KEY REFERENCES collaborators(id) ON DELETE CASCADE,
+    password_hash text NOT NULL CHECK (length(password_hash) > 0),
+    is_active boolean NOT NULL DEFAULT true
+);
+
+CREATE TABLE portal_sessions (
+    token_hash bytea PRIMARY KEY CHECK (octet_length(token_hash) = 32),
+    collaborator_id uuid NOT NULL REFERENCES portal_credentials(collaborator_id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL CHECK (expires_at > created_at)
+);
+CREATE INDEX portal_sessions_collaborator_idx ON portal_sessions (collaborator_id);
+CREATE INDEX portal_sessions_expires_at_idx ON portal_sessions (expires_at);
 
 -- Примеры запросов (psql, параметры через :имя).
 --
