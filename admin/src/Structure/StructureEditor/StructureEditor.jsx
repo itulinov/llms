@@ -56,7 +56,7 @@ export default function StructureEditor({ model, initialType, onClose, closeProm
             sections={assignment ? { assignment: 'Закрепление сотрудника' } : undefined}
             page={page}
             onChange={setPage}>
-            <CardMessage error={error} status={busy && 'Загрузка…'} />
+            <CardMessage error={model.hints ? 'Проверьте поля.' : error} status={busy && 'Загрузка…'} />
             {error && refresh}
             {page === 'general' ? form : <PositionAssignment model={model} />}
         </RecordCard>

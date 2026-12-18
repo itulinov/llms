@@ -23,6 +23,7 @@ export default function StructureForm({ model, formId }) {
                         key={name}
                         name={name}
                         label={fields[name]}
+                        hint={type === 'positions' && name === 'name' ? model.hints?.name || '' : undefined}
                         statuses={configs[type].statuses}
                         card={value}
                         onChange={updateFields}
@@ -32,8 +33,15 @@ export default function StructureForm({ model, formId }) {
         )
     }
 
+    function invalid(event) {
+        if (type !== 'positions' || !event.target.validity.valueMissing) return
+        event.preventDefault()
+        event.target.focus()
+        model.showErrors()
+    }
+
     return (
-        <form className={styles.root} id={formId} onSubmit={save}>
+        <form className={styles.root} id={formId} onSubmit={save} onInvalid={invalid}>
             {group(['code', 'name', type === 'orgs' ? 'disp_name' : 'status'])}
             {type === 'positions' && (
                 <div className={styles.group}>
@@ -43,6 +51,7 @@ export default function StructureForm({ model, formId }) {
             {type === 'subdivisions' && group(['formed_date', 'disbanded_date', 'is_disbanded'])}
             {type === 'positions' && group(['start_date', 'finish_date', 'is_boss'])}
             <StructureRelations
+                hints={model.hints}
                 type={type}
                 value={value}
                 onChange={updateFields}

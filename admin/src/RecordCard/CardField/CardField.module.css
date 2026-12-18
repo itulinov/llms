@@ -40,7 +40,7 @@
 .root:has(> .indicator) .input {
     padding-right: 30px;
 }
-.root button.indicator {
+button.indicator[type] {
     position: absolute;
     bottom: 1px;
     right: 1px;

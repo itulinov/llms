@@ -2,6 +2,16 @@ import { useInfiniteList } from '../useInfiniteList'
 import { useEffect, useState } from 'react'
 import { structureApi as api, allStructure } from '../structure-api'
 import { configs } from './helpers'
+function positionErrors(editor) {
+    const errors = {}
+    if (editor?.type !== 'positions') return errors
+    const { name, id, org_id, subdivision_id } = editor.value
+    if (!name?.trim()) errors.name = 'Укажите название должности'
+    if (!id && !org_id) errors.org = 'Выберите организацию'
+    if (!id && org_id && !subdivision_id) errors.subdivision = 'Выберите подразделение организации'
+    return errors
+}
+
 export function useStructure(props) {
     const {
         onUnauthorized,
@@ -156,9 +166,21 @@ export function useStructure(props) {
         })
     }
 
+    const errors = positionErrors(editor)
+    const invalid = Object.keys(errors).length > 0
+    const hints = editor?.checked && invalid ? errors : null
+
+    function showErrors() {
+        setEditor(current => ({ ...current, checked: true }))
+    }
+
     async function save(e) {
         e?.preventDefault()
         if (busy) return false
+        if (invalid) {
+            showErrors()
+            return false
+        }
         const { type, value, originalStatus } = editor
         if (
             value.status === 'close' &&
@@ -251,6 +273,8 @@ export function useStructure(props) {
     }
 
     return {
+        hints,
+        showErrors,
         error,
         busy,
         editor,

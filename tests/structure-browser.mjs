@@ -5,6 +5,7 @@ const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.
 try{browser=await firefox.launch();const page=await browser.newPage();page.setDefaultTimeout(10000);page.on('pageerror',e=>console.error(e.message));
 let releaseCreation
 let orgCreations = 0
+let positionCreations = 0
 const pendingCreation = new Promise(resolve => { releaseCreation = resolve })
 const audit={created_at:'2021-10-25T01:34:00Z',created_by:'creator',updated_by:'editor'}
 const org={...audit,id:'org',name:'Организация',updated_at:'2026-11-13T00:00:00.000001Z'};
@@ -44,6 +45,7 @@ else if(path==='/api/admin/positions/pos' && r.method()==='PUT') {
     data=position
 }
 else if(r.method()==='POST' && ['/api/admin/orgs','/api/admin/subdivisions','/api/admin/positions'].includes(path)){
+    if (path==='/api/admin/positions') positionCreations++
     if (path==='/api/admin/orgs') {
         orgCreations++
         await pendingCreation
@@ -115,8 +117,22 @@ const close = dialog.getByRole('button',{name:'Закрыть карточку'}
 const prompt = page.getByRole('dialog',{name:'Внимание'})
 const yes = prompt.getByRole('button',{name:'Да'})
 const save = dialog.getByRole('button',{name:'Сохранить',exact:true})
+async function checkHint(label, message) {
+    const icon=dialog.getByRole('button',{name:'Ошибка в поле «'+label+'»'})
+    const field=dialog.getByLabel(label==='Название' ? label : 'Поиск: '+label,{exact:true})
+    await icon.hover()
+    const tooltip=dialog.getByRole('tooltip',{name:message})
+    await tooltip.waitFor()
+    assert.equal(await field.getAttribute('aria-describedby'), await tooltip.getAttribute('id'))
+    assert.equal(await field.getAttribute('aria-invalid'),'true')
+    assert.equal(await icon.locator('svg circle').count(),1)
+    const input=await field.boundingBox()
+    const cross=await icon.boundingBox()
+    assert.ok(cross.x >= input.x+input.width-30 && cross.x+cross.width <= input.x+input.width)
+    assert.ok(cross.y >= input.y && cross.y+cross.height <= input.y+input.height)
+}
 async function checkFieldOrder(section) {
-    const labels = await dialog.locator('form > div:first-child > label').evaluateAll(
+    const labels = await dialog.locator('form > div:first-child label').evaluateAll(
         fields => fields.map(field => field.firstChild.textContent.trim())
     )
     assert.deepEqual(labels, ['Код', 'Название', section === 'Организации' ? 'Отображаемое название' : 'Статус'])
@@ -292,6 +308,21 @@ for (const [section,title,type] of [
     await dialog.getByRole('heading',{name:title}).waitFor()
     assert.deepEqual(await dialog.locator('dl[aria-label="Сведения о карточке"] dd').allTextContents(),['—','—'])
     await checkFieldOrder(section)
+    const indicators=dialog.getByRole('button',{name:/Ошибка в поле/})
+    const warning=dialog.locator('header').getByText('Проверьте поля.',{exact:true})
+    if (section==='Должности') {
+        assert.equal(await indicators.count(),0)
+        await save.click()
+        await warning.waitFor()
+        assert.equal(await indicators.count(),2)
+        await checkHint('Название','Укажите название должности')
+        await checkHint('Организация','Выберите организацию')
+        assert.equal(await dialog.getByLabel('Поиск: Подразделение').count(),0)
+        await dialog.getByLabel('Название',{exact:true}).fill('   ')
+        await dialog.getByLabel('Поиск: Организация').fill('Компания')
+        await dialog.getByRole('button',{name:'Сохранить и закрыть'}).click()
+        assert.equal(await indicators.count(),2)
+    }
     await dialog.getByLabel('Название',{exact:true}).fill('Пример')
     if (section==='Типовые должности') {
         const status = dialog.getByLabel('Статус')
@@ -303,7 +334,21 @@ for (const [section,title,type] of [
         const sub = dialog.getByRole('radio',{name:'Разработка'})
         await sub.waitFor()
         if (section==='Должности') {
+            assert.equal(await indicators.count(),1)
+            await checkHint('Подразделение','Выберите подразделение организации')
+            await dialog.getByLabel('Поиск: Подразделение').fill('Разработка')
+            await close.click()
+            await yes.click()
+            await warning.waitFor()
+            assert.equal(positionCreations,0)
             await sub.check()
+            await warning.waitFor({state:'hidden'})
+            assert.equal(await indicators.count(),0)
+            await dialog.getByRole('radio',{name:'Компания 1',exact:true}).check()
+            await checkHint('Подразделение','Выберите подразделение организации')
+            await dialog.getByRole('radio',{name:'Компания 0',exact:true}).check()
+            await sub.check()
+            assert.equal(await indicators.count(),0)
             await page.getByRole('button',{name:'Выбрать типовую должность'}).click()
             const picker=page.getByRole('dialog',{name:'Выбор объекта'})
             assert.ok(await picker.evaluate(el=>el.scrollWidth<=el.clientWidth))
@@ -333,7 +378,11 @@ for (const [section,title,type] of [
     const created = page.waitForRequest(r=>r.method()==='POST')
     await save.click()
     const body = (await created).postDataJSON()
-    if (section==='Должности') assert.equal(body.position_common_id,'c')
+    if (section==='Должности') {
+        assert.equal(positionCreations,1)
+        assert.equal(body.position_common_id,'c')
+        assert.equal(body.subdivision_id,'sub')
+    }
     if (section==='Типовые должности') assert.equal(body.status,'archive')
     await dialog.getByRole('heading',{name:'Пример — '+type}).waitFor()
     await close.click()

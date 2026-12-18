@@ -10,7 +10,7 @@ export default function EntityLookup(props) {
     return (
         <fieldset className={styles.root} disabled={disabled}>
             <legend>{label}</legend>
-            {!disabled && <LookupSearch label={label} q={q} setQ={setQ} />}
+            {!disabled && <LookupSearch hint={props.hint} label={label} q={q} setQ={setQ} />}
             <LookupOptions key={path + ':' + q} id={id} label={label}
                 formatOption={props.formatOption}
                 value={value} onChange={onChange} data={data} selected={selected} />

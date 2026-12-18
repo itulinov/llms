@@ -69,12 +69,12 @@ export default function CardField({
     return (
         <div className={className}>
             {field}
-            {message && <FieldHint id={errorId} label={label} message={message} below={requiredHint} />}
+            {message && <FieldHint id={errorId} label={label} message={message} below={type !== 'password'} />}
         </div>
     )
 }
 
-function FieldHint({ id, label, message, below }) {
+export function FieldHint({ id, label, message, below }) {
     return (
         <>
             <button className={styles.indicator} type="button" aria-label={'Ошибка в поле «' + label + '»'}

@@ -5,7 +5,7 @@ import { statusLabels } from '../../helpers'
 import CardField from '../../../RecordCard/CardField'
 import styles from './StructureField.module.css'
 
-export default function StructureField({ name, label, card, onChange, statuses }) {
+export default function StructureField({ name, label, card, onChange, statuses, hint }) {
     function update(key, value) {
         onChange({ [key]: value })
     }
@@ -40,6 +40,7 @@ export default function StructureField({ name, label, card, onChange, statuses }
             name={name}
             label={label}
             update={update}
+            hint={hint}
             required={name === 'name'}
             wide={name === 'name' || name === 'disp_name'}
             type={name.endsWith('_date') ? 'date' : 'text'}

@@ -5,7 +5,7 @@ import RelationField from '../../../RecordCard/RelationField'
 import EntityLookup from '../../../EntityLookup'
 import styles from './StructureRelations.module.css'
 
-export default function StructureRelations({ type, value, onChange, onOpenRelated }) {
+export default function StructureRelations({ hints, type, value, onChange, onOpenRelated }) {
     const subdivision = type === 'subdivisions'
     const position = type === 'positions'
     if (!subdivision && !position) {
@@ -27,6 +27,7 @@ export default function StructureRelations({ type, value, onChange, onOpenRelate
     const lookup =
         value.org_id && (subdivision || !existing) ? (
             <EntityLookup
+                hint={hints?.subdivision}
                 label={label}
                 path={path}
                 value={value[field]}
@@ -49,6 +50,7 @@ export default function StructureRelations({ type, value, onChange, onOpenRelate
     return (
         <div className={styles.root}>
             <EntityLookup
+                hint={hints?.org}
                 label="Организация"
                 path="orgs"
                 value={value.org_id}
