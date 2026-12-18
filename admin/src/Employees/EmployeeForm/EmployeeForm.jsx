@@ -1,5 +1,6 @@
 import React from 'react'
 import CardField from '../../RecordCard/CardField'
+import RelationField from '../../RecordCard/RelationField'
 import SexField from './SexField'
 import EmploymentFields from './EmploymentFields'
 import WorkRelations from './WorkRelations'
@@ -46,6 +47,12 @@ export default function EmployeeForm({ model, onShowPositions }) {
                     type="email"
                 />
                 <CardField {...fieldProps} name="code" label="Код" />
+                <dl className={styles.administrator}>
+                    <RelationField
+                        label="Администратор" entity="accounts" empty=""
+                        id={card.account?.login} value={card.account?.login} onOpen={model.openRelated}
+                    />
+                </dl>
             </div>
             {!card.id && (
                 <div className={styles.group}>

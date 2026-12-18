@@ -72,7 +72,8 @@ if (u.searchParams.get('q') === 'Работает') {
 data={items:selected.slice(offset,offset+50),total:selected.length};}
 else if(path.endsWith('/positions'))data={collaborator:{main_position_id:null},positions:[]};else if(path.endsWith('/position-history')) {
     const start = Number(u.searchParams.get('offset'))
-    data = {items:Array.from({length:65},(_,i)=>({id:i,event_seq:65-i,event_type:'assigned'})).slice(start,start+50),total:65}
+    data = {items:Array.from({length:65},(_,i)=>({id:i,event_seq:65-i,event_type:['assigned','unassigned','main_set','main_unset'][i%4],
+        date:'2026-12-18',created_at:'2026-12-18T12:05:00Z',position_name:'Эксперт',subdivision_name:'Отдел',org_name:'Компания'})).slice(start,start+50),total:65}
 }
 else if(path.includes('/collaborators/')){const id=path.split('/').at(-1);const row=rows.find(x=>x.id===id);if(r.method()==='PUT'){Object.assign(row,r.postDataJSON());data={id}}else data=row;}
 else data={items:[{id:'org',name:'Компания'}],total:1};await route.fulfill({status:200,json:data});};await page.route('**/api/**',mock);
@@ -350,8 +351,19 @@ await page.getByRole('dialog').waitFor({state:'hidden'})
 await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Иванов 52')
 await page.getByRole('row',{name:'Иванов 52',exact:true}).focus();await page.keyboard.press('Enter');
 await page.getByRole('button',{name:'Должности и история'}).click()
-await page.locator('dialog li').filter({hasText:'#16 ·'}).scrollIntoViewIfNeeded()
-await page.locator('dialog li').filter({hasText:'#1 ·'}).waitFor()
+await page.getByText('Должности не назначены.').waitFor()
+const historyTable=page.getByRole('table',{name:'Кадровая история'})
+await historyTable.getByRole('cell',{name:'65',exact:true}).waitFor()
+const firstEvent=await historyTable.locator('tbody tr').first().locator('td').allTextContents()
+assert.deepEqual(firstEvent.slice(0,6),['65','Назначение','18.12.2026','Эксперт','Отдел','Компания'])
+assert.match(firstEvent[6],/^\d{2}\.12\.2026 \d{2}:05$/)
+assert.deepEqual(await historyTable.locator('tbody tr:nth-child(-n+4) td:nth-child(2)').allTextContents(),
+    ['Назначение','Открепление','Установлена основная должность','Снята основная должность'])
+await historyTable.getByRole('cell',{name:'16',exact:true}).scrollIntoViewIfNeeded()
+await historyTable.getByRole('cell',{name:'1',exact:true}).waitFor()
+await page.setViewportSize({width:375,height:812})
+assert.ok(await historyTable.evaluate(t=>t.parentElement.scrollWidth>t.parentElement.clientWidth))
+assert.ok(await page.locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth))
 assert.equal(await page.locator('dialog').evaluate(d=>d.open),true);await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();await page.setViewportSize({width:375,height:812});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 const mobileMenu = await items.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect()))
 assert.equal(mobileMenu[0].top, mobileMenu[1].top)

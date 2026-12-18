@@ -1,3 +1,9 @@
-.root {
-    padding-inline-start: 40px;
+table.positions {
+    min-width: 400px;
+}
+.positions thead th:nth-child(2) {
+    width: 90px;
+}
+.positions th:last-child {
+    width: 160px;
 }

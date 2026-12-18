@@ -27,6 +27,7 @@ else if(path==='/api/admin/accounts/by-login'){
 else if(path.endsWith('/main-position')){
     record={...record,position_id:'p',position_name:'Инженер',subdivision_id:'s',
         subdivision_name:'Отдел',org_id:'o',org_name:'Компания',main_position_id:'p',updated_by:'manager',updated_at:'2026-11-14T01:15:00Z'}
+    if (r.postDataJSON().position_id===null) record.main_position_id=null
     data={collaborator:record,positions:assigned}
 }
 else if (related[path]) {
@@ -74,9 +75,15 @@ assert.equal(await page.locator('input[type=password]').count(),0)
 const departmentField=page.getByRole('button',{name:longDepartment,exact:true})
 const workFields=page.locator('dl').filter({has:departmentField})
 const desktop=page.viewportSize()
-for (const size of [desktop,{width:375,height:812}]) {
+for (const size of [desktop,{width:1920,height:900},{width:375,height:812}]) {
     await page.setViewportSize(size)
-    assert.deepEqual(await workFields.locator('dd').evaluateAll(fields=>fields.map(f=>f.offsetHeight)),[28,28,28,28])
+    assert.deepEqual(await workFields.locator('dd').evaluateAll(fields=>fields.map(f=>f.offsetHeight)),[28,28,28])
+    const loginBox=await page.getByLabel('Логин',{exact:true}).boundingBox()
+    const adminBox=await page.locator('dt').filter({hasText:'Администратор'}).locator('+ dd').boundingBox()
+    assert.equal(adminBox.height,28)
+    assert.equal(adminBox.x,loginBox.x)
+    assert.equal(adminBox.width,loginBox.width)
+    assert.ok(adminBox.y>loginBox.y+loginBox.height && adminBox.y-loginBox.y<80)
     assert.ok(await workFields.evaluate(el=>el.scrollWidth<=el.clientWidth))
     assert.ok(await departmentField.evaluate(el=>{
         const css=getComputedStyle(el)
@@ -129,8 +136,11 @@ await birthDate.fill('03.02.1990');
 const positionArrow=page.getByTitle('Должности и история',{exact:true})
 await positionArrow.click()
 assert.equal(await page.locator('dialog[open]').count(),1)
-await page.getByRole('heading', {name:'Должности и история'}).waitFor();
-await page.getByRole('listitem').filter({hasText:'Инженер'}).getByRole('button', {name:'Сделать основной'}).click()
+await page.getByRole('heading', {name:'Должности',exact:true}).waitFor();
+const positionsTable=page.getByRole('table',{name:'Должности',exact:true})
+const engineerRow=positionsTable.getByRole('row').filter({hasText:'Инженер'})
+await page.getByText('Событий пока нет.').waitFor()
+await engineerRow.getByRole('button', {name:'Сделать основной'}).click()
 await metadata.getByText('manager', {exact:true}).waitFor()
 assert.equal(await metadata.locator('time').last().innerText(), '14.11.2026 04:15')
 await general.click();
@@ -140,7 +150,15 @@ const employee = page.getByRole('dialog',{name:'Иванов — Сотрудн�
 const position = employee.getByRole('button',{name:'Инженер',exact:true})
 assert.ok(await positionArrow.locator('img').evaluate(img=>img.naturalWidth===6 && img.naturalHeight===12))
 await positionArrow.click()
-await page.getByText('Инженер (основная)',{exact:true}).waitFor()
+await engineerRow.getByRole('cell',{name:'Да',exact:true}).waitFor()
+await engineerRow.getByRole('button',{name:'Снять основную'}).click()
+await engineerRow.getByRole('button',{name:'Сделать основной'}).click()
+await engineerRow.getByRole('cell',{name:'Да',exact:true}).waitFor()
+assigned.pop()
+await page.getByRole('button',{name:'Обновить назначения'}).click()
+await positionsTable.getByText('Эксперт').waitFor({state:'hidden'})
+assert.equal(await positionsTable.locator('tbody tr').count(),1)
+assigned.push({id:'other',name:'Эксперт'})
 await general.click()
 assert.equal(await birthDate.inputValue(),'03.02.1990')
 await position.click()
@@ -330,7 +348,7 @@ const textBox=await longPosition.boundingBox()
 const arrowBox=await positionArrow.boundingBox()
 assert.ok(Math.abs(textBox.x+textBox.width-arrowBox.x)<1)
 await positionArrow.tap()
-await page.getByRole('heading',{name:'Должности и история'}).waitFor()
+await page.getByRole('heading',{name:'Должности',exact:true}).waitFor()
 await general.click()
 await closeCard.click()
 await employee.waitFor({state:'hidden'})

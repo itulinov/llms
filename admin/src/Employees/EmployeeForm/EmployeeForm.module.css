@@ -4,10 +4,22 @@
 .group {
     composes: group from '../../RecordCard/Fields.module.css';
 }
+.administrator {
+    composes: singleLine from '../../RecordCard/Relations.module.css';
+}
+.group .administrator {
+    flex-basis: 100%;
+    max-width: none;
+    grid-template-columns: min(168px, 100%);
+}
 .birthDate {
     margin-inline-start: auto;
 }
 @media (max-width: 700px) {
+    .group .administrator {
+        grid-row: 2;
+        grid-template-columns: minmax(0, 1fr);
+    }
     .birthDate {
         margin-inline-start: 0;
     }

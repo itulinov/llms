@@ -1,8 +1,57 @@
-.heading {
-    margin: 0 0 20px;
-    font-size: 19px;
+.root h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 400;
+    color: #536884;
 }
-
-.root {
-    min-width: 0;
+.header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.root button {
+    margin: 0;
+    padding: 4px 8px;
+    border: 1px solid #b5c7ee;
+    border-radius: 2px;
+    color: #315cff;
+    background: white;
+    font: inherit;
+    font-size: 13px;
+}
+.root button:hover {
+    background: #edf3ff;
+}
+.root button:focus-visible {
+    outline-offset: -2px;
+    outline-width: 1px;
+}
+.scroll {
+    composes: root from '../AdminWorkspace/RecordTable/RecordTable.module.css';
+    margin: 4px 0 16px;
+    border: 1px solid #d5deef;
+    text-align: left;
+}
+.scroll th {
+    text-align: left;
+}
+.scroll table {
+    user-select: text;
+}
+.scroll .history {
+    min-width: 960px;
+}
+.history th:first-child {
+    width: 60px;
+}
+.history thead th:nth-child(2) {
+    width: 232px;
+}
+.history th:nth-child(3) {
+    width: 90px;
+}
+.history th:last-child {
+    width: 130px;
 }
