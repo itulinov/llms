@@ -10,12 +10,14 @@ const related = {
     '/api/admin/orgs/o': {id:'o',name:'Компания'}
 }
 const longDepartment = 'Департамент по обучению сотрудников и развитию профессиональных компетенций'
+record.has_multiple_positions=true
+const assigned=[{id:'p',name:'Инженер'},{id:'other',name:'Эксперт'}]
 record.subdivision_id='s'
 record.subdivision_name=longDepartment
 let missingPosition = false
 page.on('dialog',async d=>{if(d.message().includes('При возвращении'))warning=true;await d.accept()});
 await page.route('**/api/**',async route=>{const r=route.request(),path=new URL(r.url()).pathname;let status=200,data;
-if(path==='/api/auth/me')data={id:'a',login:'creator',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};else if(path.endsWith('/position-history'))data={items:[],total:0};else if(path.endsWith('/positions'))data={collaborator:record,positions:[{id:'p',name:'Инженер'}]};
+if(path==='/api/auth/me')data={id:'a',login:'creator',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};else if(path.endsWith('/position-history'))data={items:[],total:0};else if(path.endsWith('/positions'))data={collaborator:record,positions:assigned};
 else if(path==='/api/admin/accounts/by-login'){
     const login=new URL(r.url()).searchParams.get('login')
     assert.equal(login,'creator')
@@ -25,7 +27,7 @@ else if(path==='/api/admin/accounts/by-login'){
 else if(path.endsWith('/main-position')){
     record={...record,position_id:'p',position_name:'Инженер',subdivision_id:'s',
         subdivision_name:'Отдел',org_id:'o',org_name:'Компания',main_position_id:'p',updated_by:'manager',updated_at:'2026-11-14T01:15:00Z'}
-    data={collaborator:record,positions:[{id:'p',name:'Инженер'}]}
+    data={collaborator:record,positions:assigned}
 }
 else if (related[path]) {
     if (missingPosition && path.endsWith('/positions/p')) status = 404
@@ -124,9 +126,11 @@ await calendar.getByRole('button', {name:/17 июля 1986/}).click();
 assert.equal(await birthDate.inputValue(), '17.07.1986');
 await sex.selectOption('female');
 await birthDate.fill('03.02.1990');
-await nav.getByRole('button', {name:'Должности и история'}).click();
+const positionArrow=page.getByTitle('Должности и история',{exact:true})
+await positionArrow.click()
+assert.equal(await page.locator('dialog[open]').count(),1)
 await page.getByRole('heading', {name:'Должности и история'}).waitFor();
-await page.getByRole('button', {name:'Сделать основной'}).click()
+await page.getByRole('listitem').filter({hasText:'Инженер'}).getByRole('button', {name:'Сделать основной'}).click()
 await metadata.getByText('manager', {exact:true}).waitFor()
 assert.equal(await metadata.locator('time').last().innerText(), '14.11.2026 04:15')
 await general.click();
@@ -134,6 +138,11 @@ assert.equal(await sex.inputValue(), 'female');
 assert.equal(await birthDate.inputValue(), '03.02.1990');
 const employee = page.getByRole('dialog',{name:'Иванов — Сотрудник'})
 const position = employee.getByRole('button',{name:'Инженер',exact:true})
+assert.ok(await positionArrow.locator('img').evaluate(img=>img.naturalWidth===6 && img.naturalHeight===12))
+await positionArrow.click()
+await page.getByText('Инженер (основная)',{exact:true}).waitFor()
+await general.click()
+assert.equal(await birthDate.inputValue(),'03.02.1990')
 await position.click()
 assert.equal(await page.locator('dialog[open]').count(),1)
 for (const [label,type] of [['Инженер','Должность'],['Отдел','Подразделение'],['Компания','Организация']]) {
@@ -313,7 +322,22 @@ await prompt.getByRole('button',{name:'Да'}).click()
 await page.getByRole('dialog').waitFor({state:'hidden'})
 assert.equal(record.login,'final')
 record.login=null
+record.position_name='Старший инженер по обслуживанию технологического оборудования предприятия'
 await row.dblclick()
+const longPosition=page.getByRole('button',{name:record.position_name,exact:true})
+assert.ok(await longPosition.evaluate(el=>el.scrollWidth>el.clientWidth))
+const textBox=await longPosition.boundingBox()
+const arrowBox=await positionArrow.boundingBox()
+assert.ok(Math.abs(textBox.x+textBox.width-arrowBox.x)<1)
+await positionArrow.tap()
+await page.getByRole('heading',{name:'Должности и история'}).waitFor()
+await general.click()
+await closeCard.click()
+await employee.waitFor({state:'hidden'})
+record.has_multiple_positions=false
+await row.dblclick()
+await longPosition.waitFor()
+assert.equal(await positionArrow.count(),0)
 await staffLogin.fill('unsaved')
 await passwordMenu()
 await page.getByText('Для установки пароля укажите и сохраните логин.').waitFor()
@@ -325,6 +349,7 @@ for (const password of ['valid-password-123','']) {
     const card=page.getByRole('dialog',{name:'Новый сотрудник'})
     const initialPassword=card.getByLabel('Новый пароль портала')
     await initialPassword.waitFor()
+    assert.equal(await positionArrow.count(),0)
     assert.equal(await more.count(),0)
     assert.equal(await card.getByText(/12 до 128|Пароль можно задать позже/).count(),0)
     const saveAndClose=card.getByRole('button',{name:'Сохранить и закрыть'})
@@ -335,7 +360,7 @@ for (const password of ['valid-password-123','']) {
         assert.equal(await indicators.count(),2)
         for (const [label,input] of [['Фамилия',surname],['Логин',staffLogin]]) {
             const icon=card.getByRole('button',{name:'Ошибка в поле «'+label+'»'})
-            assert.equal(await icon.locator('svg circle').count(),1)
+            assert.ok(await icon.locator('img').evaluate(img=>img.complete && img.naturalWidth===22 && img.naturalHeight===22))
             await icon.hover()
             const hint=card.getByRole('tooltip')
             await hint.waitFor()

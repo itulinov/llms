@@ -41,7 +41,7 @@ export default function EmployeeCard({ model, onClose, closePrompt, onUnauthoriz
             sections={card.id ? sections : undefined}
             page={page}
             onChange={setPage}>
-            <CardPanel page={page} model={model} onUnauthorized={onUnauthorized} />
+            <CardPanel page={page} onShowPositions={() => setPage('positions')} model={model} onUnauthorized={onUnauthorized} />
         </RecordCard>
     )
 }

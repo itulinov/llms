@@ -11,7 +11,7 @@ import (
 
 func assignmentState(ctx context.Context, tx pgx.Tx, id string) (map[string]any, error) {
 	var employee []byte
-	e := tx.QueryRow(ctx, "SELECT "+structureJSON("c")+" || "+workRelationsJSON+" FROM collaborators c JOIN v_collaborators v ON v.id=c.id WHERE c.id=$1", id).Scan(&employee)
+	e := tx.QueryRow(ctx, "SELECT "+structureJSON("c")+" || "+workRelationsJSON+" || "+multiplePositionsJSON+" FROM collaborators c JOIN v_collaborators v ON v.id=c.id WHERE c.id=$1", id).Scan(&employee)
 	if e != nil {
 		return nil, e
 	}

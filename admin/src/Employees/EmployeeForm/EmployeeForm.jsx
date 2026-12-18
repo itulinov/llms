@@ -11,7 +11,7 @@ const nameFields = [
     { name: 'middlename', label: 'Отчество' }
 ]
 
-export default function EmployeeForm({ model }) {
+export default function EmployeeForm({ model, onShowPositions }) {
     const { save, card, update, loginError } = model
     const fieldProps = { card, update }
     return (
@@ -54,7 +54,7 @@ export default function EmployeeForm({ model }) {
                 </div>
             )}
             <EmploymentFields {...fieldProps} />
-            <WorkRelations card={card} onOpen={model.openRelated} />
+            <WorkRelations card={card} onShowPositions={onShowPositions} onOpen={model.openRelated} />
         </form>
     )
 }

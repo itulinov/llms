@@ -15,8 +15,8 @@ const empty = {
     is_dismiss: false
 }
 function workRelations(record) {
-    const { position_id, position_name, subdivision_id, subdivision_name, org_id, org_name } = record
-    return { position_id, position_name, subdivision_id, subdivision_name, org_id, org_name }
+    const { position_id, position_name, has_multiple_positions, subdivision_id, subdivision_name, org_id, org_name } = record
+    return { position_id, position_name, has_multiple_positions, subdivision_id, subdivision_name, org_id, org_name }
 }
 
 async function api(path, method = 'GET', body) {

@@ -2,6 +2,7 @@ import React, { useId, useState } from 'react'
 import CardMessage from '../CardMessage'
 import DateField from './DateField'
 import Input from '../../Input'
+import failIcon from './fail.svg'
 import styles from './CardField.module.css'
 
 export default function CardField({
@@ -79,11 +80,7 @@ export function FieldHint({ id, label, message, below }) {
         <>
             <button className={styles.indicator} type="button" aria-label={'Ошибка в поле «' + label + '»'}
                 aria-describedby={id} onClick={event => event.currentTarget.focus()}>
-                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"
-                    fill="none" stroke="currentColor" strokeWidth="1.5">
-                    <circle cx="8" cy="8" r="7" />
-                    <path d="M5.5 5.5L10.5 10.5M10.5 5.5L5.5 10.5" strokeLinecap="round" />
-                </svg>
+                <img src={failIcon} alt="" width="22" height="22" />
             </button>
             <span id={id} role="tooltip" className={below ? styles.below : styles.hint}>{message}</span>
         </>

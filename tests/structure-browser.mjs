@@ -125,7 +125,7 @@ async function checkHint(label, message) {
     await tooltip.waitFor()
     assert.equal(await field.getAttribute('aria-describedby'), await tooltip.getAttribute('id'))
     assert.equal(await field.getAttribute('aria-invalid'),'true')
-    assert.equal(await icon.locator('svg circle').count(),1)
+    assert.ok(await icon.locator('img').evaluate(img=>img.complete && img.naturalWidth===22 && img.naturalHeight===22))
     const input=await field.boundingBox()
     const cross=await icon.boundingBox()
     assert.ok(cross.x >= input.x+input.width-30 && cross.x+cross.width <= input.x+input.width)

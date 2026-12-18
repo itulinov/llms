@@ -1,7 +1,7 @@
 import React, { useRef } from 'react'
 import styles from './Relations.module.css'
 
-export default function RelationField({ label, entity, id, value, empty = '—', onOpen, prefix, onContextMenu, onKeyDown }) {
+export default function RelationField({ label, entity, id, value, empty = '—', onOpen, prefix, suffix, onContextMenu, onKeyDown }) {
     const pointer = useRef(null)
     const active = Boolean(id && value && onOpen)
 
@@ -12,7 +12,7 @@ export default function RelationField({ label, entity, id, value, empty = '—',
     return (
         <div>
             <dt>{label}</dt>
-            <dd className={active || prefix ? styles.interactive : undefined}
+            <dd className={active || prefix || suffix ? styles.interactive : undefined}
                 onContextMenu={onContextMenu} onKeyDown={onKeyDown}>
                 {prefix}
                 {active ? (
@@ -26,7 +26,8 @@ export default function RelationField({ label, entity, id, value, empty = '—',
                         onDoubleClick={open}>
                         {value}
                     </button>
-                ) : value || empty}
+                ) : suffix ? <span className={styles.placeholder}>{value || empty}</span> : value || empty}
+                {suffix}
             </dd>
         </div>
     )

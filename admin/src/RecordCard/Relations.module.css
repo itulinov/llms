@@ -41,6 +41,21 @@
     cursor: pointer;
     touch-action: manipulation;
 }
+.interactive button.positions {
+    display: grid;
+    place-items: center;
+    flex: 0 0 26px;
+    padding: 0;
+}
+.positions:hover {
+    background: #e7edfa;
+}
+.placeholder {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    overflow: hidden;
+}
 .interactive button:focus-visible {
     outline: 1px dashed #66717e;
     outline-offset: -2px;
