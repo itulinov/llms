@@ -1,0 +1,30 @@
+.path {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: 13px;
+    line-height: 1.6;
+}
+.path li {
+    display: flex;
+    gap: 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.path button {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #295cb5;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.path button:hover,
+.path button:focus-visible {
+    text-decoration: underline;
+}

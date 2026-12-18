@@ -137,8 +137,18 @@ const workRelationsJSON = `jsonb_build_object(
     'subdivision_id',v.position_parent_id,'subdivision_name',v.position_parent_name,
     'org_id',v.org_id,'org_name',v.org_name)`
 
-const multiplePositionsJSON = `jsonb_build_object('has_multiple_positions',
-    EXISTS(SELECT 1 FROM positions WHERE collaborator_id=c.id OFFSET 1))`
+const positionDetailsJSON = `jsonb_build_object('has_multiple_positions',
+    EXISTS(SELECT 1 FROM positions WHERE collaborator_id=c.id OFFSET 1),
+    'subdivision_path', (
+        WITH RECURSIVE ancestors AS (
+            SELECT id, name, parent_id, 0 AS depth FROM subdivisions WHERE id=v.position_parent_id
+            UNION ALL
+            SELECT s.id, s.name, s.parent_id, a.depth+1
+            FROM subdivisions s JOIN ancestors a ON s.id=a.parent_id
+        ) CYCLE id SET is_cycle USING visited
+        SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name) ORDER BY depth DESC), '[]'::jsonb)
+        FROM ancestors WHERE NOT is_cycle
+    ))`
 
 const employeeJSON = `jsonb_build_object('id',c.id,'login',c.login,'code',c.code,'lastname',c.lastname,'firstname',c.firstname,'middlename',c.middlename,'fullname',c.fullname,'email',c.email,'sex',c.sex,'birth_date',c.birth_date,'hire_date',c.hire_date,'dismiss_date',c.dismiss_date,'is_dismiss',c.is_dismiss,'created_at',c.created_at,'created_by',c.created_by,'updated_by',c.updated_by,'updated_at',to_char(c.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'account',(SELECT jsonb_build_object('id',a.id,'login',a.login,'role',a.role,'is_active',a.is_active) FROM accounts a WHERE a.collaborator_id=c.id)) || ` + workRelationsJSON
 
@@ -255,7 +265,7 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 	})
 	handle("GET /admin/collaborators/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var b []byte
-		e := pool.QueryRow(r.Context(), "SELECT "+employeeJSON+" || "+multiplePositionsJSON+" FROM collaborators c LEFT JOIN v_collaborators v ON v.id=c.id WHERE c.id=$1", r.PathValue("id")).Scan(&b)
+		e := pool.QueryRow(r.Context(), "SELECT "+employeeJSON+" || "+positionDetailsJSON+" FROM collaborators c LEFT JOIN v_collaborators v ON v.id=c.id WHERE c.id=$1", r.PathValue("id")).Scan(&b)
 		if e != nil {
 			dbFail(w, e)
 			return

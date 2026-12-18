@@ -153,13 +153,17 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatal("stale main position", state)
 	}
 	employee = state["collaborator"].(map[string]any)
+	chain := employee["subdivision_path"].([]any)
+	if len(chain) == 0 || chain[len(chain)-1].(map[string]any)["id"] != second["id"] {
+		t.Fatal("wrong subdivision after main position change", chain)
+	}
 	if employee["has_multiple_positions"] != true || employee["main_position_id"] != id2 || employee["position_id"] != id2 {
 		t.Fatal(state)
 	}
 	p2 = expect(200, "GET", "positions/"+id2, nil)
 	state = expect(200, "POST", "positions/"+id2+"/unassign", map[string]any{"updated_at": p2["updated_at"]})
 	employee = state["collaborator"].(map[string]any)
-	if employee["has_multiple_positions"] != false || employee["main_position_id"] != nil || employee["position_id"] != nil || employee["subdivision_id"] != nil || employee["org_id"] != nil {
+	if len(employee["subdivision_path"].([]any)) != 0 || employee["has_multiple_positions"] != false || employee["main_position_id"] != nil || employee["position_id"] != nil || employee["subdivision_id"] != nil || employee["org_id"] != nil {
 		t.Fatal("stale main response", state)
 	}
 	history := expect(200, "GET", "collaborators/"+owner+"/position-history", nil)
@@ -240,6 +244,20 @@ func testStructureLifecycle(t *testing.T, pool *pgxpool.Pool) {
 	detail = expect(200, "GET", "collaborators/"+owner, nil)
 	if detail["position_id"] != id2 || detail["org_id"] != targetOrg["id"] || expect(200, "GET", "collaborators/"+owner+"/position-history", nil)["total"] != before["total"] {
 		t.Fatal("transfer changed main position or assignment history", detail)
+	}
+	chain = detail["subdivision_path"].([]any)
+	wantPath := []any{targetSub["id"], root}
+	if second["id"] == child {
+		wantPath = append(wantPath, child)
+	}
+	if len(chain) != len(wantPath) {
+		t.Fatal("wrong path length after transfer", chain)
+	}
+	for i, id := range wantPath {
+		unit := chain[i].(map[string]any)
+		if unit["id"] != id || unit["name"] != expect(200, "GET", "subdivisions/"+id.(string), nil)["name"] {
+			t.Fatal("wrong path after transfer", chain)
+		}
 	}
 	desc := expect(200, "GET", "subdivisions/"+child, nil)
 	if desc["org_id"] != targetOrg["id"] || desc["parent_id"] != root {

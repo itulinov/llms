@@ -3,6 +3,7 @@ import CardField from '../../RecordCard/CardField'
 import RelationField from '../../RecordCard/RelationField'
 import SexField from './SexField'
 import EmploymentFields from './EmploymentFields'
+import WorkPath from './WorkRelations/WorkPath'
 import WorkRelations from './WorkRelations'
 import styles from './EmployeeForm.module.css'
 
@@ -62,6 +63,7 @@ export default function EmployeeForm({ model, onShowPositions }) {
             )}
             <EmploymentFields {...fieldProps} />
             <WorkRelations card={card} onShowPositions={onShowPositions} onOpen={model.openRelated} />
+            <WorkPath card={card} onOpen={model.openRelated} />
         </form>
     )
 }

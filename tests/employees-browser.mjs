@@ -6,6 +6,7 @@ try{browser=await firefox.launch();const page=await browser.newPage({hasTouch:tr
 const related = {
     '/api/admin/position_commons/common': {id:'common',name:'Специалист',status:'active'},
     '/api/admin/positions/p': {position_common_id:'common',position_common_name:'Специалист',id:'p',name:'Инженер',subdivision_id:'s',status:'active'},
+    '/api/admin/subdivisions/root': {id:'root',name:'Дирекция',org_id:'o',org_name:'Компания',status:'active'},
     '/api/admin/subdivisions/s': {id:'s',name:'Отдел',org_id:'o',status:'active'},
     '/api/admin/orgs/o': {id:'o',name:'Компания'}
 }
@@ -38,6 +39,7 @@ else if(path.endsWith('/main-position')){
         data={error:'Conflict'}
     } else {
         record={...record,position_id:selected.id,position_name:selected.name,subdivision_id:'s',
+            subdivision_path:[{id:'root',name:'Дирекция'},{id:'s',name:'Отдел'}],
             subdivision_name:'Отдел',org_id:'o',org_name:'Компания',main_position_id:selected.id,updated_by:'manager',updated_at:'2026-11-14T01:15:00Z'}
         data={collaborator:record,positions:assigned}
     }
@@ -48,7 +50,10 @@ else if (related[path]) {
         assert.ok(['/api/admin/orgs/o','/api/admin/subdivisions/s','/api/admin/position_commons/common'].includes(path))
         related[path].name = r.postDataJSON().name
         if (path.endsWith('/orgs/o')) record.org_name = related[path].name
-        else if (path.endsWith('/subdivisions/s')) record.subdivision_name = related[path].name
+        else if (path.endsWith('/subdivisions/s')) {
+            record.subdivision_name = related[path].name
+            record.subdivision_path.at(-1).name = related[path].name
+        }
         else related['/api/admin/positions/p'].position_common_name = related[path].name
     }
     data=related[path]
@@ -80,6 +85,8 @@ const birthDate = page.getByLabel('Дата рождения', {exact:true});
 const sex = page.getByLabel('Пол', {exact:true});
 assert.equal(await sex.inputValue(), 'legacy');
 assert.equal(await birthDate.inputValue(), '16.07.1986');
+const workPath = page.getByRole('list',{name:'Штатное расписание'})
+assert.equal(await workPath.count(),0)
 const metadata = page.locator('dl[aria-label="Сведения о карточке"]')
 assert.deepEqual(await metadata.locator('dt').allTextContents(), ['Создана', 'Изменена'])
 assert.deepEqual(await metadata.locator('time').allTextContents(), ['25.10.2021 01:34', '13.11.2026 03:00'])
@@ -217,7 +224,16 @@ await general.click();
 assert.equal(await sex.inputValue(), 'female');
 assert.equal(await birthDate.inputValue(), '03.02.1990');
 const employee = page.getByRole('dialog',{name:'Иванов — Сотрудник'})
-const position = employee.getByRole('button',{name:'Инженер',exact:true})
+assert.deepEqual(await workPath.getByRole('button').allTextContents(),['Компания','Дирекция','Отдел','Инженер'])
+for (const [label,type] of [['Компания','Организация'],['Дирекция','Подразделение'],['Отдел','Подразделение'],['Инженер','Должность']]) {
+    const link = workPath.getByRole('button',{name:label,exact:true})
+    await link.click()
+    const opened = page.getByRole('dialog',{name:label+' — '+type})
+    await opened.waitFor()
+    await page.keyboard.press('Escape')
+    await opened.waitFor({state:'hidden'})
+}
+const position = workFields.getByRole('button',{name:'Инженер',exact:true})
 assert.ok(await positionArrow.locator('img').evaluate(img=>img.naturalWidth===6 && img.naturalHeight===12))
 await positionArrow.click()
 const checkedPosition=positionsTable.locator('input:checked:enabled')
@@ -235,6 +251,11 @@ assert.ok(await positionsTable.evaluate(t=>t.offsetWidth<=t.parentElement.client
 await expertRadio.tap()
 await positionsTable.locator('input[value="other"]:checked:enabled').waitFor()
 assert.equal(await checkedPosition.inputValue(),'other')
+await general.click()
+await workPath.getByRole('button',{name:'Эксперт отдела'}).waitFor()
+assert.ok(await workPath.evaluate(el=>el.scrollWidth<=el.clientWidth))
+await positionArrow.tap()
+await checkedPosition.waitFor()
 await engineerRadio.tap()
 await positionsTable.locator('input[value="p"]:checked:enabled').waitFor()
 assert.equal(await checkedPosition.inputValue(),'p')
@@ -251,7 +272,7 @@ assert.equal(await birthDate.inputValue(),'03.02.1990')
 await position.click()
 assert.equal(await page.locator('dialog[open]').count(),1)
 for (const [label,type] of [['Инженер','Должность'],['Отдел','Подразделение'],['Компания','Организация']]) {
-    const field = employee.getByRole('button',{name:label,exact:true})
+    const field = workFields.getByRole('button',{name:label,exact:true})
     await field.dblclick()
     const child = page.getByRole('dialog',{name:label+' — '+type})
     await child.waitFor()
@@ -260,7 +281,7 @@ for (const [label,type] of [['Инженер','Должность'],['Отдел
         await child.getByLabel('Название',{exact:true}).fill('Новая компания')
         await child.getByRole('button',{name:'Закрыть карточку'}).click()
         await page.getByRole('dialog',{name:'Внимание'}).getByRole('button',{name:'Да'}).click()
-        await employee.getByRole('button',{name:'Новая компания'}).waitFor()
+        await workPath.getByRole('button',{name:'Новая компания'}).waitFor()
     } else {
         await page.keyboard.press('Escape')
         await child.waitFor({state:'hidden'})
@@ -303,7 +324,8 @@ for (const [card,draft] of [[departmentCard,'draft-department'],[positionCard,'d
     await page.keyboard.press('Escape')
     await page.getByRole('dialog',{name:'Внимание'}).getByRole('button',{name:'Нет'}).click()
 }
-await relation(employee,'Головная компания').waitFor()
+await relation(workPath,'Головная компания').waitFor()
+await relation(workFields,'Головная компания').waitFor()
 assert.equal(await birthDate.inputValue(),'03.02.1990')
 missingPosition = true
 await position.press('Enter')
@@ -404,7 +426,8 @@ await page.keyboard.press('Escape')
 await prompt.getByRole('button',{name:'Да'}).click()
 await relation(positionCard,'Новый отдел').waitFor()
 await page.keyboard.press('Escape')
-await relation(employee,'Новый отдел').waitFor()
+await relation(workPath,'Новый отдел').waitFor()
+await relation(workFields,'Новый отдел').waitFor()
 await page.waitForFunction(()=>document.activeElement?.textContent==='Инженер')
 assert.equal(await employee.evaluate(node=>node.scrollTop),scrollBefore)
 conflict = true;
@@ -445,8 +468,9 @@ assert.equal(record.login,'final')
 record.login=null
 record.position_name='Старший инженер по обслуживанию технологического оборудования предприятия'
 await row.dblclick()
-const longPosition=page.getByRole('button',{name:record.position_name,exact:true})
+const longPosition=workFields.getByRole('button',{name:record.position_name,exact:true})
 assert.ok(await longPosition.evaluate(el=>el.scrollWidth>el.clientWidth))
+assert.ok(await workPath.evaluate(el=>el.scrollWidth<=el.clientWidth))
 const textBox=await longPosition.boundingBox()
 const arrowBox=await positionArrow.boundingBox()
 assert.ok(Math.abs(textBox.x+textBox.width-arrowBox.x)<1)
