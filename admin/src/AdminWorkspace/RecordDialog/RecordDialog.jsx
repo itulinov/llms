@@ -5,10 +5,11 @@ import { getEditorCallbacks } from './helpers'
 
 import styles from './RecordDialog.module.css'
 
-export default function RecordDialog({ model, onUnauthorized }) {
+export default function RecordDialog({ currentUserId, model, onUnauthorized }) {
     const { editor, service, close, setRevision } = model
     return (
         <DialogLayer
+            currentUserId={currentUserId}
             editor={editor}
             service={service}
             onClose={close}
@@ -19,7 +20,7 @@ export default function RecordDialog({ model, onUnauthorized }) {
 }
 
 // У каждого уровня своя форма, прокрутка и подтверждение закрытия.
-function DialogLayer({ editor, service, onClose, setRevision, onUnauthorized }) {
+function DialogLayer({ currentUserId, editor, service, onClose, setRevision, onUnauthorized }) {
     const dialog = useRef(null)
     const dirty = useRef(false)
     const saving = useRef(false)
@@ -90,6 +91,7 @@ function DialogLayer({ editor, service, onClose, setRevision, onUnauthorized }) 
                 {!isCard && <CardHeader title="Состояние API" onClose={close} />}
                 <div className={contentClass}>
                     <RecordContent
+                        currentUserId={currentUserId}
                         editor={editor}
                         onOpenRelated={openRelated}
                         onClose={requestClose}
@@ -102,6 +104,7 @@ function DialogLayer({ editor, service, onClose, setRevision, onUnauthorized }) 
             </dialog>
             {related && (
                 <DialogLayer
+                    currentUserId={currentUserId}
                     editor={related}
                     setRevision={setRevision}
                     onUnauthorized={onUnauthorized}

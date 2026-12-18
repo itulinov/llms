@@ -1,4 +1,5 @@
 import React, { useEffect, useEffectEvent, useId, useState } from 'react'
+import PasswordActions, { validatePassword } from './PasswordActions'
 import CardMessage from '../RecordCard/CardMessage'
 import Select from '../Select'
 import RecordCard from '../RecordCard'
@@ -15,7 +16,6 @@ const columns = [
     ['Подразделение', item => item.subdivision_name]
 ]
 const emptyCredentials = { login: '', password: '', confirm: '' }
-const passwordLengthError = 'Пароль должен содержать от 12 до 128 символов.'
 const conflicts = {
     last_active_admin: 'Нельзя заблокировать последнего активного администратора.',
     account_login_taken: 'Этот логин администратора уже используется.',
@@ -24,7 +24,7 @@ const conflicts = {
     account_changed: 'Карточка изменена. Откройте её заново.'
 }
 
-export default function AccountCard({ login, onClose, onOpenRelated, onUnauthorized,
+export default function AccountCard({ currentUserId, login, onClose, onOpenRelated, onUnauthorized,
     onDirty, onBusy, onSaved, closePrompt }) {
     const formId = useId()
     const [account, setAccount] = useState(login ? null : { is_active: true, collaborator_id: null })
@@ -32,6 +32,7 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
     const creating = Boolean(account && !account.id)
     const [draft, setDraft] = useState(null)
     const [error, setError] = useState('')
+    const [notice, setNotice] = useState('')
     const [busy, setBusy] = useState(false)
     const [revision, setRevision] = useState(0)
     const dirty = Boolean(draft) || Object.values(credentials).some(Boolean)
@@ -63,7 +64,7 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
             .catch(e => {
                 if (signal.aborted) return
                 if (e.status === 401 || e.status === 403) checkSession()
-                setError(e.status === 404 ? 'Пользователь не найден' : 'Не удалось загрузить пользователя.')
+                setError(e.status === 404 ? 'Администратор не найден' : 'Не удалось загрузить карточку администратора.')
             })
         return () => controller.abort()
     }, [login, revision])
@@ -73,7 +74,15 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
         setError('')
     }
 
+    function passwordChanged(version) {
+        setAccount(previous => ({ ...previous, updated_at: version }))
+        setError('')
+        setNotice('Пароль успешно изменён')
+        onSaved()
+    }
+
     function changeAccount(changes) {
+        setNotice('')
         const next = { ...current, ...changes }
         const unchanged = next.collaborator_id === account.collaborator_id && next.is_active === account.is_active
         setDraft(unchanged ? null : next)
@@ -93,15 +102,13 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
                 setError('Логин должен содержать от 3 до 128 символов. Допустимы латинские буквы, цифры и . _ @ + -')
                 return false
             }
-            if ([...password].length < 12 || [...password].length > 128) {
-                setError(passwordLengthError)
-                return false
-            }
-            if (password !== confirm) {
-                setError('Пароли должны совпадать.')
+            const problem = validatePassword(password, confirm)
+            if (problem) {
+                setError(problem)
                 return false
             }
         } else if (!dirty) return true
+        setNotice('')
         setBusy(true)
         onBusy(true)
         setError('')
@@ -147,10 +154,14 @@ export default function AccountCard({ login, onClose, onOpenRelated, onUnauthori
     }
 
     return (
-        <RecordCard record={account || {}} title={creating ? 'Новый администратор' : (account?.login || login) + ' — Пользователь'}
+        <RecordCard record={account || {}} title={creating ? 'Новый администратор' : (account?.login || login) + ' — Администратор'}
             onClose={onClose} page="general" onChange={() => {}} busy={busy}
+            extraActions={account?.id && currentUserId && account.id !== currentUserId && (
+                <PasswordActions account={account} disabled={busy} onChanged={passwordChanged}
+                    onUnauthorized={onUnauthorized} onOpen={() => setNotice('')} />
+            )}
             formId={account ? formId : undefined} dirty={dirty} save={save} closePrompt={closePrompt}>
-            <CardMessage error={error} status={!account && 'Загрузка…'} />
+            <CardMessage error={error} status={account ? notice : 'Загрузка…'} />
             {account && (
                 <form id={formId} onSubmit={save} className={styles.form}>
                     {creating && (

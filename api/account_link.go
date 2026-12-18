@@ -138,6 +138,7 @@ func registerAccountWrites(handle func(string, http.HandlerFunc), pool *pgxpool.
 		}
 		reply(w, status, account)
 	}
+	handle("PUT /admin/accounts/{id}/password", changeAccountPassword(pool))
 	handle("POST /admin/accounts", write)
 	handle("PUT /admin/accounts/{id}", write)
 	handle("PUT /admin/accounts/{id}/collaborator", write)

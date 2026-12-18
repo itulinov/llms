@@ -4,7 +4,7 @@ import AccountCard from '../../../AccountCard'
 import Employees from '../../../Employees'
 import Structure from '../../../Structure'
 
-export default function RecordContent({ editor, service, ...callbacks }) {
+export default function RecordContent({ editor, service, currentUserId, ...callbacks }) {
     if (!editor) {
         return null
     }
@@ -16,7 +16,7 @@ export default function RecordContent({ editor, service, ...callbacks }) {
         )
     }
     if (editor.entity === 'accounts') {
-        return <AccountCard login={editor.id} {...callbacks} />
+        return <AccountCard currentUserId={currentUserId} login={editor.id} {...callbacks} />
     }
     if (editor.entity === 'collaborators') {
         return <Employees embedded initialId={editor.id} {...callbacks} />

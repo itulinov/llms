@@ -9,7 +9,7 @@ import styles from './RecordCard.module.css'
 
 export default function RecordCard({
     record, title, onClose, onOpenRelated, formId, busy, sections, page, onChange, children,
-    closePrompt, save, dirty
+    closePrompt, save, dirty, extraActions
 }) {
     const [messageTarget, setMessageTarget] = useState(null)
 
@@ -34,6 +34,7 @@ export default function RecordCard({
         <section className={styles.root}>
             <CardHeader
                 title={title}
+                extraActions={extraActions}
                 messageRef={setMessageTarget}
                 onClose={onClose}
                 onSaveAndClose={formId ? saveAndClose : undefined}

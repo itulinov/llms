@@ -11,8 +11,9 @@ const accounts = [
 ]
 const requests = []
 let failOnce = true
+let passwordChanges = 0
 const mock=async route=>{const r=route.request(),u=new URL(r.url()),path=u.pathname;let data;
-if(path==='/api/auth/me')data={login:'admin',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
+if(path==='/api/auth/me')data={id:'a',login:'admin',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
 else if(path==='/api/admin/accounts' && r.method()==='POST'){
     const body=r.postDataJSON()
     assert.deepEqual(Object.keys(body).sort(),['collaborator_id','is_active','login','password'])
@@ -34,6 +35,19 @@ else if(path==='/api/admin/accounts'){
 else if(path==='/api/admin/accounts/by-login'){
     data=accounts.find(a=>a.login===u.searchParams.get('login'))
     assert.ok(data)
+}
+else if(path==='/api/admin/accounts/new.admin/password'){
+    assert.equal(r.method(),'PUT')
+    assert.deepEqual(r.postDataJSON(),{password:'new-password-123',updated_at:accounts[1].updated_at})
+    passwordChanges++
+    accounts[1].updated_at='2026-10-13T00:00:00Z'
+    data={updated_at:accounts[1].updated_at}
+}
+else if(path==='/api/admin/accounts/new.admin'){
+    assert.equal(r.method(),'PUT')
+    assert.deepEqual(r.postDataJSON(),{is_active:false,collaborator_id:null,updated_at:'2026-10-13T00:00:00Z'})
+    accounts[1].is_active=false
+    data=accounts[1]
 }
 else if(path==='/api/admin/accounts/a'){
     const body=r.postDataJSON()
@@ -98,9 +112,11 @@ const newAccount=workspace.getByRole('button',{name:'Новая запись',ex
 await newAccount.getByText('+',{exact:true}).waitFor()
 assert.deepEqual(await adminRow.locator('td').allTextContents(),['admin','','Администратор','Активен'])
 await adminRow.dblclick()
-const adminCard=page.getByRole('dialog',{name:'admin — Пользователь'})
+const adminCard=page.getByRole('dialog',{name:'admin — Администратор'})
 const statusField=card=>card.getByRole('combobox',{name:'Статус'})
 assert.equal(await statusField(adminCard).inputValue(),'active')
+const more=card=>card.getByRole('button',{name:'Дополнительные действия'})
+assert.equal(await more(adminCard).count(),0)
 const pickEmployee=adminCard.getByRole('button',{name:'Выбрать сотрудника'})
 const chooseEmployee=async()=>{
     await pickEmployee.click()
@@ -144,6 +160,7 @@ const cross=await closeAccount.boundingBox()
 assert.ok(cross.y < 5 && cross.x + cross.width >= page.viewportSize().width - 20)
 await closeAccount.hover()
 assert.equal(await closeAccount.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(196, 43, 28)')
+assert.equal(await more(newCard).count(),0)
 await newLogin.fill('cancelled')
 await closeAccount.click()
 await page.getByRole('dialog',{name:'Внимание'}).getByRole('button',{name:'Нет'}).click()
@@ -168,11 +185,48 @@ await saveNew.click()
 await newCard.getByText('Этот логин администратора уже используется.').waitFor()
 await newLogin.fill('new.admin')
 await saveNew.click()
-const createdCard=page.getByRole('dialog',{name:'new.admin — Пользователь'})
+const createdCard=page.getByRole('dialog',{name:'new.admin — Администратор'})
 assert.equal(await statusField(createdCard).inputValue(),'active')
 assert.equal(await createdCard.locator('input[type=password]').count(),0)
 assert.equal(accounts[1].collaborator_id,null)
+await statusField(createdCard).selectOption('blocked')
+const passwordItem=createdCard.getByRole('menuitem',{name:'Изменить пароль'})
+await more(createdCard).click()
+await passwordItem.waitFor()
 await page.keyboard.press('Escape')
+await passwordItem.waitFor({state:'hidden'})
+const passwordDialog=page.getByRole('dialog',{name:'Изменить пароль — new.admin'})
+const passwordField=passwordDialog.getByLabel('Новый пароль',{exact:true})
+const confirmField=passwordDialog.getByLabel('Подтверждение пароля')
+const applyPassword=passwordDialog.getByRole('button',{name:'Изменить пароль',exact:true})
+async function openPasswordDialog(){
+    await more(createdCard).click()
+    await passwordItem.click()
+    await passwordDialog.waitFor()
+    assert.equal(await passwordField.inputValue(),'')
+}
+await openPasswordDialog()
+await passwordField.fill('cancelled-password')
+await page.keyboard.press('Escape')
+await passwordDialog.waitFor({state:'hidden'})
+await openPasswordDialog()
+await passwordField.fill('short')
+await confirmField.fill('different')
+await applyPassword.click()
+await passwordDialog.getByText('Пароль должен содержать от 12 до 128 символов.').waitFor()
+await passwordField.fill('new-password-123')
+await applyPassword.click()
+await passwordDialog.getByText('Пароли должны совпадать.').waitFor()
+assert.equal(passwordChanges,0)
+await confirmField.fill('new-password-123')
+await applyPassword.click()
+await createdCard.getByText('Пароль успешно изменён').waitFor()
+assert.equal(passwordChanges,1)
+assert.equal(accounts[1].is_active,true)
+assert.equal(await statusField(createdCard).inputValue(),'blocked')
+await createdCard.getByRole('button',{name:'Сохранить и закрыть'}).click()
+await createdCard.waitFor({state:'hidden'})
+assert.equal(accounts[1].is_active,false)
 await workspace.getByRole('row',{name:'new.admin',exact:true}).waitFor()
 await page.setViewportSize({width:375,height:812})
 await newAccount.click()
@@ -203,7 +257,7 @@ const employeeAccount=workspace.getByRole('row',{name:'ivanov+1',exact:true})
 await employeeAccount.waitFor()
 assert.deepEqual(await employeeAccount.locator('td').allTextContents(),['ivanov+1','Иванов Иван','Администратор','Заблокирован'])
 await employeeAccount.press('Enter')
-assert.equal(await statusField(page.getByRole('dialog',{name:'ivanov+1 — Пользователь'})).inputValue(),'blocked')
+assert.equal(await statusField(page.getByRole('dialog',{name:'ivanov+1 — Администратор'})).inputValue(),'blocked')
 await page.keyboard.press('Escape')
 await items.filter({hasText:'Сотрудники'}).click()
 assert.equal(await workspace.getByLabel('Поиск').inputValue(),'')

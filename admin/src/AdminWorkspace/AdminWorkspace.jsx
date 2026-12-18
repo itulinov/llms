@@ -19,7 +19,7 @@ export default function AdminWorkspace(props) {
                 authError={authError}
                 onUnauthorized={onUnauthorized}
             />
-            <RecordDialog model={model} onUnauthorized={onUnauthorized} />
+            <RecordDialog currentUserId={user.id} model={model} onUnauthorized={onUnauthorized} />
         </div>
     )
 }

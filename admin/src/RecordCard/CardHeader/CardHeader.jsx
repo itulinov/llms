@@ -10,6 +10,7 @@ export default function CardHeader({
     onSaveAndClose,
     formId,
     busy,
+    extraActions,
     messageRef,
     children
 }) {
@@ -35,6 +36,7 @@ export default function CardHeader({
                             Сохранить и закрыть
                         </Button>
                     )}
+                    {extraActions}
                     <div className={styles.messages} ref={messageRef}>{children}</div>
                 </div>
             )}

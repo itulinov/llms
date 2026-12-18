@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -160,6 +161,35 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 		saved := expect(200, request("GET", path, nil, b))
 		expect(200, request("PUT", path, obj{"lastname": "Связь", "updated_at": saved["updated_at"], "is_dismiss": dismiss}, b))
 	}
+	changePassword := func(target obj, password string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		return request("PUT", accounts+"/"+target["id"].(string)+"/password", obj{
+			"password": password, "updated_at": target["updated_at"],
+		}, cookies...)
+	}
+	target := account("same")
+	const replacement = "replacement-password"
+	expect(401, changePassword(target, replacement))
+	expect(401, changePassword(target, replacement, p))
+	expect(403, changePassword(target, replacement, a))
+	self := account("other")
+	self["id"] = strings.ToUpper(self["id"].(string))
+	expect(403, changePassword(self, replacement, b))
+	expect(400, changePassword(target, "short", b))
+	expect(400, changePassword(target, strings.Repeat("я", 129), b))
+	expect(200, request("GET", "/auth/me", nil, a))
+	second := login("/auth", "same", "admin-password-1")
+	result := expect(200, changePassword(target, replacement, b))
+	after := account("same")
+	if len(result) != 1 || result["updated_at"] == nil || after["updated_at"] == target["updated_at"] ||
+		after["collaborator_id"] != id || after["is_active"] != true {
+		t.Fatal("password change", result, after)
+	}
+	expect(409, changePassword(target, "stale-password", b))
+	expect(401, request("GET", "/auth/me", nil, a))
+	expect(401, request("GET", "/auth/me", nil, second))
+	expect(200, request("GET", "/portal/auth/me", nil, p))
+	expect(401, request("POST", "/auth/login", obj{"login": "same", "password": "admin-password-1"}))
+	a = login("/auth", "same", replacement)
 	update(true)
 	if expect(409, setActive(account("same"), true))["error"] != "employee_dismissed" {
 		t.Fatal("dismissed account reactivation")
@@ -170,10 +200,14 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 	expect(401, request("GET", "/auth/me", nil, a))
 	expect(401, request("GET", "/portal/auth/me", nil, p))
 	expect(200, request("GET", "/auth/me", nil, b))
+	expect(200, changePassword(account("same"), "after-dismissal", b))
+	if account("same")["is_active"] != false {
+		t.Fatal("password change activated dismissed account")
+	}
 	update(false)
 	expect(401, request("GET", "/auth/me", nil, a))
 	expect(401, request("GET", "/portal/auth/me", nil, p))
-	login("/auth", "same", "admin-password-1")
+	login("/auth", "same", "after-dismissal")
 	p = login("/portal/auth", "same", "portal-password-1")
 	saved := expect(200, request("GET", path, nil, b))
 	expect(200, request("PUT", path, obj{"lastname": "Связь", "updated_at": saved["updated_at"], "portal_password": "portal-password-2"}, b))

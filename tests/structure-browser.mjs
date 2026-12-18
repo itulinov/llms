@@ -151,7 +151,7 @@ for (const [section,row,type] of [
     if (section==='Должности') {
         const editorLink=dialog.getByRole('button',{name:'editor',exact:true})
         await editorLink.click()
-        const account=page.getByRole('dialog',{name:'editor — Пользователь'})
+        const account=page.getByRole('dialog',{name:'editor — Администратор'})
         await account.getByText('Администратор',{exact:true}).waitFor()
         assert.equal(await account.getByRole('button',{name:'Сохранить',exact:true}).count(),1)
         assert.equal(await account.locator('time').count(),2)
@@ -159,7 +159,7 @@ for (const [section,row,type] of [
         await page.keyboard.press('Escape')
         await page.waitForFunction(()=>document.activeElement.textContent==='editor')
         await dialog.getByRole('button',{name:'creator',exact:true}).click()
-        await page.getByText('Пользователь не найден',{exact:true}).waitFor()
+        await page.getByText('Администратор не найден',{exact:true}).waitFor()
         await page.keyboard.press('Escape')
         await dialog.locator('dd').getByText('Разработка').waitFor()
         const picker = page.getByRole('dialog',{name:'Выбор объекта'})
