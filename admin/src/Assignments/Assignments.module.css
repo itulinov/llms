@@ -4,13 +4,6 @@
     font-weight: 400;
     color: #536884;
 }
-.header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
-}
 .root button {
     margin: 0;
     padding: 4px 8px;

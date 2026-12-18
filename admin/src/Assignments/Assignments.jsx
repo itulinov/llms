@@ -1,7 +1,6 @@
 import React from 'react'
 import ListEnd from '../ListEnd'
 import CardMessage from '../RecordCard/CardMessage'
-import Button from '../Button'
 import styles from './Assignments.module.css'
 import AssignedPositions from './AssignedPositions'
 import { useAssignments } from './useAssignments'
@@ -17,15 +16,10 @@ const recordedAt = new Intl.DateTimeFormat('ru-RU', {
 })
 
 export default function Assignments(props) {
-    const { error, busy, load, state, main, history } = useAssignments(props)
+    const { error, busy, state, main, history } = useAssignments(props)
     return (
         <section className={styles.root}>
-            <div className={styles.header}>
-                <h2>Должности</h2>
-                <Button type="button" disabled={busy} onClick={() => load()}>
-                    Обновить назначения
-                </Button>
-            </div>
+            <h2>Должности</h2>
             <CardMessage error={error} />
             {state && <AssignedPositions state={state} busy={busy} main={main} />}
             <h2>Кадровая история</h2>

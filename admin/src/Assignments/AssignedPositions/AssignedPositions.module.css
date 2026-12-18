@@ -1,9 +1,21 @@
-table.positions {
-    min-width: 400px;
+div table.positions {
+    min-width: 0;
+}
+.positions th:first-child {
+    width: 90px;
+    text-align: center;
 }
 .positions thead th:nth-child(2) {
-    width: 90px;
+    width: auto;
 }
-.positions th:last-child {
-    width: 160px;
+.positions label {
+    display: grid;
+    place-items: center;
+    min-height: 24px;
+    cursor: pointer;
+}
+.positions input {
+    margin: 0;
+    accent-color: #315cff;
+    cursor: inherit;
 }

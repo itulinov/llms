@@ -11,6 +11,7 @@ const related = {
 }
 const longDepartment = 'Департамент по обучению сотрудников и развитию профессиональных компетенций'
 record.has_multiple_positions=true
+let mainWrites=0
 const assigned=[{id:'p',name:'Инженер'},{id:'other',name:'Эксперт'}]
 record.subdivision_id='s'
 record.subdivision_name=longDepartment
@@ -25,10 +26,16 @@ else if(path==='/api/admin/accounts/by-login'){
         created_at:record.created_at,updated_at:record.updated_at}
 }
 else if(path.endsWith('/main-position')){
-    record={...record,position_id:'p',position_name:'Инженер',subdivision_id:'s',
-        subdivision_name:'Отдел',org_id:'o',org_name:'Компания',main_position_id:'p',updated_by:'manager',updated_at:'2026-11-14T01:15:00Z'}
-    if (r.postDataJSON().position_id===null) record.main_position_id=null
-    data={collaborator:record,positions:assigned}
+    mainWrites++
+    const selected=assigned.find(p=>p.id===r.postDataJSON().position_id)
+    if (conflict || !selected) {
+        status=409
+        data={error:'Conflict'}
+    } else {
+        record={...record,position_id:selected.id,position_name:selected.name,subdivision_id:'s',
+            subdivision_name:'Отдел',org_id:'o',org_name:'Компания',main_position_id:selected.id,updated_by:'manager',updated_at:'2026-11-14T01:15:00Z'}
+        data={collaborator:record,positions:assigned}
+    }
 }
 else if (related[path]) {
     if (missingPosition && path.endsWith('/positions/p')) status = 404
@@ -140,7 +147,14 @@ await page.getByRole('heading', {name:'Должности',exact:true}).waitFor(
 const positionsTable=page.getByRole('table',{name:'Должности',exact:true})
 const engineerRow=positionsTable.getByRole('row').filter({hasText:'Инженер'})
 await page.getByText('Событий пока нет.').waitFor()
-await engineerRow.getByRole('button', {name:'Сделать основной'}).click()
+const engineerRadio=engineerRow.getByRole('radio')
+const expertRadio=positionsTable.getByRole('radio',{name:/Эксперт/})
+await engineerRadio.waitFor()
+assert.deepEqual(await positionsTable.locator('th').allTextContents(),['Основная','Должность'])
+assert.equal(await positionsTable.getByRole('button').count(),0)
+assert.equal(await page.getByText('Обновить назначения').count(),0)
+assert.equal(await positionsTable.locator(':checked').count(),0)
+await engineerRadio.click()
 await metadata.getByText('manager', {exact:true}).waitFor()
 assert.equal(await metadata.locator('time').last().innerText(), '14.11.2026 04:15')
 await general.click();
@@ -150,14 +164,31 @@ const employee = page.getByRole('dialog',{name:'Иванов — Сотрудн�
 const position = employee.getByRole('button',{name:'Инженер',exact:true})
 assert.ok(await positionArrow.locator('img').evaluate(img=>img.naturalWidth===6 && img.naturalHeight===12))
 await positionArrow.click()
-await engineerRow.getByRole('cell',{name:'Да',exact:true}).waitFor()
-await engineerRow.getByRole('button',{name:'Снять основную'}).click()
-await engineerRow.getByRole('button',{name:'Сделать основной'}).click()
-await engineerRow.getByRole('cell',{name:'Да',exact:true}).waitFor()
+const checkedPosition=positionsTable.locator('input:checked:enabled')
+await checkedPosition.waitFor()
+assert.equal(await checkedPosition.inputValue(),'p')
+await engineerRadio.click()
+assert.equal(mainWrites,1)
+conflict=true
+await expertRadio.click()
+await page.getByRole('alert').filter({hasText:'Конфликт версии'}).waitFor()
+assert.equal(await checkedPosition.inputValue(),'p')
+conflict=false
+await page.setViewportSize({width:375,height:812})
+assert.ok(await positionsTable.evaluate(t=>t.offsetWidth<=t.parentElement.clientWidth))
+await expertRadio.tap()
+await positionsTable.locator('input[value="other"]:checked:enabled').waitFor()
+assert.equal(await checkedPosition.inputValue(),'other')
+await engineerRadio.tap()
+await positionsTable.locator('input[value="p"]:checked:enabled').waitFor()
+assert.equal(await checkedPosition.inputValue(),'p')
+await page.setViewportSize(desktop)
+await general.click()
 assigned.pop()
-await page.getByRole('button',{name:'Обновить назначения'}).click()
-await positionsTable.getByText('Эксперт').waitFor({state:'hidden'})
+await positionArrow.click()
+await engineerRadio.waitFor()
 assert.equal(await positionsTable.locator('tbody tr').count(),1)
+assert.ok(await engineerRadio.isChecked())
 assigned.push({id:'other',name:'Эксперт'})
 await general.click()
 assert.equal(await birthDate.inputValue(),'03.02.1990')

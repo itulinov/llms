@@ -11,11 +11,10 @@ export function useAssignments(props) {
     const history = useInfiniteList(`collaborators/${id}/position-history`, {
         revision, onUnauthorized
     })
-    async function load(refresh = true) {
+    async function load() {
         setBusy(true)
         try {
             setState(await structureApi(`collaborators/${id}/positions`))
-            if (refresh) setRevision(v => v + 1)
             setError('')
         } catch (e) {
             setError(e.message)
@@ -25,7 +24,7 @@ export function useAssignments(props) {
         }
     }
     useEffect(() => {
-        load(false)
+        load()
     }, [id])
     async function main(position_id) {
         setBusy(true)
@@ -46,5 +45,5 @@ export function useAssignments(props) {
         }
     }
 
-    return { error, busy, load, state, main, history }
+    return { error, busy, state, main, history }
 }
