@@ -19,7 +19,7 @@ export default function CardPanel({ page, model, onUnauthorized }) {
 
     return (
         <>
-            <CardMessage error={error} status={busy && 'Загрузка…'} />
+            <CardMessage error={error} status={busy ? 'Загрузка…' : model.notice} />
             {refresh}
             {page === 'general' && <EmployeeForm model={model} />}
             {page === 'positions' && card.id && (

@@ -259,6 +259,7 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 		}
 		reply(w, 200, json.RawMessage(b))
 	})
+	handle("PUT /admin/collaborators/{id}/password", changeEmployeePassword(pool))
 	for _, method := range []string{"POST", "PUT"} {
 		handle(method+" /admin/collaborators"+map[bool]string{true: "/{id}"}[method == "PUT"], func(w http.ResponseWriter, r *http.Request) {
 			var input employeeInput
@@ -298,6 +299,9 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 					input.HireDate, input.DismissDate, input.IsDismiss, input.sex, input.birthDate, input.login,
 				).Scan(&id)
 			} else {
+				if passwordHash != "" && !allowPortalPassword(w, ctx, tx, id) {
+					return
+				}
 				var old bool
 				var oldLogin *string
 				var updated time.Time
@@ -346,18 +350,10 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 				)
 			}
 			if e == nil && passwordHash != "" {
-				var ready bool
-				e = tx.QueryRow(ctx, "SELECT nullif(btrim(login),'') IS NOT NULL FROM collaborators WHERE id=$1", id).Scan(&ready)
-				if e == nil && !ready {
+				e = setPortalPassword(ctx, tx, id, passwordHash)
+				if errors.Is(e, errPortalLoginRequired) {
 					fail(w, 400)
 					return
-				}
-				if e == nil {
-					_, e = tx.Exec(ctx, `INSERT INTO portal_credentials(collaborator_id,password_hash) VALUES($1,$2)
-                        ON CONFLICT(collaborator_id) DO UPDATE SET password_hash=excluded.password_hash`, id, passwordHash)
-				}
-				if e == nil {
-					_, e = tx.Exec(ctx, "DELETE FROM portal_sessions WHERE collaborator_id=$1", id)
 				}
 			}
 			if e == nil {

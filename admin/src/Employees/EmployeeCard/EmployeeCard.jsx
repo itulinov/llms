@@ -1,6 +1,7 @@
 import React from 'react'
 import { useState } from 'react'
 import RecordCard from '../../RecordCard'
+import PasswordActions from '../../RecordCard/PasswordActions'
 import CardPanel from './CardPanel'
 
 const sections = {
@@ -29,6 +30,11 @@ export default function EmployeeCard({ model, onClose, closePrompt, onUnauthoriz
             closePrompt={closePrompt}
             save={model.save}
             dirty={model.dirty}
+            extraActions={model.canChangePassword && (
+                <PasswordActions path={'collaborators/' + card.id} name={card.fullname} version={card.updated_at}
+                    disabled={busy} onOpen={model.openPassword} onChanged={model.passwordChanged}
+                    onUnauthorized={onUnauthorized} />
+            )}
             formId={model.formId}
             onOpenRelated={model.openRelated}
             busy={busy}

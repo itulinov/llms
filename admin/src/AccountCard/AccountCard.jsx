@@ -1,5 +1,5 @@
 import React, { useEffect, useEffectEvent, useId, useState } from 'react'
-import PasswordActions, { validatePassword } from './PasswordActions'
+import PasswordActions, { validatePassword } from '../RecordCard/PasswordActions'
 import CardMessage from '../RecordCard/CardMessage'
 import Select from '../Select'
 import RecordCard from '../RecordCard'
@@ -74,8 +74,8 @@ export default function AccountCard({ currentUserId, login, onClose, onOpenRelat
         setError('')
     }
 
-    function passwordChanged(version) {
-        setAccount(previous => ({ ...previous, updated_at: version }))
+    function passwordChanged({ updated_at }) {
+        setAccount(previous => ({ ...previous, updated_at }))
         setError('')
         setNotice('Пароль успешно изменён')
         onSaved()
@@ -157,7 +157,8 @@ export default function AccountCard({ currentUserId, login, onClose, onOpenRelat
         <RecordCard record={account || {}} title={creating ? 'Новый администратор' : (account?.login || login) + ' — Администратор'}
             onClose={onClose} page="general" onChange={() => {}} busy={busy}
             extraActions={account?.id && currentUserId && account.id !== currentUserId && (
-                <PasswordActions account={account} disabled={busy} onChanged={passwordChanged}
+                <PasswordActions path={'accounts/' + account.id} name={account.login} version={account.updated_at}
+                    disabled={busy} onChanged={passwordChanged}
                     onUnauthorized={onUnauthorized} onOpen={() => setNotice('')} />
             )}
             formId={account ? formId : undefined} dirty={dirty} save={save} closePrompt={closePrompt}>

@@ -207,14 +207,39 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 	update(false)
 	expect(401, request("GET", "/auth/me", nil, a))
 	expect(401, request("GET", "/portal/auth/me", nil, p))
-	login("/auth", "same", "after-dismissal")
+	a = login("/auth", "same", "after-dismissal")
 	p = login("/portal/auth", "same", "portal-password-1")
 	saved := expect(200, request("GET", path, nil, b))
-	expect(200, request("PUT", path, obj{"lastname": "Связь", "updated_at": saved["updated_at"], "portal_password": "portal-password-2"}, b))
+	passwordPath := path + "/password"
+	change := obj{"password": "portal-password-2", "updated_at": saved["updated_at"]}
+	expect(401, request("PUT", passwordPath, change))
+	expect(401, request("PUT", passwordPath, change, p))
+	expect(403, request("PUT", passwordPath, change, a))
+	expect(403, request("PUT", path, obj{"lastname": "Связь", "updated_at": saved["updated_at"], "portal_password": "portal-password-2"}, a))
+	expect(400, request("PUT", passwordPath, obj{"password": "short", "updated_at": saved["updated_at"]}, b))
+	expect(200, request("GET", "/portal/auth/me", nil, p))
+	changed := expect(200, request("PUT", passwordPath, change, b))
+	if len(changed) != 2 || changed["updated_by"] != "other" || changed["updated_at"] == nil {
+		t.Fatal("employee password metadata", changed)
+	}
+	expect(409, request("PUT", passwordPath, change, b))
+	expect(200, request("GET", "/auth/me", nil, a))
 	expect(401, request("GET", "/portal/auth/me", nil, p))
 	expect(401, request("POST", "/portal/auth/login", obj{"login": "same", "password": "portal-password-1"}))
 	login("/portal/auth", "same", "portal-password-2")
 	update(true)
+	dismissed := expect(200, request("GET", path, nil, b))
+	expect(200, request("PUT", passwordPath, obj{"password": "portal-password-3", "updated_at": dismissed["updated_at"]}, b))
+	expect(401, request("POST", "/portal/auth/login", obj{"login": "same", "password": "portal-password-3"}))
+	candidatePath := "/admin/collaborators/" + freeID
+	candidate := expect(200, request("GET", candidatePath, nil, b))
+	if expect(409, request("PUT", candidatePath+"/password", obj{"password": "candidate-password", "updated_at": candidate["updated_at"]}, b))["error"] != "portal_login_required" {
+		t.Fatal("missing portal login")
+	}
+	expect(200, request("PUT", candidatePath, obj{"lastname": "Кандидат", "login": "candidate", "updated_at": candidate["updated_at"]}, b))
+	candidate = expect(200, request("GET", candidatePath, nil, b))
+	expect(200, request("PUT", candidatePath+"/password", obj{"password": "candidate-password", "updated_at": candidate["updated_at"]}, b))
+	login("/portal/auth", "candidate", "candidate-password")
 	expect(200, link(account("same"), nil))
 	expect(409, link(account("other"), id))
 	update(false)

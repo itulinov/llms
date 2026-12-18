@@ -19,7 +19,7 @@ export default function RecordContent({ editor, service, currentUserId, ...callb
         return <AccountCard currentUserId={currentUserId} login={editor.id} {...callbacks} />
     }
     if (editor.entity === 'collaborators') {
-        return <Employees embedded initialId={editor.id} {...callbacks} />
+        return <Employees currentUserId={currentUserId} embedded initialId={editor.id} {...callbacks} />
     }
     return (
         <Structure

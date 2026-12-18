@@ -1,8 +1,15 @@
 import React, { useId, useLayoutEffect, useRef, useState } from 'react'
 import Button from '../Button'
-import CardField from '../RecordCard/CardField'
+import CardField from './CardField'
 import { structureApi } from '../structure-api'
 import styles from './PasswordActions.module.css'
+
+export const loginRequired = 'Для установки пароля укажите и сохраните логин.'
+const messages = {
+    employee_changed: 'Карточка изменена. Откройте её заново.',
+    account_changed: 'Карточка изменена. Откройте её заново.',
+    portal_login_required: loginRequired
+}
 
 export function validatePassword(password, confirm) {
     const length = [...password].length
@@ -13,7 +20,7 @@ export function validatePassword(password, confirm) {
     return null
 }
 
-export default function PasswordActions({ account, disabled, onChanged, onUnauthorized, onOpen }) {
+export default function PasswordActions({ path, name, version, disabled, onChanged, onUnauthorized, onOpen }) {
     const trigger = useRef(null)
     const menuId = useId()
     const [editing, setEditing] = useState(false)
@@ -30,7 +37,7 @@ export default function PasswordActions({ account, disabled, onChanged, onUnauth
     function open(event) {
         event.currentTarget.parentElement.hidePopover()
         trigger.current.focus()
-        onOpen()
+        if (onOpen() === false) return
         setEditing(true)
     }
 
@@ -42,7 +49,7 @@ export default function PasswordActions({ account, disabled, onChanged, onUnauth
             <div id={menuId} popover="auto" role="menu" onToggle={positionMenu} className={styles.menu}>
                 <Button type="button" role="menuitem" onClick={open}>Изменить пароль</Button>
             </div>
-            {editing && <PasswordDialog account={account} onUnauthorized={onUnauthorized}
+            {editing && <PasswordDialog path={path} name={name} version={version} onUnauthorized={onUnauthorized}
                 onChanged={onChanged} onClose={() => setEditing(false)} />}
         </>
     )
@@ -71,7 +78,7 @@ function PasswordField({ name, label, fields, update, problem }) {
     )
 }
 
-function PasswordDialog({ account, onChanged, onUnauthorized, onClose }) {
+function PasswordDialog({ path, name, version, onChanged, onUnauthorized, onClose }) {
     const dialog = useRef(null)
     const titleId = useId()
     const [fields, setFields] = useState({ password: '', confirm: '' })
@@ -107,14 +114,14 @@ function PasswordDialog({ account, onChanged, onUnauthorized, onClose }) {
         setBusy(true)
         setError('')
         try {
-            const result = await structureApi('accounts/' + account.id + '/password', 'PUT', {
-                password: fields.password, updated_at: account.updated_at
+            const result = await structureApi(path + '/password', 'PUT', {
+                password: fields.password, updated_at: version
             })
-            onChanged(result.updated_at)
+            onChanged(result)
             onClose()
         } catch (e) {
             if (e.status === 401 || e.status === 403) onUnauthorized?.()
-            setError(e.code === 'account_changed' ? 'Карточка изменена. Откройте её заново.' : e.message)
+            setError(messages[e.code] || e.message)
             setBusy(false)
         }
     }
@@ -122,7 +129,7 @@ function PasswordDialog({ account, onChanged, onUnauthorized, onClose }) {
     return (
         <dialog ref={dialog} className={styles.dialog} aria-labelledby={titleId} onCancel={cancel}>
             <header>
-                <strong id={titleId}>Изменить пароль — {account.login}</strong>
+                <strong id={titleId}>Изменить пароль — {name}</strong>
                 <Button type="button" aria-label="Закрыть окно смены пароля" disabled={busy} onClick={cancel}>×</Button>
             </header>
             <form noValidate onSubmit={submit}>
@@ -131,7 +138,6 @@ function PasswordDialog({ account, onChanged, onUnauthorized, onClose }) {
                     <PasswordField name="confirm" label="Подтверждение пароля" fields={fields} update={update} problem={problem} />
                     {error && <div role="alert">{error}</div>}
                     <footer>
-                        <Button type="button" onClick={cancel}>Отмена</Button>
                         <Button type="submit">Сохранить</Button>
                     </footer>
                 </fieldset>

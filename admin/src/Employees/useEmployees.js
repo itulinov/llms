@@ -1,3 +1,4 @@
+import { loginRequired, validatePassword } from '../RecordCard/PasswordActions'
 import { useInfiniteList } from '../useInfiniteList'
 import { useState, useEffect, useId } from 'react'
 const empty = {
@@ -68,6 +69,7 @@ export function useEmployees(props) {
         [busy, setBusy] = useState(false),
         [conflict, setConflict] = useState(false),
         [version, setVersion] = useState(0)
+    const [notice, setNotice] = useState('')
     const [loginError, setLoginError] = useState('')
     useEffect(() => {
         onDirty(dirty)
@@ -102,6 +104,7 @@ export function useEmployees(props) {
     }
     async function open(id) {
         if (!mayLeave()) return
+        setNotice('')
         setBusy(true)
         setError('')
         try {
@@ -155,7 +158,26 @@ export function useEmployees(props) {
         props.onOpenRelated(entity, id, origin, refreshRelations)
     }
 
+    function openPassword() {
+        setNotice('')
+        if (!card._originalLogin?.trim()) {
+            setError(loginRequired)
+            return false
+        }
+        setError('')
+        return true
+    }
+
+    function passwordChanged({ updated_at, updated_by }) {
+        setCard(current => ({ ...current, updated_at, updated_by }))
+        setNotice('Пароль успешно изменён')
+        setVersion(v => v + 1)
+        onSaved()
+    }
+
     function update(name, value) {
+        setNotice('')
+        if (name === 'login' && error === loginRequired) setError('')
         setCard((current) => ({ ...current, [name]: value }))
         setDirty(true)
         if (name === 'login') {
@@ -166,18 +188,14 @@ export function useEmployees(props) {
     async function save(e) {
         e?.preventDefault()
         if (busy) return false
-        const password = card.portal_password || ''
-        if (password !== (card.portal_confirm || '')) {
-            setError('Пароли должны совпадать.')
-            return false
-        }
-        if (password && !card.login?.trim()) {
-            setError('Для установки пароля портала укажите логин.')
-            return false
-        }
-        if (password && ([...password].length < 12 || [...password].length > 128)) {
-            setError('Пароль должен содержать от 12 до 128 символов.')
-            return false
+        setNotice('')
+        const password = card.id ? '' : card.portal_password || ''
+        if (!card.id && (password || card.portal_confirm)) {
+            const problem = validatePassword(password, card.portal_confirm || '')
+            if (problem || !card.login?.trim()) {
+                setError(problem?.message || 'Для установки пароля портала укажите логин.')
+                return false
+            }
         }
         if (
             card.id &&
@@ -238,6 +256,10 @@ export function useEmployees(props) {
     }
     return {
         formId,
+        canChangePassword: Boolean(card?.id && props.currentUserId && card.account?.id !== props.currentUserId),
+        openPassword,
+        passwordChanged,
+        notice,
         card,
         error,
         busy,

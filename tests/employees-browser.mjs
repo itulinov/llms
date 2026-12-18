@@ -2,7 +2,7 @@ import {firefox} from '../admin/node_modules/playwright/index.mjs';
 import {createServer} from 'node:http';import {readFile} from 'node:fs/promises';import {resolve,extname} from 'node:path';import assert from 'node:assert/strict';
 const root=resolve(import.meta.dirname,'../admin/dist');
 const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.url==='/'?'/index.html':req.url));if(!path.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',extname(path)==='.js'?'application/javascript':extname(path)==='.css'?'text/css':'text/html');res.end(await readFile(path))}catch{res.statusCode=404;res.end()}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
-try{browser=await firefox.launch();const page=await browser.newPage({hasTouch:true,locale:'en-US',timezoneId:'Europe/Moscow'});page.setDefaultTimeout(10000);let record={id:'one',lastname:'Иванов',fullname:'Иванов',is_dismiss:true,created_at:'2021-10-24T22:34:20Z',created_by:'creator',updated_at:'2026-11-13T00:00:00.000001Z',account:{login:'creator'},sex:'legacy',birth_date:'1986-07-16'};let conflict=false;let warning=false;
+try{browser=await firefox.launch();const page=await browser.newPage({hasTouch:true,locale:'en-US',timezoneId:'Europe/Moscow'});page.setDefaultTimeout(10000);let record={id:'one',lastname:'Иванов',fullname:'Иванов',is_dismiss:true,created_at:'2021-10-24T22:34:20Z',created_by:'creator',updated_at:'2026-11-13T00:00:00.000001Z',account:{id:'a',login:'creator'},sex:'legacy',birth_date:'1986-07-16'};let conflict=false;let warning=false;
 const related = {
     '/api/admin/position_commons/common': {id:'common',name:'Специалист',status:'active'},
     '/api/admin/positions/p': {position_common_id:'common',position_common_name:'Специалист',id:'p',name:'Инженер',subdivision_id:'s',status:'active'},
@@ -12,7 +12,7 @@ const related = {
 let missingPosition = false
 page.on('dialog',async d=>{if(d.message().includes('При возвращении'))warning=true;await d.accept()});
 await page.route('**/api/**',async route=>{const r=route.request(),path=new URL(r.url()).pathname;let status=200,data;
-if(path==='/api/auth/me')data={login:'admin',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};else if(path.endsWith('/position-history'))data={items:[],total:0};else if(path.endsWith('/positions'))data={collaborator:record,positions:[{id:'p',name:'Инженер'}]};
+if(path==='/api/auth/me')data={id:'a',login:'creator',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};else if(path.endsWith('/position-history'))data={items:[],total:0};else if(path.endsWith('/positions'))data={collaborator:record,positions:[{id:'p',name:'Инженер'}]};
 else if(path==='/api/admin/accounts/by-login'){
     const login=new URL(r.url()).searchParams.get('login')
     assert.equal(login,'creator')
@@ -35,6 +35,12 @@ else if (related[path]) {
     }
     data=related[path]
 } else if (path==='/api/admin/subdivisions') data={items:[],total:0}
+else if(path==='/api/admin/collaborators/one/password'){
+    assert.equal(r.method(),'PUT')
+    assert.deepEqual(r.postDataJSON(),{password:'valid-password-123',updated_at:record.updated_at})
+    data={updated_at:'2026-12-18T02:13:59Z',updated_by:'creator'}
+    record={...record,...data}
+}
 else if(path==='/api/admin/collaborators')data={items:[record],total:1};else if(r.method()==='PUT'){if(r.postDataJSON().login==='taken'){status=409;data={error:'employee_login_taken'}}else if(conflict){status=409;data={error:'Conflict'}}else{record={...record,...r.postDataJSON(),updated_by:'editor',updated_at:'2026-12-17T02:13:59Z'};delete record.portal_password;record.account=null;data={id:record.id}}}else data=record;
 await route.fulfill({status,json:data});});
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
@@ -51,6 +57,9 @@ const metadata = page.locator('dl[aria-label="Сведения о карточк
 assert.deepEqual(await metadata.locator('dt').allTextContents(), ['Создана', 'Изменена'])
 assert.deepEqual(await metadata.locator('time').allTextContents(), ['25.10.2021 01:34', '13.11.2026 03:00'])
 assert.deepEqual(await metadata.locator('button').allTextContents(), ['creator'])
+const more=page.getByRole('button',{name:'Дополнительные действия'})
+assert.equal(await more.count(),0)
+assert.equal(await page.locator('input[type=password]').count(),0)
 const surname=page.getByLabel('Фамилия',{exact:true})
 await surname.fill('Черновик')
 const author=metadata.getByRole('button',{name:'creator'})
@@ -203,16 +212,44 @@ const prompt = page.getByRole('dialog',{name:'Внимание'})
 const adminField=page.locator('dt').filter({hasText:'Администратор'}).locator('+ dd')
 assert.equal(await adminField.textContent(),'')
 assert.equal(await adminField.locator('button').count(),0)
-await page.getByLabel('Новый пароль портала').fill('valid-password-123')
+async function passwordMenu(){
+    await more.click()
+    await page.getByRole('menuitem',{name:'Изменить пароль'}).click()
+}
+await surname.fill('Черновик')
+await passwordMenu()
+const passwordDialog=page.getByRole('dialog',{name:'Изменить пароль — Иванов'})
+const newPassword=passwordDialog.getByLabel('Новый пароль',{exact:true})
+await newPassword.fill('cancelled-password')
+assert.equal(await passwordDialog.getByRole('button',{name:'Отмена'}).count(),0)
+const closePassword=passwordDialog.getByRole('button',{name:'Закрыть окно смены пароля'})
+await closePassword.hover()
+assert.deepEqual(await closePassword.evaluate(button=>{
+    const style=getComputedStyle(button)
+    return [style.backgroundColor,style.color]
+}),['rgb(196, 43, 28)','rgb(255, 255, 255)'])
+await closePassword.click()
+await passwordDialog.waitFor({state:'hidden'})
+await passwordMenu()
+assert.equal(await newPassword.inputValue(),'')
+await newPassword.fill('valid-password-123')
+const applyPassword=passwordDialog.getByRole('button',{name:'Сохранить',exact:true})
+await applyPassword.click()
+await passwordDialog.getByRole('button',{name:/Ошибка в поле/}).hover()
+await passwordDialog.getByRole('tooltip').filter({hasText:'Пароли должны совпадать.'}).waitFor()
+await passwordDialog.getByLabel('Подтверждение пароля',{exact:true}).fill('valid-password-123')
+await applyPassword.click()
+await employee.getByText('Пароль успешно изменён').waitFor()
+assert.equal(await surname.inputValue(),'Черновик')
+assert.equal(record.lastname,'Иванов')
+assert.equal(await metadata.locator('time').last().innerText(),'18.12.2026 05:13')
+await surname.fill('Иванов')
+const cardSave=page.waitForRequest(r=>r.method()==='PUT')
 await page.getByRole('button',{name:'Сохранить',exact:true}).click()
-await page.getByText('Пароли должны совпадать.').waitFor()
-await page.getByLabel('Подтверждение пароля').fill('valid-password-123')
-const passwordSave=page.waitForRequest(r=>r.method()==='PUT')
-await page.getByRole('button',{name:'Сохранить',exact:true}).click()
-const passwordBody=(await passwordSave).postDataJSON()
-assert.equal(passwordBody.portal_password,'valid-password-123')
-assert.ok(!('portal_confirm' in passwordBody || 'account' in passwordBody))
-await page.waitForFunction(()=>document.querySelector('input[type=password]').value==='')
+const savedBody=(await cardSave).postDataJSON()
+assert.equal(savedBody.updated_at,'2026-12-18T02:13:59Z')
+assert.ok(!('portal_confirm' in savedBody || 'portal_password' in savedBody))
+await metadata.getByText('editor',{exact:true}).waitFor()
 await page.setViewportSize({width:375,height:812});
 assert.equal(await page.getByRole('dialog').evaluate(node => node.scrollWidth <= node.clientWidth), true);
 await position.scrollIntoViewIfNeeded()
@@ -247,5 +284,16 @@ assert.ok(await prompt.evaluate(node => node.scrollWidth <= node.clientWidth))
 await prompt.getByRole('button',{name:'Да'}).click()
 await page.getByRole('dialog').waitFor({state:'hidden'})
 assert.equal(record.login,'final')
+record.login=null
+await row.dblclick()
+await staffLogin.fill('unsaved')
+await passwordMenu()
+await page.getByText('Для установки пароля укажите и сохраните логин.').waitFor()
+assert.equal(await passwordDialog.count(),0)
+await closeCard.click()
+await prompt.getByRole('button',{name:'Нет'}).click()
+await page.getByRole('button',{name:'Новая запись',exact:true}).click()
+await page.getByLabel('Новый пароль портала').waitFor()
+assert.equal(await more.count(),0)
 console.log('PASS Firefox employees: разделы, черновик, персональные поля, доступ, конфликт и фокус');
 }finally{await browser?.close();await new Promise(r=>server.close(r))}
