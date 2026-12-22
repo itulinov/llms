@@ -34,7 +34,24 @@ type questionFields struct {
 	Type          questionType   `json:"type"`
 	Status        questionStatus `json:"status"`
 	Content       *string        `json:"content"`
-	DefaultPoints json.Number    `json:"default_points"`
+	DefaultPoints questionPoints `json:"default_points"`
+}
+
+// json.Number сам по себе принимает и строки с числом. Сохраняем точную
+// запись баллов до проверки numeric(12,4), но требуем числовой тип JSON.
+type questionPoints json.Number
+
+func (p *questionPoints) UnmarshalJSON(raw []byte) error {
+	n, ok := readQuestionNumber(raw)
+	if !ok {
+		return invalidQuestionField("default_points", "Укажите баллы числом")
+	}
+	*p = questionPoints(n)
+	return nil
+}
+
+func (p questionPoints) MarshalJSON() ([]byte, error) {
+	return json.Marshal(json.Number(p))
 }
 
 // Тип элементов data определяется соседним полем type. До его чтения
@@ -152,17 +169,35 @@ const (
 var errQuestionDecimal = errors.New("Укажите число от -999999999.999999 до 999999999.999999 с точностью до 6 знаков после запятой")
 
 func (v *questionDecimal) UnmarshalJSON(raw []byte) error {
-	var number json.Number
-	// json.Number принимает также строки с числом, в документе разрешены только числа.
-	if len(raw) == 0 || raw[0] == '"' || json.Unmarshal(raw, &number) != nil || number == "" {
+	units, ok := scaledQuestionNumber(raw, 15, 6)
+	if !ok {
 		return errQuestionDecimal
+	}
+	*v = questionDecimal(units)
+	return nil
+}
+
+func readQuestionNumber(raw []byte) (json.Number, bool) {
+	var number json.Number
+	if len(raw) == 0 || raw[0] == '"' || json.Unmarshal(raw, &number) != nil || number == "" {
+		return "", false
+	}
+	return number, true
+}
+
+// Разбирает JSON-число для numeric(precision, scale) без округления.
+// Баллы и числовые ответы занимают до 15 цифр и помещаются в int64.
+func scaledQuestionNumber(raw []byte, precision, scale int64) (int64, bool) {
+	number, ok := readQuestionNumber(raw)
+	if !ok {
+		return 0, false
 	}
 	mantissa, negative := strings.CutPrefix(number.String(), "-")
 	var exponent int64
 	if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
 		n, err := strconv.ParseInt(mantissa[i+1:], 10, 32)
 		if err != nil {
-			return errQuestionDecimal
+			return 0, false
 		}
 		exponent = n
 		mantissa = mantissa[:i]
@@ -171,17 +206,16 @@ func (v *questionDecimal) UnmarshalJSON(raw []byte) error {
 	digits := strings.TrimLeft(whole+fraction, "0")
 	// Проверяем масштаб до умножения. Даже большая экспонента не требует
 	// выделять память под нули или округлять дробную часть.
-	shift := 6 + exponent - int64(len(fraction))
-	if shift < 0 || (digits != "" && int64(len(digits))+shift > 15) {
-		return errQuestionDecimal
+	shift := scale + exponent - int64(len(fraction))
+	if shift < 0 || (digits != "" && int64(len(digits))+shift > precision) {
+		return 0, false
 	}
 	if digits == "" {
-		*v = 0
-		return nil
+		return 0, true
 	}
 	units, err := strconv.ParseInt(digits, 10, 64)
 	if err != nil {
-		return errQuestionDecimal
+		return 0, false
 	}
 	for ; shift > 0; shift-- {
 		units *= 10
@@ -189,8 +223,7 @@ func (v *questionDecimal) UnmarshalJSON(raw []byte) error {
 	if negative {
 		units = -units
 	}
-	*v = questionDecimal(units)
-	return nil
+	return units, true
 }
 
 func (v questionDecimal) MarshalJSON() ([]byte, error) {
@@ -296,9 +329,9 @@ func (o *questionObject) finish() *questionError {
 	return nil
 }
 
-// Для запроса и сохранённого JSONB используется один контракт. При ошибке
-// не возвращаем даже частично разобранный документ для повторной записи.
-func parseQuestionData(kind questionType, raw json.RawMessage) (*questionData, *questionError) {
+// При чтении JSONB без проверки статуса восстанавливаем начальные значения.
+// При записи и публикации учитываем обязательные поля активного вопроса.
+func parseQuestionData(kind questionType, raw json.RawMessage, status ...questionStatus) (*questionData, *questionError) {
 	if !utf8.Valid(raw) || !json.Valid(raw) {
 		return nil, invalidQuestionField("data", "Некорректный JSON вопроса")
 	}
@@ -355,10 +388,11 @@ func parseQuestionData(kind questionType, raw json.RawMessage) (*questionData, *
 	}
 
 	ids := make(questionIDs)
+	requireTolerance := len(status) > 0 && status[0] == questionActive
 	data.Answers = make([]questionAnswer, len(answers))
 	for i, rawAnswer := range answers {
 		path := fmt.Sprintf("data.answers[%d]", i)
-		answer, problem := parseQuestionAnswer(kind, rawAnswer, path, ids)
+		answer, problem := parseQuestionAnswer(kind, rawAnswer, path, ids, requireTolerance)
 		if problem != nil {
 			return nil, problem
 		}
@@ -383,7 +417,7 @@ func (ids questionIDs) add(id, path string) *questionError {
 	return nil
 }
 
-func parseQuestionAnswer(kind questionType, raw json.RawMessage, path string, ids questionIDs) (questionAnswer, *questionError) {
+func parseQuestionAnswer(kind questionType, raw json.RawMessage, path string, ids questionIDs, requireTolerance bool) (questionAnswer, *questionError) {
 	o := readQuestionObject(raw, path)
 	var element questionElement
 	o.read("id", &element.ID)
@@ -401,7 +435,10 @@ func parseQuestionAnswer(kind questionType, raw json.RawMessage, path string, id
 		o.read("text", &a.Text)
 		answer = a
 	case questionNumerical:
-		a := &numericalAnswer{questionElement: element, Tolerance: new(questionDecimal)}
+		a := &numericalAnswer{questionElement: element}
+		if !requireTolerance {
+			a.Tolerance = new(questionDecimal)
+		}
 		o.read("value", &a.Value)
 		o.read("tolerance", &a.Tolerance)
 		if a.Tolerance != nil && *a.Tolerance < 0 {

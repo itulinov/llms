@@ -1,0 +1,214 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+func (e *questionError) writeBadRequest(w http.ResponseWriter) {
+	reply(w, http.StatusBadRequest, e)
+}
+
+// Для записи возвращаем тот же документ, который прошёл проверку.
+func validateQuestion(in questionInput) (*questionData, *questionError) {
+	switch in.Status {
+	case questionDraft, questionArchive:
+		return validateQuestionBase(in)
+	case questionActive:
+		return validateActiveQuestion(in)
+	default:
+		return nil, &questionError{Code: "question_invalid_status", Field: "status", Message: "Неизвестный статус вопроса"}
+	}
+}
+
+func validateQuestionBase(in questionInput) (*questionData, *questionError) {
+	if strings.TrimSpace(in.Title) == "" {
+		return nil, invalidQuestionField("title", "Заполните заголовок вопроса")
+	}
+	if points, ok := scaledQuestionNumber([]byte(in.DefaultPoints), 12, 4); !ok || points <= 0 {
+		return nil, invalidQuestionField("default_points", "Укажите баллы от 0,0001 до 99999999,9999 с точностью до 4 знаков после запятой")
+	}
+	// Разбор проверяет тип вопроса, структуру, UUID, точность и диапазоны
+	// всех заполненных чисел, в том числе в незавершённых вопросах.
+	data, problem := parseQuestionData(in.Type, in.Data, in.Status)
+	if problem != nil {
+		return nil, problem
+	}
+	if in.Type == questionMultipleResponse && data.Settings.MaxChoices != nil && *data.Settings.MaxChoices <= 0 {
+		return nil, invalidQuestionField("data.settings.max_choices", "Укажите положительное целое число вариантов")
+	}
+	return data, nil
+}
+
+// При публикации теста вызывается напрямую для каждого вопроса из БД.
+// Даже полностью заполненный черновик нельзя включить в публикацию.
+func validateActiveQuestion(in questionInput) (*questionData, *questionError) {
+	if in.Status != questionActive {
+		return nil, invalidQuestionField("status", "Вопрос должен быть активным")
+	}
+	data, problem := validateQuestionBase(in)
+	if problem != nil {
+		return nil, problem
+	}
+	if in.Content == nil || strings.TrimSpace(*in.Content) == "" {
+		return nil, invalidQuestionField("content", "Заполните формулировку вопроса")
+	}
+	switch in.Type {
+	case questionMultipleChoice, questionMultipleResponse:
+		problem = validateChoiceAnswers(in.Type, data)
+	case questionGapFill:
+		problem = validateGapAnswers(data)
+	case questionNumerical:
+		problem = validateNumericalAnswers(data.Answers)
+	case questionMatchItem:
+		problem = validateMatchAnswers(data.Answers)
+	case questionOrder:
+		problem = validateOrderAnswers(data.Answers)
+	}
+	if problem != nil {
+		return nil, problem
+	}
+	return data, nil
+}
+
+// Нормализуем только ключи сравнения. Тексты в документе остаются исходными.
+func visualQuestionText(text string) string {
+	return strings.ToLower(strings.Join(strings.Fields(text), " "))
+}
+
+func validateChoiceAnswers(kind questionType, data *questionData) *questionError {
+	if len(data.Answers) < 2 {
+		return invalidQuestionField("data.answers", "Добавьте хотя бы два варианта ответа")
+	}
+	seen := make(map[string]bool)
+	correct := 0
+	for i, answer := range data.Answers {
+		a := answer.(*choiceAnswer)
+		path := fmt.Sprintf("data.answers[%d]", i)
+		key := visualQuestionText(a.Text)
+		if key == "" {
+			return invalidQuestionField(path+".text", "Заполните текст ответа")
+		}
+		if seen[key] {
+			return invalidQuestionField(path+".text", "Вариант ответа повторяется")
+		}
+		seen[key] = true
+		if a.IsCorrect {
+			correct++
+			if kind == questionMultipleChoice && correct > 1 {
+				return invalidQuestionField(path+".is_correct", "Можно отметить только один правильный ответ")
+			}
+		}
+	}
+	if kind == questionMultipleChoice {
+		if correct == 0 {
+			return invalidQuestionField("data.answers[0].is_correct", "Отметьте один правильный ответ")
+		}
+		return nil
+	}
+	if correct == 0 {
+		return invalidQuestionField("data.answers[0].is_correct", "Отметьте хотя бы один правильный ответ")
+	}
+	if limit := data.Settings.MaxChoices; limit != nil && (*limit < correct || *limit > len(data.Answers)) {
+		return invalidQuestionField("data.settings.max_choices",
+			fmt.Sprintf("Максимальное количество вариантов должно быть от %d до %d", correct, len(data.Answers)))
+	}
+	return nil
+}
+
+func validateGapAnswers(data *questionData) *questionError {
+	if len(data.Answers) == 0 {
+		return invalidQuestionField("data.answers", "Добавьте хотя бы один допустимый ответ")
+	}
+	seen := make(map[string]bool)
+	for i, answer := range data.Answers {
+		key := answer.(*textAnswer).Text
+		path := fmt.Sprintf("data.answers[%d].text", i)
+		trimmed := strings.TrimSpace(key)
+		if trimmed == "" {
+			return invalidQuestionField(path, "Заполните текст ответа")
+		}
+		if *data.Grading.TrimSpaces {
+			key = trimmed
+		}
+		if !*data.Grading.CaseSensitive {
+			key = strings.ToLower(key)
+		}
+		if seen[key] {
+			return invalidQuestionField(path, "Допустимый ответ повторяется")
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+func validateNumericalAnswers(answers []questionAnswer) *questionError {
+	if len(answers) == 0 {
+		return invalidQuestionField("data.answers", "Добавьте хотя бы одно числовое значение")
+	}
+	type numericKey struct{ value, tolerance questionDecimal }
+	seen := make(map[numericKey]bool)
+	for i, answer := range answers {
+		a := answer.(*numericalAnswer)
+		path := fmt.Sprintf("data.answers[%d]", i)
+		if a.Value == nil {
+			return invalidQuestionField(path+".value", "Заполните числовое значение")
+		}
+		if a.Tolerance == nil {
+			return invalidQuestionField(path+".tolerance", "Заполните допуск")
+		}
+		key := numericKey{*a.Value, *a.Tolerance}
+		if seen[key] {
+			return invalidQuestionField(path+".value", "Числовое значение с таким допуском уже есть")
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+func validateMatchAnswers(answers []questionAnswer) *questionError {
+	if len(answers) < 2 {
+		return invalidQuestionField("data.answers", "Добавьте хотя бы две пары")
+	}
+	left := make(map[string]bool)
+	for i, answer := range answers {
+		pair := answer.(*matchAnswer)
+		path := fmt.Sprintf("data.answers[%d]", i)
+		key := visualQuestionText(pair.Left.Text)
+		if key == "" {
+			return invalidQuestionField(path+".left.text", "Заполните левый элемент пары")
+		}
+		if left[key] {
+			return invalidQuestionField(path+".left.text", "Левый элемент пары повторяется")
+		}
+		left[key] = true
+		if strings.TrimSpace(pair.Right.Text) == "" {
+			return invalidQuestionField(path+".right.text", "Заполните правый элемент пары")
+		}
+	}
+	return nil
+}
+
+func validateOrderAnswers(answers []questionAnswer) *questionError {
+	if len(answers) < 2 {
+		return invalidQuestionField("data.answers", "Добавьте хотя бы два элемента")
+	}
+	seen := make(map[string]bool)
+	for i, answer := range answers {
+		a := answer.(*orderAnswer)
+		path := fmt.Sprintf("data.answers[%d]", i)
+		key := visualQuestionText(a.Text)
+		if key == "" {
+			return invalidQuestionField(path+".text", "Заполните текст ответа")
+		}
+		if seen[key] {
+			return invalidQuestionField(path+".text", "Элемент ранжирования повторяется")
+		}
+		seen[key] = true
+		if a.CorrectOrder != i+1 {
+			return invalidQuestionField(path+".correct_order", "Порядок элемента должен совпадать с его позицией")
+		}
+	}
+	return nil
+}
