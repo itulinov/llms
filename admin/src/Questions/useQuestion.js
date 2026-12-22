@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { structureApi } from '../structure-api'
 import {
@@ -38,7 +38,7 @@ export function useQuestion(props) {
     const [notice, setNotice] = useState('')
     const lifetime = useRef(null)
     const saving = useRef(false)
-    const original = saved && getQuestionDraft(saved)
+    const original = useMemo(() => saved && getQuestionDraft(saved), [saved])
     const card = draft ?? original
     const dirty = Boolean(draft)
     useDirtyGuard(dirty, onDirty)
@@ -92,6 +92,10 @@ export function useQuestion(props) {
         setNotice('')
     }
 
+    function updateData(changes) {
+        update('data', { ...card.data, ...changes })
+    }
+
     function showInvalidField() {
         if (page !== 'general') {
             flushSync(() => setPage('general'))
@@ -141,7 +145,7 @@ export function useQuestion(props) {
     }
 
     return {
-        saved, card, update, save, busy, dirty, error, notice,
+        saved, card, update, updateData, save, busy, dirty, error, notice,
         page, setPage, showInvalidField
     }
 }

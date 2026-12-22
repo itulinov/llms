@@ -1,0 +1,55 @@
+.block {
+    padding: 8px 12px 12px;
+    border: 1px solid #d5deef;
+    border-radius: 4px;
+    background: #f4f6fb;
+}
+.header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    color: #202b3b;
+}
+.position {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.actions {
+    display: flex;
+    margin-left: auto;
+}
+.actions button {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border: 0;
+    border-radius: 3px;
+    color: #295cb5;
+    background: transparent;
+    font-size: 19px;
+    cursor: pointer;
+}
+.actions button:disabled {
+    color: #a4b1c8;
+    cursor: default;
+}
+.actions button:enabled:hover {
+    background: #e2e9fa;
+}
+.actions button:focus-visible {
+    outline: 2px solid currentColor;
+}
+.actions .remove {
+    color: #ac3434;
+}
+.actions .remove:hover:enabled {
+    background: #fce4e4;
+}
+@media (pointer: coarse) {
+    .actions button {
+        width: 40px;
+        height: 40px;
+    }
+}

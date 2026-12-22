@@ -492,6 +492,251 @@ async function checkQuestionCard(browser) {
     await page.close()
 }
 
+const answerLabels = {
+    multiple_choice: ['Добавить ответ', 'Ответ'],
+    multiple_response: ['Добавить ответ', 'Ответ'],
+    gap_fill: ['Добавить допустимый ответ', 'Допустимый ответ'],
+    numerical_fill_in_blank: ['Добавить значение', 'Значение'],
+    match_item: ['Добавить пару', 'Левый элемент'],
+    order: ['Добавить элемент', 'Элемент']
+}
+const rawText = '  <b>Москва</b>\n**столица**  '
+const limitLabel = 'Максимальное количество выбираемых вариантов ответа'
+const deviation = 'Допустимое отклонение'
+
+function textField(scope, name) {
+    return scope.getByRole('textbox', { name, exact: true })
+}
+
+async function checkFocus(field) {
+    assert.ok(await field.evaluate(node => node === document.activeElement))
+}
+
+async function fillNumbers(card, first, second) {
+    const value = textField(first, 'Значение')
+    const tolerance = textField(first, deviation)
+    assert.equal(await value.inputValue(), '')
+    assert.equal(await tolerance.inputValue(), '0')
+    const save = button(card, 'Сохранить')
+    const alert = card.getByRole('alert')
+    for (const [input, message] of [
+        ['-', /Введите число/],
+        ['0.0000001', /не более 6 знаков/],
+        ['1000000000', /Модуль числа/]
+    ]) {
+        await value.fill(input)
+        await save.click()
+        await alert.filter({ hasText: message }).waitFor()
+        assert.equal(await value.inputValue(), input)
+    }
+    await value.fill('-999999999,999999')
+    await tolerance.fill('-0,1')
+    await save.click()
+    await alert.filter({ hasText: /Допуск не может быть отрицательным/ })
+        .waitFor()
+    await tolerance.fill('0.000001')
+    await textField(second, deviation).fill('')
+}
+
+async function fillChoices(card, type, first, second) {
+    const single = type === 'multiple_choice'
+    const role = single ? 'radio' : 'checkbox'
+    const name = 'Правильный ответ'
+    const a = first.getByRole(role, { name })
+    const b = second.getByRole(role, { name })
+    await a.check()
+    await b.check()
+    assert.equal(await a.isChecked(), !single)
+    assert.ok(await b.isChecked())
+    if (!single) {
+        const limit = textField(card, limitLabel)
+        assert.equal(await limit.inputValue(), '')
+        for (const invalid of ['0', '1,5']) {
+            await limit.fill(invalid)
+            await button(card, 'Сохранить').click()
+            await card.getByRole('alert')
+                .filter({ hasText: /положительное целое/ }).waitFor()
+        }
+        await limit.fill('')
+    }
+}
+
+function checkAnswerIds(type, answers) {
+    const ids = answers.map(answer => answer.id)
+    if (type === 'match_item') {
+        for (const { left, right } of answers) {
+            ids.push(left.id, right.id)
+        }
+    }
+    const v4 = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/
+    assert.equal(new Set(ids).size, ids.length)
+    for (const id of ids) {
+        assert.match(id, v4)
+    }
+}
+
+function checkInitialAnswers(type, data) {
+    const [a, b] = data.answers
+    assert.equal(data.answers.length, 2)
+    checkAnswerIds(type, data.answers)
+    if (type === 'numerical_fill_in_blank') {
+        assert.deepEqual([a.value, a.tolerance], [-999999999.999999, 0.000001])
+        assert.deepEqual([b.value, b.tolerance], [null, null])
+        return
+    }
+    if (type === 'match_item') {
+        assert.deepEqual([a.left.text, b.left.text], [rawText, 'Казань'])
+        assert.deepEqual([a.right.text, b.right.text], ['Россия', 'Россия'])
+        return
+    }
+    assert.deepEqual([a.text, b.text], [rawText, 'Казань'])
+    if (type === 'order') {
+        assert.deepEqual([a.correct_order, b.correct_order], [1, 2])
+    }
+    if (type === 'multiple_response') {
+        assert.equal(data.settings.max_choices, null)
+        assert.deepEqual([a.is_correct, b.is_correct], [true, true])
+    }
+    if (type === 'multiple_choice') {
+        assert.deepEqual([a.is_correct, b.is_correct], [false, true])
+    }
+}
+
+async function editMovedAnswers(type, row, input, answers) {
+    const [second, first] = structuredClone(answers)
+    if (type === 'numerical_fill_in_blank') {
+        await input(1).fill('0')
+        await textField(row(1), deviation).fill('999999999,999999')
+        first.value = 0
+        first.tolerance = 999999999.999999
+        return [first, second]
+    }
+
+    if (type === 'match_item') {
+        await textField(row(1), 'Правый элемент').fill('Россия\nРФ')
+        first.right.text = 'Россия\nРФ'
+        return [first, second]
+    }
+
+    await input(1).fill('Казань!')
+    first.text = 'Казань!'
+    if (type === 'order') {
+        first.correct_order = 1
+        second.correct_order = 2
+    }
+    return [first, second]
+}
+
+async function checkAnswerEditor(browser, type, title) {
+    const { page, testing, errors, writes } = await openAdmin(browser)
+    await testing.click()
+    await button(page, 'Новая запись').click()
+    const card = page.getByRole('dialog')
+    await textField(card, 'Заголовок').fill(title)
+    await card.getByRole('combobox', { name: 'Тип' }).selectOption(type)
+    const [addLabel, label] = answerLabels[type]
+    const add = button(card, addLabel)
+    const row = i => card.getByRole('group', { name: 'Ответ ' + i, exact: true })
+    const input = i => textField(row(i), label)
+    const up = i => button(row(i), 'Переместить вверх')
+    const down = i => button(row(i), 'Переместить вниз')
+    const remove = i => button(row(i), 'Удалить ответ')
+    const single = type === 'multiple_choice'
+    const multiple = type === 'multiple_response'
+    const number = type === 'numerical_fill_in_blank'
+    const match = type === 'match_item'
+    assert.equal(await textField(card, limitLabel).count(), multiple ? 1 : 0)
+    assert.equal(await row(1).count(), 0)
+    await add.press('Enter')
+    await checkFocus(input(1))
+    assert.ok(await up(1).isDisabled())
+    assert.ok(await down(1).isDisabled())
+    await add.click()
+    await checkFocus(input(2))
+    assert.ok(await down(1).isEnabled())
+    assert.ok(await up(2).isEnabled())
+    assert.ok(await down(2).isDisabled())
+
+    if (number) {
+        await fillNumbers(card, row(1), row(2))
+    } else {
+        await input(1).fill(rawText)
+        await input(2).fill('Казань')
+        if (match) {
+            await textField(row(1), 'Правый элемент').fill('Россия')
+            await textField(row(2), 'Правый элемент').fill('Россия')
+        }
+        if (single || multiple) {
+            await fillChoices(card, type, row(1), row(2))
+        }
+    }
+    assert.equal(writes.length, 0)
+    await button(card, 'Сохранить').click()
+    await card.getByText('Вопрос сохранён').waitFor()
+    assert.equal(writes[0].method, 'POST')
+    assert.equal(writes[0].body.type, type)
+    const { data } = writes[0].body
+    checkInitialAnswers(type, data)
+    await checkGuard(page, false)
+
+    const original = await input(2).elementHandle()
+    await add.click()
+    await checkFocus(input(3))
+    await up(2).click()
+    await down(2).click()
+    await remove(2).click()
+    await checkFocus(input(2))
+    assert.equal(await row(3).count(), 0)
+    assert.ok(await input(1).evaluate((node, prev) => node === prev, original))
+    const expected = number ? '-999999999.999999' : rawText
+    assert.equal(await input(2).inputValue(), expected)
+    assert.ok(await down(2).isDisabled())
+    for (const i of [1, 2]) {
+        await row(i).getByText(i + '.', { exact: true }).waitFor()
+    }
+
+    const edited = await editMovedAnswers(type, row, input, data.answers)
+    if (multiple) {
+        await textField(card, limitLabel).fill('2')
+    }
+    if (single || multiple) {
+        const role = single ? 'radio' : 'checkbox'
+        assert.ok(await row(1).getByRole(role).isChecked())
+        assert.equal(await row(2).getByRole(role).isChecked(), multiple)
+    }
+    await button(card, 'Сохранить и закрыть').click()
+    await card.waitFor({ state: 'hidden' })
+    assert.equal(writes.length, 2)
+    assert.equal(writes[1].method, 'PUT')
+    const saved = writes[1].body.data
+    assert.deepEqual(saved.answers, edited)
+    if (multiple) {
+        assert.equal(saved.settings.max_choices, 2)
+    }
+
+    await page.getByRole('row', { name: title, exact: true }).dblclick()
+    await input(2).waitFor()
+    if (number) {
+        assert.equal(await input(1).inputValue(), '0')
+        const tolerance = textField(row(1), deviation)
+        assert.equal(await tolerance.inputValue(), '999999999.999999')
+    } else {
+        assert.equal(await input(2).inputValue(), rawText)
+        assert.equal(await row(2).locator('b, strong').count(), 0)
+    }
+    if (multiple) {
+        assert.equal(await textField(card, limitLabel).inputValue(), '2')
+    }
+    await checkGuard(page, false)
+    await remove(2).click()
+    await checkFocus(input(1))
+    await remove(1).click()
+    await checkFocus(add)
+    await checkGuard(page, true)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkLoadError(browser) {
     const { page, testing, errors } = await openAdmin(browser)
     await testing.click()
@@ -566,6 +811,10 @@ try {
     await checkDesktop(browser)
     await checkTouch(browser)
     await checkQuestionCard(browser)
+    for (const [type, title] of questionTypes) {
+        await checkAnswerEditor(browser, type, title)
+        console.log('PASS Firefox: редактор «' + title + '»')
+    }
     await checkLoadError(browser)
     await checkCloseDuringLoad(browser)
     console.log('PASS Firefox: создание, сохранение, автор и защита карточки')

@@ -1,11 +1,19 @@
+import {
+    canEditAnswers,
+    getAnswerDataByType,
+    getAnswerDraftByType,
+    getQuestionTypes
+} from './answers.js'
+
 export function getQuestionTypeLabels() {
+    const types = getQuestionTypes()
     return {
-        multiple_choice: 'Единственный выбор',
-        multiple_response: 'Множественный выбор',
-        gap_fill: 'Текстовый ввод',
-        numerical_fill_in_blank: 'Цифровой ввод',
-        match_item: 'Соответствие',
-        order: 'Ранжирование'
+        [types.single]: 'Единственный выбор',
+        [types.multiple]: 'Множественный выбор',
+        [types.gap]: 'Текстовый ввод',
+        [types.numerical]: 'Цифровой ввод',
+        [types.match]: 'Соответствие',
+        [types.order]: 'Ранжирование'
     }
 }
 
@@ -18,18 +26,19 @@ export function getQuestionStatusLabels() {
 }
 
 export function getQuestionOptionsByType(type) {
-    if (type === 'multiple_choice') {
+    const types = getQuestionTypes()
+    if (type === types.single) {
         return { settings: { shuffle_answers: false }, grading: {} }
     }
 
-    if (type === 'multiple_response') {
+    if (type === types.multiple) {
         return {
             settings: { shuffle_answers: false, max_choices: null },
             grading: {}
         }
     }
 
-    if (type === 'gap_fill') {
+    if (type === types.gap) {
         return {
             settings: {},
             grading: { case_sensitive: false, trim_spaces: true }
@@ -40,7 +49,8 @@ export function getQuestionOptionsByType(type) {
 }
 
 export function newQuestion() {
-    const type = 'multiple_choice'
+    const types = getQuestionTypes()
+    const type = types.single
     const options = getQuestionOptionsByType(type)
     return {
         code: '',
@@ -71,13 +81,14 @@ export function checkQuestionResponse(record, expectedId) {
     const validData = data?.schema_version === 1 && Array.isArray(data.answers) &&
         data.settings && data.grading && data.feedback &&
         typeof data.comment === 'string'
-    if (!validCard || !validData) {
+    if (!validCard || !validData || !canEditAnswers(record.type, data.answers)) {
         throw new Error('Не удалось прочитать карточку вопроса.')
     }
 }
 
 export function getQuestionDraft(record) {
     const points = String(record.default_points)
+    const data = getAnswerDraftByType(record.type, record.data)
     return {
         code: record.code ?? '',
         title: record.title,
@@ -85,7 +96,7 @@ export function getQuestionDraft(record) {
         status: record.status,
         default_points: points,
         content: record.content ?? '',
-        data: record.data
+        data
     }
 }
 
@@ -128,8 +139,9 @@ function parsePoints(input) {
 }
 
 export function getQuestionBody(draft, saved) {
-    const { code, title, type, status, content, data } = draft
+    const { code, title, type, status, content } = draft
     const points = parsePoints(draft.default_points)
+    const data = getAnswerDataByType(type, draft.data)
     const storedCode = code.trim() ? code : null
     const body = {
         code: storedCode,
@@ -154,4 +166,26 @@ export function getUsageMessage(record) {
         return 'Вопрос не используется в тестах'
     }
     return 'Количество связанных тестов — ' + record.tests_count
+}
+
+export function getAnswerLabelsByType(type) {
+    const types = getQuestionTypes()
+    if (type === types.numerical) {
+        return { add: 'Добавить значение' }
+    }
+
+    if (type === types.match) {
+        return { add: 'Добавить пару' }
+    }
+
+    if (type === types.gap) {
+        return { add: 'Добавить допустимый ответ', text: 'Допустимый ответ' }
+    }
+
+    if (type === types.order) {
+        return { add: 'Добавить элемент', text: 'Элемент' }
+    }
+
+    const control = type === types.single ? 'radio' : 'checkbox'
+    return { add: 'Добавить ответ', text: 'Ответ', control }
 }

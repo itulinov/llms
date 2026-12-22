@@ -3,6 +3,7 @@ import RecordCard from '../RecordCard'
 import CardHeader from '../RecordCard/CardHeader'
 import CardMessage from '../RecordCard/CardMessage'
 import GeneralFields from './GeneralFields'
+import QuestionAnswers from './QuestionAnswers'
 import { useQuestion } from './useQuestion'
 import { getUsageMessage } from './helpers'
 import styles from './QuestionCard.module.css'
@@ -31,7 +32,7 @@ export default function QuestionCard(props) {
     const usage = getUsageMessage(saved)
 
     function changeComment(event) {
-        update('data', { ...card.data, comment: event.target.value })
+        model.updateData({ comment: event.target.value })
     }
 
     return (
@@ -45,6 +46,7 @@ export default function QuestionCard(props) {
                 onInvalidCapture={model.showInvalidField}>
                 <div hidden={hideGeneral}>
                     <GeneralFields card={card} update={update} />
+                    <QuestionAnswers card={card} updateData={model.updateData} />
                 </div>
                 <label hidden={hideAdditional}>
                     Комментарий

@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseAnswerNumber } from '../admin/src/Questions/answers.js'
+import {
+    addAnswer,
+    changeAnswer,
+    moveAnswer,
+    newAnswerId,
+    parseAnswerNumber,
+    removeAnswer
+} from '../admin/src/Questions/answers.js'
 import {
     canChangeQuestionType,
     checkQuestionResponse,
@@ -104,6 +111,21 @@ test('Повреждённая или чужая карточка не заме�
     }
 })
 
+test('Нельзя открыть повреждённые ответы как пустые поля', () => {
+    const id = newAnswerId()
+    for (const [type, answer] of [
+        ['multiple_choice', { id, text: '', is_correct: 'false' }],
+        ['gap_fill', null],
+        ['numerical_fill_in_blank', { id, value: '1', tolerance: 0 }],
+        ['match_item', { id, left: { id: newAnswerId(), text: 'Москва' } }],
+        ['order', { id, text: {} }]
+    ]) {
+        const record = { ...questionWithAnswers(type), id: 'a', revision: 1 }
+        record.data.answers = [answer]
+        assert.throws(() => checkQuestionResponse(record, 'a'), /карточку/)
+    }
+})
+
 test('Изменение общих полей оставляет ответы и настройки неизменными', () => {
     const record = newQuestion()
     const { data } = record
@@ -120,6 +142,167 @@ test('Изменение общих полей оставляет ответы �
     draft.title = 'Столица'
     const body = getQuestionBody(draft, record)
     assert.deepEqual(body.data, data)
+})
+
+const uuidV4 = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/
+
+test('UUID ответа использует randomUUID и поддерживает HTTP без него', t => {
+    const native = t.mock.method(crypto, 'randomUUID')
+    assert.match(newAnswerId(), uuidV4)
+    assert.equal(native.mock.callCount(), 1)
+    const source = { getRandomValues: bytes => bytes.fill(255) }
+    const fallback = newAnswerId(source)
+    assert.equal(fallback, 'ffffffff-ffff-4fff-bfff-ffffffffffff')
+})
+
+const initialAnswers = [
+    ['multiple_choice', { text: '', is_correct: false }],
+    ['multiple_response', { text: '', is_correct: false }],
+    ['gap_fill', { text: '' }],
+    ['numerical_fill_in_blank', { value: '', tolerance: '0' }],
+    ['match_item', { left: { text: '' }, right: { text: '' } }],
+    ['order', { text: '', correct_order: 1 }]
+]
+
+for (const [type, initial] of initialAnswers) {
+    test(type + ' сохраняет UUID при изменении порядка и удалении', () => {
+        const one = addAnswer(type, [])
+        const two = addAnswer(type, one)
+        const three = addAnswer(type, two)
+        const ids = three.map(answer => answer.id)
+        const first = structuredClone(one[0])
+        delete first.id
+        if (type === 'match_item') {
+            delete first.left.id
+            delete first.right.id
+            for (const pair of three) {
+                ids.push(pair.left.id, pair.right.id)
+            }
+        }
+        assert.deepEqual(first, initial)
+        for (const id of ids) {
+            assert.match(id, uuidV4)
+        }
+        assert.equal(new Set(ids).size, ids.length)
+        const before = structuredClone(three)
+        assert.equal(moveAnswer(type, three, 0, -1), three)
+        assert.equal(moveAnswer(type, three, 2, 1), three)
+        const up = moveAnswer(type, three, 2, -1)
+        const down = moveAnswer(type, up, 0, 1)
+        const remaining = removeAnswer(type, down, 1)
+        assert.deepEqual(three, before)
+        assert.deepEqual(remaining.map(a => a.id), [ids[2], ids[1]])
+        if (type === 'order') {
+            for (const items of [one, two, three, up, down, remaining]) {
+                items.forEach((a, i) => assert.equal(a.correct_order, i + 1))
+            }
+        } else {
+            assert.deepEqual(remaining, [three[2], three[1]])
+        }
+    })
+}
+
+test('Добавление элемента исправляет пропуски в порядке черновика', () => {
+    const saved = [{ id: newAnswerId(), text: 'Начало', correct_order: 0 }]
+    const answers = addAnswer('order', saved)
+    assert.deepEqual(answers.map(answer => answer.correct_order), [1, 2])
+    assert.equal(answers[0].id, saved[0].id)
+    assert.equal(saved[0].correct_order, 0)
+})
+
+for (const type of ['multiple_choice', 'multiple_response']) {
+    test(type + ' сохраняет правильность вместе с текстом и UUID', () => {
+        const one = addAnswer(type, [])
+        const two = addAnswer(type, one)
+        const text = '  <b>Текст</b>\n**ответ**  '
+        const edited = changeAnswer(type, two, 1, 'text', text)
+        const first = changeAnswer(type, edited, 0, 'is_correct', true)
+        const both = changeAnswer(type, first, 1, 'is_correct', true)
+        const moved = moveAnswer(type, both, 1, -1)
+        assert.deepEqual(moved, [
+            { ...two[1], text, is_correct: true },
+            { ...two[0], is_correct: type === 'multiple_response' }
+        ])
+        assert.equal(first[0].is_correct, true)
+        assert.equal(first[1].is_correct, false)
+        assert.equal(two[1].text, '')
+    })
+}
+
+test('Редактирование пары сохраняет обе стороны и их UUID', () => {
+    const type = 'match_item'
+    const initial = addAnswer(type, [])
+    const left = changeAnswer(type, initial, 0, 'left', 'Москва')
+    const right = changeAnswer(type, left, 0, 'right', '  Россия\nРФ ')
+    const [pair] = initial
+    assert.deepEqual(right[0], {
+        id: pair.id,
+        left: { id: pair.left.id, text: 'Москва' },
+        right: { id: pair.right.id, text: '  Россия\nРФ ' }
+    })
+    assert.equal(pair.left.text, '')
+    assert.equal(left[0].right.text, '')
+})
+
+function questionWithAnswers(type) {
+    const record = newQuestion()
+    const options = getQuestionOptionsByType(type)
+    return { ...record, type, data: { ...record.data, ...options } }
+}
+
+test('max_choices допускает пустое значение или положительное целое', () => {
+    const record = questionWithAnswers('multiple_response')
+    record.data.settings.shuffle_answers = true
+    record.data.settings.max_choices = 3
+    const draft = getQuestionDraft(record)
+    const original = getQuestionBody(draft, record)
+    assert.deepEqual(original.data, record.data)
+    for (const [raw, expected] of [['', null], ['  ', null], ['02', 2]]) {
+        draft.data.settings.max_choices = raw
+        const body = getQuestionBody(draft, record)
+        assert.deepEqual(body.data.settings, {
+            max_choices: expected, shuffle_answers: true
+        })
+    }
+    for (const raw of ['0', '-1', '1.1', '1e2', '9007199254740993']) {
+        draft.data.settings.max_choices = raw
+        assert.throws(() => getQuestionBody(draft, record), {
+            name: 'RangeError', field: 'data.settings.max_choices'
+        })
+    }
+    assert.equal(record.data.settings.max_choices, 3)
+})
+
+test('Числовые строки проверяются только при подготовке тела запроса', () => {
+    const type = 'numerical_fill_in_blank'
+    const record = questionWithAnswers(type)
+    record.data.answers = [
+        { id: newAnswerId(), value: null, tolerance: 0 },
+        { id: newAnswerId(), value: -999999999.999999, tolerance: null }
+    ]
+    const draft = getQuestionDraft(record)
+    const [a, b] = draft.data.answers
+    assert.deepEqual([a.value, a.tolerance], ['', '0'])
+    assert.deepEqual([b.value, b.tolerance], ['-999999999.999999', ''])
+    const original = getQuestionBody(draft, record)
+    assert.deepEqual(original.data, record.data)
+    b.value = '-'
+    assert.throws(() => getQuestionBody(draft, record), {
+        name: 'RangeError', field: 'data.answers[1].value'
+    })
+    assert.equal(b.value, '-')
+    b.value = '0'
+    b.tolerance = '-0,1'
+    assert.throws(() => getQuestionBody(draft, record), {
+        name: 'RangeError', field: 'data.answers[1].tolerance'
+    })
+    b.tolerance = '999999999,999999'
+    const edited = getQuestionBody(draft, record)
+    assert.deepEqual(edited.data.answers[1], {
+        id: b.id, value: 0, tolerance: 999999999.999999
+    })
+    assert.equal(record.data.answers[1].value, -999999999.999999)
+    assert.equal(b.tolerance, '999999999,999999')
 })
 
 test('Числовой эталон сохраняет точную десятичную запись в JSON', () => {
