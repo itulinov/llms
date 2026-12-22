@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"reflect"
+	"regexp"
 	"testing"
 )
 
@@ -34,6 +36,63 @@ func checkBuilderJSON(t *testing.T, value any, want string) {
 	got := builderJSON(t, value)
 	if !reflect.DeepEqual(decode(got), decode([]byte(want))) {
 		t.Fatalf("получено %s, ожидалось %s", got, want)
+	}
+}
+
+func TestBuilderREADME(t *testing.T) {
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := regexp.MustCompile("(?ms)^```json test-builder ([a-z-]+)\\r?\\n(.+?)^```\\r?$")
+	examples := make(map[string]json.RawMessage)
+	for _, block := range blocks.FindAllSubmatch(readme, -1) {
+		name, raw := string(block[1]), block[2]
+		if examples[name] != nil || !json.Valid(raw) {
+			t.Fatalf("повторный или некорректный пример %q в README.md", name)
+		}
+		examples[name] = raw
+	}
+	for _, name := range []string{"minimal", "settings", "section-inherited", "section-overrides",
+		"item-inherited", "item-custom", "scale", "card"} {
+		if examples[name] == nil {
+			t.Fatalf("в README.md нет примера %q", name)
+		}
+	}
+
+	checkBuilderJSON(t, examples["minimal"], minimalTestDocument)
+	for _, name := range []string{"minimal", "settings"} {
+		data, problem := parseTestData(examples[name])
+		if problem != nil {
+			t.Fatalf("%s: %v", name, problem)
+		}
+		checkBuilderJSON(t, data, string(examples["settings"]))
+	}
+	var card testCard
+	if err := json.Unmarshal(examples["card"], &card); err != nil {
+		t.Fatal(err)
+	}
+	// Обратная сериализация выявляет лишние и пропущенные поля ответа API.
+	checkBuilderJSON(t, card, string(examples["card"]))
+	if len(card.Sections) != 2 || len(card.Sections[0].Items) != 1 || len(card.Sections[1].Items) != 2 {
+		t.Fatal("в примере нужны два раздела с одним и двумя вопросами")
+	}
+	if !card.CanPublish || len(card.publicationWarnings()) != 0 || !card.HasUnpublishedChanges ||
+		card.PublishedVersion != nil || card.PublishedAt != nil || card.Status != "active" {
+		t.Fatal("ожидался готовый активный тест без публикации")
+	}
+
+	// Проверяем тот же набор полей, который сервер сравнивает при повторе POST.
+	fields := testCreationFields(card.testInput)
+	in := checkBuilderInput(t, builderJSON(t, fields), "")
+	checkBuilderJSON(t, in.Data.GradingScale, string(examples["scale"]))
+	for i, name := range []string{"section-inherited", "section-overrides"} {
+		section := in.Sections[i]
+		section.Items = []testItem{}
+		checkBuilderJSON(t, section, string(examples[name]))
+	}
+	for i, name := range []string{"item-inherited", "item-custom"} {
+		checkBuilderJSON(t, in.Sections[i].Items[0], string(examples[name]))
 	}
 }
 

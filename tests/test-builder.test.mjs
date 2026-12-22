@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { createElement } from '../admin/node_modules/react/index.js'
 import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
@@ -67,6 +68,7 @@ import {
 } from '../admin/src/Tests/numbers.js'
 import {
     checkTestResponse,
+    checkTestWrite,
     isTestUUID
 } from '../admin/src/Tests/testResponse.js'
 import {
@@ -74,6 +76,55 @@ import {
     readRelatedQuestions,
     readTest
 } from '../admin/src/Tests/testSave.js'
+
+function getBuilderExamples() {
+    const path = new URL('../README.md', import.meta.url)
+    const readme = readFileSync(path, 'utf8')
+    const blocks = /^```json test-builder ([a-z-]+)\r?\n(.+?)^```\r?$/gms
+    const examples = {}
+    for (const [, name, raw] of readme.matchAll(blocks)) {
+        assert.equal(Object.hasOwn(examples, name), false, name)
+        examples[name] = JSON.parse(raw)
+    }
+    return examples
+}
+
+test('README согласует настройки, состав и баллы с формой Admin', () => {
+    const examples = getBuilderExamples()
+    const initial = newTest()
+    assert.deepEqual(examples.minimal, { schema_version: 1 })
+    assert.deepEqual(examples.settings, initial.data)
+
+    const record = examples.card
+    checkTestResponse(record)
+    const { original, questions } = getTestState({ record })
+    const body = getTestBody(original, record)
+    checkTestWrite(record, record.id, body)
+    assert.equal(body.revision, record.revision)
+    assert.deepEqual(body.data, record.data)
+    assert.deepEqual(body.data.grading_scale, examples.scale)
+    assert.equal(original.time_limit_minutes, '1.5')
+    const [main, practice] = body.sections
+    assert.deepEqual({ ...main, items: [] }, examples['section-inherited'])
+    assert.deepEqual({ ...practice, items: [] }, examples['section-overrides'])
+    assert.deepEqual(main.items, [examples['item-inherited']])
+    assert.deepEqual(practice.items[0], examples['item-custom'])
+    assert.equal(main.items[0].points, null)
+    assert.equal(practice.items[0].points, 2.5001)
+
+    const parent = body.data.navigation
+    const inherited = getEffectiveNavigation(parent, main.data.navigation)
+    const overrides = getEffectiveNavigation(parent, practice.data.navigation)
+    assert.deepEqual(inherited, parent)
+    assert.deepEqual(overrides, {
+        mode: 'free', allow_back: true, allow_skip: false
+    })
+    const summary = getTestSummary(original, questions)
+    assert.equal(summary.test.ready, record.can_publish)
+    assert.equal(summary.test.selected, 2)
+    assert.equal(summary.test.minimum, 45001n)
+    assert.equal(summary.test.maximum, 50000n)
+})
 
 function placement(points = null) {
     const id = crypto.randomUUID()
@@ -681,20 +732,8 @@ test('Границы проверяются до записи, ошибка ук
 })
 
 test('Контракт успешности использует пороги до округления процента', () => {
-    const saved = newTest()
-    saved.sections.push(newTestSection('Раздел без порога'))
+    const { card: saved } = getBuilderExamples()
     const card = getTestDraft(saved)
-    card.passing_percent = '75'
-    card.sections[0].passing_percent = '60,01'
-    card.data.grading_scale = {
-        enabled: true,
-        boundaries: [
-            { percent: '0', grade: 'Неудовлетворительно' },
-            { percent: '60', grade: 'Удовлетворительно' },
-            { percent: '75', grade: 'Хорошо' },
-            { percent: '90', grade: 'Отлично' }
-        ]
-    }
     // В примерах максимум теста 100000, у первого раздела 50000.
     // Второй раздел не имеет порога и не добавляет условия успешности.
     for (const [score, sectionScore, require, passed, grade, display] of [
