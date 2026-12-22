@@ -1,0 +1,174 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type pgTestStore struct{ pool *pgxpool.Pool }
+
+// Общий снимок для total и страницы, включая offset за последней строкой.
+// Оба аргумента — фрагменты SQL из кода, поисковая строка передаётся через $1.
+func testPageSQL(matches, order string) string {
+	return `WITH matches AS (` + matches + `), page AS (
+		SELECT * FROM matches ORDER BY ` + order + ` LIMIT $2 OFFSET $3
+	)
+	SELECT coalesce(jsonb_agg(page ORDER BY ` + order + `), '[]'::jsonb),
+		(SELECT count(*) FROM matches)
+	FROM page`
+}
+
+var testListSQL = testPageSQL(`
+	SELECT v.id, v.code, v.name, v.status, v.sections_count, v.questions_count,
+		v.selected_questions_count, v.passing_percent, v.published_version, v.published_at
+	FROM v_tests v
+	WHERE $1 = '' OR `+cardSearch(testSearchDocument, "$1"), "lower(name), id")
+
+var testQuestionOptionsSQL = testPageSQL(`
+	SELECT v.id, v.code, v.title, v.type, v.status, v.revision, v.default_points
+	FROM questions v
+	WHERE v.status = 'active' AND ($1 = '' OR `+cardSearch(questionOptionSearchDocument, "$1")+`)`, "lower(title), id")
+
+func (s pgTestStore) list(ctx context.Context, q string, limit, offset int) (testPage[testListItem], error) {
+	var page testPage[testListItem]
+	// Два вложенных jsonb_path_query в v_tests дают оценку в миллион
+	// строк на тест. Из-за неё PostgreSQL запускает дорогую JIT-компиляцию
+	// даже для пустого списка. Настройка действует только в этой транзакции.
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, testListSQL, questionSearchPattern(q), limit, offset).Scan(&page.Items, &page.Total)
+	})
+	return page, err
+}
+
+func (s pgTestStore) questionOptions(ctx context.Context, q string, limit, offset int) (testPage[testQuestionOption], error) {
+	var page testPage[testQuestionOption]
+	err := s.pool.QueryRow(ctx, testQuestionOptionsSQL, questionSearchPattern(q), limit, offset).Scan(&page.Items, &page.Total)
+	return page, err
+}
+
+// Показатели v_tests, разделы и текущие редакции вопросов должны относиться
+// к одному снимку, даже если в это время меняется банк вопросов.
+func (s pgTestStore) read(ctx context.Context, id string) (*testCard, error) {
+	var card *testCard
+	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	err := pgx.BeginTxFunc(ctx, s.pool, opts, func(tx pgx.Tx) error {
+		var err error
+		card, err = readTestCard(ctx, tx, id)
+		return err
+	})
+	return card, err
+}
+
+const testCardSQL = `SELECT v.id::text, v.code, v.name, v.status, v.access_mode,
+	v.passing_percent::text, v.time_limit_seconds, t.completion_period_days, t.result_validity_days,
+	v.revision, v.sections_count, v.questions_count, v.selected_questions_count,
+	v.published_version, v.published_at, v.has_unpublished_changes, v.has_changed_questions,
+	v.changed_questions_count, v.has_archived_questions, v.can_publish,
+	t.created_at, t.updated_at, t.created_by, t.updated_by, t.data
+FROM v_tests v JOIN tests t ON t.id = v.id WHERE v.id = $1`
+
+func readTestCard(ctx context.Context, tx pgx.Tx, id string) (*testCard, error) {
+	var card testCard
+	var raw json.RawMessage
+	err := tx.QueryRow(ctx, testCardSQL, id).Scan(
+		&card.ID, &card.Code, &card.Name, &card.Status, &card.AccessMode,
+		&card.PassingPercent, &card.TimeLimitSeconds, &card.CompletionPeriodDays, &card.ResultValidityDays,
+		&card.Revision, &card.SectionsCount, &card.QuestionsCount, &card.SelectedQuestionsCount,
+		&card.PublishedVersion, &card.PublishedAt, &card.HasUnpublishedChanges, &card.HasChangedQuestions,
+		&card.ChangedQuestionsCount, &card.HasArchivedQuestions, &card.CanPublish,
+		&card.CreatedAt, &card.UpdatedAt, &card.CreatedBy, &card.UpdatedBy, &raw)
+	if err != nil {
+		return nil, err
+	}
+	data, problem := parseTestData(raw)
+	if problem != nil {
+		return nil, problem
+	}
+	card.Data = *data
+	if err := readTestSections(ctx, tx, &card); err != nil {
+		return nil, err
+	}
+	if err := readTestItems(ctx, tx, &card); err != nil {
+		return nil, err
+	}
+	return &card, nil
+}
+
+func readTestSections(ctx context.Context, tx pgx.Tx, card *testCard) error {
+	rows, err := tx.Query(ctx, `SELECT id::text, code, name, sort_order, selection_mode, selection_count,
+		order_mode, passing_percent::text, time_limit_seconds, data
+		FROM test_sections WHERE test_id = $1 ORDER BY sort_order`, card.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	card.Sections = make([]testSection, 0, card.SectionsCount)
+	for rows.Next() {
+		var section testSection
+		var raw json.RawMessage
+		err := rows.Scan(&section.ID, &section.Code, &section.Name, &section.SortOrder,
+			&section.SelectionMode, &section.SelectionCount, &section.OrderMode,
+			&section.PassingPercent, &section.TimeLimitSeconds, &raw)
+		if err != nil {
+			return err
+		}
+		data, problem := parseTestSectionData(raw, fmt.Sprintf("sections[%d].data", len(card.Sections)))
+		if problem != nil {
+			return problem
+		}
+		section.Data = *data
+		section.Items = []testItem{}
+		card.Sections = append(card.Sections, section)
+	}
+	return rows.Err()
+}
+
+func readTestItems(ctx context.Context, tx pgx.Tx, card *testCard) error {
+	rows, err := tx.Query(ctx, `SELECT i.section_id::text, i.id::text, i.question_id::text,
+		i.sort_order, i.points::text, i.is_required, i.data,
+		q.code, q.title, q.type, q.status, q.revision, q.default_points::text,
+		COALESCE(i.points, q.default_points)::text,
+		CASE WHEN i.points IS NULL THEN 'question' ELSE 'test' END
+		FROM test_questions i JOIN questions q ON q.id = i.question_id
+		WHERE i.test_id = $1 ORDER BY i.section_id, i.sort_order`, card.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	index := make(map[string]int, len(card.Sections))
+	for i := range card.Sections {
+		index[card.Sections[i].ID] = i
+	}
+	for rows.Next() {
+		var sectionID string
+		var raw json.RawMessage
+		item := testItem{TestQuestionInfo: &TestQuestionInfo{}}
+		err := rows.Scan(&sectionID, &item.ID, &item.QuestionID, &item.SortOrder,
+			&item.Points, &item.IsRequired, &raw, &item.QuestionCode, &item.QuestionTitle,
+			&item.QuestionType, &item.QuestionStatus, &item.QuestionRevision,
+			&item.DefaultPoints, &item.EffectivePoints, &item.PointsSource)
+		if err != nil {
+			return err
+		}
+		i, ok := index[sectionID]
+		if !ok {
+			return fmt.Errorf("отсутствует раздел %s для размещения %s", sectionID, item.ID)
+		}
+		section := &card.Sections[i]
+		path := fmt.Sprintf("sections[%d].items[%d].data", i, len(section.Items))
+		data, problem := parseTestQuestionData(raw, path)
+		if problem != nil {
+			return problem
+		}
+		item.Data = data
+		section.Items = append(section.Items, item)
+	}
+	return rows.Err()
+}
