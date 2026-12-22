@@ -23,7 +23,7 @@ func TestPostgresSessions(t *testing.T) {
 	if raw == "" {
 		t.Skip("AUTH_TEST_DATABASE_URL is not set")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	admin, e := pgx.Connect(ctx, raw)
 	if e != nil {
@@ -182,6 +182,10 @@ func TestPostgresSessions(t *testing.T) {
 	if _, e = s.session(ctx, token); !errors.Is(e, pgx.ErrNoRows) {
 		t.Fatal(e)
 	}
+
+	t.Run("Questions", func(t *testing.T) {
+		testPostgresQuestions(t, ctx, pool)
+	})
 }
 
 // Выполняется только как дочерний процесс интеграционного теста.
