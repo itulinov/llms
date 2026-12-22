@@ -25,6 +25,15 @@ import {
 import { saveQuestion } from '../admin/src/Questions/questionSave.js'
 import { structureApi } from '../admin/src/structure-api.js'
 
+function savedRecord(question, revision = 1) {
+    const time = '2026-12-22T10:00:00Z'
+    return {
+        ...question, id: 'a', revision,
+        answers_count: question.data.answers.length, tests_count: 0,
+        created_at: time, updated_at: time, created_by: null, updated_by: null
+    }
+}
+
 test('Примеры README сохраняются через форму без изменения документа', () => {
     const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
     const examples = readme.matchAll(/^```json question\r?\n(.+?)^```\r?$/gms)
@@ -32,7 +41,7 @@ test('Примеры README сохраняются через форму без 
     for (const [, raw] of examples) {
         const body = JSON.parse(raw)
         types.push(body.type)
-        const record = { ...structuredClone(body), id: 'id', revision: 1 }
+        const record = savedRecord(structuredClone(body))
         checkQuestionResponse(record, record.id)
         const draft = getQuestionDraft(record)
         assert.deepEqual(getQuestionBody(draft, newQuestion()), body, body.type)
@@ -105,7 +114,7 @@ test('POST и PUT включают только поля формы и ожид�
 
 function setupSave(t, count = 5) {
     const saved = {
-        ...newQuestion(), id: 'a', title: 'Вопрос', revision: 7,
+        ...savedRecord(newQuestion(), 7), title: 'Вопрос',
         status: 'active', tests_count: count
     }
     const card = { ...getQuestionDraft(saved), status: 'archive' }
@@ -214,7 +223,8 @@ test('После обрыва связи правки и UUID сохраняют
     params.card.data = { ...params.card.data, answers }
     const before = structuredClone(params.card)
     const updated = {
-        ...params.saved, ...getQuestionBody(before, params.saved), revision: 8
+        ...params.saved, ...getQuestionBody(before, params.saved),
+        revision: 8, answers_count: answers.length
     }
     replies.push(new TypeError('Нет связи'), Response.json(updated))
     await assert.rejects(saveQuestion(params), /Нет связи/)
@@ -269,16 +279,42 @@ test('Баллы проверяются до потери точности пр�
 })
 
 test('Повреждённая или чужая карточка не заменяет черновик', () => {
-    const record = { ...newQuestion(), id: 'a', revision: 1 }
+    const record = savedRecord(newQuestion())
     checkQuestionResponse(record, 'a')
+    checkQuestionResponse({ ...record, code: null, content: null }, 'a')
     for (const changes of [
         { id: 'b' }, { revision: 0 }, { data: null }, { title: null },
+        { created_at: 'вчера' }, { updated_at: null }, { updated_by: {} },
+        { created_by: 7 }, { answers_count: 1 }, { tests_count: '0' },
+        { code: 123 }, { code: undefined }, { content: [] }, { content: undefined },
+        { type: ['multiple_choice'] }, { status: ['draft'] },
         { type: 'unknown' }, { status: 'unknown' }, { default_points: '2' },
         { data: { ...record.data, schema_version: 2 } },
-        { data: { ...record.data, answers: {} } }
+        { data: { ...record.data, answers: {} } },
+        { data: { ...record.data, settings: [] } },
+        { data: { ...record.data, settings: { shuffle_answers: 'false' } } },
+        { data: { ...record.data, grading: [] } },
+        { data: { ...record.data, feedback: { correct: [], incorrect: null } } },
+        { data: { ...record.data, feedback: { correct: '' } } }
     ]) {
         const response = { ...record, ...changes }
         assert.throws(() => checkQuestionResponse(response, 'a'), /карточку/)
+    }
+})
+
+test('Карточка должна содержать настройки своего типа', () => {
+    for (const [type, group, field] of [
+        ['multiple_choice', 'settings', 'shuffle_answers'],
+        ['multiple_response', 'settings', 'max_choices'],
+        ['gap_fill', 'grading', 'case_sensitive'],
+        ['gap_fill', 'grading', 'trim_spaces']
+    ]) {
+        const record = savedRecord(questionWithAnswers(type))
+        checkQuestionResponse(record, 'a')
+        record.data[group][field] = '1'
+        assert.throws(() => checkQuestionResponse(record, 'a'), /карточку/)
+        delete record.data[group][field]
+        assert.throws(() => checkQuestionResponse(record, 'a'), /карточку/)
     }
 })
 
@@ -289,10 +325,12 @@ test('Нельзя открыть повреждённые ответы как �
         ['gap_fill', null],
         ['numerical_fill_in_blank', { id, value: '1', tolerance: 0 }],
         ['match_item', { id, left: { id: newAnswerId(), text: 'Москва' } }],
-        ['order', { id, text: {} }]
+        ['order', { id, text: {} }],
+        ['order', { id, text: 'Элемент', correct_order: '1' }]
     ]) {
-        const record = { ...questionWithAnswers(type), id: 'a', revision: 1 }
-        record.data.answers = [answer]
+        const question = questionWithAnswers(type)
+        question.data.answers = [answer]
+        const record = savedRecord(question)
         assert.throws(() => checkQuestionResponse(record, 'a'), /карточку/)
     }
 })
@@ -375,6 +413,22 @@ test('Добавление элемента исправляет пропуск�
     assert.deepEqual(answers.map(answer => answer.correct_order), [1, 2])
     assert.equal(answers[0].id, saved[0].id)
     assert.equal(saved[0].correct_order, 0)
+})
+
+test('Активация ранжирования использует видимый порядок без перестановки', () => {
+    const saved = questionWithAnswers('order')
+    saved.data.answers = [
+        { id: newAnswerId(), text: 'Первый', correct_order: 0 },
+        { id: newAnswerId(), text: 'Второй', correct_order: 4 }
+    ]
+    const draft = getQuestionDraft(saved)
+    draft.status = 'active'
+    const body = getQuestionBody(draft, saved)
+    assert.deepEqual(body.data.answers, [
+        { ...saved.data.answers[0], correct_order: 1 },
+        { ...saved.data.answers[1], correct_order: 2 }
+    ])
+    assert.deepEqual(saved.data.answers.map(item => item.correct_order), [0, 4])
 })
 
 for (const type of ['multiple_choice', 'multiple_response']) {
@@ -498,7 +552,7 @@ for (const [from, source] of Object.entries(conversionSources)) {
             const body = getQuestionBody(change.card, saved)
             const put = JSON.parse(JSON.stringify(body))
             assert.deepEqual(put, { ...expected, default_points: 1.5, revision: 7 })
-            const record = { ...put, id: saved.id, revision: 8 }
+            const record = savedRecord(put, 8)
             checkQuestionResponse(record, saved.id)
             assert.deepEqual(getQuestionDraft(record), {
                 ...expected, default_points: '1.5'

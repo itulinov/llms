@@ -52,7 +52,18 @@ const created = '2026-12-22T10:00:00Z'
 const updated = '2026-12-22T12:15:00Z'
 
 function getRecord(row) {
-    const choice = row.type === 'multiple_choice'
+    const settings = {}
+    const grading = {}
+    if (row.type === 'multiple_choice' || row.type === 'multiple_response') {
+        settings.shuffle_answers = false
+    }
+    if (row.type === 'multiple_response') {
+        settings.max_choices = null
+    }
+    if (row.type === 'gap_fill') {
+        grading.case_sensitive = false
+        grading.trim_spaces = true
+    }
     return {
         ...row, code: null, content: null, default_points: 1,
         revision: 1, tests_count: 0, answers_count: 0,
@@ -60,8 +71,7 @@ function getRecord(row) {
         created_by: 'author', updated_by: 'author',
         data: {
             schema_version: 1, answers: [],
-            settings: choice ? { shuffle_answers: false } : {},
-            grading: {}, feedback: { correct: '', incorrect: '' }, comment: ''
+            settings, grading, feedback: { correct: '', incorrect: '' }, comment: ''
         }
     }
 }
@@ -151,6 +161,7 @@ async function openAdmin(browser, options, init) {
                 id, title: body.title, type: body.type, status: body.status
             }
             const record = { ...getRecord(row), ...body }
+            record.answers_count = body.data.answers.length
             delete record.confirmation
             if (post) {
                 assert.equal(previous, undefined)
@@ -191,7 +202,8 @@ async function openAdmin(browser, options, init) {
     })
     await testing.waitFor()
     return {
-        page, rail, testing, requests, errors, reads, usageReads, writes, records
+        page, rail, testing, requests, errors, reads, usageReads, writes, records,
+        rows
     }
 }
 
@@ -396,8 +408,21 @@ async function checkNewQuestion(page) {
     await button(card, 'Сохранить').click()
     await field('Заголовок').waitFor()
     assert.ok(await field('Заголовок').evaluate(node => node.matches(':invalid')))
+    await card.getByRole('alert').filter({ hasText: /Заполните заголовок/ }).waitFor()
+    await checkFocus(field('Заголовок'))
+    assert.equal(await field('Заголовок').getAttribute('aria-invalid'), 'true')
     await field('Код').fill('0012')
+    await field('Баллы').fill('')
+    await button(card, 'Дополнительно').click()
+    await button(card, 'Сохранить и закрыть').click()
+    await checkFocus(field('Заголовок'))
+    assert.equal(await card.locator('[aria-invalid="true"]').count(), 1)
     await field('Заголовок').fill('Пробный вопрос')
+    await button(card, 'Дополнительно').click()
+    await button(card, 'Сохранить и закрыть').click()
+    await card.getByText('Укажите баллы за вопрос').waitFor()
+    await checkFocus(field('Баллы'))
+    assert.equal(await field('Баллы').getAttribute('aria-invalid'), 'true')
     assert.equal(await field('Вопрос').inputValue(), '')
     await field('Баллы').fill('01,2500')
     await checkGuard(page, true)
@@ -1030,6 +1055,7 @@ async function openActiveQuestion(browser, count = 2) {
         { id: crypto.randomUUID(), text: 'Москва', is_correct: true },
         { id: crypto.randomUUID(), text: 'Казань', is_correct: false }
     ]
+    record.answers_count = record.data.answers.length
     records.set(record.id, record)
     await testing.click()
     await page.getByRole('row', { name: record.title, exact: true }).dblclick()
@@ -1202,6 +1228,11 @@ async function checkRevisionConflict(browser) {
     const comment = textField(card, 'Комментарий')
     await comment.fill(adminComment)
     record.revision = 9
+    record.title = 'Новая редакция вопроса'
+    record.status = 'archive'
+    admin.rows[6] = {
+        ...admin.rows[6], title: record.title, status: record.status
+    }
     record.content = 'Актуальная формулировка'
     record.updated_by = 'other'
     record.updated_at = updated
@@ -1234,6 +1265,18 @@ async function checkRevisionConflict(browser) {
     await checkGuard(page, true)
     assert.equal(await comment.inputValue(), adminComment)
     assert.equal(await button(card, 'other').count(), 0)
+    await finish.click()
+    await prompt.waitFor()
+    const data = { ...record.data, feedback: { correct: [], incorrect: null } }
+    await page.route(path, route => route.fulfill({
+        status: 200, json: { ...record, data }
+    }), { times: 1 })
+    await reload.click()
+    await card.getByText('Не удалось прочитать карточку вопроса.').waitFor()
+    await checkGuard(page, true)
+    assert.equal(await comment.inputValue(), adminComment)
+    assert.equal(await button(card, 'other').count(), 0)
+    assert.deepEqual(admin.requests, [['', 0]])
     await button(card, 'Общие сведения').click()
     assert.equal(await content.inputValue(), 'Локальная формулировка')
     assert.equal(await answers.last().inputValue(), 'Правка второго ответа')
@@ -1266,17 +1309,26 @@ async function checkRevisionConflict(browser) {
         updated)
     assert.equal(await card.getByRole('alert').count(), 0)
     assert.deepEqual(reads, ['q6', 'q6'])
-    assert.equal(writes.length, 4)
+    assert.equal(writes.length, 5)
     assert.equal(writes[0].body.revision, 1)
     for (const write of writes) {
         assert.deepEqual(write, writes[0])
     }
     await button(card, 'Дополнительно').click()
     assert.equal(await comment.inputValue(), record.data.comment)
+    assert.equal(await card.getByText('Вопрос сохранён').count(), 0)
+    await button(card, 'Закрыть карточку').click()
+    await card.waitFor({ state: 'hidden' })
+    const updatedRow = page.getByRole('row', { name: record.title, exact: true })
+    await updatedRow.getByRole('img', { name: 'Архивный' }).waitFor()
+    assert.deepEqual(admin.requests, [['', 0], ['', 0]])
+    assert.equal(writes.length, 5)
+    await updatedRow.dblclick()
+    await button(card, 'Дополнительно').click()
     await comment.fill('Исправление новой версии')
     await finish.click()
     await card.waitFor({ state: 'hidden' })
-    assert.equal(writes[4].body.revision, 9)
+    assert.equal(writes[5].body.revision, 9)
     assert.deepEqual(errors, [])
     await page.close()
 }
@@ -1427,6 +1479,83 @@ async function checkNetworkRetry(browser) {
     await page.close()
 }
 
+async function checkIncompleteDrafts(browser) {
+    const { page, testing, records, rows, writes, errors } = await openAdmin(browser)
+    const answers = ['Москва', 'Казань'].map(text => ({
+        id: crypto.randomUUID(), text
+    }))
+    const card = page.getByRole('dialog')
+    const status = card.getByRole('combobox', { name: 'Статус' })
+    const finish = button(card, 'Сохранить и закрыть')
+    const single = answers.map(answer => ({ ...answer, is_correct: true }))
+    const ranked = answers.map(answer => ({ ...answer, correct_order: 0 }))
+    for (const [index, variants] of [[6, single], [5, ranked]]) {
+        rows[index] = { ...rows[index], status: 'draft' }
+        const record = getRecord(rows[index])
+        record.content = 'Города России'
+        record.answers_count = variants.length
+        record.data.answers = variants
+        records.set(record.id, record)
+    }
+    await testing.click()
+    await page.getByRole('row', { name: rows[6].title, exact: true }).dblclick()
+    const warning = card.getByRole('alert').filter({ hasText: /варианты 1, 2/ })
+    const radios = card.getByRole('radio')
+    await warning.waitFor()
+    assert.equal(await card.locator('input:checked').count(), 0)
+    await checkGuard(page, false)
+    await textField(card, 'Код').fill('001')
+    await button(card, 'Сохранить').click()
+    await card.getByText('Вопрос сохранён').waitFor()
+    assert.deepEqual(writes[0].body.data.answers, single)
+    await warning.waitFor()
+    await radios.last().check()
+    await warning.waitFor({ state: 'hidden' })
+    await status.selectOption('active')
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    assert.deepEqual(writes[1].body.data.answers, [
+        { ...single[0], is_correct: false }, single[1]
+    ])
+    await page.getByRole('row', { name: rows[5].title, exact: true }).dblclick()
+    await status.selectOption('active')
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    assert.deepEqual(writes[2].body.data.answers, [
+        { ...ranked[0], correct_order: 1 }, { ...ranked[1], correct_order: 2 }
+    ])
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkLongHeading(browser) {
+    const viewport = { width: 375, height: 667 }
+    const { page, testing, errors } = await openAdmin(browser, { viewport })
+    await testing.click()
+    await button(page, 'Новая запись').click()
+    const card = page.getByRole('dialog')
+    const title = 'Подробный заголовок '.repeat(160) + 'конец'
+    await textField(card, 'Заголовок').fill(title)
+    await button(card, 'Сохранить').click()
+    await card.getByText('Вопрос сохранён').waitFor()
+    const heading = card.getByRole('heading', { level: 1 })
+    assert.equal(await heading.textContent(), title + ' — Вопрос')
+    const height = await heading.evaluate(el => {
+        el.scrollTop = el.scrollHeight
+        return { visible: el.clientHeight, scrolled: el.scrollTop }
+    })
+    assert.ok(height.scrolled > 0)
+    assert.ok(height.visible <= Math.ceil(viewport.height / 4))
+    const content = textField(card, 'Вопрос')
+    await content.click()
+    await checkFocus(content)
+    await content.fill('После сохранения форма остаётся доступной')
+    await button(card, 'Сохранить и закрыть').click()
+    await card.waitFor({ state: 'hidden' })
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkTouch(browser) {
     const options = { hasTouch: true, viewport: { width: 375, height: 812 } }
     const admin = await openAdmin(browser, options, () => {
@@ -1494,8 +1623,11 @@ try {
     browser = await firefox.launch()
     await checkDesktop(browser)
     await checkTouch(browser)
+    await checkLongHeading(browser)
     console.log('PASS Firefox: фокус, сенсорное управление и UUID без randomUUID')
     await checkQuestionCard(browser)
+    await checkIncompleteDrafts(browser)
+    console.log('PASS Firefox: активация неполных черновиков выбора и ранжирования')
     await checkNetworkRetry(browser)
     console.log('PASS Firefox: повторная отправка после обрыва связи')
     await checkUsage(browser)

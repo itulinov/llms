@@ -172,6 +172,9 @@ export function canEditAnswers(type, answers) {
         if (type === types.single || type === types.multiple) {
             return readableText(item) && typeof item.is_correct === 'boolean'
         }
+        if (type === types.order) {
+            return readableText(item) && Number.isInteger(item.correct_order)
+        }
         return readableText(item)
     })
 }
@@ -226,6 +229,11 @@ function parseField(item, index, field) {
 
 export function getAnswerDataByType(type, data) {
     const types = getQuestionTypes()
+    if (type === types.order) {
+        const answers = getOrderByType(type, data.answers)
+        return { ...data, answers }
+    }
+
     if (type === types.multiple) {
         const limit = parseLimit(data.settings.max_choices)
         return withLimit(data, limit)

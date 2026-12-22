@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
 import { getTypeChange, getTypeWarningByLoss } from './conversion'
 import { getQuestionDraft, isQuestionChanged, newQuestion } from './helpers'
 import { readQuestion, saveQuestion } from './questionSave'
@@ -109,10 +108,17 @@ export function useQuestion(props) {
         update('data', { ...card.data, ...changes })
     }
 
-    function showInvalidField() {
-        if (page !== 'general') {
-            flushSync(() => setPage('general'))
+    function showInvalidField(event) {
+        event.preventDefault()
+        const first = form.current.querySelector(':invalid')
+        if (event.target !== first) {
+            return
         }
+        const field = first.dataset.field || first.name
+        const message = field === 'title'
+            ? 'Заполните заголовок вопроса'
+            : 'Укажите баллы за вопрос'
+        reportError({ field, message })
     }
 
     async function save(event) {
@@ -142,11 +148,12 @@ export function useQuestion(props) {
             }
             setSaved(result.record)
             setDraft(null)
+            // Обновляем таблицу и после явной загрузки чужой редакции.
+            onSaved()
             if (!result.written) {
                 return false
             }
             setNotice('Вопрос сохранён')
-            onSaved()
             return true
         } catch (problem) {
             if (!signal.aborted) {

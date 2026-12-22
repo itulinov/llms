@@ -3,9 +3,7 @@ import styles from './RecordContent.module.css'
 import AccountCard from '../../../AccountCard'
 import Employees from '../../../Employees'
 import QuestionCard from '../../../Questions'
-import CardHeader from '../../../RecordCard/CardHeader'
 import Structure from '../../../Structure'
-import { configs } from '../../../Structure/helpers'
 
 export default function RecordContent(props) {
     const { editor, service, currentUserId, ...callbacks } = props
@@ -41,14 +39,6 @@ export default function RecordContent(props) {
     if (editor.entity === 'questions') {
         return (
             <QuestionCard key={editor.id} initialId={editor.id} {...callbacks} />
-        )
-    }
-    if (!configs[editor.entity]) {
-        return (
-            <CardHeader
-                title="Карточка находится в разработке"
-                onClose={callbacks.onClose}
-            />
         )
     }
     return (

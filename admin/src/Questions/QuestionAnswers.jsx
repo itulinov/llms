@@ -8,7 +8,8 @@ import styles from './QuestionAnswers.module.css'
 export default function QuestionAnswers({ card, updateData }) {
     const { answers } = card.data
     const actions = useQuestionAnswers(card, updateData)
-    const labels = getAnswerLabelsByType(card.type)
+    const labels = getAnswerLabelsByType(card.type, answers)
+    const hideWarning = !labels.warning
     const count = answers.length
 
     return (
@@ -21,6 +22,9 @@ export default function QuestionAnswers({ card, updateData }) {
                     <span aria-hidden="true">+</span> {labels.add}
                 </button>
             </div>
+            <p className={styles.warning} role="alert" hidden={hideWarning}>
+                {labels.warning}
+            </p>
             <div className={styles.list} ref={actions.list}>
                 {answers.map((answer, index) => (
                     <AnswerBlock key={answer.id} answer={answer}

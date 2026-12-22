@@ -241,6 +241,17 @@ func TestQuestionValidationMaxChoices(t *testing.T) {
 	}
 }
 
+func TestQuestionUnicodeDuplicates(t *testing.T) {
+	answers := textElement(answerID1, "ΟΣ") + "," + textElement(answerID2, "ος")
+	choice := `{"id":"` + answerID1 + `","text":"ΟΣ","is_correct":true},` + textElement(answerID2, "ος")
+	in := validationInput(questionMultipleChoice, choice, "")
+	checkQuestionValidation(t, in, "data.answers[1].text", "Вариант ответа повторяется")
+	in = validationInput(questionGapFill, answers, "")
+	checkQuestionValidation(t, in, "data.answers[1].text", "Допустимый ответ повторяется")
+	in = validationInput(questionGapFill, answers, `,"grading":{"case_sensitive":true}`)
+	checkQuestionValidation(t, in, "", "")
+}
+
 func TestQuestionValidationGapFill(t *testing.T) {
 	for _, tc := range []struct {
 		text, grading, message string

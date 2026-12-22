@@ -13,12 +13,13 @@ export default function AnswerBlock(props) {
     const moveDown = () => actions.move(index, 1)
     const remove = () => actions.remove(index)
     const change = event => actions.change(index, event)
+    const checked = !labels.warning && answer.is_correct
 
     return (
         <div className={styles.block} role="group" aria-label={name}>
             <div className={styles.header}>
                 <span className={styles.position}>{position}.</span>
-                <AnswerChoice control={labels.control} checked={answer.is_correct}
+                <AnswerChoice control={labels.control} checked={checked}
                     onChange={change} />
                 <div className={styles.actions}>
                     <button type="button" disabled={first} onClick={moveUp}

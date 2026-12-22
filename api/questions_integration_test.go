@@ -39,7 +39,8 @@ type questionAdmin struct {
 	cookie  *http.Cookie
 }
 
-func testPostgresQuestions(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func questionAdmins(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (questionAdmin, questionAdmin) {
+	t.Helper()
 	auth := &authService{store: pgAuthStore{pool}, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
 	mux := http.NewServeMux()
 	registerQuestions(mux, auth, pgQuestionStore{pool})
@@ -62,10 +63,18 @@ func testPostgresQuestions(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			Name: auth.cookieName(), Value: base64.RawURLEncoding.EncodeToString(token),
 		}}
 	}
-	author, editor := admin("bank.author"), admin("bank.editor")
-	// Поиск сверяет total всего банка до добавления вопросов других сценариев.
-	t.Run("Search", func(t *testing.T) { testQuestionSearch(t, ctx, author, editor) })
+	return admin("bank.author"), admin("bank.editor")
+}
+
+func testPostgresQuestions(t *testing.T, ctx context.Context, pool *pgxpool.Pool, raw string) {
+	author, editor := questionAdmins(t, ctx, pool)
 	t.Run("Lifecycle", func(t *testing.T) { testQuestionLifecycle(t, ctx, pool, author, editor) })
+	t.Run("Search", func(t *testing.T) {
+		// Поиск проверяет total всего банка независимо от остальных сценариев.
+		searchDB := newTestDatabase(t, ctx, raw)
+		author, editor := questionAdmins(t, ctx, searchDB)
+		testQuestionSearch(t, ctx, author, editor)
+	})
 	t.Run("StoredDocument", func(t *testing.T) { testStoredQuestion(t, ctx, pool, editor) })
 	t.Run("Usage", func(t *testing.T) { testQuestionUsage(t, ctx, pool, author) })
 	t.Run("ConcurrentEditors", func(t *testing.T) { testQuestionEditors(t, ctx, pool, author, editor) })

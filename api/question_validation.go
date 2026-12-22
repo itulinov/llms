@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"golang.org/x/text/cases"
 )
 
 func (e *questionError) writeBadRequest(w http.ResponseWriter) {
@@ -73,8 +75,10 @@ func validateActiveQuestion(in questionInput) (*questionData, *questionError) {
 }
 
 // Нормализуем только ключи сравнения. Тексты в документе остаются исходными.
+var questionCaseFold = cases.Fold()
+
 func visualQuestionText(text string) string {
-	return strings.ToLower(strings.Join(strings.Fields(text), " "))
+	return questionCaseFold.String(strings.Join(strings.Fields(text), " "))
 }
 
 func validateChoiceAnswers(kind questionType, data *questionData) *questionError {
@@ -133,7 +137,7 @@ func validateGapAnswers(data *questionData) *questionError {
 			key = trimmed
 		}
 		if !*data.Grading.CaseSensitive {
-			key = strings.ToLower(key)
+			key = questionCaseFold.String(key)
 		}
 		if seen[key] {
 			return invalidQuestionField(path, "Допустимый ответ повторяется")
