@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { focusAfterRemoval } from '../AdminWorkspace/helpers'
-import { useInfiniteList } from '../useInfiniteList'
+import { focusAfterRemoval } from '../AdminWorkspace/helpers.js'
+import { useInfiniteList } from '../useInfiniteList.js'
 
 export function useQuestionUsage(props) {
     const { record, onOpenRelated, onCount, onUnauthorized } = props

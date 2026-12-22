@@ -924,6 +924,43 @@ async function checkEdit(browser) {
     await page.close()
 }
 
+async function checkCreateRetry(browser) {
+    const { page, card, bank, writes, errors } = await openAdmin(browser)
+    const [option] = questionOptions(1)
+    bank.push(option)
+    await button(page, 'Новая запись').click()
+    const name = 'Повторное создание'
+    await field(card, 'Название').fill(name)
+    await button(card, 'Структура теста').click()
+    const main = group(card, 'Основной')
+    await button(main, '+ Добавить вопросы').click()
+    const picker = page.getByRole('dialog', { name: 'Выбор вопросов' })
+    await choice(picker, option).check()
+    await button(picker, 'Добавить').click()
+    await field(placement(main, option), 'Баллы').fill('3,125')
+
+    let first
+    await page.route('**/api/admin/tests', route => {
+        const request = route.request()
+        const key = request.headers()['idempotency-key']
+        first = { method: request.method(), body: request.postDataJSON(), key }
+        return route.abort('connectionreset')
+    }, { times: 1 })
+    const finish = button(card, 'Сохранить и закрыть')
+    await finish.click()
+    await card.getByRole('alert').filter({ hasText: /связаться с сервером/ }).waitFor()
+    await checkGuard(page, true)
+    assert.equal(first.method, 'POST')
+    assert.match(first.key, /^[a-f\d-]{36}$/)
+    assert.equal(first.body.sections[0].items[0].points, 3.125)
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    assert.deepEqual(writes, [first])
+    await row(page, name).waitFor()
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkConflict(browser) {
     const { page, card, record, reads, writes, errors } = await openAdmin(browser)
     await row(page, title).dblclick()
@@ -1691,6 +1728,8 @@ try {
     console.log('PASS Firefox: сводки, обновление вопросов и предупреждения')
     await checkEdit(browser)
     console.log('PASS Firefox: метаданные, точная длительность и защита закрытия')
+    await checkCreateRetry(browser)
+    console.log('PASS Firefox: повтор POST с исходным ключом и UUID размещения')
     await checkConflict(browser)
     console.log('PASS Firefox: отмена, ошибка и разрешение конфликта редакций')
     await checkExpiredCreate(browser)

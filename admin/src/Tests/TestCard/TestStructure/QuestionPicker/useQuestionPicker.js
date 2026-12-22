@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { useInfiniteList } from '../../../../useInfiniteList'
+import { useInfiniteList } from '../../../../useInfiniteList.js'
 import {
     canSelectQuestion,
     getPlacedQuestions,
     toggleQuestion
-} from '../../../structure'
+} from '../../../structure.js'
 
 export function useQuestionPicker(props) {
     const { sections, current, onUnauthorized, origin, choose, close } = props

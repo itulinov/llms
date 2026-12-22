@@ -751,6 +751,14 @@ func testBuilderStructure(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 			x, y, z := &a.Items[0], &a.Items[1], &b.Items[0]
 			x.QuestionID, y.QuestionID, z.QuestionID = y.QuestionID, z.QuestionID, x.QuestionID
 		}},
+		{"CycleAndMoveToNewSection", 8, func(a, b *testSection) {
+			// Все три ссылки заменяются, а исходный раздел удаляется тем же PUT.
+			// UUID, баллы и дополнительные JSONB-поля принадлежат размещению.
+			a.ID, a.Name = "71000000-0000-4000-8000-000000000003", "Задания"
+			x, y, z := &a.Items[0], &a.Items[1], &b.Items[0]
+			x.QuestionID, y.QuestionID, z.QuestionID = z.QuestionID, x.QuestionID, y.QuestionID
+			x.SortOrder, y.SortOrder = y.SortOrder, x.SortOrder
+		}},
 		{"ReplaceAndMove", 2, func(a, b *testSection) {
 			x := a.Items[0]
 			x.QuestionID, x.SortOrder = replacement, 2

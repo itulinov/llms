@@ -4,6 +4,7 @@ import { createElement } from '../admin/node_modules/react/index.js'
 import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
 import { CardSession } from '../admin/src/App/useCardSession.js'
 import { newQuestion } from '../admin/src/Questions/helpers.js'
+import { useQuestionUsage } from '../admin/src/Questions/useQuestionUsage.js'
 import { getSavedMessages, getTestSummary } from '../admin/src/Tests/summary.js'
 import {
     getSummaryFields
@@ -13,9 +14,13 @@ import {
     useStructure
 } from '../admin/src/Tests/TestCard/TestStructure/useStructure.js'
 import {
+    useQuestionPicker
+} from '../admin/src/Tests/TestCard/TestStructure/QuestionPicker/useQuestionPicker.js'
+import {
     useBoundaries
 } from '../admin/src/Tests/TestCard/GradingScale/useBoundaries.js'
 import {
+    findTestField,
     getMissingNameError,
     getTestPageByField,
     getTestPages
@@ -220,6 +225,31 @@ test('Меню и переход к ошибке учитывают текущи
     ]) {
         assert.equal(getTestPageByField(card, field), page, field)
     }
+})
+
+test('Ошибка указывает точное размещение и переводит секунды в поле минут', () => {
+    const card = savedTest()
+    const [main] = card.sections
+    const first = { name: 'sections[0].items[0].points', dataset: {} }
+    const second = { name: 'sections[0].items[1].points', dataset: {} }
+    const minutes = { name: 'time_limit_minutes', dataset: {} }
+    const pages = new Map([
+        ['structure', [first, second]],
+        [main.id, [minutes]]
+    ])
+    const form = {
+        querySelector(selector) {
+            const controls = pages.get(selector.match(/"([^"]+)"/)[1])
+            if (!controls) {
+                return null
+            }
+            return { querySelectorAll: () => controls, hasAttribute: () => false }
+        }
+    }
+    assert.equal(findTestField(form, second.name, card), second)
+    assert.equal(findTestField(form, 'sections[0].time_limit_seconds', card), minutes)
+    assert.equal(findTestField(form, 'sections[0].items[3].points', card), null)
+    assert.equal(findTestField(form, 'name', card), null)
 })
 
 test('Разделы меняют порядок и название без потери UUID и размещений', () => {
@@ -779,6 +809,55 @@ test('Позиции следуют за порядком, UUID и секунд�
     assert.equal(sections[1].selection_count, 1)
     assert.equal(sections[1].items[0].sort_order, 1)
     assert.equal(sections[1].items[0].id, saved.sections[0].items[1].id)
+})
+
+test('Выбор вопроса отличает обмен между размещениями от обычной замены', () => {
+    const { original, questions } = getTestState({ record: savedTest() })
+    const [current, placed] = Object.values(questions)
+    const external = { ...placed, id: crypto.randomUUID() }
+    const events = []
+    let picker
+    function Picker({ option }) {
+        picker = useQuestionPicker({
+            sections: original.sections,
+            current,
+            choose: selected => events.push(selected),
+            close: () => events.push('close')
+        })
+        if (!picker.choices.selected.length) {
+            picker.choices.toggle(option)
+        }
+        return null
+    }
+    for (const option of [placed, external]) {
+        renderToStaticMarkup(createElement(Picker, { option }))
+        assert.equal(picker.exchange, option === placed)
+        picker.apply()
+    }
+    picker.cancel({
+        preventDefault: () => events.push('prevent'),
+        stopPropagation: () => events.push('stop')
+    })
+    assert.deepEqual(events, [[placed], [external], 'prevent', 'stop', 'close'])
+})
+
+test('Список использования открывает тест с исходной кнопкой и обратным вызовом', () => {
+    const record = { id: crypto.randomUUID(), revision: 1, tests_count: 1 }
+    const testId = crypto.randomUUID()
+    const button = {}
+    let related
+    function Usage() {
+        const view = useQuestionUsage({
+            record,
+            onOpenRelated: (...args) => { related = args }
+        })
+        view.open(testId, button)
+        return null
+    }
+    renderToStaticMarkup(createElement(Usage))
+    assert.deepEqual(related.slice(0, 3), ['tests', testId, button])
+    related[3]()
+    assert.equal(record.revision, 1)
 })
 
 test('Выбор из банка хранит порядок кликов и сравнивает вопросы по UUID', () => {
