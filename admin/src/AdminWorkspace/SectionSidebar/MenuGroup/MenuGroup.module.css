@@ -1,0 +1,10 @@
+.root {
+    display: grid;
+}
+
+@media (max-width: 800px) {
+    .root {
+        display: flex;
+        flex-wrap: wrap;
+    }
+}

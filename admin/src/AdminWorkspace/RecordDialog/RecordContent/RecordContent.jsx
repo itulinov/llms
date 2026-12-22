@@ -1,10 +1,13 @@
-import React from 'react'
+import React from "react"
 import styles from './RecordContent.module.css'
 import AccountCard from '../../../AccountCard'
 import Employees from '../../../Employees'
+import CardHeader from '../../../RecordCard/CardHeader'
 import Structure from '../../../Structure'
+import { configs } from '../../../Structure/helpers'
 
-export default function RecordContent({ editor, service, currentUserId, ...callbacks }) {
+export default function RecordContent(props) {
+    const { editor, service, currentUserId, ...callbacks } = props
     if (!editor) {
         return null
     }
@@ -16,10 +19,31 @@ export default function RecordContent({ editor, service, currentUserId, ...callb
         )
     }
     if (editor.entity === 'accounts') {
-        return <AccountCard currentUserId={currentUserId} login={editor.id} {...callbacks} />
+        return (
+            <AccountCard
+                currentUserId={currentUserId}
+                login={editor.id}
+                {...callbacks}
+            />
+        )
     }
     if (editor.entity === 'collaborators') {
-        return <Employees currentUserId={currentUserId} embedded initialId={editor.id} {...callbacks} />
+        return (
+            <Employees
+                currentUserId={currentUserId}
+                embedded
+                initialId={editor.id}
+                {...callbacks}
+            />
+        )
+    }
+    if (!configs[editor.entity]) {
+        return (
+            <CardHeader
+                title="Карточка находится в разработке"
+                onClose={callbacks.onClose}
+            />
+        )
     }
     return (
         <Structure

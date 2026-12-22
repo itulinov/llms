@@ -1,24 +1,22 @@
-import React from 'react'
+import React from "react"
 import Button from '../../Button'
 import RecordList from './RecordList'
 import styles from './WorkspaceContent.module.css'
 
 export default function WorkspaceContent({ model, authError, onUnauthorized }) {
-    const { section, sections } = model
-    const className = section === 'structure' ? styles.structure : styles.root
-    const title = sections.find(([id]) => id === section)?.[2]
-    const content =
-        section === 'structure' ? (
-            <RecordList model={model} />
-        ) : (
-            <section>
-                <h1 className={styles.title}>{title}</h1>
-                <p>
-                    Раздел находится в разработке. Функциональность появится в
-                    следующих версиях LMS.
-                </p>
-            </section>
-        )
+    const { entity, sectionTitle } = model
+    const className = entity ? styles.structure : styles.root
+    const content = entity ? (
+        <RecordList model={model} />
+    ) : (
+        <section>
+            <h1 className={styles.title}>{sectionTitle}</h1>
+            <p>
+                Раздел находится в разработке. Функциональность появится в
+                следующих версиях LMS.
+            </p>
+        </section>
+    )
     const notice = authError ? (
         <p role="alert">
             {authError}

@@ -25,17 +25,15 @@ export function useInfiniteList(path, {
             cache.current.set(slot, current)
         }
         let pending = false
-        const observer = new IntersectionObserver(([entry]) => {
-            if (entry.isIntersecting) load()
-        }, {
-            root: marker.closest('[data-list-scroll]'),
-            rootMargin: '0px 0px 200px'
-        })
+
+        function ready() {
+            pending = false
+            setStatus({ key, loadMore: current.more ? load : null })
+        }
 
         async function load() {
             if (pending || signal.aborted) return
             pending = true
-            observer.disconnect()
             setStatus({ key, busy: true })
             try {
                 // Обновляем видимые строки вместе, чтобы сохранить фокус.
@@ -60,16 +58,7 @@ export function useInfiniteList(path, {
                     items: [...rows.values()]
                 }
                 cache.current.set(slot, current)
-                setStatus({ key })
-                // После отрисовки проверяем, заполнилась ли область прокрутки.
-                if (current.more) {
-                    requestAnimationFrame(() => {
-                        if (!signal.aborted) {
-                            pending = false
-                            observer.observe(marker)
-                        }
-                    })
-                }
+                ready()
             } catch (error) {
                 if (signal.aborted) return
                 setStatus({ key, error: error.message })
@@ -82,15 +71,29 @@ export function useInfiniteList(path, {
             setStatus({ key, busy: true })
             timer = setTimeout(load, current.offset ? 0 : delay)
         } else {
-            setStatus({ key })
-            if (current.more) observer.observe(marker)
+            ready()
         }
         return () => {
             clearTimeout(timer)
             controller.abort()
-            observer.disconnect()
         }
     }, [key, path, slot, revision, delay, marker])
+
+    // Проверяем положение конца списка только после вывода новых строк в DOM.
+    useEffect(() => {
+        if (!marker || status.key !== key || !status.loadMore) {
+            return
+        }
+        const root = marker.closest('[data-list-scroll]')
+        const observer = new IntersectionObserver(([entry]) => {
+            if (entry.isIntersecting) {
+                observer.disconnect()
+                status.loadMore()
+            }
+        }, { root, rootMargin: '0px 0px 200px' })
+        observer.observe(marker)
+        return () => observer.disconnect()
+    }, [key, marker, status])
 
     const cached = cache.current.get(slot)
     return {

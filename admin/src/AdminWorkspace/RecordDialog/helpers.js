@@ -1,4 +1,6 @@
-export function getEditorCallbacks({ dirty, saving, changed, setRevision }) {
+export function getEditorCallbacks(params) {
+    const { dirty, saving, changed, entity, refreshLists } = params
+
     function onDirty(value) {
         dirty.current = value
     }
@@ -9,7 +11,7 @@ export function getEditorCallbacks({ dirty, saving, changed, setRevision }) {
 
     function onSaved() {
         changed.current = true
-        setRevision((revision) => revision + 1)
+        refreshLists(entity)
     }
 
     return { onDirty, onBusy, onSaved }

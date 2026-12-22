@@ -1,86 +1,26 @@
-import React, { useId, useLayoutEffect, useRef, useState } from 'react'
+import React from "react"
 import CardHeader, { CardTitleId } from '../../RecordCard/CardHeader'
 import RecordContent from './RecordContent'
-import { getEditorCallbacks } from './helpers'
-
+import { useRecordDialog } from './useRecordDialog'
 import styles from './RecordDialog.module.css'
 
 export default function RecordDialog({ currentUserId, model, onUnauthorized }) {
-    const { editor, service, close, setRevision } = model
-    return (
-        <DialogLayer
+    const { editor, service } = model
+    const { dialog, cancel, close, card, nested } = useRecordDialog(model)
+    const titleId = React.useId()
+    const isCard = editor?.entity !== 'service'
+    const contentClass = isCard ? styles.cardContent : styles.content
+    const header = isCard ? null : (
+        <CardHeader title="Состояние API" onClose={close} />
+    )
+    const related = nested && (
+        <RecordDialog
             currentUserId={currentUserId}
-            editor={editor}
-            service={service}
-            onClose={close}
-            setRevision={setRevision}
+            model={nested}
             onUnauthorized={onUnauthorized}
         />
     )
-}
 
-// У каждого уровня своя форма, прокрутка и подтверждение закрытия.
-function DialogLayer({ currentUserId, editor, service, onClose, setRevision, onUnauthorized }) {
-    const dialog = useRef(null)
-    const dirty = useRef(false)
-    const saving = useRef(false)
-    const changed = useRef(false)
-    const titleId = useId()
-    const [related, setRelated] = useState(null)
-    const [confirming, setConfirming] = useState(false)
-
-    useLayoutEffect(() => {
-        if (!editor) return
-        dirty.current = false
-        saving.current = false
-        changed.current = false
-        const node = dialog.current
-        node.showModal()
-        return () => node.close()
-    }, [editor])
-
-    async function close() {
-        dialog.current.close()
-        onClose()
-        if (changed.current && editor.refresh) await editor.refresh()
-        if (editor.origin) {
-            requestAnimationFrame(() => editor.origin.focus({ preventScroll: true }))
-        }
-    }
-
-    function openRelated(entity, id, origin, refresh) {
-        if (saving.current || related) return
-        function refreshParent() {
-            // При возврате обновляем связи и на предыдущих уровнях вложенности.
-            changed.current = true
-            return refresh?.()
-        }
-        setRelated({ entity, id, origin, refresh: refreshParent })
-    }
-
-    function requestClose() {
-        if (saving.current) return
-        if (dirty.current) setConfirming(true)
-        else close()
-    }
-
-    function cancel(event) {
-        event.preventDefault()
-        event.stopPropagation()
-        requestClose()
-    }
-
-    const closePrompt = {
-        confirming,
-        cancel: () => setConfirming(false),
-        finish: () => {
-            setConfirming(false)
-            close()
-        }
-    }
-    const callbacks = getEditorCallbacks({ dirty, saving, changed, setRevision })
-    const isCard = editor?.entity !== 'service'
-    const contentClass = isCard ? styles.cardContent : styles.content
     return (
         <CardTitleId.Provider value={titleId}>
             <dialog
@@ -88,29 +28,18 @@ function DialogLayer({ currentUserId, editor, service, onClose, setRevision, onU
                 ref={dialog}
                 aria-labelledby={titleId}
                 onCancel={cancel}>
-                {!isCard && <CardHeader title="Состояние API" onClose={close} />}
+                {header}
                 <div className={contentClass}>
                     <RecordContent
                         currentUserId={currentUserId}
                         editor={editor}
-                        onOpenRelated={openRelated}
-                        onClose={requestClose}
-                        closePrompt={closePrompt}
                         service={service}
-                        {...callbacks}
+                        {...card}
                         onUnauthorized={onUnauthorized}
                     />
                 </div>
             </dialog>
-            {related && (
-                <DialogLayer
-                    currentUserId={currentUserId}
-                    editor={related}
-                    setRevision={setRevision}
-                    onUnauthorized={onUnauthorized}
-                    onClose={() => setRelated(null)}
-                />
-            )}
+            {related}
         </CardTitleId.Provider>
     )
 }

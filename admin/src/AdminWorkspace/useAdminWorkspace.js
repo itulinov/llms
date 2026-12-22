@@ -1,13 +1,16 @@
 import { useInfiniteList } from '../useInfiniteList'
 import { useEffect, useRef, useState } from 'react'
 import { structureApi } from '../structure-api'
+import { getSectionEntities, getStatesAfterSave } from './helpers'
+
 const entities = {
     collaborators: 'Сотрудники',
     accounts: 'Администраторы',
     positions: 'Должности',
     position_commons: 'Типовые должности',
     subdivisions: 'Подразделения',
-    orgs: 'Организации'
+    orgs: 'Организации',
+    questions: 'База вопросов'
 }
 const sections = [
     ['structure', null, 'Персонал'],
@@ -16,6 +19,10 @@ const sections = [
     ['surveys', '☷', 'Опросы']
 ]
 const columns = {
+    questions: [
+        ['title', 'Заголовок'],
+        ['type', 'Тип вопроса']
+    ],
     accounts: [
         ['login', 'Логин'],
         ['fullname', 'ФИО сотрудника'],
@@ -56,48 +63,92 @@ const columns = {
         ['status', 'Статус']
     ]
 }
-const initial = () =>
-    Object.fromEntries(
-        Object.keys(entities).map((k) => [k, { q: '' }])
-    )
+
+function initialStates() {
+    const states = {}
+    const ids = Object.keys(entities)
+    for (const id of ids) {
+        states[id] = { q: '', selected: null, revision: 0 }
+    }
+    return states
+}
+
 export function useAdminWorkspace(props) {
     const { onUnauthorized } = props
-
-    const [section, setSection] = useState('structure'),
-        [entity, setEntity] = useState('collaborators'),
-        [states, setStates] = useState(initial),
-        [revision, setRevision] = useState(0),
-        [editor, setEditor] = useState(null),
-        [service, setService] = useState(''),
-        [selected, setSelected] = useState(null)
+    const [section, setSection] = useState('structure')
+    const [lastEntity, setLastEntity] = useState({})
+    const [states, setStates] = useState(initialStates)
+    const [editor, setEditor] = useState(null)
+    const [service, setService] = useState('')
     const scroll = useRef({})
     const origin = useRef(null)
     const fallbackFocus = useRef(null)
+    const sectionEntities = getSectionEntities()
+    const ids = sectionEntities[section] ?? []
+    const currentEntities = {}
+    for (const id of ids) {
+        currentEntities[id] = entities[id]
+    }
+    const sectionTitle = sections.find(([id]) => id === section)[2]
+    const entity = lastEntity[section] ?? ids[0]
     const state = states[entity]
-    const path = entity + (state.q ? '?' + new URLSearchParams({ q: state.q }) : '')
-    const result = useInfiniteList(section === 'structure' ? path : null, {
-        slot: entity, revision, delay: state.q ? 300 : 0, onUnauthorized
+    const selected = state?.selected
+    const query = state?.q ? '?' + new URLSearchParams({ q: state.q }) : ''
+    const path = entity ? entity + query : null
+    const result = useInfiniteList(path, {
+        slot: entity,
+        revision: state?.revision,
+        delay: state?.q ? 300 : 0,
+        onUnauthorized
     })
+
     useEffect(() => {
-        if (!editor && origin.current?.id && origin.current.entity === entity && !result.busy &&
-            document.activeElement === document.body &&
-            !result.items.some(row => row.id === origin.current.id)) {
+        if (!entity || result.busy || result.error) {
+            return
+        }
+        const hasRow = id => result.items.some(row => row.id === id)
+        if (selected && !hasRow(selected)) {
+            setSelected(null)
+        }
+        const source = origin.current
+        const lostFocus = !editor && document.activeElement === document.body
+        if (lostFocus && source?.entity === entity && source.id &&
+            !hasRow(source.id)) {
             fallbackFocus.current?.focus({ preventScroll: true })
         }
-    }, [editor, entity, result.items, result.busy])
-    function params(values) {
-        scroll.current[entity] = 0
-        setSelected(null)
+    }, [editor, entity, selected, result.items, result.busy, result.error])
+
+    function setEntity(id) {
+        setLastEntity(previous => ({ ...previous, [section]: id }))
+    }
+
+    function updateState(values) {
         setStates((s) => ({
             ...s,
             [entity]: { ...s[entity], ...values }
         }))
     }
+
+    function setSelected(id) {
+        updateState({ selected: id })
+    }
+
+    function params(values) {
+        scroll.current[entity] = 0
+        updateState({ ...values, selected: null })
+    }
+
+    function refreshLists(savedEntity) {
+        setStates(previous => getStatesAfterSave(previous, savedEntity))
+    }
+
     function open(id, event) {
         origin.current = { element: event.currentTarget, id, entity }
         if (entity === 'accounts' && id !== null) {
             const account = result.items.find(row => row.id === id)
-            if (account) setEditor({ entity, id: account.login })
+            if (account) {
+                setEditor({ entity, id: account.login })
+            }
             return
         }
         setEditor({ entity, id })
@@ -134,9 +185,10 @@ export function useAdminWorkspace(props) {
     return {
         sections,
         section,
+        sectionTitle,
         setSection,
         showService,
-        entities,
+        entities: currentEntities,
         entity,
         scroll,
         setEntity,
@@ -151,6 +203,6 @@ export function useAdminWorkspace(props) {
         close,
         editor,
         service,
-        setRevision
+        refreshLists
     }
 }
