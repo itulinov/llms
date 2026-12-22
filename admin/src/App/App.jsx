@@ -1,11 +1,13 @@
-import React from 'react'
+import React from "react"
 import AdminWorkspace from '../AdminWorkspace'
+import { QuestionSession } from '../Questions/useQuestionSession'
 import SignIn from './SignIn'
 import { useApp } from './useApp'
 import styles from './App.module.css'
 
 export default function App() {
-    const { auth, client, login, setLogin, locked } = useApp()
+    const model = useApp()
+    const { auth, client, login, setLogin, locked, questionSession } = model
     const { user, error } = auth
     const hasAdminAccess = user?.role === 'admin'
 
@@ -18,12 +20,15 @@ export default function App() {
     }
 
     const screen = hasAdminAccess ? (
-        <AdminWorkspace
-            user={user}
-            onLogout={logout}
-            onUnauthorized={checkSession}
-            authError={error}
-        />
+        <QuestionSession.Provider value={questionSession}>
+            <AdminWorkspace
+                key={user.id}
+                user={user}
+                onLogout={logout}
+                onUnauthorized={checkSession}
+                authError={error}
+            />
+        </QuestionSession.Provider>
     ) : (
         <SignIn
             auth={auth}

@@ -1540,6 +1540,133 @@ async function checkNetworkRetry(browser) {
     await page.close()
 }
 
+function unauthorized(route) {
+    return route.fulfill({ status: 401, json: { error: 'unauthorized' } })
+}
+
+async function signInAgain(page, id = 'a') {
+    await page.getByLabel('Логин', { exact: true }).fill('admin')
+    await page.getByLabel('Пароль', { exact: true }).fill('test-password')
+    const user = { id, login: 'admin', role: 'admin' }
+    await page.route('**/api/auth/login', route => route.fulfill({ json: user }),
+        { times: 1 })
+    await button(page, 'Войти').click()
+    await page.locator('nav[aria-label="Разделы LMS"]').waitFor()
+}
+
+async function expireOnFocus(page) {
+    await page.route('**/api/auth/me', unauthorized, { times: 1 })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await button(page, 'Войти').waitFor()
+}
+
+async function checkExpiredCreate(browser) {
+    const { page, testing, writes, errors } = await openAdmin(browser)
+    await testing.click()
+    await button(page, 'Новая запись').click()
+    const card = page.getByRole('dialog', { name: 'Новый вопрос' })
+    const title = textField(card, 'Заголовок')
+    await title.fill('Несохранённый вопрос')
+    await button(card, 'Дополнительно').click()
+    const comment = textField(card, 'Комментарий')
+    await comment.fill(adminComment)
+    const requests = []
+    await page.route('**/api/auth/me', unauthorized, { times: 1 })
+    await page.route('**/api/admin/questions', route => {
+        if (route.request().method() !== 'POST') {
+            return route.fallback()
+        }
+        requests.push(route.request())
+        return requests.length === 1 ? unauthorized(route) : route.fallback()
+    })
+    const finish = button(card, 'Сохранить и закрыть')
+    await finish.click()
+    await button(page, 'Войти').waitFor()
+    await checkGuard(page, true)
+    await signInAgain(page)
+    await checkGuard(page, true)
+    assert.equal(await comment.inputValue(), adminComment)
+    await button(card, 'Общие сведения').click()
+    assert.equal(await title.inputValue(), 'Несохранённый вопрос')
+    assert.equal(requests.length, 1)
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    assert.equal(writes.length, 1)
+    assert.equal(requests.length, 2)
+    const keys = requests.map(request => request.headers()['idempotency-key'])
+    assert.match(keys[0], /^[a-f\d-]{36}$/)
+    assert.equal(keys[1], keys[0])
+    assert.deepEqual(requests[0].postDataJSON(), writes[0].body)
+    await checkGuard(page, false)
+    await expireOnFocus(page)
+    await signInAgain(page)
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkExpiredReload(browser) {
+    const { page, card, record, writes, reads, errors } =
+        await openActiveQuestion(browser)
+    const answer = textField(card, 'Ответ').last()
+    await answer.fill('Локальная правка')
+    record.revision++
+    await button(card, 'Сохранить').click()
+    const reload = button(page, 'Загрузить актуальную версию')
+    await reload.waitFor()
+    await page.route('**/api/auth/me', unauthorized, { times: 1 })
+    await page.route('**/api/admin/questions/q6', unauthorized, { times: 1 })
+    await reload.click()
+    await signInAgain(page)
+    assert.equal(await answer.inputValue(), 'Локальная правка')
+    await checkGuard(page, true)
+    await button(card, 'Сохранить').click()
+    await reload.waitFor()
+    assert.deepEqual(reads, [record.id])
+    assert.equal(writes.length, 2)
+    assert.equal(writes[1].body.revision, 1)
+    assert.deepEqual(writes[1], writes[0])
+    await button(page, 'Вернуться к редактированию').click()
+    await page.keyboard.press('Escape')
+    await button(page, 'Нет').click()
+    await card.waitFor({ state: 'hidden' })
+    await expireOnFocus(page)
+    await signInAgain(page)
+    assert.equal(await card.count(), 0)
+    await checkGuard(page, false)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkQuestionOwner(browser) {
+    const { page, card, errors } = await openActiveQuestion(browser)
+    await textField(card, 'Вопрос').fill('Локальный текст')
+    await expireOnFocus(page)
+    await signInAgain(page)
+    assert.equal(await textField(card, 'Вопрос').inputValue(), 'Локальный текст')
+    await expireOnFocus(page)
+    // Даже при совпадении логинов у другой учётной записи нет черновика.
+    await signInAgain(page, 'b')
+    assert.equal(await card.count(), 0)
+    await checkGuard(page, false)
+    await expireOnFocus(page)
+    await signInAgain(page)
+    assert.equal(await card.count(), 0)
+    // Проверка при возврате фокуса может сразу вернуть другую учётную запись.
+    await button(page, 'Тестирование').click()
+    await button(page, 'Новая запись').click()
+    await textField(card, 'Заголовок').fill('Новый черновик')
+    const user = { id: 'b', login: 'other', role: 'admin' }
+    await page.route('**/api/auth/me', route => route.fulfill({ json: user }),
+        { times: 1 })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.locator('nav [aria-label="other"]').waitFor()
+    assert.equal(await card.count(), 0)
+    await checkGuard(page, false)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkIncompleteDrafts(browser) {
     const { page, testing, records, rows, writes, errors } = await openAdmin(browser)
     const answers = ['Москва', 'Казань'].map(text => ({
@@ -1682,6 +1809,10 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 let browser
 try {
     browser = await firefox.launch()
+    await checkExpiredCreate(browser)
+    await checkExpiredReload(browser)
+    await checkQuestionOwner(browser)
+    console.log('PASS Firefox: восстановление правок после истечения сессии')
     await checkDesktop(browser)
     await checkTouch(browser)
     await checkLongHeading(browser)

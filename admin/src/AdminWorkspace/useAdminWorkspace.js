@@ -1,5 +1,6 @@
 import { useInfiniteList } from '../useInfiniteList'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { QuestionSession } from '../Questions/useQuestionSession'
 import { structureApi } from '../structure-api'
 import { getSectionEntities, getStatesAfterSave } from './helpers'
 
@@ -75,10 +76,14 @@ function initialStates() {
 
 export function useAdminWorkspace(props) {
     const { onUnauthorized } = props
-    const [section, setSection] = useState('structure')
+    const { restored } = useContext(QuestionSession)
+    const [section, setSection] = useState(restored ? 'tests' : 'structure')
     const [lastEntity, setLastEntity] = useState({})
     const [states, setStates] = useState(initialStates)
-    const [editor, setEditor] = useState(null)
+    const [editor, setEditor] = useState(() => {
+        // Карточка уже содержит исходную редакцию. Повторный GET не нужен.
+        return restored ? { entity: 'questions', id: null } : null
+    })
     const [service, setService] = useState('')
     const scroll = useRef({})
     const origin = useRef(null)

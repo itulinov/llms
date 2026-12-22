@@ -1,33 +1,33 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import {
+    useContext,
+    useEffect,
+    useEffectEvent,
+    useMemo,
+    useRef,
+    useState
+} from 'react'
 import { getTypeChange, getTypeWarningByLoss } from './conversion'
 import { getQuestionDraft, isQuestionChanged, newQuestion } from './helpers'
 import { readQuestion, saveQuestion } from './questionSave'
 import { useQuestionError } from './useQuestionError'
-
-function useDirtyGuard(dirty, onDirty) {
-    useEffect(() => {
-        onDirty(dirty)
-    }, [dirty, onDirty])
-
-    useEffect(() => {
-        if (!dirty) {
-            return
-        }
-        function protect(event) {
-            event.preventDefault()
-            event.returnValue = ''
-        }
-        window.addEventListener('beforeunload', protect)
-        return () => window.removeEventListener('beforeunload', protect)
-    }, [dirty])
-}
+import {
+    QuestionSession,
+    useQuestionGuard,
+    useQuestionSnapshot
+} from './useQuestionSession'
 
 export function useQuestion(props) {
     const { initialId, onDirty, onBusy, onSaved, onUnauthorized } = props
-    const [saved, setSaved] = useState(() => initialId ? null : newQuestion())
-    const [draft, setDraft] = useState(null)
+    const { restored } = useContext(QuestionSession)
+    const [saved, setSaved] = useState(() => {
+        if (restored) {
+            return restored.saved
+        }
+        return initialId ? null : newQuestion()
+    })
+    const [draft, setDraft] = useState(restored?.draft ?? null)
     const [prompt, setPrompt] = useState(null)
-    const [page, setPage] = useState('general')
+    const [page, setPage] = useState(restored?.page ?? 'general')
     const [busy, setBusy] = useState(false)
     const [notice, setNotice] = useState('')
     const validation = useQuestionError(setPage, onUnauthorized)
@@ -37,7 +37,11 @@ export function useQuestion(props) {
     const original = useMemo(() => saved && getQuestionDraft(saved), [saved])
     const card = draft ?? original
     const dirty = Boolean(draft)
-    useDirtyGuard(dirty, onDirty)
+    useQuestionSnapshot(saved, draft, page)
+    useQuestionGuard(dirty)
+    useEffect(() => {
+        onDirty(dirty)
+    }, [dirty, onDirty])
 
     const loadFailed = useEffectEvent(reportError)
     useEffect(() => {
