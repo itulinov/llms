@@ -1,25 +1,29 @@
+import React from "react"
 import ListEnd from '../../ListEnd'
-import React, { useLayoutEffect, useRef } from 'react'
 import ColumnHeading from './ColumnHeading'
 import RecordRow from './RecordRow'
 import styles from './RecordTable.module.css'
 
 export default function RecordTable({ model }) {
-    const { entities, entity, columns, result, selected, setSelected, open } =
-        model
-    const container = useRef(null)
-    const { scroll, state } = model
-    useLayoutEffect(() => {
+    const { entities, entity, columns, result, scroll, state } = model
+    const { selected, setSelected, open } = model
+    const container = React.useRef(null)
+    React.useLayoutEffect(() => {
         container.current.scrollTop = scroll.current[entity] || 0
     }, [entity, state.q, scroll])
-    const employees = entity === 'collaborators'
+
+    function rememberScroll(event) {
+        scroll.current[entity] = event.currentTarget.scrollTop
+    }
+
+    const tableClass = styles[entity]
     const title = entities[entity]
     const visibleColumns = columns[entity]
+
     return (
-        <div ref={container} data-list-scroll
-             onScroll={event => { scroll.current[entity] = event.currentTarget.scrollTop }}
-             className={styles.root} tabIndex="0" aria-label={title}>
-            <table className={entity === 'accounts' ? styles.accounts : undefined}>
+        <div ref={container} data-list-scroll onScroll={rememberScroll}
+            className={styles.root} tabIndex="0" aria-label={title}>
+            <table className={tableClass}>
                 <thead>
                     <tr>
                         {visibleColumns.map(([field, label]) => (
@@ -32,8 +36,7 @@ export default function RecordTable({ model }) {
                         <RecordRow
                             key={row.id}
                             row={row}
-                            label={entity === 'accounts' ? row.login : row.fullname || row.name}
-                            dismissed={employees && row.is_dismiss}
+                            entity={entity}
                             columns={visibleColumns}
                             selectedId={selected}
                             onSelect={setSelected}

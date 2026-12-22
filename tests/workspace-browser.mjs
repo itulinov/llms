@@ -349,7 +349,9 @@ assert.equal(await statusField(page.getByRole('dialog',{name:'ivanov+1 — Ад�
 await page.keyboard.press('Escape')
 await employeeAccount.click()
 
-const testing = navigation.getByRole('button', { name: /^Тест/ })
+const testing = navigation.getByRole('button', {
+    name: 'Тестирование', exact: true
+})
 const testingMenu = page.getByRole('navigation', { name: 'Меню тестирования' })
 const search = workspace.getByLabel('Поиск', { exact: true })
 const scrollTop = () => tableScroll.evaluate(el => el.scrollTop)

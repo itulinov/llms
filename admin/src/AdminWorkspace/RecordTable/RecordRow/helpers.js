@@ -1,11 +1,43 @@
 import { statusLabels } from '../../../Structure/helpers'
+import {
+    getQuestionStatusLabels,
+    getQuestionTypeLabels
+} from '../../../Questions/helpers'
 
-export function getCellValue(field, value) {
-    if (field === 'role') return value === 'admin' ? 'Администратор' : value
-    if (field === 'is_active') return value ? 'Активен' : 'Заблокирован'
-    if (field === 'fullname') return value || ''
+export function getRowStateByEntity(entity, row) {
+    if (entity === 'questions') {
+        const labels = getQuestionStatusLabels()
+        return { description: labels[row.status] }
+    }
 
-    if (field === 'status') return statusLabels[value] || value || '—'
+    if (entity === 'collaborators' && row.is_dismiss) {
+        return { dismissed: true, description: 'Уволен' }
+    }
+
+    return {}
+}
+
+export function getCellValue(entity, field, value) {
+    if (entity === 'questions' && field === 'type') {
+        const labels = getQuestionTypeLabels()
+        return labels[value] || value || '—'
+    }
+
+    if (field === 'role') {
+        return value === 'admin' ? 'Администратор' : value
+    }
+
+    if (field === 'is_active') {
+        return value ? 'Активен' : 'Заблокирован'
+    }
+
+    if (field === 'fullname') {
+        return value || ''
+    }
+
+    if (field === 'status') {
+        return statusLabels[value] || value || '—'
+    }
 
     if (field === 'is_dismiss') {
         return value ? 'Уволен' : 'Работает'

@@ -22,10 +22,6 @@
     transition: background-color 150ms, color 150ms;
 }
 
-.root svg {
-    display: block;
-}
-
 .user {
     margin-top: auto;
     text-align: center;

@@ -46,3 +46,11 @@
 .root .accounts th:nth-child(2) {
     width: 40%;
 }
+
+.root .questions {
+    min-width: 300px;
+}
+
+.root .questions th:nth-child(2) {
+    width: 200px;
+}

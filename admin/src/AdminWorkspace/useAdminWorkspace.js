@@ -15,7 +15,7 @@ const entities = {
 const sections = [
     ['structure', null, 'Персонал'],
     ['courses', '▤', 'Курсы'],
-    ['tests', '✓', 'Тесты'],
+    ['tests', null, 'Тестирование'],
     ['surveys', '☷', 'Опросы']
 ]
 const columns = {
