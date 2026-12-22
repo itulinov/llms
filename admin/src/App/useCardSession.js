@@ -11,7 +11,7 @@ import {
 export const CardSession = createContext({})
 
 export function useCardSession(user) {
-    const active = useRef(null)
+    const active = useRef([])
     const [pending, setPending] = useState(null)
     const userId = user?.id
     const restored = pending?.userId === userId ? pending : null
@@ -22,8 +22,9 @@ export function useCardSession(user) {
         if (next.action === 'logout') {
             setPending(null)
         }
-        if (next.action === 'check' && !next.user && active.current) {
-            setPending(active.current)
+        const latest = active.current.at(-1)
+        if (next.action === 'check' && !next.user && latest) {
+            setPending(latest)
         }
     }, [])
 
@@ -64,9 +65,11 @@ export function useCardSnapshot({ entity, saved, draft, page, questions }) {
         if (!draft || !userId) {
             return
         }
-        active.current = { userId, entity, saved, draft, page, questions }
+        // Закрытие вложенной формы не должно очищать снимок родительской.
+        const snapshot = { userId, entity, saved, draft, page, questions }
+        active.current.push(snapshot)
         return () => {
-            active.current = null
+            active.current = active.current.filter(entry => entry !== snapshot)
         }
     }, [active, userId, entity, saved, draft, page, questions])
 }

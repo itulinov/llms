@@ -40,15 +40,6 @@
     accent-color: #315cff;
 }
 
-.publication {
-    margin: 16px 0 0;
-}
-
-.publication dd {
-    margin: 4px 0 0;
-    color: #202b3b;
-}
-
 @media (max-width: 700px) {
     .group select,
     .limits label:last-child {

@@ -3,6 +3,11 @@ import { test } from 'node:test'
 import { createElement } from '../admin/node_modules/react/index.js'
 import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
 import { CardSession } from '../admin/src/App/useCardSession.js'
+import { newQuestion } from '../admin/src/Questions/helpers.js'
+import { getSavedMessages, getTestSummary } from '../admin/src/Tests/summary.js'
+import {
+    getSummaryFields
+} from '../admin/src/Tests/TestCard/TestStructure/Summary/helpers.js'
 import { useTest } from '../admin/src/Tests/useTest.js'
 import {
     useStructure
@@ -30,10 +35,12 @@ import {
 import {
     canSelectQuestion,
     editPlacement,
+    getChangedQuestions,
     getPlacedQuestions,
     getPlacementPoints,
     movePlacement,
     placeQuestions,
+    refreshTestQuestions,
     toggleQuestion
 } from '../admin/src/Tests/structure.js'
 import {
@@ -59,6 +66,7 @@ import {
 } from '../admin/src/Tests/testResponse.js'
 import {
     createTestRequests,
+    readRelatedQuestions,
     readTest
 } from '../admin/src/Tests/testSave.js'
 
@@ -1130,6 +1138,7 @@ function setup(t, saved = savedTest()) {
     const errors = []
     const busy = []
     const results = []
+    const changes = []
     const requests = createTestRequests()
     const state = getTestState({ record: saved })
     const card = getTestDraft(saved)
@@ -1144,7 +1153,8 @@ function setup(t, saved = savedTest()) {
         },
         onError: problem => errors.push(problem),
         onBusy: value => busy.push(value),
-        onSaved(result) {
+        onSaved(result, changed) {
+            changes.push(changed)
             results.push(result)
             const next = getTestState(result, params)
             params.saved = next.saved
@@ -1168,7 +1178,7 @@ function setup(t, saved = savedTest()) {
     const save = () => requests.save(params)
     return {
         saved, card, calls, replies, prompts, errors, busy, results,
-        params, requests, save
+        params, requests, save, changes
     }
 }
 
@@ -1201,7 +1211,8 @@ test('GET проверяет UUID, содержимое и отмену при �
 })
 
 test('PUT обновляет карточку и вопросы без отправки метаданных', async t => {
-    const { saved, params, card, save, calls, replies, results } = setup(t)
+    const context = setup(t)
+    const { saved, params, card, save, calls, replies, results } = context
     const updated = structuredClone(saved)
     updated.revision = 9
     updated.name = card.name
@@ -1212,6 +1223,7 @@ test('PUT обновляет карточку и вопросы без отпр�
     replies.push(Response.json(updated))
     assert.equal(await save(), true)
     assert.deepEqual(results, [{ record: updated, written: true }])
+    assert.deepEqual(context.changes, [['«Первый вопрос»']])
     assert.equal(calls[0].url, '/api/admin/tests/' + saved.id)
     assert.equal(calls[0].method, 'PUT')
     assert.equal(calls[0].headers['Idempotency-Key'], undefined)
@@ -1222,6 +1234,7 @@ test('PUT обновляет карточку и вопросы без отпр�
     replies.push(Response.json(updated))
     assert.equal(await save(), true)
     assert.equal(calls[1].body.revision, 9)
+    assert.deepEqual(context.changes[1], [])
 })
 
 test('Сетевые ошибки, чужая и неполная карточки не стирают правки', async t => {
@@ -1429,4 +1442,302 @@ test('Ответ PUT без отправленных правок не сбра�
     assert.equal(errors.length, 2)
     assert.equal(params.saved, saved)
     assert.deepEqual(params.card, original)
+})
+
+function summaryFixture() {
+    const { card, section } = selectionFixture()
+    const questions = {}
+    const prices = [0.1, 0.2, 1.2345, 0.0001, 9.7654]
+    for (const [index, item] of section.items.entries()) {
+        questions[item.question_id] = {
+            title: 'Вопрос ' + (index + 1), status: 'active',
+            default_points: prices[index]
+        }
+    }
+    section.selection_count = '3'
+    section.items[4].points = '0,3333'
+    return { card, section, questions }
+}
+
+test('Диапазон учитывает обязательные вопросы и K − R остальных', () => {
+    const { card, section, questions } = summaryFixture()
+    const before = structuredClone(section.items)
+    for (const [k, low, high] of [
+        [2, 5333n, 5333n],
+        [3, 5334n, 17678n],
+        [4, 6334n, 18678n],
+        [5, 18679n, 18679n]
+    ]) {
+        section.selection_count = String(k)
+        const { test, sections } = getTestSummary(card, questions)
+        assert.equal(test.ready, true)
+        assert.equal(test.count, 1)
+        assert.equal(test.empty, 0)
+        assert.equal(test.passing, 0)
+        for (const row of [test, sections[0]]) {
+            assert.equal(row.total, 5)
+            assert.equal(row.selected, k)
+            assert.equal(row.required, 2)
+            assert.equal(row.inactive, 0)
+            assert.equal(row.points, 18679n)
+            assert.equal(row.minimum, low)
+            assert.equal(row.maximum, high)
+            assert.deepEqual(row.warnings, [])
+        }
+    }
+    assert.deepEqual(section.items, before)
+})
+
+test('Суммы разделов, точность, проценты и формат длительности', () => {
+    const { card, section, questions } = summaryFixture()
+    const other = getSectionDraft(newTestSection())
+    const id = crypto.randomUUID()
+    other.items = [{ ...section.items[0], id, question_id: id }]
+    other.passing_percent = '90,5'
+    other.time_limit_minutes = '0,25'
+    questions[id] = { default_points: 0.0001, status: 'active' }
+    card.sections.push(other)
+    const { test, sections } = getTestSummary(card, questions)
+    assert.equal(test.count, 2)
+    assert.equal(test.selected, 4)
+    assert.equal(test.points, 18680n)
+    assert.equal(test.minimum, 5335n)
+    assert.equal(test.maximum, 17679n)
+    assert.equal(sections[1].minimum, 1n)
+    assert.equal(sections[1].maximum, 1n)
+    const fields = Object.fromEntries(getSummaryFields(test))
+    assert.equal(fields['Всего баллов'], '1,868')
+    assert.equal(fields['Баллы к выдаче'], '0,5335–1,7679')
+    assert.equal(fields['Проходной балл'], '0 %')
+    assert.equal(fields['Предварительная готовность'], 'Готов')
+    const first = Object.fromEntries(getSummaryFields(sections[0]))
+    assert.equal(first['Длительность'], '1 мин 1 с')
+    assert.equal(first['Проходной балл'], undefined)
+    const second = Object.fromEntries(getSummaryFields(sections[1]))
+    assert.equal(second['Длительность'], '0,25 мин')
+    assert.equal(second['Проходной балл'], '90,5 %')
+    assert.equal(second['Баллы к выдаче'], '0,0001')
+})
+
+test('Сумма десятитысячных точна и за пределами безопасного целого', () => {
+    const { card, section, questions } = summaryFixture()
+    const [item] = section.items
+    section.items = Array.from({ length: 10001 }, (_, i) => {
+        questions[i] = { default_points: 99999999.9999, status: 'active' }
+        return { ...item, id: i, question_id: i }
+    })
+    section.selection_mode = 'all'
+    section.selection_count = ''
+    const { test } = getTestSummary(card, questions)
+    assert.equal(test.minimum, 10001n * 999999999999n)
+    const fields = Object.fromEntries(getSummaryFields(test))
+    assert.equal(fields['Баллы к выдаче'], '1000099999998,9999')
+})
+
+test('Невозможная выборка скрывает диапазон, ошибка баллов и сумму', () => {
+    const { card, section, questions } = summaryFixture()
+    const [item] = section.items
+    for (const size of ['1', '6', '', '-1']) {
+        section.selection_count = size
+        const { test, sections } = getTestSummary(card, questions)
+        assert.equal(test.ready, false)
+        assert.equal(test.points, 18679n)
+        assert.equal(test.minimum, null)
+        assert.equal(test.maximum, null)
+        assert.equal(sections[0].minimum, null)
+        assert.equal(sections[0].warnings.length, 1)
+    }
+    section.selection_count = '3'
+    item.points = '0,00001'
+    const { test, sections } = getTestSummary(card, questions)
+    assert.equal(test.ready, false)
+    assert.equal(test.points, null)
+    assert.match(sections[0].warnings[0], /баллы вопроса «Вопрос 1»/)
+    const fields = Object.fromEntries(getSummaryFields(test))
+    assert.equal(fields['Баллы к выдаче'], '—')
+    assert.equal(fields['Всего баллов'], '—')
+})
+
+test('Локальные предупреждения пересчитываются независимо от публикации', () => {
+    const record = savedTest()
+    const { original, questions } = getTestState({ record })
+    const [first, second] = Object.values(questions)
+    first.status = 'archive'
+    second.status = 'draft'
+    original.passing_percent = ''
+    original.sections.push(getSectionDraft(newTestSection()))
+    const { test, sections } = getTestSummary(original, questions)
+    assert.equal(test.ready, false)
+    assert.equal(test.inactive, 2)
+    assert.equal(test.empty, 1)
+    assert.equal(sections[0].inactive, 2)
+    assert.match(sections[0].warnings[0], /Неактивный вопрос/)
+    assert.match(sections[1].warnings[0], /нет вопросов/)
+    assert.match(test.warnings[0], /проходной балл теста/)
+    const fields = Object.fromEntries(getSummaryFields(test))
+    assert.equal(fields['Проходной балл'], '—')
+    assert.equal(fields['Предварительная готовность'], 'Не готов')
+    original.passing_percent = '110'
+    assert.match(getTestSummary(original, questions).test.warnings[0], /100/)
+    original.passing_percent = '0'
+    original.sections.pop()
+    first.status = second.status = 'active'
+    assert.equal(getTestSummary(original, questions).test.ready, true)
+    original.sections = []
+    assert.deepEqual(getTestSummary(original, questions).test.warnings,
+        ['Нет разделов'])
+    assert.equal(record.can_publish, true)
+})
+
+test('Актуальность публикации, архив и готовность берутся из v_tests', () => {
+    const record = savedTest()
+    assert.deepEqual(getSavedMessages(newTest()), [])
+    assert.deepEqual(getSavedMessages(record), [
+        'Сохранённая редакция предварительно готова к публикации.'
+    ])
+    record.published_version = 2
+    record.published_at = record.created_at
+    record.can_publish = false
+    record.has_archived_questions = true
+    record.has_changed_questions = true
+    record.changed_questions_count = 2
+    const messages = getSavedMessages(record)
+    assert.match(messages[0], /неопубликованные изменения/)
+    assert.match(messages[1], /изменившихся после публикации — 2/)
+    assert.match(messages[2], /архивные вопросы/)
+    assert.match(messages[3], /пока не готова/)
+    record.has_unpublished_changes = false
+    assert.match(getSavedMessages(record)[0], /соответствует последней/)
+})
+
+test('Сравнение редакций использует UUID вопроса и пропускает удалённые', () => {
+    const record = savedTest()
+    const { questions } = getTestState({ record })
+    const [a, b] = record.sections[0].items
+    questions[a.question_id].revision = 22
+    a.question_code = 'К-1'
+    record.sections[0].items = [b, a]
+    assert.deepEqual(getChangedQuestions(record, questions),
+        ['К-1 «Первый вопрос»'])
+    record.sections[0].items = [b]
+    assert.deepEqual(getChangedQuestions(record, questions), [])
+})
+
+test('После записи закрытие ждёт решения по изменившимся вопросам', async t => {
+    const { params, saved, card, calls, replies, save } = setup(t)
+    params.closing = true
+    const response = { ...structuredClone(saved), name: card.name, revision: 5 }
+    const [a, b] = response.sections[0].items
+    a.question_revision++
+    b.question_revision++
+    b.question_title = 'Новая формулировка'
+    replies.push(Response.json(response))
+    const seen = Promise.withResolvers()
+    const decision = Promise.withResolvers()
+    params.ask = prompt => {
+        seen.resolve(prompt)
+        return decision.promise
+    }
+    const pending = save()
+    const prompt = await seen.promise
+    assert.match(prompt.title, /вопросы/)
+    assert.match(prompt.message, /Первый вопрос/)
+    assert.match(prompt.message, /Новая формулировка/)
+    assert.equal(params.saved.revision, 5)
+    assert.equal(params.questions[b.question_id].revision, b.question_revision)
+    assert.equal(await save(), false)
+    decision.resolve(false)
+    assert.equal(await pending, false)
+    assert.equal(calls.length, 1)
+    a.question_revision++
+    response.revision++
+    replies.push(Response.json(response))
+    params.ask = () => true
+    assert.equal(await save(), true)
+    assert.equal(calls[1].body.revision, 5)
+})
+
+test('Обновление банка сохраняет версию, параметры и правки', async t => {
+    const { saved, requests, calls, replies, card } = setup(t)
+    const { signal } = requests
+    const state = getTestState({ record: saved })
+    state.draft = card
+    card.sections[0].items.reverse()
+    card.sections[0].items[0].points = '3,5000'
+    card.sections[0].items[0].is_required = true
+    card.data.navigation.mode = 'free'
+    const before = structuredClone(card)
+    const latest = structuredClone(saved)
+    const item = latest.sections[0].items[0]
+    const id = item.question_id
+    item.question_revision++
+    item.question_status = 'archive'
+    item.question_type = 'order'
+    item.question_title = 'Обновлённый вопрос'
+    item.default_points = item.effective_points = 7.77
+    latest.can_publish = false
+    latest.has_archived_questions = true
+    replies.push(Response.json(latest))
+    const update = await readRelatedQuestions(saved, item, signal)
+    assert.equal(calls[0].url, '/api/admin/tests/' + saved.id)
+    const next = refreshTestQuestions(state, update)
+    assert.equal(next.saved.has_archived_questions, true)
+    assert.equal(next.saved.can_publish, false)
+    assert.equal(next.original, state.original)
+    assert.deepEqual(next.draft, before)
+    assert.equal(next.questions[id].default_points, 7.77)
+    assert.equal(next.questions[id].type, 'order')
+    assert.equal(next.questions[id].status, 'archive')
+    assert.equal(state.questions[id].status, 'active')
+    assert.equal(getTestSummary(card, next.questions).test.points, 112700n)
+
+    latest.revision++
+    latest.name = 'Правки другого администратора'
+    latest.sections.reverse()
+    item.question_revision++
+    replies.push(Response.json(latest))
+    const foreign = await readRelatedQuestions(saved, item, signal)
+    const refreshed = refreshTestQuestions(state, foreign)
+    assert.equal(refreshed.saved, saved)
+    assert.deepEqual(refreshed.draft, before)
+    assert.equal(refreshed.questions[id].revision, item.question_revision)
+    assert.equal(getTestBody(card, refreshed.saved).revision, saved.revision)
+    const stale = refreshTestQuestions(refreshed, update)
+    assert.equal(stale.questions[id].revision, item.question_revision)
+})
+
+test('Новые размещения читают из банка только сведения для теста', async t => {
+    const { saved, requests, calls, replies } = setup(t)
+    const { signal } = requests
+    const id = crypto.randomUUID()
+    const option = {
+        id, code: 'НОВ', title: 'Вопрос', type: 'multiple_choice',
+        status: 'active', revision: 4, default_points: 5
+    }
+    const record = {
+        ...newQuestion(), ...option, answers_count: 0, tests_count: 0,
+        created_at: saved.created_at, updated_at: saved.updated_at,
+        created_by: 'admin', updated_by: 'admin'
+    }
+    const item = { id: crypto.randomUUID(), question_id: id }
+    const replaced = structuredClone(saved)
+    replaced.sections[0].items[0].question_id = id
+    for (const original of [newTest(), saved, replaced]) {
+        replies.push(Response.json(record))
+        const data = await readRelatedQuestions(original, item, signal)
+        assert.deepEqual(data, { questions: { [id]: option } })
+        assert.equal(calls.at(-1).url, '/api/admin/questions/' + id)
+        const state = getTestState({ record: original })
+        state.questions[id] = { ...option, revision: 3, default_points: 3 }
+        const next = refreshTestQuestions(state, data)
+        assert.equal(next.saved, original)
+        assert.deepEqual(next.questions[id], option)
+    }
+    const changed = structuredClone(saved)
+    Object.assign(changed.sections[0].items[0], item)
+    replies.push(Response.json(saved), Response.json(record))
+    const data = await readRelatedQuestions(changed, item, signal)
+    assert.deepEqual(data.questions[id], option)
+    replies.push(Response.json({ ...record, id: crypto.randomUUID() }))
+    await assert.rejects(readRelatedQuestions(saved, item, signal), /вопроса/)
 })

@@ -1284,6 +1284,9 @@ async function checkPlacements(browser) {
     b.revision++
     await save.click()
     await saved.waitFor()
+    await card.getByRole('status').filter({
+        hasText: /Изменились вопросы.*Вопрос 2.*Инструктаж/
+    }).waitFor()
     const swapped = writes[1].body.sections.flatMap(section => section.items)
     assert.deepEqual(swapped, [
         { ...left, question_id: b.id },
@@ -1315,6 +1318,229 @@ async function checkPlacements(browser) {
     await structure.click()
     await inherited(custom, 9)
     assert.equal(await points(placement(main, d)).inputValue(), '2.5')
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkSummary(browser) {
+    const { page, card, bank, record, writes, errors } = await openAdmin(browser)
+    const [a, b, c] = questionOptions(3)
+    bank.push(a, b, c)
+    record.has_changed_questions = true
+    record.changed_questions_count = 1
+    await row(page, title).dblclick()
+    await card.getByText(/неопубликованные изменения/).waitFor()
+    await button(card, 'Основной').click()
+    await field(card, 'Проходной балл (%)').fill('85')
+    await field(card, 'Длительность (мин.)').fill('1,5')
+    await combo(card, 'Выбор вопросов').selectOption('random')
+    await field(card, 'Количество выдаваемых вопросов').fill('2')
+    const structure = button(card, 'Структура теста')
+    await structure.click()
+    const main = group(card, 'Основной')
+    const publication = group(card, 'Сведения о публикации')
+    await publication.getByText(publishedLabel).waitFor()
+    await publication.getByText(/изменившихся после публикации — 1/).waitFor()
+    const test = card.getByRole('group', { name: 'Сводка по тесту' })
+    const section = main.getByRole('group', { name: 'Сводка по разделу' })
+    const metrics = scope => scope.locator('dl div').evaluateAll(rows => {
+        return Object.fromEntries(rows.map(row =>
+            [row.firstElementChild.textContent, row.lastElementChild.textContent]
+        ))
+    })
+    await section.getByText(/Размер выборки превышает/).waitFor()
+    assert.equal((await metrics(test))['Баллы к выдаче'], '—')
+    assert.equal((await metrics(test))['Пустых разделов'], '1')
+    await button(main, '+ Добавить вопросы').click()
+    const picker = page.getByRole('dialog', { name: 'Выбор вопросов' })
+    for (const option of bank) {
+        await choice(picker, option).check()
+    }
+    await button(picker, 'Добавить').click()
+    const required = option => placement(main, option).getByRole('checkbox')
+    await required(b).check()
+    await field(placement(main, c), 'Баллы').fill('3,0001')
+    assert.deepEqual(await metrics(section), {
+        'Всего вопросов': '3', 'К выдаче': '2', 'Обязательных': '1',
+        'Неактивных': '0', 'Всего баллов': '4,2501',
+        'Баллы к выдаче': '1,25–4,1251', 'Проходной балл': '85 %',
+        'Длительность': '1,5 мин'
+    })
+    assert.deepEqual(await metrics(test), {
+        'Разделов': '2', 'Пустых разделов': '0', 'Всего вопросов': '4',
+        'К выдаче': '3', 'Обязательных': '2', 'Неактивных': '0',
+        'Всего баллов': '6,7501', 'Баллы к выдаче': '3,75–6,6251',
+        'Проходной балл': '0 %', 'Предварительная готовность': 'Готов'
+    })
+    await publication.getByText(/пока не готова/).waitFor()
+    await required(a).check()
+    assert.equal((await metrics(test))['Баллы к выдаче'], '3,75')
+    await required(c).check()
+    await section.getByText(/Обязательных вопросов больше/).waitFor()
+    assert.equal((await metrics(test))['Баллы к выдаче'], '—')
+    await button(placement(main, b), 'Удалить').click()
+    assert.equal((await metrics(test))['Баллы к выдаче'], '5,6251')
+    assert.equal((await metrics(test))['Всего вопросов'], '3')
+    assert.equal(writes.length, 0)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkQuestionRefresh(browser, creating) {
+    const { page, card, record, bank, reads, writes, errors } =
+        await openAdmin(browser)
+    const [existing] = Object.values(getTestQuestions(record))
+    const [added] = questionOptions(1)
+    const question = creating ? added : existing
+    const name = 'Локальное название теста'
+    const changed = 'Новая формулировка'
+    const requests = []
+    const json = {
+        ...newQuestion(), ...question, answers_count: 0,
+        tests_count: creating ? 0 : 1, created_at: published,
+        updated_at: published, created_by: null, updated_by: null
+    }
+    await page.route('**/api/admin/questions/' + question.id, route => {
+        const request = route.request()
+        requests.push(request.method())
+        if (request.method() === 'PUT') {
+            const body = request.postDataJSON()
+            Object.assign(json, body, { revision: body.revision + 1 })
+            Object.assign(question, json)
+            if (!creating) {
+                const safety = record.sections[1]
+                safety.items[0] = withQuestionInfo(safety.items[0], json)
+                record.has_archived_questions = true
+                record.has_changed_questions = true
+                record.changed_questions_count = 1
+                record.revision++
+                record.name = 'Правки коллеги'
+            }
+        }
+        return route.fulfill({ json })
+    })
+    if (creating) {
+        bank.push(added)
+        await button(page, 'Новая запись').click()
+    } else {
+        await row(page, title).dblclick()
+    }
+    await field(card, 'Название').fill(name)
+    await button(card, 'Структура теста').click()
+    const main = group(card, 'Основной')
+    if (creating) {
+        await button(main, '+ Добавить вопросы').click()
+        const picker = page.getByRole('dialog', { name: 'Выбор вопросов' })
+        await choice(picker, added).check()
+        await button(picker, 'Добавить').click()
+        await placement(main, question).getByRole('checkbox').check()
+    } else {
+        const safety = group(card, 'Безопасность')
+        const move = combo(placement(safety, question), 'Перенести в раздел')
+        await move.selectOption(record.sections[0].id)
+        await field(placement(main, question), 'Баллы').fill('7,4321')
+    }
+    await button(main, question.title).click()
+    const heading = question.title + ' — Вопрос'
+    const nested = page.getByRole('dialog', { name: heading })
+    await field(nested, 'Заголовок').fill(changed)
+    const ids = await page.locator('dialog[open] form').evaluateAll(forms =>
+        forms.map(form => form.id)
+    )
+    assert.equal(new Set(ids).size, 2)
+    assert.equal(await button(nested, 'Сохранить').getAttribute('form'), ids[1])
+    await field(nested, 'Баллы').fill('9,0001')
+    await field(nested, 'Код').fill('К-24')
+    await combo(nested, 'Тип').selectOption('multiple_response')
+    if (!creating) {
+        await combo(nested, 'Статус').selectOption('archive')
+    }
+    await button(nested, 'Сохранить и закрыть').click()
+    if (!creating) {
+        await button(page, 'Архивировать').click()
+    }
+    const link = button(main, changed)
+    await link.waitFor()
+    await main.locator('button[data-placement]:focus').waitFor()
+    assert.equal(writes.length, 0)
+    const updated = placement(main, question)
+    await updated.getByText('К-24').waitFor()
+    await updated.getByText('Множественный выбор').waitFor()
+    assert.ok(await updated.getByRole('checkbox').isChecked())
+    const points = field(updated, 'Баллы')
+    assert.equal(await points.inputValue(), creating ? '9.0001' : '7,4321')
+    await checkGuard(page, true)
+    if (creating) {
+        assert.deepEqual(requests, ['GET', 'PUT', 'GET'])
+        // Отмена новой правки вопроса не должна стереть снимок теста.
+        await link.click()
+        const child = page.getByRole('dialog', { name: changed + ' — Вопрос' })
+        await field(child, 'Заголовок').fill('Отменённая правка')
+        await page.keyboard.press('Escape')
+        await button(page, 'Нет').click()
+        await child.waitFor({ state: 'hidden' })
+        await expire(page)
+        await signIn(page)
+        await link.waitFor()
+        assert.deepEqual(requests, ['GET', 'PUT', 'GET', 'GET'])
+        assert.deepEqual(reads, [])
+    } else {
+        assert.deepEqual(requests, ['GET', 'PUT'])
+        assert.deepEqual(reads, [record.id, record.id])
+        await main.getByText('Архивный').waitFor()
+        await main.getByText(/Неактивный вопрос «Новая формулировка»/).waitFor()
+        assert.equal(await points.getAttribute('placeholder'), '9.0001')
+    }
+    await button(card, 'Общие сведения').click()
+    assert.equal(await field(card, 'Название').inputValue(), name)
+    await button(card, 'Сохранить и закрыть').click()
+    if (creating) {
+        await card.waitFor({ state: 'hidden' })
+        assert.equal(writes[0].method, 'POST')
+    } else {
+        await button(page, 'Вернуться к редактированию').click()
+        assert.equal(writes[0].body.revision, record.revision - 1)
+        assert.equal(writes[0].body.sections[0].items[0].points, 7.4321)
+        assert.equal(await field(card, 'Название').inputValue(), name)
+        await checkGuard(page, true)
+    }
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkChangesBeforeClose(browser) {
+    const { page, card, record, bank, writes, errors } = await openAdmin(browser)
+    const [question] = Object.values(getTestQuestions(record))
+    bank.push(question)
+    await row(page, title).dblclick()
+    await field(card, 'Код').fill('Изменение 1')
+    question.revision++
+    question.title = 'Новые требования'
+    question.default_points = 11
+    question.status = 'archive'
+    record.has_archived_questions = true
+    const name = 'Изменились связанные вопросы'
+    const dialog = page.getByRole('dialog', { name })
+    await button(card, 'Сохранить и закрыть').click()
+    await dialog.getByText(/Новые требования/).waitFor()
+    await button(dialog, 'Остаться в карточке').click()
+    await card.getByText(/есть архивные вопросы/).waitFor()
+    await checkGuard(page, false)
+    await button(card, 'Структура теста').click()
+    const safety = group(card, 'Безопасность')
+    await safety.getByText(/Неактивный вопрос/).waitFor()
+    const item = placement(safety, question)
+    assert.equal(await field(item, 'Баллы').inputValue(), '2.5')
+    await button(item, 'Вернуть баллы из вопроса').click()
+    assert.equal(await field(item, 'Баллы').inputValue(), '11')
+    question.revision++
+    question.title = 'Вторая правка'
+    await button(card, 'Сохранить и закрыть').click()
+    await dialog.getByText(/Вторая правка/).waitFor()
+    await button(dialog, 'Закрыть карточку').click()
+    await card.waitFor({ state: 'hidden' })
+    assert.equal(writes.length, 2)
+    assert.equal(writes[1].body.revision, record.revision + 1)
     assert.deepEqual(errors, [])
     await page.close()
 }
@@ -1458,6 +1684,11 @@ try {
     console.log('PASS Firefox: поиск, страницы, выбор и шесть типов вопросов')
     await checkPlacements(browser)
     console.log('PASS Firefox: размещения, баллы, обмен и перенос вопросов')
+    await checkSummary(browser)
+    await checkQuestionRefresh(browser, true)
+    await checkQuestionRefresh(browser, false)
+    await checkChangesBeforeClose(browser)
+    console.log('PASS Firefox: сводки, обновление вопросов и предупреждения')
     await checkEdit(browser)
     console.log('PASS Firefox: метаданные, точная длительность и защита закрытия')
     await checkConflict(browser)

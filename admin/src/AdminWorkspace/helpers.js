@@ -23,3 +23,12 @@ export function getStatesAfterSave(states, entity) {
     }
     return next
 }
+
+// После обновления списка исходная строка может исчезнуть. Не перехватываем
+// фокус, если до получения ответа пользователь уже перешёл на другое поле.
+export function focusAfterRemoval(origin, fallback) {
+    const lostFocus = document.activeElement === document.body
+    if (origin && !origin.isConnected && lostFocus) {
+        fallback?.focus({ preventScroll: true })
+    }
+}

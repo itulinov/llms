@@ -6,11 +6,15 @@ import Description from '../Description'
 import Sections from '../Sections'
 import SectionSettings from '../SectionSettings'
 import TestStructure from '../TestStructure'
+import SavedState from './SavedState'
 import styles from './TestPanels.module.css'
 
 export default function TestPanels({ model, sections }) {
     const { card, saved, update, page, editSection } = model
     const hideGeneral = page !== 'general'
+    const publication = <SavedState saved={saved} />
+    const generalState = hideGeneral ? null : publication
+    const structureState = page === 'structure' ? publication : null
 
     function updateData(changes) {
         update('data', { ...card.data, ...changes })
@@ -20,7 +24,9 @@ export default function TestPanels({ model, sections }) {
     const content = {
         display: <DisplaySettings {...settings} />,
         sections: <Sections model={model} />,
-        structure: <TestStructure model={model} />,
+        structure: (
+            <TestStructure model={model}>{structureState}</TestStructure>
+        ),
         scale: <GradingScale {...settings} />,
         description: <Description {...settings} />
     }
@@ -45,7 +51,8 @@ export default function TestPanels({ model, sections }) {
     return (
         <>
             <div hidden={hideGeneral} data-page="general">
-                <GeneralFields card={card} saved={saved} update={update} />
+                <GeneralFields card={card} update={update} />
+                {generalState}
             </div>
             {panels}
         </>

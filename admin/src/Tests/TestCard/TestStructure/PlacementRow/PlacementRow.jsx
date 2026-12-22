@@ -11,7 +11,7 @@ import styles from './PlacementRow.module.css'
 export default function PlacementRow(props) {
     const { section, item, questions, index, actions, prefix } = props
     const question = questions[item.question_id]
-    const { title, code, id } = question
+    const { title, code } = question
     const types = getQuestionTypeLabels()
     const statuses = getQuestionStatusLabels()
     const type = types[question.type]
@@ -20,7 +20,7 @@ export default function PlacementRow(props) {
     const path = prefix + '[' + index + ']'
     const link = path + '.question_id'
     const required = path + '.is_required'
-    const open = event => actions.openQuestion(id, event.currentTarget)
+    const open = event => actions.openQuestion(item, event.currentTarget)
     const edit = changes => actions.edit(section, item.id, changes)
     const toggle = event => edit({ is_required: event.target.checked })
     const position = index + 1

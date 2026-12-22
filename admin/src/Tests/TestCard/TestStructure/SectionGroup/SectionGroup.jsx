@@ -2,6 +2,7 @@ import React from "react"
 import Button from '../../../../Button'
 import { getSectionName } from '../../../sections'
 import PlacementRow from '../PlacementRow'
+import Summary from '../Summary'
 import styles from './SectionGroup.module.css'
 
 export default function SectionGroup(props) {
@@ -23,6 +24,7 @@ export default function SectionGroup(props) {
                     + Добавить вопросы
                 </Button>
             </div>
+            <Summary summary={props.summary} />
             <p hidden={filled}>В разделе пока нет вопросов.</p>
             <table hidden={empty} aria-label={name}>
                 <thead>

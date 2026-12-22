@@ -3,6 +3,11 @@
     color: #536884;
 }
 
+.notice {
+    max-height: 20dvh;
+    overflow: auto;
+}
+
 .form [aria-invalid='true'] {
     outline: 1px solid #ac3434;
     outline-offset: 1px;

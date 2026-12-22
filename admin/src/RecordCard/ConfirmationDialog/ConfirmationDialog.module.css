@@ -9,6 +9,9 @@ dialog.root header {
     font-weight: 600;
 }
 .root p {
+    max-height: 50dvh;
+    overflow: auto;
+    overflow-wrap: anywhere;
     padding: 16px;
     margin: 0;
     line-height: 1.5;

@@ -25,6 +25,9 @@ export default function TestCard(props) {
 
     const title = saved.id ? saved.name + ' — Тест' : 'Новый тест'
     const sections = getTestPages(card)
+    const notice = model.notice && (
+        <div className={styles.notice}>{model.notice}</div>
+    )
     const picker = model.picker && (
         <QuestionPicker {...model.picker} sections={card.sections} />
     )
@@ -40,7 +43,7 @@ export default function TestCard(props) {
             sections={sections} page={page} onChange={setPage}
             save={save} busy={busy} dirty={model.dirty} extraActions={actions}
             formId={formId} sharedForm showSave>
-            <CardMessage id={model.errorId} error={error} status={model.notice} />
+            <CardMessage id={model.errorId} error={error} status={notice} />
             <form className={styles.form} ref={model.form} id={formId}
                 onSubmit={save} onInvalidCapture={model.showInvalidField}>
                 <TestPanels model={model} sections={sections} />

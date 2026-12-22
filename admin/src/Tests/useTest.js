@@ -15,13 +15,13 @@ import {
     moveSection,
     removeSection
 } from './sections.js'
-import { placeQuestions } from './structure.js'
+import { placeQuestions, refreshTestQuestions } from './structure.js'
 import {
     findTestField,
     getMissingNameError,
     getTestPages
 } from './TestCard/helpers.js'
-import { createTestRequests, readTest } from './testSave.js'
+import { createTestRequests, readRelatedQuestions, readTest } from './testSave.js'
 
 function initialState(id, restored) {
     if (restored) {
@@ -130,8 +130,26 @@ export function useTest(props) {
         setPicker({ current, origin, choose, close, onUnauthorized })
     }
 
-    function openQuestion(id, origin) {
-        props.onOpenRelated('questions', id, origin)
+    function openQuestion(item, origin) {
+        const { signal } = requests.current
+        async function refresh() {
+            try {
+                const incoming = await readRelatedQuestions(saved, item, signal)
+                if (!signal.aborted) {
+                    setState(previous => {
+                        if (previous.saved.revision !== saved.revision) {
+                            return previous
+                        }
+                        return refreshTestQuestions(previous, incoming)
+                    })
+                }
+            } catch (problem) {
+                if (!signal.aborted) {
+                    onError(problem)
+                }
+            }
+        }
+        props.onOpenRelated('questions', item.question_id, origin, refresh)
     }
 
     function confirmRemoval(section) {
@@ -179,7 +197,7 @@ export function useTest(props) {
             })
         }
 
-        function apply(result) {
+        function apply(result, changed) {
             const next = getTestState(result, { card, questions })
             setState(next)
             const pages = getTestPages(next.draft ?? next.original)
@@ -191,7 +209,9 @@ export function useTest(props) {
                 setNotice('Тест уже создан. Проверьте и сохраните правки.')
             }
             if (result.written) {
-                setNotice('Тест сохранён')
+                const names = changed.join(', ')
+                const warning = names ? '. Изменились вопросы — ' + names : ''
+                setNotice('Тест сохранён' + warning)
             }
         }
 
@@ -203,8 +223,10 @@ export function useTest(props) {
                 setNotice('')
             }
         }
+        const closing = !event
         return requests.current.save({
-            saved, card, ask, onBusy: changeBusy, onSaved: apply, onError
+            saved, card, questions, closing, ask,
+            onBusy: changeBusy, onSaved: apply, onError
         })
     }
 

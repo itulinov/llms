@@ -38,7 +38,7 @@ export function parseTestPercent(input, field = 'passing_percent') {
     return units / 100
 }
 
-export function parseTestPoints(input, field = 'points') {
+export function parseTestPointUnits(input, field = 'points') {
     const source = input.trim()
     if (!source) {
         return null
@@ -50,7 +50,12 @@ export function parseTestPoints(input, field = 'points') {
     if (units < 1 || units > 999999999999) {
         invalid(field, message)
     }
-    return units / 10000
+    return units
+}
+
+export function parseTestPoints(input, field) {
+    const units = parseTestPointUnits(input, field)
+    return units === null ? null : units / 10000
 }
 
 export function isTestInteger(value) {

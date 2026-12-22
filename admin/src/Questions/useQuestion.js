@@ -106,6 +106,10 @@ export function useQuestion(props) {
         update('data', { ...card.data, ...changes })
     }
 
+    function updateTestsCount(count) {
+        setSaved(previous => ({ ...previous, tests_count: count }))
+    }
+
     function showInvalidField(event) {
         event.preventDefault()
         const first = form.current.querySelector(':invalid')
@@ -172,7 +176,7 @@ export function useQuestion(props) {
     }
 
     return {
-        saved, card, update, updateData, save, busy, dirty,
+        saved, card, update, updateData, updateTestsCount, save, busy, dirty,
         error, errorId, form, notice, page, setPage, showInvalidField, prompt
     }
 }

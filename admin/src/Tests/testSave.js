@@ -1,5 +1,7 @@
 import { structureApi } from '../structure-api.js'
-import { getTestBody } from './helpers.js'
+import { readQuestion } from '../Questions/questionSave.js'
+import { getTestBody, getTestQuestions } from './helpers.js'
+import { getChangedQuestions } from './structure.js'
 import {
     checkTestResponse,
     checkTestWrite,
@@ -15,6 +17,29 @@ export async function readTest(id, signal) {
     signal.throwIfAborted()
     checkTestResponse(record, id)
     return record
+}
+
+export async function readRelatedQuestions(saved, item, signal) {
+    const id = item.question_id
+    const placed = saved.sections.some(section => {
+        return section.items.some(row => {
+            return row.id === item.id && row.question_id === id
+        })
+    })
+    if (saved.id && placed) {
+        const record = await readTest(saved.id, signal)
+        const questions = getTestQuestions(record)
+        if (questions[id]) {
+            return { record, questions }
+        }
+    }
+
+    // Новый вопрос ещё не входит в сохранённый состав либо его уже удалили.
+    // Из карточки банка берём только открытые для конструктора поля.
+    const record = await readQuestion(id, signal)
+    const { code, title, type, status, revision, default_points } = record
+    const question = { id, code, title, type, status, revision, default_points }
+    return { questions: { [id]: question } }
 }
 
 async function resolveConflict(id, minimum, ask, signal) {
@@ -95,7 +120,21 @@ export function createTestRequests() {
             if (signal.aborted || !result.record) {
                 return false
             }
-            params.onSaved(result)
+            const changed = result.written
+                ? getChangedQuestions(result.record, params.questions)
+                : []
+            params.onSaved(result, changed)
+            if (params.closing && changed.length) {
+                const names = changed.join('\n')
+                const close = await params.ask({
+                    title: 'Изменились связанные вопросы',
+                    message: 'Тест сохранён. Проверьте обновлённые вопросы.\n\n' +
+                        names,
+                    cancel: 'Остаться в карточке',
+                    confirm: 'Закрыть карточку'
+                })
+                return close && !signal.aborted
+            }
             return result.written
         } catch (problem) {
             if (!signal.aborted) {

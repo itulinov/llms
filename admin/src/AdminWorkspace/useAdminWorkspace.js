@@ -2,7 +2,11 @@ import { useInfiniteList } from '../useInfiniteList'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { CardSession } from '../App/useCardSession'
 import { structureApi } from '../structure-api'
-import { getSectionEntities, getStatesAfterSave } from './helpers'
+import {
+    focusAfterRemoval,
+    getSectionEntities,
+    getStatesAfterSave
+} from './helpers'
 
 const entities = {
     collaborators: 'Сотрудники',
@@ -127,10 +131,9 @@ export function useAdminWorkspace(props) {
             setSelected(null)
         }
         const source = origin.current
-        const lostFocus = !editor && document.activeElement === document.body
-        if (lostFocus && source?.entity === entity && source.id &&
-            !hasRow(source.id)) {
-            fallbackFocus.current?.focus({ preventScroll: true })
+        const sameList = source?.entity === entity
+        if (!editor && sameList && source.id && !hasRow(source.id)) {
+            focusAfterRemoval(source.element, fallbackFocus.current)
         }
     }, [editor, entity, selected, result.items, result.busy, result.error])
 

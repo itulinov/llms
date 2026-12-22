@@ -1,10 +1,10 @@
 import React from "react"
 import CardField from '../../../RecordCard/CardField'
 import Select from '../../../Select'
-import { formatTestPublication, getTestStatusLabels } from '../../helpers'
+import { getTestStatusLabels } from '../../helpers'
 import styles from './GeneralFields.module.css'
 
-export default function GeneralFields({ card, saved, update }) {
+export default function GeneralFields({ card, update }) {
     const fields = { card, update }
     const labels = getTestStatusLabels()
     const statuses = Object.entries(labels)
@@ -12,7 +12,6 @@ export default function GeneralFields({ card, saved, update }) {
         <option key={value} value={value}>{label}</option>
     ))
     const open = card.access_mode === 'open'
-    const publication = formatTestPublication(saved)
 
     function change(event) {
         update('status', event.target.value)
@@ -51,10 +50,6 @@ export default function GeneralFields({ card, saved, update }) {
                     checked={open} onChange={setAccess} />
                 Открытый тест (самостоятельное назначение)
             </label>
-            <dl className={styles.publication}>
-                <dt>Последняя публикация</dt>
-                <dd>{publication}</dd>
-            </dl>
         </>
     )
 }

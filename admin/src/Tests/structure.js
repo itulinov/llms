@@ -120,3 +120,36 @@ export function getPlacementPoints(item, question) {
     const value = inherited ? String(question.default_points) : item.points
     return { inherited, source, value }
 }
+
+// Сопоставляем вопросы по UUID, даже если размещения обменялись местами.
+export function getChangedQuestions(record, questions) {
+    const changed = []
+    for (const section of record.sections) {
+        for (const item of section.items) {
+            const previous = questions[item.question_id]
+            if (previous && previous.revision !== item.question_revision) {
+                const title = '«' + item.question_title + '»'
+                const code = item.question_code
+                changed.push(code ? code + ' ' + title : title)
+            }
+        }
+    }
+    return changed
+}
+
+export function refreshTestQuestions(state, update) {
+    const questions = { ...state.questions }
+    const incoming = Object.values(update.questions)
+    for (const question of incoming) {
+        const known = questions[question.id]
+        if (known && known.revision <= question.revision) {
+            questions[question.id] = question
+        }
+    }
+    // У другой редакции может быть уже другой состав. Её показатели и
+    // версия не должны стать основой для сохранения открытого черновика.
+    const current = update.record &&
+        update.record.revision === state.saved.revision
+    const saved = current ? update.record : state.saved
+    return { ...state, saved, questions }
+}
