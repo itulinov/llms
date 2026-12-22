@@ -6,6 +6,7 @@ import CardMessage from '../../RecordCard/CardMessage'
 import ConfirmationDialog from '../../RecordCard/ConfirmationDialog'
 import { useTest } from '../useTest'
 import TestPanels from './TestPanels'
+import QuestionPicker from './TestStructure/QuestionPicker'
 import { getTestPages } from './helpers'
 import styles from './TestCard.module.css'
 
@@ -24,6 +25,9 @@ export default function TestCard(props) {
 
     const title = saved.id ? saved.name + ' — Тест' : 'Новый тест'
     const sections = getTestPages(card)
+    const picker = model.picker && (
+        <QuestionPicker {...model.picker} sections={card.sections} />
+    )
     const actions = (
         <Button type="button" disabled={busy} onClick={model.addSection}>
             + Новый раздел
@@ -41,6 +45,7 @@ export default function TestCard(props) {
                 onSubmit={save} onInvalidCapture={model.showInvalidField}>
                 <TestPanels model={model} sections={sections} />
             </form>
+            {picker}
             <ConfirmationDialog prompt={model.prompt} />
         </RecordCard>
     )

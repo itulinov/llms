@@ -5,6 +5,9 @@ import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
 import { CardSession } from '../admin/src/App/useCardSession.js'
 import { useTest } from '../admin/src/Tests/useTest.js'
 import {
+    useStructure
+} from '../admin/src/Tests/TestCard/TestStructure/useStructure.js'
+import {
     useBoundaries
 } from '../admin/src/Tests/TestCard/GradingScale/useBoundaries.js'
 import {
@@ -24,6 +27,15 @@ import {
     moveSection,
     removeSection
 } from '../admin/src/Tests/sections.js'
+import {
+    canSelectQuestion,
+    editPlacement,
+    getPlacedQuestions,
+    getPlacementPoints,
+    movePlacement,
+    placeQuestions,
+    toggleQuestion
+} from '../admin/src/Tests/structure.js'
 import {
     formatTestPublication,
     getSectionDraft,
@@ -759,6 +771,206 @@ test('Позиции следуют за порядком, UUID и секунд�
     assert.equal(sections[1].selection_count, 1)
     assert.equal(sections[1].items[0].sort_order, 1)
     assert.equal(sections[1].items[0].id, saved.sections[0].items[1].id)
+})
+
+test('Выбор из банка хранит порядок кликов и сравнивает вопросы по UUID', () => {
+    const { questions } = getTestState({ record: savedTest() })
+    const [a, b] = Object.values(questions)
+    const first = toggleQuestion([], b, false)
+    const both = toggleQuestion(first, a, false)
+    assert.deepEqual(both, [b, a])
+    assert.deepEqual(toggleQuestion(both, { ...b }, false), [a])
+    assert.deepEqual(toggleQuestion(first, a, true), [a])
+    assert.deepEqual(first, [b])
+})
+
+test('Добавление учитывает весь черновик, неактивные вопросы и повторы', () => {
+    const saved = newTest()
+    saved.sections.push(newTestSection('Практика'))
+    const card = getTestDraft(saved)
+    const { questions } = getTestState({ record: savedTest() })
+    const [a, b] = Object.values(questions)
+    const first = { sectionId: card.sections[0].id }
+    const second = { sectionId: card.sections[1].id }
+    const initial = card.sections
+    for (const options of [[], [a, { ...a }], [a, { ...b, status: 'draft' }]]) {
+        assert.equal(placeQuestions(initial, first, options), initial)
+    }
+    assert.equal(placeQuestions(initial, {}, [b]), initial)
+    const sections = placeQuestions(initial, first, [b, a])
+    assert.equal(initial[0].items.length, 0)
+    const placed = getPlacedQuestions(sections)
+    assert.deepEqual(placed, new Set([a.id, b.id]))
+    assert.equal(canSelectQuestion(placed, null, a), false)
+    assert.equal(placeQuestions(sections, second, [a]), sections)
+
+    const body = getTestBody({ ...card, sections }, saved)
+    const [one, two] = body.sections[0].items
+    assert.ok(isTestUUID(one.id) && isTestUUID(two.id))
+    assert.notEqual(one.id, two.id)
+    assert.notEqual(one.id, b.id)
+    assert.equal(two.sort_order, 2)
+    assert.deepEqual(one, {
+        id: sections[0].items[0].id,
+        question_id: b.id,
+        is_required: false,
+        sort_order: 1,
+        points: null,
+        data: { schema_version: 1 }
+    })
+    const items = editPlacement(sections[0], one.id, null)
+    const removed = changeSection(sections, first.sectionId, { items })
+    const added = placeQuestions(removed, second, [b])
+    assert.equal(added[1].items[0].question_id, b.id)
+    assert.notEqual(added[1].items[0].id, one.id)
+    assert.equal(added[0].items[0].id, two.id)
+    assert.equal(sections[0].items.length, 2)
+})
+
+test('Перенос и перестановка сохраняют вопрос, UUID, баллы и данные', () => {
+    const saved = savedTest()
+    const card = getTestDraft(saved)
+    const [section] = card.sections
+    const [a, b] = section.items
+    const extra = getSectionDraft(newTestSection('Новый'))
+    const sections = [...card.sections, extra]
+    for (const params of [
+        { id: a.id, offset: -1 }, { id: b.id, offset: 1 },
+        { id: 'нет', offset: 1 }, { id: a.id, targetId: 'нет' },
+        { id: b.id, targetId: section.id }
+    ]) {
+        assert.equal(movePlacement(sections, { section, ...params }), sections)
+    }
+    const up = movePlacement(sections, { section, id: b.id, offset: -1 })
+    assert.deepEqual(up[0].items, [b, a])
+    const down = movePlacement(up, { section: up[0], id: b.id, offset: 1 })
+    assert.deepEqual(down, sections)
+    let next = up
+    for (const item of [b, a]) {
+        next = movePlacement(next, {
+            section: next[0], id: item.id, targetId: extra.id
+        })
+    }
+    assert.deepEqual(next[0].items, [])
+    assert.deepEqual(next[1].items, [b, a])
+    const final = removeSection(next, section.id)
+    const body = getTestBody({ ...card, sections: final }, saved)
+    assert.equal(body.sections.length, 1)
+    assert.equal(body.sections[0].id, extra.id)
+    assert.deepEqual(body.sections[0].items, [
+        { ...b, points: 0.0001, sort_order: 1 },
+        { ...a, points: null, sort_order: 2 }
+    ])
+    assert.deepEqual(card, getTestDraft(saved))
+})
+
+test('Замена одного вопроса и обмены меняют только question_id', () => {
+    const saved = savedTest()
+    const second = newTestSection('Другой')
+    second.sort_order = 20
+    second.items = [placement(8)]
+    saved.sections.push(second)
+    saved.sections[0].items[1].is_required = true
+    const { original, questions } = getTestState({ record: saved })
+    const { sections } = original
+    const [a, b, c] = Object.values(questions)
+    const d = { ...a, id: crypto.randomUUID() }
+    const target = { sectionId: sections[0].id, current: b }
+    const inactive = { ...b, status: 'archive' }
+    const archived = { ...target, current: inactive }
+    for (const options of [[b], [a, c], [{ ...c, status: 'archive' }]]) {
+        assert.equal(placeQuestions(sections, target, options), sections)
+    }
+    assert.equal(placeQuestions(sections, archived, [a]), sections)
+    const absent = { ...target, current: d }
+    assert.equal(placeQuestions(sections, absent, [a]), sections)
+    const changed = placeQuestions(sections, archived, [d])
+    assert.deepEqual(changed[0].items[1], {
+        ...sections[0].items[1], question_id: d.id
+    })
+
+    const swap = placeQuestions(sections, target, [c])
+    assert.deepEqual(swap[0].items[1], {
+        ...sections[0].items[1], question_id: c.id
+    })
+    assert.deepEqual(swap[1].items[0], {
+        ...sections[1].items[0], question_id: b.id
+    })
+    const cycle = placeQuestions(swap, { ...target, current: a }, [b])
+    const before = getTestBody(original, saved)
+    const after = getTestBody({ ...original, sections: cycle }, saved)
+    const expected = before.sections.flatMap(section => section.items)
+    const actual = after.sections.flatMap(section => section.items)
+    assert.deepEqual(actual, [
+        { ...expected[0], question_id: b.id },
+        { ...expected[1], question_id: c.id },
+        { ...expected[2], question_id: a.id }
+    ])
+    assert.equal(getPlacedQuestions(cycle).size, 3)
+    assert.deepEqual(original, getTestDraft(saved))
+})
+
+test('Действия различают одноимённые разделы по порядку и UUID', () => {
+    const card = getTestDraft(savedTest())
+    const [main] = card.sections
+    const other = getSectionDraft(newTestSection(main.name))
+    card.sections.push(other)
+    let actions
+    function Editor() {
+        const view = useStructure({
+            card,
+            update(name, value) {
+                card[name] = value
+            },
+            editSection(id, fields) {
+                card.sections = changeSection(card.sections, id, fields)
+            }
+        })
+        actions = view.actions
+        return null
+    }
+
+    const element = createElement(Editor)
+    renderToStaticMarkup(element)
+    assert.deepEqual(actions.destinations, [
+        { id: main.id, label: '1. Основной' },
+        { id: other.id, label: '2. Основной' }
+    ])
+    const [a, b] = main.items
+    actions.move({ section: main, id: b.id, targetId: other.id })
+    assert.deepEqual(card.sections[0].items, [a])
+    assert.deepEqual(card.sections[1].items, [b])
+    renderToStaticMarkup(element)
+    actions.edit(card.sections[1], b.id, { is_required: true })
+    assert.equal(card.sections[1].items[0].is_required, true)
+    actions.edit(card.sections[0], a.id, null)
+    assert.deepEqual(card.sections[0].items, [])
+    assert.equal(card.sections[1].items[0].id, b.id)
+})
+
+test('Баллы теста независимы от банка до возврата к наследованию', () => {
+    const saved = savedTest()
+    const { original, questions } = getTestState({ record: saved })
+    const [section] = original.sections
+    const [item] = section.items
+    const question = questions[item.question_id]
+    const changes = { points: '2,5001', is_required: true }
+    const items = editPlacement(section, item.id, changes)
+    const updated = { ...section, items }
+    const card = { ...original, sections: [updated] }
+    question.default_points = 9.5
+    assert.deepEqual(getPlacementPoints(items[0], question), {
+        value: '2,5001', inherited: false, source: 'Из теста'
+    })
+    const [custom] = getTestBody(card, saved).sections[0].items
+    assert.equal(custom.points, 2.5001)
+    assert.equal(custom.is_required, true)
+    const reset = editPlacement(updated, item.id, { points: '' })
+    assert.deepEqual(getPlacementPoints(reset[0], question), {
+        value: '9.5', inherited: true, source: 'Из вопроса'
+    })
+    assert.deepEqual(reset[0], { ...item, is_required: true })
+    assert.equal(item.is_required, false)
 })
 
 test('Длительность задаётся точным целым числом секунд без округления', () => {

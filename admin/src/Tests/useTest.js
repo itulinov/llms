@@ -15,6 +15,7 @@ import {
     moveSection,
     removeSection
 } from './sections.js'
+import { placeQuestions } from './structure.js'
 import {
     findTestField,
     getMissingNameError,
@@ -42,6 +43,7 @@ export function useTest(props) {
     const [page, setPage] = useState(restored?.page ?? 'general')
     const [busy, setBusy] = useState(false)
     const [prompt, setPrompt] = useState(null)
+    const [picker, setPicker] = useState(null)
     const [notice, setNotice] = useState('')
     const requests = useRef(null)
     const { saved, original, draft, questions } = state
@@ -80,12 +82,13 @@ export function useTest(props) {
         return current.abort
     }, [initialId])
 
-    function update(name, value) {
+    function update(name, value, relatedQuestions) {
         setState(previous => {
             const before = previous.draft ?? previous.original
             const next = { ...before, [name]: value }
             const changed = isTestChanged(previous.original, next)
-            return { ...previous, draft: changed ? next : null }
+            const questions = relatedQuestions ?? previous.questions
+            return { ...previous, draft: changed ? next : null, questions }
         })
         clearError()
         setNotice('')
@@ -106,6 +109,29 @@ export function useTest(props) {
     function reorderSection(id, offset) {
         const next = moveSection(card.sections, id, offset)
         update('sections', next)
+    }
+
+    function openPicker(sectionId, origin, current) {
+        function close() {
+            setPicker(null)
+        }
+        function choose(options) {
+            const target = { sectionId, current }
+            const next = placeQuestions(card.sections, target, options)
+            if (next !== card.sections) {
+                const related = { ...questions }
+                for (const question of options) {
+                    related[question.id] = question
+                }
+                update('sections', next, related)
+            }
+            close()
+        }
+        setPicker({ current, origin, choose, close, onUnauthorized })
+    }
+
+    function openQuestion(id, origin) {
+        props.onOpenRelated('questions', id, origin)
     }
 
     function confirmRemoval(section) {
@@ -184,6 +210,7 @@ export function useTest(props) {
 
     return {
         saved, card, draft, questions, update, save, busy, dirty,
+        picker, openPicker, openQuestion,
         prompt, error, errorId, form, notice, showInvalidField,
         page, setPage, addSection, editSection, reorderSection, confirmRemoval
     }

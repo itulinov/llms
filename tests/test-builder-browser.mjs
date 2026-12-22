@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { firefox } from '../admin/node_modules/playwright/index.mjs'
-import { newTest, newTestSection } from '../admin/src/Tests/helpers.js'
+import {
+    getTestQuestions,
+    newTest,
+    newTestSection
+} from '../admin/src/Tests/helpers.js'
+import {
+    getQuestionTypeLabels,
+    newQuestion
+} from '../admin/src/Questions/helpers.js'
 import { server } from './admin-browser-server.mjs'
 
 const owner = crypto.randomUUID()
@@ -53,12 +61,41 @@ function unauthorized(route) {
     return route.fulfill({ status: 401, json: { error: 'unauthorized' } })
 }
 
+function questionOptions(count) {
+    const types = Object.keys(getQuestionTypeLabels())
+    return Array.from({ length: count }, (_, index) => ({
+        id: crypto.randomUUID(),
+        code: 'К-' + (index + 1),
+        title: 'Вопрос ' + (index + 1),
+        type: types[index % types.length],
+        status: 'active',
+        revision: 1,
+        default_points: index + 0.125
+    }))
+}
+
+function withQuestionInfo(item, question) {
+    return {
+        ...item,
+        question_title: question.title,
+        question_code: question.code,
+        question_type: question.type,
+        question_revision: question.revision,
+        question_status: question.status,
+        default_points: question.default_points,
+        effective_points: item.points ?? question.default_points,
+        points_source: item.points === null ? 'question' : 'test'
+    }
+}
+
 async function openAdmin(browser, options) {
     const config = { timezoneId: 'Europe/Moscow', ...options }
     const page = await browser.newPage(config)
     page.setDefaultTimeout(7000)
     const errors = []
     const record = fixture()
+    const bank = []
+    const searches = []
     const records = new Map([[record.id, record]])
     const writes = []
     const reads = []
@@ -66,7 +103,7 @@ async function openAdmin(browser, options) {
     page.on('pageerror', error => errors.push(error.message))
     await page.route('**/api/**', route => {
         const request = route.request()
-        const { pathname } = new URL(request.url())
+        const { pathname, searchParams } = new URL(request.url())
         const method = request.method()
         if (pathname === '/api/auth/me' || pathname === '/api/auth/login') {
             return route.fulfill({ json: user })
@@ -80,6 +117,15 @@ async function openAdmin(browser, options) {
         const emptyLists = ['/api/admin/collaborators', '/api/admin/questions']
         if (emptyLists.includes(pathname)) {
             return route.fulfill({ json: { items: [], total: 0 } })
+        }
+        if (pathname === '/api/admin/tests/question-options') {
+            const q = searchParams.get('q')
+            const limit = Number(searchParams.get('limit'))
+            const offset = Number(searchParams.get('offset'))
+            searches.push({ q, limit, offset })
+            const matches = bank.filter(option => option.title.includes(q))
+            const items = matches.slice(offset, offset + limit)
+            return route.fulfill({ json: { items, total: matches.length } })
         }
         const list = pathname === '/api/admin/tests'
         if (list && method === 'GET') {
@@ -114,13 +160,16 @@ async function openAdmin(browser, options) {
             questions_count: 0, selected_questions_count: 0,
             updated_by: 'admin'
         }
+        const questions = previous ? getTestQuestions(previous) : {}
+        for (const option of bank) {
+            questions[option.id] = option
+        }
         for (const section of json.sections) {
             json.questions_count += section.items.length
             json.selected_questions_count += section.selection_count ??
                 section.items.length
             section.items = section.items.map(item => {
-                const items = previous.sections.flatMap(row => row.items)
-                return { ...items.find(row => row.id === item.id), ...item }
+                return withQuestionInfo(item, questions[item.question_id])
             })
         }
         records.set(id, json)
@@ -131,7 +180,7 @@ async function openAdmin(browser, options) {
     await button(page, 'Тесты').click()
     await row(page, title).waitFor()
     const card = page.locator('dialog[open]').first()
-    return { page, card, user, record, writes, reads, errors }
+    return { page, card, user, record, writes, reads, errors, bank, searches }
 }
 
 async function checkGuard(page, dirty) {
@@ -1021,6 +1070,311 @@ async function checkOwner(browser) {
     await page.close()
 }
 
+function choice(picker, option, role = 'checkbox') {
+    return picker.getByRole(role, { name: option.title, exact: true })
+}
+
+function group(card, name) {
+    return card.getByRole('region', { name, exact: true })
+}
+
+function placement(group, option) {
+    const link = button(group.page(), option.title)
+    return group.getByRole('row').filter({ has: link })
+}
+
+async function checkPicker(browser) {
+    const viewport = { width: 1500, height: 900 }
+    const session = await openAdmin(browser, { viewport })
+    const { page, card, bank, searches, writes, errors } = session
+    const name = 'Все типы вопросов'
+    bank.push(...questionOptions(54))
+    bank[53].title = 'Крайний + & новый'
+    bank[6].status = 'draft'
+    bank[7].status = 'archive'
+    const selected = [...bank.slice(0, 5), bank[53]]
+    await button(page, 'Новая запись').click()
+    await field(card, 'Название').fill(name)
+    await button(card, 'Структура теста').click()
+    const main = group(card, 'Основной')
+    const add = button(main, '+ Добавить вопросы')
+    const picker = page.getByRole('dialog', { name: 'Выбор вопросов' })
+    const search = field(picker, 'Поиск вопросов')
+    const apply = button(picker, 'Добавить')
+    await main.getByText('В разделе пока нет вопросов.').waitFor()
+    await add.click()
+    assert.ok(await search.evaluate(node => node.matches(':focus')))
+    assert.ok(await apply.isDisabled())
+    await choice(picker, bank[0]).waitFor()
+    assert.equal(await choice(picker, bank[6]).count(), 0)
+    assert.equal(await choice(picker, bank[7]).count(), 0)
+    assert.equal(await choice(picker, bank[53]).count(), 0)
+    for (const option of selected.slice(0, 5)) {
+        await choice(picker, option).check()
+    }
+    await choice(picker, bank[49]).scrollIntoViewIfNeeded()
+    await choice(picker, bank[53]).check()
+    assert.deepEqual(searches, [
+        { q: '', limit: 50, offset: 0 },
+        { q: '', limit: 50, offset: 50 }
+    ])
+    await search.fill(bank[53].title)
+    await picker.getByRole('checkbox').first().waitFor()
+    assert.equal(await picker.getByRole('checkbox').count(), 1)
+    assert.ok(await choice(picker, bank[53]).isChecked())
+    assert.deepEqual(searches.at(-1), {
+        q: bank[53].title, limit: 50, offset: 0
+    })
+    await search.press('Enter')
+    assert.equal(writes.length, 0)
+    await search.fill('нет совпадений')
+    await picker.getByText('Нет доступных вопросов').waitFor()
+    await search.fill('')
+    assert.ok(await choice(picker, bank[0]).isChecked())
+    await picker.getByText('Выбрано — 6').waitFor()
+    await apply.click()
+    await picker.waitFor({ state: 'hidden' })
+    assert.ok(await add.evaluate(node => node.matches(':focus')))
+    const headers = await main.getByRole('columnheader').allTextContents()
+    assert.deepEqual(headers, [
+        'Порядок', 'Код', 'Заголовок', 'Тип вопроса', 'Баллы',
+        'Источник баллов', 'Обязательный', 'Статус', 'Действия'
+    ])
+    const labels = Object.values(getQuestionTypeLabels())
+    for (const [index, option] of selected.entries()) {
+        const cells = placement(main, option).locator('td')
+        const text = await cells.allTextContents()
+        assert.deepEqual(text.slice(0, 4), [
+            String(index + 1), option.code, option.title, labels[index]
+        ])
+        assert.equal(text[7], 'Активный')
+    }
+    const [first] = selected
+    const json = {
+        ...newQuestion(), ...first, answers_count: 0, tests_count: 0,
+        created_at: published, updated_at: published,
+        created_by: null, updated_by: null
+    }
+    await page.route('**/api/admin/questions/' + first.id, route =>
+        route.fulfill({ json }))
+    const link = button(main, first.title)
+    await link.click()
+    const nested = page.getByRole('dialog', { name: first.title + ' — Вопрос' })
+    assert.equal(await field(nested, 'Заголовок').inputValue(), first.title)
+    await page.keyboard.press('Escape')
+    await nested.waitFor({ state: 'hidden' })
+    assert.ok(await link.evaluate(node => node.matches(':focus')))
+    await button(card, '+ Новый раздел').click()
+    await button(card, 'Структура теста').click()
+    const extra = group(card, 'Новый раздел')
+    const more = button(extra, '+ Добавить вопросы')
+    await more.click()
+    await choice(picker, bank[5]).waitFor()
+    assert.equal(await choice(picker, bank[0]).count(), 0)
+    await search.fill(bank[53].title)
+    await picker.getByText('Нет доступных вопросов').waitFor()
+    await page.keyboard.press('Escape')
+    await picker.waitFor({ state: 'hidden' })
+    assert.ok(await more.evaluate(node => node.matches(':focus')))
+    assert.equal(writes.length, 0)
+    await button(card, 'Сохранить и закрыть').click()
+    await card.waitFor({ state: 'hidden' })
+    const [{ method, body }] = writes
+    assert.equal(method, 'POST')
+    const items = body.sections[0].items
+    assert.deepEqual(items.map(item => item.question_id), selected.map(q => q.id))
+    assert.ok(items.every(item => item.points === null && !item.is_required))
+    assert.equal(new Set(items.map(item => item.id)).size, selected.length)
+    assert.deepEqual(body.sections[1].items, [])
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkPlacements(browser) {
+    const viewport = { width: 1500, height: 900 }
+    const session = await openAdmin(browser, { viewport })
+    const { page, card, bank, record, writes, errors } = session
+    const [original] = Object.values(getTestQuestions(record))
+    const [a, b, c, d] = questionOptions(4)
+    bank.push(original, a, b, c, d)
+    await row(page, title).dblclick()
+    const structure = button(card, 'Структура теста')
+    const main = group(card, 'Основной')
+    const safety = group(card, 'Безопасность')
+    await structure.click()
+    const add = button(main, '+ Добавить вопросы')
+    const picker = page.getByRole('dialog', { name: 'Выбор вопросов' })
+    await page.route('**/api/admin/tests/question-options?*', route =>
+        route.fulfill({ status: 500, json: {} }), { times: 1 })
+    await add.click()
+    await picker.getByRole('alert').waitFor()
+    await button(picker, 'Повторить').click()
+    await choice(picker, a).waitFor()
+    assert.equal(await choice(picker, original).count(), 0)
+    for (const option of [a, b, c]) {
+        await choice(picker, option).check()
+    }
+    await button(picker, 'Добавить').click()
+    const first = placement(main, a)
+    const second = placement(main, b)
+    const third = placement(main, c)
+    const required = scope => scope.getByRole('checkbox', {
+        name: 'Обязательный'
+    })
+    const points = scope => field(scope, 'Баллы')
+    const inherited = async (scope, value) => {
+        await scope.getByText('Из вопроса').waitFor()
+        assert.equal(await points(scope).inputValue(), String(value))
+        await points(scope).focus()
+        const hint = await points(scope).getAttribute('placeholder')
+        assert.equal(hint, String(value))
+        await points(scope).blur()
+        assert.equal(await points(scope).inputValue(), String(value))
+    }
+    await inherited(first, a.default_points)
+    await points(second).fill('0')
+    await button(card, 'Описание').click()
+    await button(card, 'Сохранить и закрыть').click()
+    await card.getByRole('alert').filter({ hasText: /четырёх знаков/ }).waitFor()
+    assert.equal(await structure.getAttribute('aria-current'), 'page')
+    assert.ok(await points(second).evaluate(node => node.matches(':focus')))
+    await points(second).fill('7,4321')
+    await required(second).check()
+    await second.getByText('Из теста').waitFor()
+    assert.ok(await button(first, 'Переместить выше').isDisabled())
+    assert.ok(await button(third, 'Переместить ниже').isDisabled())
+    await button(second, 'Переместить выше').click()
+    assert.equal(await second.locator('td').first().innerText(), '1')
+    await button(second, 'Переместить ниже').click()
+    await combo(third, 'Перенести в раздел').selectOption(record.sections[1].id)
+    assert.ok(await button(safety, c.title).evaluate(n => n.matches(':focus')))
+    await button(placement(safety, c), 'Удалить').click()
+    assert.equal(await button(card, c.title).count(), 0)
+    assert.equal(writes.length, 0)
+    const save = button(card, 'Сохранить')
+    const saved = card.getByText('Тест сохранён')
+    await save.click()
+    await saved.waitFor()
+    const [one, two] = writes[0].body.sections
+    const [left, right] = one.items
+    const [last] = two.items
+    assert.equal(last.id, record.sections[1].items[0].id)
+    assert.equal(last.points, 2.5)
+    assert.equal(left.question_id, a.id)
+    assert.equal(right.question_id, b.id)
+    assert.equal(right.points, 7.4321)
+    assert.equal(right.is_required, true)
+
+    async function replace(scope, from, to, action) {
+        const dialog = page.getByRole('dialog', { name: 'Замена вопроса' })
+        await button(placement(scope, from), 'Заменить').click()
+        await choice(dialog, to, 'radio').check()
+        assert.equal(await choice(dialog, from, 'radio').count(), 0)
+        await button(dialog, action).click()
+        await button(scope, to.title).waitFor()
+    }
+    await replace(safety, original, a, 'Обменять')
+    await replace(main, b, original, 'Обменять')
+    assert.equal(writes.length, 1)
+    assert.ok(await required(placement(main, original)).isChecked())
+    assert.equal(await points(placement(safety, a)).inputValue(), '2.5')
+    original.default_points = 9
+    original.revision++
+    b.default_points = 10
+    b.revision++
+    await save.click()
+    await saved.waitFor()
+    const swapped = writes[1].body.sections.flatMap(section => section.items)
+    assert.deepEqual(swapped, [
+        { ...left, question_id: b.id },
+        { ...right, question_id: original.id },
+        { ...last, question_id: a.id }
+    ])
+    await inherited(second, 10)
+    const custom = placement(main, original)
+    assert.equal(await points(custom).inputValue(), '7.4321')
+    await button(custom, 'Вернуть баллы из вопроса').click()
+    await inherited(custom, 9)
+    await replace(safety, a, d, 'Заменить')
+    const moved = placement(safety, d)
+    assert.ok(await required(moved).isChecked())
+    assert.equal(await points(moved).inputValue(), '2.5')
+    await combo(moved, 'Перенести в раздел').selectOption(one.id)
+    await button(placement(main, d), 'Переместить выше').click()
+    await button(card, 'Сохранить и закрыть').click()
+    await card.waitFor({ state: 'hidden' })
+    assert.equal(writes.length, 3)
+    const [final, empty] = writes[2].body.sections
+    assert.deepEqual(empty.items, [])
+    assert.deepEqual(final.items, [
+        swapped[0],
+        { ...last, question_id: d.id, sort_order: 2 },
+        { ...swapped[1], points: null, sort_order: 3 }
+    ])
+    await row(page, title).dblclick()
+    await structure.click()
+    await inherited(custom, 9)
+    assert.equal(await points(placement(main, d)).inputValue(), '2.5')
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkMobileStructure(browser) {
+    const viewport = { width: 360, height: 640 }
+    const session = await openAdmin(browser, { viewport, hasTouch: true })
+    const { card, page, bank, record, errors, writes } = session
+    const [option] = questionOptions(1)
+    option.title = 'Длинный заголовок ' + 'вопрос'.repeat(12)
+    option.code = 'КОД'.repeat(12)
+    bank.push(option)
+    await row(page, title).tap()
+    await button(page, 'Открыть выбранную запись').tap()
+    await button(card, 'Структура теста').tap()
+    const main = group(card, 'Основной')
+    const add = button(main, '+ Добавить вопросы')
+    await add.tap()
+    const picker = page.getByRole('dialog', { name: 'Выбор вопросов' })
+    const fits = node => node.scrollWidth <= node.clientWidth
+    await choice(picker, option).tap()
+    assert.ok(await picker.evaluate(fits))
+    assert.ok(await picker.locator('[data-list-scroll]').evaluate(fits))
+    await button(picker, 'Добавить').tap()
+    const item = placement(main, option)
+    assert.ok(await card.evaluate(fits))
+    assert.ok(await item.evaluate(fits))
+    const size = element => element.getBoundingClientRect().height
+    for (const control of await item.getByRole('button').all()) {
+        assert.ok(await control.evaluate(size) >= 42)
+    }
+    await item.getByRole('checkbox').tap()
+    const points = field(item, 'Баллы')
+    await points.fill('0,0001')
+    await button(item, 'Вернуть баллы из вопроса').tap()
+    assert.equal(await points.inputValue(), String(option.default_points))
+    await button(item, 'Заменить').tap()
+    const replace = page.getByRole('dialog', { name: 'Замена вопроса' })
+    await replace.getByText('Нет доступных вопросов').waitFor()
+    await button(replace, 'Отмена').tap()
+    const problem = {
+        field: 'sections[0].items[0].question_id',
+        message: 'Вопрос больше не активен'
+    }
+    await page.route('**/api/admin/tests/' + record.id, route =>
+        route.fulfill({ status: 409, json: problem }), { times: 1 })
+    await button(card, 'Разделы').tap()
+    await button(card, 'Сохранить').tap()
+    await card.getByText(problem.message).waitFor()
+    assert.ok(await button(item, option.title).evaluate(n => n.matches(':focus')))
+    assert.ok(await item.getByRole('checkbox').isChecked())
+    await button(item, 'Удалить').tap()
+    await main.getByText('В разделе пока нет вопросов.').waitFor()
+    assert.ok(await add.evaluate(node => node.matches(':focus')))
+    await checkGuard(page, false)
+    assert.deepEqual(writes, [])
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkMobile(browser) {
     const viewport = { width: 360, height: 640 }
     const { page, card, record, errors } = await openAdmin(browser, {
@@ -1100,6 +1454,10 @@ try {
     await checkSectionRemoval(browser)
     await checkSectionNavigation(browser)
     console.log('PASS Firefox: разделы, выборка и наследование навигации')
+    await checkPicker(browser)
+    console.log('PASS Firefox: поиск, страницы, выбор и шесть типов вопросов')
+    await checkPlacements(browser)
+    console.log('PASS Firefox: размещения, баллы, обмен и перенос вопросов')
     await checkEdit(browser)
     console.log('PASS Firefox: метаданные, точная длительность и защита закрытия')
     await checkConflict(browser)
@@ -1109,6 +1467,7 @@ try {
     await checkOwner(browser)
     console.log('PASS Firefox: восстановление теста и изоляция черновиков')
     await checkMobile(browser)
+    await checkMobileStructure(browser)
     console.log('PASS Firefox: сенсорное управление и переход к ошибке')
 } finally {
     await browser?.close()

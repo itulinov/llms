@@ -5,6 +5,7 @@ import GradingScale from '../GradingScale'
 import Description from '../Description'
 import Sections from '../Sections'
 import SectionSettings from '../SectionSettings'
+import TestStructure from '../TestStructure'
 import styles from './TestPanels.module.css'
 
 export default function TestPanels({ model, sections }) {
@@ -19,6 +20,7 @@ export default function TestPanels({ model, sections }) {
     const content = {
         display: <DisplaySettings {...settings} />,
         sections: <Sections model={model} />,
+        structure: <TestStructure model={model} />,
         scale: <GradingScale {...settings} />,
         description: <Description {...settings} />
     }
