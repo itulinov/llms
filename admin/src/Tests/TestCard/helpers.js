@@ -1,11 +1,14 @@
+import { getSectionName } from '../sections.js'
+
 export function getTestPages(card) {
     const pages = {
         display: { label: 'Отображение' },
         sections: { label: 'Разделы' }
     }
     for (const section of card.sections) {
+        const label = getSectionName(section)
         pages[section.id] = {
-            label: section.name,
+            label,
             nested: true,
             description: 'Раздел теста'
         }
@@ -16,6 +19,18 @@ export function getTestPages(card) {
         scale: { label: 'Шкалы' },
         description: { label: 'Описание' }
     }
+}
+
+export function getMissingNameError(card) {
+    if (!card.name.trim()) {
+        return { field: 'name', message: 'Заполните название теста' }
+    }
+    const index = card.sections.findIndex(section => !section.name.trim())
+    if (index >= 0) {
+        const field = 'sections[' + index + '].name'
+        return { field, message: 'Заполните название раздела' }
+    }
+    return null
 }
 
 export function getTestPageByField(card, field) {

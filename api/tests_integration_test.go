@@ -723,6 +723,15 @@ func testBuilderStructure(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		{"SectionOrder", 2, func(a, b *testSection) {
 			a.SortOrder, b.SortOrder = b.SortOrder, a.SortOrder
 		}},
+		{"SectionNavigationAndOrder", 2, func(a, b *testSection) {
+			allow, deny, count := true, false, 1
+			a.SortOrder, b.SortOrder = b.SortOrder, a.SortOrder
+			a.Data.Navigation = testNavigationOverrides{AllowBack: &deny, AllowSkip: &allow}
+			b.Data.Navigation = testNavigationOverrides{Mode: ptr("free"), AllowSkip: &deny}
+			a.Data.Instructions = "  Вводная часть\nСледующая строка  "
+			a.SelectionMode, a.SelectionCount, a.OrderMode = "random", &count, "sequential"
+			b.SelectionMode, b.SelectionCount, b.OrderMode = "all", nil, "random"
+		}},
 		{"ItemOrder", 2, func(a, b *testSection) {
 			a.Items[0].SortOrder, a.Items[1].SortOrder = 2, 1
 		}},

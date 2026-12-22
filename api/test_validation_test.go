@@ -363,6 +363,9 @@ func TestBuilderSelectionAndWarnings(t *testing.T) {
 			}
 			saved := checkBuilderInput(t, builderJSON(t, in), "")
 			card := testCard{testInput: *saved}
+			if got := card.Sections[0].selectedCount(); got != tc.count {
+				t.Fatalf("к выдаче %d, ожидалось %d", got, tc.count)
+			}
 			for i := range card.Sections[0].Items {
 				card.Sections[0].Items[i].TestQuestionInfo = &TestQuestionInfo{QuestionStatus: questionActive}
 			}
@@ -450,16 +453,19 @@ func TestBuilderPostgresReadiness(t *testing.T) {
 		var section testSection
 		err := db.QueryRow(ctx, `
 			SELECT t.status, t.passing_percent::text, t.can_publish, t.published_version, t.published_at,
-			       s.selection_count, (SELECT coalesce(jsonb_agg(jsonb_build_object(
+			       t.selected_questions_count, s.selection_count, (SELECT coalesce(jsonb_agg(jsonb_build_object(
 			         'is_required', i.is_required, 'question_status', q.status)), '[]'::jsonb)
 			         FROM test_questions i JOIN questions q ON q.id=i.question_id WHERE i.section_id=s.id)
 			FROM v_tests t JOIN test_sections s ON s.test_id=t.id`).
 			Scan(&card.Status, &card.PassingPercent, &card.CanPublish, &card.PublishedVersion,
-				&card.PublishedAt, &section.SelectionCount, &section.Items)
+				&card.PublishedAt, &card.SelectedQuestionsCount, &section.SelectionCount, &section.Items)
 		if err != nil {
 			t.Fatal(err)
 		}
 		card.Sections = []testSection{section}
+		if got := section.selectedCount(); int64(got) != card.SelectedQuestionsCount {
+			t.Fatalf("после %s к выдаче %d, в v_tests %d", step.sql, got, card.SelectedQuestionsCount)
+		}
 		warnings := card.publicationWarnings()
 		if card.Status != step.status || card.CanPublish != step.ready || (len(warnings) == 0) != card.CanPublish ||
 			(card.PublishedVersion != nil) != step.published || (card.PublishedAt != nil) != step.published ||

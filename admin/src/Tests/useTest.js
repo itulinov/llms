@@ -9,7 +9,17 @@ import {
     newTest,
     newTestSection
 } from './helpers.js'
-import { findTestField, getTestPages } from './TestCard/helpers.js'
+import {
+    changeSection,
+    getSectionRemoval,
+    moveSection,
+    removeSection
+} from './sections.js'
+import {
+    findTestField,
+    getMissingNameError,
+    getTestPages
+} from './TestCard/helpers.js'
 import { createTestRequests, readTest } from './testSave.js'
 
 function initialState(id, restored) {
@@ -88,16 +98,46 @@ export function useTest(props) {
         setPage(next.id)
     }
 
+    function editSection(id, fields) {
+        const next = changeSection(card.sections, id, fields)
+        update('sections', next)
+    }
+
+    function reorderSection(id, offset) {
+        const next = moveSection(card.sections, id, offset)
+        update('sections', next)
+    }
+
+    function confirmRemoval(section) {
+        if (card.sections.length <= 1) {
+            return
+        }
+        const options = getSectionRemoval(section)
+        const origin = document.activeElement
+        function answer(confirmed) {
+            setPrompt(null)
+            if (confirmed) {
+                const next = removeSection(card.sections, section.id)
+                update('sections', next)
+                setPage('sections')
+            }
+        }
+        setPrompt({ ...options, origin, answer })
+    }
+
     function showInvalidField(event) {
         event?.preventDefault()
-        setNotice('')
-        onError({ field: 'name', message: 'Заполните название теста' })
+        const issue = getMissingNameError(card)
+        if (issue) {
+            setNotice('')
+            onError(issue)
+        }
+        return Boolean(issue)
     }
 
     function save(event) {
         event?.preventDefault()
-        if (!card.name.trim()) {
-            showInvalidField()
+        if (showInvalidField()) {
             return false
         }
         const origin = document.activeElement
@@ -145,6 +185,6 @@ export function useTest(props) {
     return {
         saved, card, draft, questions, update, save, busy, dirty,
         prompt, error, errorId, form, notice, showInvalidField,
-        page, setPage, addSection
+        page, setPage, addSection, editSection, reorderSection, confirmRemoval
     }
 }

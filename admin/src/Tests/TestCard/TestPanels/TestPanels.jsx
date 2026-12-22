@@ -2,10 +2,12 @@ import React from "react"
 import GeneralFields from '../GeneralFields'
 import DisplaySettings from '../DisplaySettings'
 import Description from '../Description'
+import Sections from '../Sections'
+import SectionSettings from '../SectionSettings'
 import styles from './TestPanels.module.css'
 
 export default function TestPanels({ model, sections }) {
-    const { card, saved, update, page } = model
+    const { card, saved, update, page, editSection } = model
     const hideGeneral = page !== 'general'
 
     function updateData(changes) {
@@ -15,7 +17,15 @@ export default function TestPanels({ model, sections }) {
     const settings = { data: card.data, updateData }
     const content = {
         display: <DisplaySettings {...settings} />,
+        sections: <Sections model={model} />,
         description: <Description {...settings} />
+    }
+    const parent = card.data.navigation
+    for (const section of card.sections) {
+        content[section.id] = (
+            <SectionSettings section={section} parent={parent}
+                editSection={editSection} />
+        )
     }
     const entries = Object.entries(sections)
     const panels = entries.map(([id, item]) => {

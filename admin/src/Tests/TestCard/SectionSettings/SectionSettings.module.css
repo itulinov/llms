@@ -1,0 +1,30 @@
+.settings {
+    max-width: 960px;
+}
+
+.group {
+    composes: group from '../../../RecordCard/Fields.module.css';
+    align-items: flex-end;
+}
+
+.settings select {
+    display: block;
+    margin-top: 4px;
+    min-height: 28px;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    background: white;
+    color: #202b3b;
+}
+
+.instructions {
+    composes: fields from '../Description/Description.module.css';
+    gap: 0;
+}
+
+@media (max-width: 700px) {
+    .settings select {
+        width: 100%;
+    }
+}

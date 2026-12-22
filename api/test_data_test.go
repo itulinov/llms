@@ -101,6 +101,30 @@ func TestBuilderSectionDocuments(t *testing.T) {
 	}
 }
 
+func TestBuilderSectionNavigationRoundTrip(t *testing.T) {
+	allow, deny := true, false
+	flags := []*bool{nil, &deny, &allow}
+	for _, mode := range []*string{nil, ptr("free"), ptr("sequential")} {
+		for _, back := range flags {
+			for _, skip := range flags {
+				want := testNavigationOverrides{Mode: mode, AllowBack: back, AllowSkip: skip}
+				in := checkBuilderInput(t, []byte(builderInputJSON), "")
+				in.Sections[0].Data.Navigation = want
+				for _, parent := range []testNavigation{
+					defaultTestData().Navigation, {Mode: "free"},
+				} {
+					in.Data.Navigation = parent
+					in = checkBuilderInput(t, builderJSON(t, in), "")
+					got := in.Sections[0].Data.Navigation
+					if !reflect.DeepEqual(got, want) || in.Data.Navigation != parent {
+						t.Fatalf("навигация теста %+v, раздел %s, ожидалось %s", parent, builderJSON(t, got), builderJSON(t, want))
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestBuilderPlacementDocuments(t *testing.T) {
 	for _, raw := range []string{
 		minimalTestDocument,

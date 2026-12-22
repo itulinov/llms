@@ -59,6 +59,15 @@ type testSection struct {
 	Items            []testItem      `json:"items"`
 }
 
+// Как в v_tests, считаем заданный размер выборки вместе с обязательными
+// вопросами, даже если состав ещё не позволяет выдать столько вопросов.
+func (s testSection) selectedCount() int {
+	if s.SelectionCount != nil {
+		return *s.SelectionCount
+	}
+	return len(s.Items)
+}
+
 type testItem struct {
 	ID         string           `json:"id"`
 	QuestionID string           `json:"question_id"`
@@ -276,7 +285,7 @@ func parseTestSectionData(raw json.RawMessage, path string) (*testSectionData, *
 		return nil, problem
 	}
 	n := readQuestionObject(navigation, path+".navigation")
-	n.read("mode", &data.Navigation.Mode)
+	readTestNullable(n, "mode", &data.Navigation.Mode)
 	readTestNullable(n, "allow_back", &data.Navigation.AllowBack)
 	readTestNullable(n, "allow_skip", &data.Navigation.AllowSkip)
 	if problem := finishTestObject(n); problem != nil {

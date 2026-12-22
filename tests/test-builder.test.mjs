@@ -5,9 +5,22 @@ import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
 import { CardSession } from '../admin/src/App/useCardSession.js'
 import { useTest } from '../admin/src/Tests/useTest.js'
 import {
+    getMissingNameError,
     getTestPageByField,
     getTestPages
 } from '../admin/src/Tests/TestCard/helpers.js'
+import {
+    getNavigationTextBySettings,
+    getOverrideByValue
+} from '../admin/src/Tests/TestCard/SectionSettings/Navigation/helpers.js'
+import {
+    changeSection,
+    getEffectiveNavigation,
+    getSectionRemoval,
+    getSectionSummary,
+    moveSection,
+    removeSection
+} from '../admin/src/Tests/sections.js'
 import {
     formatTestPublication,
     getSectionDraft,
@@ -183,6 +196,195 @@ test('Меню и переход к ошибке учитывают текущи
         ['data.completion_message', 'description']
     ]) {
         assert.equal(getTestPageByField(card, field), page, field)
+    }
+})
+
+test('Разделы меняют порядок и название без потери UUID и размещений', () => {
+    const saved = savedTest()
+    const original = getTestDraft(saved)
+    const [main] = original.sections
+    const extra = getSectionDraft(newTestSection('Новый раздел'))
+    const sections = [...original.sections, extra]
+    const renamed = changeSection(sections, extra.id, { name: 'Практика' })
+    const sorted = moveSection(renamed, extra.id, -1)
+    assert.equal(moveSection(sorted, extra.id, -1), sorted)
+    assert.equal(moveSection(sorted, main.id, 1), sorted)
+    assert.equal(moveSection(sorted, 'нет', 1), sorted)
+    assert.deepEqual(moveSection(sorted, extra.id, 1), renamed)
+    assert.equal(extra.name, 'Новый раздел')
+    assert.equal(sorted[1], main)
+    const card = { ...original, sections: sorted }
+    const pages = getTestPages(card)
+    assert.equal(pages[extra.id].label, 'Практика')
+    const [first, second] = getTestBody(card, saved).sections
+    assert.deepEqual(first, { ...newTestSection('Практика'), id: extra.id })
+    assert.equal(second.id, main.id)
+    assert.equal(second.sort_order, 2)
+    assert.deepEqual(second.items, getTestBody(original, saved).sections[0].items)
+    assert.match(getSectionRemoval(main).message, /\(2\).*в банке/)
+    assert.match(getSectionRemoval(extra).message, /не содержит вопросов/)
+    assert.deepEqual(removeSection(sorted, main.id), [sorted[0]])
+    card.sections = removeSection(sorted, extra.id)
+    assert.equal(removeSection(card.sections, main.id), card.sections)
+    assert.equal(isTestChanged(original, card), false)
+    assert.deepEqual(original, getTestDraft(saved))
+})
+
+test('Пустое название остаётся доступным в меню и указывает на поле', () => {
+    const card = getTestDraft(newTest())
+    const extra = getSectionDraft(newTestSection('  '))
+    card.sections.push(extra)
+    assert.equal(getMissingNameError(card).field, 'name')
+    card.name = 'Курс'
+    assert.equal(getTestPages(card)[extra.id].label, 'Без названия')
+    assert.equal(getMissingNameError(card).field, 'sections[1].name')
+    card.sections = moveSection(card.sections, extra.id, -1)
+    assert.equal(getMissingNameError(card).field, 'sections[0].name')
+    card.sections = changeSection(card.sections, extra.id, { name: 'Первый' })
+    assert.equal(getMissingNameError(card), null)
+})
+
+test('Режим выборки управляет размером независимо от порядка выдачи', () => {
+    const saved = savedTest()
+    const card = getTestDraft(saved)
+    const [main] = card.sections
+    const field = 'sections[0].selection_count'
+    const set = fields => {
+        card.sections = changeSection(card.sections, main.id, fields)
+    }
+    set({ order_mode: 'random', selection_count: '1' })
+    assert.throws(() => getTestBody(card, saved), { field })
+    set({ selection_mode: 'random' })
+    for (const value of ['', ' ', '-1', '0', '1.2', '2147483648']) {
+        set({ selection_count: value })
+        assert.throws(() => getTestBody(card, saved), { field })
+        const stats = getSectionSummary(card.sections[0])
+        assert.equal(stats.selected, null)
+        assert.equal(stats.warnings.length, 1)
+    }
+    set({ selection_count: '2147483647' })
+    const [random] = getTestBody(card, saved).sections
+    assert.equal(random.selection_count, 2147483647)
+    assert.equal(random.order_mode, 'random')
+    set({ selection_mode: 'all' })
+    const [all] = getTestBody(card, saved).sections
+    assert.equal(all.selection_count, null)
+    assert.equal(all.order_mode, 'random')
+    assert.deepEqual(getSectionSummary(card.sections[0]), {
+        total: 2, required: 0, selected: 2, warnings: []
+    })
+    assert.deepEqual(getSectionSummary(getSectionDraft(newTestSection())), {
+        total: 0, required: 0, selected: 0, warnings: ['В разделе нет вопросов']
+    })
+})
+
+function selectionFixture() {
+    const saved = savedTest()
+    const card = getTestDraft(saved)
+    const [section] = card.sections
+    section.items = Array.from({ length: 5 }, (_, i) => ({
+        ...section.items[0], id: crypto.randomUUID(),
+        question_id: crypto.randomUUID(), is_required: i === 1 || i === 4
+    }))
+    section.selection_mode = 'random'
+    return { saved, card, section }
+}
+
+test('Размер вне границ состава даёт предупреждение и допускает запись', () => {
+    const { saved, card, section } = selectionFixture()
+    for (const [size, message] of [
+        [1, 'Обязательных вопросов больше размера выборки'],
+        [6, 'Размер выборки превышает число вопросов']
+    ]) {
+        section.selection_count = String(size)
+        assert.deepEqual(getSectionSummary(section), {
+            total: 5, required: 2, selected: size, warnings: [message]
+        })
+        assert.equal(getTestBody(card, saved).sections[0].selection_count, size)
+    }
+})
+
+test('Контракт выдачи на фиксированных наборах с обязательными 2 и 5', () => {
+    const { saved, card, section } = selectionFixture()
+    // Заранее задаём выбор из необязательных и перестановку всего набора.
+    // Ни генератор случайных чисел, ни проигрыватель здесь не нужны.
+    for (const [size, optional, permutation, sequential, shuffled] of [
+        [2, [], [1, 0], [2, 5], [5, 2]],
+        [3, [3], [2, 1, 0], [2, 3, 5], [3, 5, 2]],
+        [5, [3, 4, 1], [1, 3, 2, 4, 0], [1, 2, 3, 4, 5], [5, 3, 1, 4, 2]]
+    ]) {
+        section.selection_count = String(size)
+        const stats = getSectionSummary(section)
+        assert.deepEqual(stats, {
+            total: 5, required: 2, selected: size, warnings: []
+        })
+        for (const order of ['sequential', 'random']) {
+            section.order_mode = order
+            const [body] = getTestBody(card, saved).sections
+            assert.equal(body.selection_count, stats.selected)
+            assert.equal(body.order_mode, order)
+            const required = body.items.filter(item => item.is_required)
+            const rest = body.items.filter(item => !item.is_required)
+            assert.equal(optional.length, body.selection_count - required.length)
+            const chosen = rest.filter(item => optional.includes(item.sort_order))
+            const pool = [...required, ...chosen]
+            const issued = body.order_mode === 'sequential'
+                ? pool.toSorted((a, b) => a.sort_order - b.sort_order)
+                : permutation.map(index => pool[index])
+            const ids = issued.map(item => item.question_id)
+            assert.equal(new Set(ids).size, size)
+            const positions = issued.map(item => item.sort_order)
+            const expected = order === 'random' ? shuffled : sequential
+            assert.deepEqual(positions, expected)
+        }
+    }
+})
+
+test('Выбор в списках навигации определяет действующие настройки', () => {
+    const parent = newTest().data.navigation
+    const overrides = {
+        mode: getOverrideByValue('free'),
+        allow_back: getOverrideByValue('false'),
+        allow_skip: getOverrideByValue('')
+    }
+    assert.deepEqual(overrides, {
+        mode: 'free', allow_back: false, allow_skip: null
+    })
+    const first = getEffectiveNavigation(parent, overrides)
+    assert.equal(getNavigationTextBySettings(first),
+        'Переход свободный. Возврат запрещён. Пропуск разрешён.')
+    overrides.mode = getOverrideByValue('')
+    overrides.allow_back = getOverrideByValue('true')
+    parent.allow_skip = false
+    const second = getEffectiveNavigation(parent, overrides)
+    assert.equal(getNavigationTextBySettings(second),
+        'Переход по порядку. Возврат разрешён. Пропуск запрещён.')
+})
+
+test('Смена настроек теста влияет только на значения null в разделе', () => {
+    const saved = savedTest()
+    const card = getTestDraft(saved)
+    const [section] = card.sections
+    const changed = { mode: 'free', allow_back: false, allow_skip: false }
+    for (const mode of [null, 'sequential', 'free']) {
+        for (const allow_back of [null, false, true]) {
+            for (const allow_skip of [null, false, true]) {
+                const overrides = { mode, allow_back, allow_skip }
+                section.data.navigation = overrides
+                for (const parent of [saved.data.navigation, changed]) {
+                    card.data.navigation = parent
+                    const effective = getEffectiveNavigation(parent, overrides)
+                    for (const key of Object.keys(overrides)) {
+                        const value = overrides[key]
+                        const expected = value === null ? parent[key] : value
+                        assert.equal(effective[key], expected)
+                    }
+                    const json = JSON.stringify(getTestBody(card, saved))
+                    const [body] = JSON.parse(json).sections
+                    assert.deepEqual(body.data.navigation, overrides)
+                }
+            }
+        }
     }
 })
 

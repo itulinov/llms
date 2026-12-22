@@ -1,0 +1,88 @@
+.row td {
+    border-bottom: 1px solid #e1e7f0;
+    padding: 8px;
+    color: #202b3b;
+    overflow-wrap: anywhere;
+}
+
+.row button {
+    margin: 0;
+    padding: 0;
+    min-height: 32px;
+    color: #294dce;
+    background: transparent;
+}
+
+.row button:hover:enabled {
+    text-decoration: underline;
+}
+
+.name {
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
+.warning {
+    color: #91520c;
+    line-height: 1.5;
+    white-space: pre-line;
+}
+
+.actions {
+    display: flex;
+    gap: 4px;
+    white-space: nowrap;
+}
+
+.actions button {
+    min-width: 32px;
+    border: 1px solid #d5deef;
+    border-radius: 3px;
+    font-size: 17px;
+}
+
+.actions button:last-child {
+    padding: 0 8px;
+    color: #ac3434;
+    font-size: 13px;
+}
+
+.actions button:disabled {
+    cursor: default;
+}
+
+@container (max-width: 930px) {
+    .row {
+        display: grid;
+        gap: 6px;
+        padding: 12px 0;
+        border-top: 1px solid #d5deef;
+    }
+
+    .row td {
+        min-width: 0;
+        border: 0;
+        padding: 0;
+    }
+
+    .row td[data-label] {
+        display: grid;
+        grid-template-columns: min(50%, 180px) minmax(0, 1fr);
+        column-gap: 12px;
+        align-items: baseline;
+    }
+
+    .row td[data-label]::before {
+        content: attr(data-label);
+        color: #536884;
+    }
+
+    .warning {
+        grid-column: 1 / -1;
+    }
+
+    .actions button {
+        min-width: 42px;
+        min-height: 42px;
+    }
+}

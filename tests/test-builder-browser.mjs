@@ -111,9 +111,13 @@ async function openAdmin(browser, options) {
         const json = {
             ...base, ...structuredClone(body), revision,
             sections_count: body.sections.length,
+            questions_count: 0, selected_questions_count: 0,
             updated_by: 'admin'
         }
         for (const section of json.sections) {
+            json.questions_count += section.items.length
+            json.selected_questions_count += section.selection_count ??
+                section.items.length
             section.items = section.items.map(item => {
                 const items = previous.sections.flatMap(row => row.items)
                 return { ...items.find(row => row.id === item.id), ...item }
@@ -139,7 +143,7 @@ async function checkGuard(page, dirty) {
     assert.equal(prevented, dirty)
 }
 
-async function checkError(card, name, message) {
+async function checkError(card, name, message, tab = 'Общие сведения') {
     const input = field(card, name)
     const alert = card.locator('header').getByRole('alert')
     await alert.filter({ hasText: message }).waitFor()
@@ -147,8 +151,8 @@ async function checkError(card, name, message) {
     assert.equal(await input.getAttribute('aria-describedby'),
         await alert.getAttribute('id'))
     assert.ok(await input.evaluate(node => node === document.activeElement))
-    const general = button(card, 'Общие сведения')
-    assert.equal(await general.getAttribute('aria-current'), 'page')
+    const active = button(card, tab)
+    assert.equal(await active.getAttribute('aria-current'), 'page')
 }
 
 async function checkCreate(browser) {
@@ -466,6 +470,229 @@ async function checkDescription(browser) {
     await page.close()
 }
 
+function combo(card, name) {
+    return card.getByRole('combobox', { name, exact: true })
+}
+
+async function checkSectionSettings(browser) {
+    const { page, card, record, writes, errors } = await openAdmin(browser)
+    const original = record.sections[1]
+    original.items.push({
+        ...original.items[0], id: crypto.randomUUID(), sort_order: 2,
+        question_id: crypto.randomUUID(), question_title: 'Второй вопрос'
+    })
+    record.questions_count = 2
+    record.selected_questions_count = 2
+    const source = row(page, title)
+    await source.dblclick()
+    const list = button(card, 'Разделы')
+    await list.click()
+    const table = card.getByRole('table', { name: 'Разделы теста' })
+    assert.deepEqual(await table.getByRole('columnheader').allTextContents(), [
+        'Порядок', 'Код', 'Название', 'Всего вопросов', 'К выдаче',
+        'Обязательных вопросов', 'Проходной балл (%)', 'Длительность (мин.)',
+        'Действия'
+    ])
+    await button(table, 'Открыть раздел «Безопасность»').click()
+    const save = button(card, 'Сохранить')
+    const finish = button(card, 'Сохранить и закрыть')
+    const name = field(card, 'Название')
+    assert.equal(await name.inputValue(), original.name)
+    await name.fill('')
+    await list.click()
+    await finish.click()
+    await checkError(card, 'Название', /название раздела/, 'Без названия')
+    await name.fill('  ')
+    await save.click()
+    await checkError(card, 'Название', /название раздела/, 'Без названия')
+    const label = 'Практика'
+    await name.fill(label)
+    await field(card, 'Код').fill('П-2')
+    const instructions = field(card, 'Инструкция перед началом раздела')
+    const text = '  Прочитайте условия.\n\nВторая строка  '
+    await instructions.fill(text)
+    const selection = combo(card, 'Выбор вопросов')
+    const order = combo(card, 'Порядок вопросов')
+    const countLabel = 'Количество выдаваемых вопросов'
+    const count = field(card, countLabel)
+    assert.equal(await selection.inputValue(), 'all')
+    assert.ok(await count.isHidden())
+    await selection.selectOption('random')
+    assert.equal(await order.inputValue(), 'sequential')
+    for (const [key, invalid, valid, message] of [
+        [countLabel, '', '2', /количество выдаваемых/],
+        [countLabel, '1.1', '2', /целое число/],
+        ['Проходной балл (%)', '-1', '0', /от 0 до 100/],
+        ['Длительность (мин.)', '0,01', '1,5', /целых секунд/]
+    ]) {
+        await field(card, key).fill(invalid)
+        await button(card, 'Описание').click()
+        await save.click()
+        await checkError(card, key, message, label)
+        await field(card, key).fill(valid)
+    }
+    assert.equal(writes.length, 0)
+    await count.fill('1')
+    const active = card.locator('[data-page]:visible')
+    const excess = 'Обязательных вопросов больше размера выборки'
+    await active.getByText(excess).waitFor()
+    await save.click()
+    await card.getByText('Тест сохранён').waitFor()
+    const section = writes[0].body.sections[1]
+    assert.equal(section.id, original.id)
+    assert.equal(section.name, label)
+    assert.equal(section.code, 'П-2')
+    assert.equal(section.passing_percent, 0)
+    assert.equal(section.time_limit_seconds, 90)
+    assert.equal(section.data.instructions, text)
+    assert.equal(section.selection_mode, 'random')
+    assert.equal(section.selection_count, 1)
+    assert.equal(section.order_mode, 'sequential')
+
+    await count.fill('2')
+    const summary = 'Всего вопросов — 2. К выдаче — 2. Обязательных — 2.'
+    await active.getByText(summary).waitFor()
+    assert.ok(await active.getByText(/больше размера/).isHidden())
+    await count.fill('3')
+    const warning = 'Размер выборки превышает число вопросов'
+    await active.getByText(warning).waitFor()
+    await list.click()
+    const practice = table.getByRole('row').filter({ hasText: label })
+    const cells = await practice.locator('td').allTextContents()
+    assert.deepEqual(cells.slice(0, 8), [
+        '2', 'П-2', label + warning, '2', '3', '2', '0', '1.5'
+    ])
+    assert.ok(await button(practice, 'Переместить ниже').isDisabled())
+    await button(practice, 'Переместить выше').click()
+    assert.ok(await button(practice, 'Переместить выше').isDisabled())
+    const menu = card.getByRole('navigation')
+    const tabs = await menu.getByRole('button').allTextContents()
+    assert.deepEqual(tabs.slice(3, 5), [label, 'Основной'])
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    assert.deepEqual(writes[1].body.sections[0], {
+        ...section, sort_order: 1, selection_count: 3
+    })
+
+    await source.dblclick()
+    await button(card, label).click()
+    assert.equal(await instructions.inputValue(), text)
+    assert.equal(await count.inputValue(), '3')
+    await order.selectOption('random')
+    await selection.selectOption('all')
+    assert.ok(await count.isHidden())
+    assert.ok(await active.getByText(warning).isHidden())
+    assert.equal(await order.inputValue(), 'random')
+    await save.click()
+    await card.getByText('Тест сохранён').waitFor()
+    assert.deepEqual(writes[2].body.sections[0], {
+        ...section, sort_order: 1, order_mode: 'random',
+        selection_mode: 'all', selection_count: null
+    })
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkSectionRemoval(browser) {
+    const { page, card, record, writes, errors } = await openAdmin(browser)
+    await row(page, title).dblclick()
+    const list = button(card, 'Разделы')
+    await list.click()
+    const table = card.getByRole('table')
+    const safety = table.getByRole('row').filter({ hasText: 'Безопасность' })
+    const remove = button(safety, 'Удалить')
+    await remove.click()
+    const prompt = page.getByRole('dialog', { name: /Удалить раздел/ })
+    const warning = /размещения раздела \(1\).*останутся в банке/
+    await prompt.getByText(warning).waitFor()
+    await page.keyboard.press('Escape')
+    await prompt.waitFor({ state: 'hidden' })
+    assert.ok(await remove.evaluate(node => node === document.activeElement))
+    await checkGuard(page, false)
+    await button(card, '+ Новый раздел').click()
+    assert.equal(await field(card, 'Название').inputValue(), 'Новый раздел')
+    await list.click()
+    const extra = table.getByRole('row').filter({ hasText: 'Новый раздел' })
+    await button(extra, 'Удалить').click()
+    await prompt.getByText('Раздел не содержит вопросов.').waitFor()
+    await button(prompt, 'Отмена').click()
+    await button(extra, 'Удалить').click()
+    await button(prompt, 'Удалить').click()
+    await extra.waitFor({ state: 'hidden' })
+    await checkGuard(page, false)
+    await remove.click()
+    await button(prompt, 'Удалить').click()
+    await safety.waitFor({ state: 'hidden' })
+    assert.equal(await button(card, 'Безопасность').count(), 0)
+    for (const label of ['Переместить выше', 'Переместить ниже', 'Удалить']) {
+        assert.ok(await button(table, label).isDisabled())
+    }
+    assert.equal(writes.length, 0)
+    await checkGuard(page, true)
+    await button(card, 'Сохранить и закрыть').click()
+    await card.waitFor({ state: 'hidden' })
+    assert.equal(writes.length, 1)
+    assert.deepEqual(writes[0].body.sections, [record.sections[0]])
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkSectionNavigation(browser) {
+    const { page, card, writes, errors } = await openAdmin(browser)
+    await button(page, 'Новая запись').click()
+    const title = 'Навигация по разделам'
+    await field(card, 'Название').fill(title)
+    await button(card, 'Отображение').click()
+    await button(card, '+ Новый раздел').click()
+    const name = 'Второй'
+    await field(card, 'Название').fill(name)
+    const active = card.locator('[data-page]:visible')
+    const mode = combo(card, 'Переход между вопросами')
+    const back = combo(card, 'Возврат к предыдущим вопросам')
+    const skip = combo(card, 'Пропуск вопросов')
+    for (const control of [mode, back, skip]) {
+        assert.equal(await control.inputValue(), '')
+    }
+    const inherited = 'Переход по порядку. Возврат разрешён. Пропуск разрешён.'
+    await active.getByText(inherited).waitFor()
+    await back.selectOption('false')
+    await skip.selectOption('true')
+    await button(card, 'Отображение').click()
+    await mode.selectOption('free')
+    await card.getByRole('checkbox', { name: 'Разрешить пропуск вопросов' })
+        .uncheck()
+    await button(card, name).click()
+    const custom = 'Переход свободный. Возврат запрещён. Пропуск разрешён.'
+    await active.getByText(custom).waitFor()
+    const finish = button(card, 'Сохранить и закрыть')
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    const [main, second] = writes[0].body.sections
+    assert.deepEqual(main.data.navigation, {
+        mode: null, allow_back: null, allow_skip: null
+    })
+    assert.deepEqual(second.data.navigation, {
+        mode: null, allow_back: false, allow_skip: true
+    })
+    await row(page, title).dblclick()
+    await button(card, 'Основной').click()
+    const defaults = 'Переход свободный. Возврат разрешён. Пропуск запрещён.'
+    await active.getByText(defaults).waitFor()
+    await button(card, name).click()
+    assert.equal(await back.inputValue(), 'false')
+    assert.equal(await skip.inputValue(), 'true')
+    await mode.selectOption('sequential')
+    await back.selectOption('')
+    await skip.selectOption('')
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    assert.deepEqual(writes[1].body.sections[1].data.navigation, {
+        mode: 'sequential', allow_back: null, allow_skip: null
+    })
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkEdit(browser) {
     const { page, card, record, writes, errors } = await openAdmin(browser)
     const source = row(page, title)
@@ -704,6 +931,16 @@ async function checkMobile(browser) {
     await card.getByText(problem.message).waitFor()
     const section = button(card, 'Безопасность')
     assert.equal(await section.getAttribute('aria-current'), 'page')
+    const name = field(card, 'Название')
+    assert.ok(await name.evaluate(node => node.matches(':focus')))
+    await combo(card, 'Выбор вопросов').selectOption('random')
+    await field(card, 'Количество выдаваемых вопросов').fill('2')
+    assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth))
+    await button(card, 'Разделы').tap()
+    const table = card.getByRole('table')
+    assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth))
+    await button(table, 'Открыть раздел «Безопасность»').tap()
+    assert.equal(await section.getAttribute('aria-current'), 'page')
     await button(card, 'Закрыть карточку').tap()
     await button(page, 'Нет').tap()
     await card.waitFor({ state: 'hidden' })
@@ -721,6 +958,10 @@ try {
     console.log('PASS Firefox: отображение, результаты и политика времени')
     await checkDescription(browser)
     console.log('PASS Firefox: описание, переносы строк и сохранение с вкладки')
+    await checkSectionSettings(browser)
+    await checkSectionRemoval(browser)
+    await checkSectionNavigation(browser)
+    console.log('PASS Firefox: разделы, выборка и наследование навигации')
     await checkEdit(browser)
     console.log('PASS Firefox: метаданные, точная длительность и защита закрытия')
     await checkConflict(browser)

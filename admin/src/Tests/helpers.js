@@ -1,4 +1,5 @@
 import { newAnswerId as newUUID } from '../Questions/answers.js'
+import { parseSelectionCount } from './sections.js'
 import {
     formatTestMinutes,
     parseTestInteger,
@@ -213,7 +214,7 @@ function getSectionBody(section, saved, index, sort_order) {
     const prefix = 'sections[' + index + '].'
     const fields = getBodyFields(section, saved, prefix)
     const field = prefix + 'selection_count'
-    const selection_count = parseTestInteger(section.selection_count, field)
+    const selection_count = parseSelectionCount(section, field)
     const order = getOrder(section.items, saved?.items)
     const items = section.items.map((item, i) => {
         const { id, question_id, is_required, data } = item

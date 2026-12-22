@@ -246,13 +246,12 @@ func (card *testCard) publicationWarnings() []testWarning {
 				warnings = append(warnings, testWarning{field, "Вопрос неактивен или недоступен"})
 			}
 		}
-		if count := section.SelectionCount; count != nil {
-			if *count > len(section.Items) {
-				warnings = append(warnings, testWarning{path + ".selection_count", "Размер выборки превышает число вопросов"})
-			}
-			if required > *count {
-				warnings = append(warnings, testWarning{path + ".selection_count", "Обязательных вопросов больше размера выборки"})
-			}
+		selected := section.selectedCount()
+		if selected > len(section.Items) {
+			warnings = append(warnings, testWarning{path + ".selection_count", "Размер выборки превышает число вопросов"})
+		}
+		if required > selected {
+			warnings = append(warnings, testWarning{path + ".selection_count", "Обязательных вопросов больше размера выборки"})
 		}
 	}
 	return warnings
