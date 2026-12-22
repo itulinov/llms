@@ -22,6 +22,7 @@ COMMANDS = {
     'api.integration': ['go','test','-race','-count=1','-v','-run','^TestPostgresSessions$','.'],
     'db.schema': ['bash','scripts/check-schema.sh'],
     'db.auth': ['bash','scripts/check-auth-schema.sh'],
+    'db.testing': ['bash','scripts/check-testing-schema.sh'],
     'admin.build': ['npm','run','build'],
     **BROWSERS,
 }
@@ -34,7 +35,7 @@ def select(files):
         if path.startswith(('api/','postgres/','scripts/check-')):
             keys.update(('api.test','api.build','api.integration'))
         if path.startswith(('postgres/','scripts/check-')):
-            keys.update(('db.schema','db.auth'))
+            keys.update(('db.schema','db.auth','db.testing'))
         if path.startswith(('admin/','tests/','portal/','nginx/','compose.yaml')):
             keys.update(('auth.node','admin.build',*BROWSERS))
         if 'auth' in path.lower() or path.startswith(('api/auth','api/account','api/store','api/password','api/config',
@@ -51,7 +52,7 @@ def clean_env():
             and not k.startswith('PG')}
 
 
-DB_CHECKS = {'api.integration','db.schema','db.auth'}
+DB_CHECKS = {'api.integration','db.schema','db.auth','db.testing'}
 
 
 def local_db():

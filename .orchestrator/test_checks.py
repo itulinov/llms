@@ -15,6 +15,8 @@ class LMSChecks(unittest.TestCase):
         self.assertIn('browser.auth',select(['api/auth.go']))
         self.assertIn('api.integration',select(['postgres/schema.sql']))
         self.assertIn('db.schema',select(['postgres/migrations/006.sql']))
+        self.assertIn('db.testing',select(['postgres/tests/testing_schema.sql']))
+        self.assertIn('db.testing',team.lab.DB_CHECKS)
         self.assertIn('browser.workspace',select(['admin/src/App/index.js']))
         for name in ('checks.py','test_checks.py','project.toml','instructions.md'):
             self.assertEqual(select(['.orchestrator/'+name]),['team.test'])

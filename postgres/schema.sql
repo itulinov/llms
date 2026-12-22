@@ -625,3 +625,472 @@ CREATE INDEX portal_sessions_expires_at_idx ON portal_sessions (expires_at);
 --
 --   SELECT id, fullname FROM collaborators
 --   WHERE data -> 'custom' ->> 'NFS_EMP_NO' = :emp_no;
+
+-- Банк вопросов, конструктор и последовательные публикации.
+CREATE FUNCTION testing_document(doc jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT AS $$
+    SELECT (jsonb_typeof(doc) = 'object'
+        AND jsonb_typeof(doc->'schema_version') = 'number'
+        AND doc->>'schema_version' ~ '^[1-9][0-9]*$') IS TRUE
+$$;
+
+CREATE TABLE questions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    code text,
+    title text NOT NULL CHECK (btrim(title) <> ''),
+    type text NOT NULL DEFAULT 'multiple_choice' CHECK (type IN (
+        'multiple_choice','multiple_response','gap_fill','numerical_fill_in_blank','match_item','order')),
+    status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','active','archive')),
+    content text,
+    default_points numeric(12,4) NOT NULL DEFAULT 1 CHECK (default_points > 0 AND default_points <> 'NaN'),
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+    data jsonb NOT NULL DEFAULT '{"schema_version":1}' CHECK (testing_document(data)),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    created_by text,
+    updated_by text,
+    CHECK (NOT data ? 'answers' OR jsonb_typeof(data->'answers') = 'array'),
+    CHECK (status <> 'active' OR NULLIF(btrim(content),'') IS NOT NULL)
+);
+COMMENT ON COLUMN questions.data IS 'Варианты со стабильными UUID, эталоны, правила проверки и обратная связь.';
+
+CREATE TABLE tests (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    code text,
+    name text NOT NULL CHECK (btrim(name) <> ''),
+    status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','active','closed','archive')),
+    access_mode text NOT NULL DEFAULT 'assigned' CHECK (access_mode IN ('assigned','open')),
+    passing_percent numeric(5,2) CHECK (passing_percent BETWEEN 0 AND 100),
+    time_limit_seconds integer CHECK (time_limit_seconds > 0),
+    completion_period_days integer CHECK (completion_period_days > 0),
+    result_validity_days integer CHECK (result_validity_days > 0),
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+    data jsonb NOT NULL DEFAULT '{"schema_version":1}' CHECK (testing_document(data)),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    created_by text,
+    updated_by text
+);
+COMMENT ON COLUMN tests.data IS 'Инструкции, навигация, таймеры, показ результатов и шкала оценок.';
+
+CREATE TABLE test_sections (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    test_id uuid NOT NULL REFERENCES tests(id),
+    code text,
+    name text NOT NULL CHECK (btrim(name) <> ''),
+    sort_order integer NOT NULL CHECK (sort_order > 0),
+    selection_mode text NOT NULL DEFAULT 'all',
+    selection_count integer,
+    order_mode text NOT NULL DEFAULT 'sequential' CHECK (order_mode IN ('sequential','random')),
+    passing_percent numeric(5,2) CHECK (passing_percent BETWEEN 0 AND 100),
+    time_limit_seconds integer CHECK (time_limit_seconds > 0),
+    data jsonb NOT NULL DEFAULT '{"schema_version":1}' CHECK (testing_document(data)),
+    UNIQUE (test_id, id),
+    UNIQUE (test_id, sort_order) DEFERRABLE,
+    CHECK ((selection_mode = 'all' AND selection_count IS NULL)
+        OR (selection_mode = 'random' AND selection_count IS NOT NULL AND selection_count > 0))
+);
+
+CREATE TABLE test_questions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    test_id uuid NOT NULL REFERENCES tests(id),
+    section_id uuid NOT NULL,
+    question_id uuid NOT NULL REFERENCES questions(id),
+    sort_order integer NOT NULL CHECK (sort_order > 0),
+    points numeric(12,4) CHECK (points > 0 AND points <> 'NaN'),
+    is_required boolean NOT NULL DEFAULT false,
+    data jsonb NOT NULL DEFAULT '{"schema_version":1}' CHECK (testing_document(data)),
+    FOREIGN KEY (test_id, section_id) REFERENCES test_sections(test_id, id),
+    UNIQUE (test_id, question_id),
+    UNIQUE (section_id, sort_order) DEFERRABLE
+);
+COMMENT ON COLUMN test_questions.points IS 'NULL означает использование default_points при публикации.';
+CREATE INDEX ix_test_questions_question ON test_questions(question_id, test_id);
+
+CREATE TABLE test_versions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    test_id uuid NOT NULL REFERENCES tests(id),
+    version integer NOT NULL CHECK (version > 0),
+    source_revision bigint NOT NULL CHECK (source_revision > 0),
+    restored_from_version_id uuid,
+    published_at timestamptz NOT NULL DEFAULT now(),
+    published_by uuid NOT NULL REFERENCES accounts(id),
+    published_by_login text NOT NULL CHECK (btrim(published_by_login) <> ''),
+    data jsonb NOT NULL CHECK (testing_document(data)),
+    UNIQUE (test_id, version),
+    UNIQUE (test_id, id),
+    FOREIGN KEY (test_id, restored_from_version_id) REFERENCES test_versions(test_id, id),
+    CHECK (restored_from_version_id <> id)
+);
+COMMENT ON TABLE test_versions IS 'Неизменяемые снимки с эталонами ответов. Доступны только администраторам.';
+
+CREATE FUNCTION testing_reject_change() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'История % защищена от операции %', TG_TABLE_NAME, TG_OP USING ERRCODE = '23514';
+END;
+$$;
+CREATE TRIGGER protect_version BEFORE UPDATE OR DELETE ON test_versions
+    FOR EACH ROW EXECUTE FUNCTION testing_reject_change();
+
+CREATE TRIGGER prevent_truncate BEFORE TRUNCATE ON test_versions
+    FOR EACH STATEMENT EXECUTE FUNCTION testing_reject_change();
+
+-- Восстановление копирует документ и исходную редакцию более ранней версии.
+CREATE FUNCTION check_test_restore() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT FROM test_versions v WHERE v.test_id = NEW.test_id
+            AND v.id = NEW.restored_from_version_id AND v.version < NEW.version
+            AND v.source_revision = NEW.source_revision AND v.data = NEW.data
+    ) THEN
+        RAISE EXCEPTION 'Публикация не совпадает с восстанавливаемой версией' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER check_restore AFTER INSERT ON test_versions
+    FOR EACH ROW WHEN (NEW.restored_from_version_id IS NOT NULL)
+    EXECUTE FUNCTION check_test_restore();
+
+-- Редакция служит для сравнения, пропуски номеров при пакетной записи допустимы.
+CREATE FUNCTION testing_revision() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.revision IS DISTINCT FROM OLD.revision AND NEW.revision IS DISTINCT FROM OLD.revision + 1 THEN
+        RAISE EXCEPTION 'Недопустимая редакция' USING ERRCODE = '23514';
+    END IF;
+    NEW.revision := OLD.revision + 1;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER bump_revision BEFORE UPDATE ON questions
+    FOR EACH ROW EXECUTE FUNCTION testing_revision();
+CREATE TRIGGER set_card_authors BEFORE INSERT OR UPDATE ON questions
+    FOR EACH ROW EXECUTE FUNCTION set_card_authors();
+CREATE TRIGGER set_updated_at BEFORE UPDATE ON questions
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER bump_revision BEFORE UPDATE ON tests
+    FOR EACH ROW EXECUTE FUNCTION testing_revision();
+CREATE TRIGGER set_card_authors BEFORE INSERT OR UPDATE ON tests
+    FOR EACH ROW EXECUTE FUNCTION set_card_authors();
+CREATE TRIGGER set_updated_at BEFORE UPDATE ON tests
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE FUNCTION testing_touch_parent() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.test_id <> OLD.test_id THEN
+        RAISE EXCEPTION 'Нельзя менять тест у элемента конструктора' USING ERRCODE = '23514';
+    END IF;
+    UPDATE tests SET revision = revision + 1 WHERE id = coalesce(NEW.test_id, OLD.test_id);
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER touch_parent AFTER INSERT OR UPDATE OR DELETE ON test_sections
+    FOR EACH ROW EXECUTE FUNCTION testing_touch_parent();
+CREATE TRIGGER touch_parent AFTER INSERT OR UPDATE OR DELETE ON test_questions
+    FOR EACH ROW EXECUTE FUNCTION testing_touch_parent();
+
+CREATE VIEW v_questions AS
+SELECT q.id, q.code, q.title, q.type, q.status, q.default_points,
+    coalesce(jsonb_array_length(q.data->'answers'), 0) AS answers_count,
+    (SELECT count(*) FROM test_questions i WHERE i.question_id = q.id) AS tests_count,
+    q.revision, q.created_at, q.updated_at, q.created_by, q.updated_by
+FROM questions q;
+
+-- Состав сравниваем по размещениям, редакции вопросов отдельно от редакции теста.
+CREATE VIEW v_tests AS
+SELECT t.id, t.code, t.name, t.status, t.access_mode,
+    s.sections_count, s.questions_count, s.selected_questions_count,
+    t.passing_percent, t.time_limit_seconds,
+    v.version AS published_version, v.published_at,
+    (v.source_revision IS DISTINCT FROM t.revision OR d.structure_changed) AS has_unpublished_changes,
+    d.changed_questions_count > 0 AS has_changed_questions,
+    s.has_archived_questions, d.changed_questions_count,
+    (t.passing_percent IS NOT NULL AND s.sections_count > 0 AND s.valid) AS can_publish,
+    t.revision
+FROM tests t
+LEFT JOIN LATERAL (
+    SELECT version, published_at, source_revision, data FROM test_versions
+    WHERE test_id = t.id ORDER BY version DESC LIMIT 1
+) v ON true
+CROSS JOIN LATERAL (
+    SELECT count(*) AS sections_count,
+        coalesce(sum(n.total), 0)::bigint AS questions_count,
+        coalesce(sum(coalesce(b.selection_count, n.total)), 0)::bigint AS selected_questions_count,
+        coalesce(bool_or(n.archived), false) AS has_archived_questions,
+        bool_and(n.total > 0 AND n.active
+            AND (b.selection_count IS NULL OR b.selection_count BETWEEN n.required_count AND n.total)) AS valid
+    FROM test_sections b
+    CROSS JOIN LATERAL (
+        SELECT count(*) AS total, count(*) FILTER (WHERE i.is_required) AS required_count,
+            bool_or(q.status = 'archive') AS archived, bool_and(q.status = 'active') AS active
+        FROM test_questions i JOIN questions q ON q.id = i.question_id
+        WHERE i.section_id = b.id
+    ) n
+    WHERE b.test_id = t.id
+) s
+CROSS JOIN LATERAL (
+    SELECT coalesce(bool_or(c.id IS DISTINCT FROM p.item->>'id'
+        OR c.section_id IS DISTINCT FROM p.section_id
+        OR c.question_id IS DISTINCT FROM p.item->>'question_id'), false) AS structure_changed,
+        count(*) FILTER (WHERE c.revision IS DISTINCT FROM p.item->>'question_revision'
+            AND c.id IS NOT NULL AND p.item IS NOT NULL) AS changed_questions_count
+    FROM (
+        SELECT i.id::text, i.section_id::text, i.question_id::text, q.revision::text
+        FROM test_questions i JOIN questions q ON q.id = i.question_id WHERE i.test_id = t.id
+    ) c
+    FULL JOIN (
+        SELECT b->>'id' AS section_id, item
+        FROM jsonb_path_query(v.data, 'strict $.sections[*]', '{}', true) b
+        CROSS JOIN jsonb_path_query(b, 'strict $.items[*]', '{}', true) item
+    ) p ON c.question_id = p.item->>'question_id'
+) d;
+
+-- Одно назначение даёт право на одно прохождение. Повтор требует нового ключа.
+CREATE TABLE test_assignments (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    test_id uuid NOT NULL REFERENCES tests(id),
+    test_version_id uuid NOT NULL,
+    collaborator_id uuid NOT NULL REFERENCES collaborators(id),
+    source_type text NOT NULL CHECK (source_type IN (
+        'manual','self','adaptation','course','learning_program','assessment','rule','schedule','api')),
+    source_id uuid,
+    source_item_id uuid,
+    creation_method text NOT NULL CHECK (creation_method IN ('manual','automatic','self','api')),
+    assigned_by uuid REFERENCES accounts(id),
+    assignment_key text NOT NULL UNIQUE CHECK (btrim(assignment_key) <> ''),
+    status text NOT NULL DEFAULT 'assigned' CHECK (
+        status IN ('assigned','in_progress','completed','expired','cancelled')),
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+    assigned_at timestamptz NOT NULL DEFAULT now(),
+    available_from timestamptz,
+    due_at timestamptz,
+    time_limit_seconds integer CHECK (time_limit_seconds > 0),
+    started_at timestamptz,
+    expires_at timestamptz,
+    next_timeout_at timestamptz,
+    last_activity_at timestamptz,
+    finished_at timestamptz,
+    valid_until timestamptz,
+    score numeric(18,4),
+    max_score numeric(18,4) CHECK (max_score > 0 AND max_score <> 'NaN'),
+    score_percent numeric(5,2) CHECK (score_percent BETWEEN 0 AND 100),
+    is_passed boolean,
+    grade text,
+    finish_reason text CHECK (finish_reason IN ('submitted','timeout','deadline','cancelled')),
+    invalidated_at timestamptz,
+    invalidated_by uuid REFERENCES accounts(id),
+    invalidation_reason text,
+    collaborator_fullname text,
+    position_id uuid,
+    position_name text,
+    subdivision_id uuid,
+    subdivision_name text,
+    org_id uuid,
+    org_name text,
+    data jsonb NOT NULL DEFAULT '{"schema_version":1}' CHECK (testing_document(data)),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    FOREIGN KEY (test_id, test_version_id) REFERENCES test_versions(test_id, id),
+    CHECK (available_from < due_at),
+    CHECK (started_at <= finished_at),
+    CHECK (score IS NULL OR (max_score IS NOT NULL AND score BETWEEN 0 AND max_score)),
+    CHECK ((status IN ('assigned','expired') AND started_at IS NULL)
+        OR (status IN ('in_progress','completed') AND started_at IS NOT NULL)
+        OR status = 'cancelled'),
+    CHECK (status NOT IN ('assigned','in_progress') OR (finished_at IS NULL AND finish_reason IS NULL)),
+    CHECK (status <> 'expired' OR finish_reason IS NULL OR finish_reason = 'deadline'),
+    CHECK (status <> 'cancelled' OR finish_reason IS NULL OR finish_reason = 'cancelled'),
+    CHECK ((status = 'completed' AND finished_at IS NOT NULL AND score IS NOT NULL
+            AND max_score IS NOT NULL AND score_percent IS NOT NULL AND is_passed IS NOT NULL
+            AND finish_reason IS NOT NULL AND finish_reason <> 'cancelled')
+        OR (status <> 'completed' AND score IS NULL AND score_percent IS NULL AND is_passed IS NULL
+            AND grade IS NULL AND valid_until IS NULL)),
+    CHECK ((invalidated_at IS NULL AND invalidated_by IS NULL AND invalidation_reason IS NULL)
+        OR (invalidated_at IS NOT NULL AND status = 'completed' AND invalidated_by IS NOT NULL
+            AND NULLIF(btrim(invalidation_reason),'') IS NOT NULL))
+);
+COMMENT ON COLUMN test_assignments.assignment_key IS 'Стабильный ключ операции, независимый от номера публикации.';
+COMMENT ON COLUMN test_assignments.source_item_id IS 'Экземпляр этапа процесса сотрудника, без ссылки на шаблон.';
+COMMENT ON COLUMN test_assignments.data IS 'Текущая позиция, состояние, время и результаты разделов.';
+
+CREATE INDEX ix_test_assignments_active ON test_assignments(collaborator_id, due_at)
+    WHERE status IN ('assigned','in_progress');
+CREATE INDEX ix_test_assignments_history ON test_assignments(collaborator_id, finished_at DESC)
+    WHERE status = 'completed';
+CREATE INDEX ix_test_assignments_self ON test_assignments(collaborator_id, test_id)
+    WHERE source_type = 'self';
+CREATE INDEX ix_test_assignments_timeout ON test_assignments(next_timeout_at)
+    WHERE status = 'in_progress' AND next_timeout_at IS NOT NULL;
+CREATE INDEX ix_test_assignments_due ON test_assignments(due_at)
+    WHERE status = 'assigned' AND due_at IS NOT NULL;
+CREATE INDEX ix_test_assignments_source ON test_assignments(source_type, source_id, source_item_id);
+CREATE INDEX ix_test_assignments_version ON test_assignments(test_version_id);
+
+-- Идентификаторы и редакции относятся к снимку публикации, а не к текущему банку.
+CREATE TABLE test_assignment_answers (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    assignment_id uuid NOT NULL REFERENCES test_assignments(id),
+    question_id uuid NOT NULL,
+    question_revision bigint NOT NULL CHECK (question_revision > 0),
+    section_id uuid NOT NULL,
+    item_id uuid NOT NULL,
+    position integer NOT NULL CHECK (position > 0),
+    score numeric(12,4) CHECK (score BETWEEN 0 AND max_score),
+    max_score numeric(12,4) NOT NULL CHECK (max_score > 0 AND max_score <> 'NaN'),
+    is_correct boolean,
+    started_at timestamptz,
+    answered_at timestamptz,
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+    answer jsonb CHECK (testing_document(answer)),
+    data jsonb NOT NULL DEFAULT '{"schema_version":1}' CHECK (testing_document(data)),
+    UNIQUE (assignment_id, item_id),
+    UNIQUE (assignment_id, position),
+    CHECK (answer IS NULL OR started_at IS NOT NULL),
+    CHECK (answer IS NOT NULL OR (is_correct IS NULL AND coalesce(score,0) = 0)),
+    CHECK (started_at <= answered_at)
+);
+COMMENT ON COLUMN test_assignment_answers.data IS 'Порядок вариантов и настройки, зафиксированные при запуске.';
+CREATE INDEX ix_test_answers_question ON test_assignment_answers(question_id, question_revision);
+CREATE INDEX ix_test_answers_section ON test_assignment_answers(assignment_id, section_id);
+
+CREATE FUNCTION guard_test_assignment() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.status <> 'assigned' THEN
+            RAISE EXCEPTION 'Начальный статус назначения — assigned' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF (NEW.id, NEW.test_id, NEW.test_version_id, NEW.collaborator_id, NEW.assignment_key,
+        NEW.source_type, NEW.source_id, NEW.source_item_id, NEW.creation_method,
+        NEW.assigned_by, NEW.assigned_at, NEW.created_at)
+        IS DISTINCT FROM
+       (OLD.id, OLD.test_id, OLD.test_version_id, OLD.collaborator_id, OLD.assignment_key,
+        OLD.source_type, OLD.source_id, OLD.source_item_id, OLD.creation_method,
+        OLD.assigned_by, OLD.assigned_at, OLD.created_at) THEN
+        RAISE EXCEPTION 'Нельзя изменить источник или идентификаторы назначения' USING ERRCODE = '23514';
+    END IF;
+
+    IF OLD.status = 'completed' THEN
+        -- Сравнение всей строки защищает и будущие поля результата.
+        IF OLD.invalidated_at IS NOT NULL OR NEW.invalidated_at IS NULL
+            OR (to_jsonb(NEW) - ARRAY['invalidated_at','invalidated_by','invalidation_reason','revision','updated_at'])
+            IS DISTINCT FROM
+               (to_jsonb(OLD) - ARRAY['invalidated_at','invalidated_by','invalidation_reason','revision','updated_at']) THEN
+            RAISE EXCEPTION 'Допускается только однократное аннулирование' USING ERRCODE = '23514';
+        END IF;
+    ELSIF NEW.invalidated_at IS NOT NULL OR NOT (
+        (OLD.status = 'assigned' AND NEW.status IN ('assigned','in_progress','expired','cancelled'))
+        OR (OLD.status = 'in_progress' AND NEW.status IN ('in_progress','completed','cancelled'))
+    ) THEN
+        RAISE EXCEPTION 'Недопустимый переход % → %', OLD.status, NEW.status USING ERRCODE = '23514';
+    END IF;
+
+    IF OLD.status = 'assigned' AND NEW.status = 'in_progress' THEN
+        SELECT fullname, position_id, position_name, position_parent_id, position_parent_name, org_id, org_name
+        INTO STRICT NEW.collaborator_fullname, NEW.position_id, NEW.position_name,
+            NEW.subdivision_id, NEW.subdivision_name, NEW.org_id, NEW.org_name
+        FROM v_collaborators WHERE id = NEW.collaborator_id;
+    ELSIF (NEW.started_at, NEW.collaborator_fullname, NEW.position_id, NEW.position_name,
+           NEW.subdivision_id, NEW.subdivision_name, NEW.org_id, NEW.org_name)
+        IS DISTINCT FROM
+          (OLD.started_at, OLD.collaborator_fullname, OLD.position_id, OLD.position_name,
+           OLD.subdivision_id, OLD.subdivision_name, OLD.org_id, OLD.org_name) THEN
+        RAISE EXCEPTION 'Момент запуска и кадровый снимок неизменяемы' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER guard_assignment BEFORE INSERT OR UPDATE ON test_assignments
+    FOR EACH ROW EXECUTE FUNCTION guard_test_assignment();
+CREATE TRIGGER prevent_delete BEFORE DELETE ON test_assignments
+    FOR EACH ROW EXECUTE FUNCTION testing_reject_change();
+CREATE TRIGGER bump_revision BEFORE UPDATE ON test_assignments
+    FOR EACH ROW EXECUTE FUNCTION testing_revision();
+CREATE TRIGGER set_updated_at BEFORE UPDATE ON test_assignments
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Приложение сначала блокирует назначение, затем ответы в порядке position.
+CREATE FUNCTION guard_test_answer() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND (
+        (NEW.id, NEW.assignment_id, NEW.question_id, NEW.question_revision, NEW.section_id,
+         NEW.item_id, NEW.position, NEW.max_score, NEW.data)
+        IS DISTINCT FROM
+        (OLD.id, OLD.assignment_id, OLD.question_id, OLD.question_revision, OLD.section_id,
+         OLD.item_id, OLD.position, OLD.max_score, OLD.data)
+        OR (OLD.started_at IS NOT NULL AND NEW.started_at IS DISTINCT FROM OLD.started_at)
+    ) THEN
+        RAISE EXCEPTION 'Нельзя изменить выданный вариант' USING ERRCODE = '23514';
+    END IF;
+    PERFORM 1 FROM test_assignments WHERE id = NEW.assignment_id AND status = 'in_progress' FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Ответы доступны для записи только во время прохождения' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER guard_answer BEFORE INSERT OR UPDATE ON test_assignment_answers
+    FOR EACH ROW EXECUTE FUNCTION guard_test_answer();
+CREATE TRIGGER prevent_delete BEFORE DELETE ON test_assignment_answers
+    FOR EACH ROW EXECUTE FUNCTION testing_reject_change();
+CREATE TRIGGER bump_revision BEFORE UPDATE ON test_assignment_answers
+    FOR EACH ROW EXECUTE FUNCTION testing_revision();
+
+CREATE TRIGGER prevent_truncate BEFORE TRUNCATE ON test_assignments
+    FOR EACH STATEMENT EXECUTE FUNCTION testing_reject_change();
+CREATE TRIGGER prevent_truncate BEFORE TRUNCATE ON test_assignment_answers
+    FOR EACH STATEMENT EXECUTE FUNCTION testing_reject_change();
+
+CREATE VIEW v_test_assignments AS
+SELECT a.id, a.collaborator_id,
+    CASE WHEN a.started_at IS NULL THEN c.fullname ELSE a.collaborator_fullname END AS collaborator_fullname,
+    CASE WHEN a.started_at IS NULL THEN c.position_id ELSE a.position_id END AS position_id,
+    CASE WHEN a.started_at IS NULL THEN c.position_name ELSE a.position_name END AS position_name,
+    CASE WHEN a.started_at IS NULL THEN c.position_parent_id ELSE a.subdivision_id END AS subdivision_id,
+    CASE WHEN a.started_at IS NULL THEN c.position_parent_name ELSE a.subdivision_name END AS subdivision_name,
+    CASE WHEN a.started_at IS NULL THEN c.org_id ELSE a.org_id END AS org_id,
+    CASE WHEN a.started_at IS NULL THEN c.org_name ELSE a.org_name END AS org_name,
+    a.test_id, v.data #>> '{test,name}' AS test_name, a.test_version_id, v.version,
+    a.source_type, a.source_id, a.source_item_id, a.creation_method, a.assigned_by, a.assignment_key,
+    a.status, a.assigned_at, a.available_from, a.due_at, a.time_limit_seconds, a.started_at,
+    a.expires_at, a.next_timeout_at, a.last_activity_at, a.finished_at, a.finish_reason,
+    a.score, a.max_score, a.score_percent, a.is_passed, a.grade, a.valid_until,
+    a.invalidated_at IS NOT NULL AS is_invalidated, a.invalidated_at, a.invalidated_by,
+    a.invalidation_reason, a.revision, a.created_at, a.updated_at
+FROM test_assignments a
+JOIN test_versions v ON v.id = a.test_version_id
+LEFT JOIN v_collaborators c ON c.id = a.collaborator_id AND a.started_at IS NULL;
+
+CREATE VIEW v_test_results AS
+SELECT a.*, extract(epoch FROM finished_at - started_at) AS duration_seconds,
+    (valid_until IS NULL OR valid_until > now()) AS is_current
+FROM v_test_assignments a
+WHERE status = 'completed' AND invalidated_at IS NULL;
+
+CREATE VIEW v_test_question_statistics AS
+SELECT counts.*,
+    round(100.0 * correct_count / issued_count, 2) AS correct_percent_total,
+    round(100.0 * correct_count / NULLIF(answered_count, 0), 2) AS correct_percent_answered
+FROM (
+    SELECT a.question_id, a.question_revision,
+        count(*) AS issued_count,
+        count(*) FILTER (WHERE a.started_at IS NOT NULL) AS opened_count,
+        count(*) FILTER (WHERE a.answer IS NOT NULL) AS answered_count,
+        count(*) FILTER (WHERE a.answer IS NULL) AS skipped_count,
+        count(*) FILTER (WHERE a.started_at IS NOT NULL AND a.answer IS NULL) AS opened_skipped_count,
+        count(*) FILTER (WHERE a.started_at IS NULL) AS not_opened_count,
+        count(*) FILTER (WHERE a.is_correct IS TRUE) AS correct_count
+    FROM test_assignment_answers a JOIN test_assignments t ON t.id = a.assignment_id
+    WHERE t.status = 'completed' AND t.invalidated_at IS NULL
+    GROUP BY a.question_id, a.question_revision
+) counts;
