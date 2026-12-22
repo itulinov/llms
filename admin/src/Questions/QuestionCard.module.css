@@ -20,7 +20,8 @@
     outline: none;
     background: #eef0f2;
 }
-.usage {
-    margin: 0;
-    font-size: 13px;
+.form :is(input, select, textarea, button)[aria-invalid='true'] {
+    border-color: #ac3434;
+    outline: 1px solid #ac3434;
+    outline-offset: 1px;
 }

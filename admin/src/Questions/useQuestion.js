@@ -1,14 +1,9 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { structureApi } from '../structure-api'
-import { getTypeChange } from './conversion'
-import {
-    checkQuestionResponse,
-    getQuestionBody,
-    getQuestionDraft,
-    isQuestionChanged,
-    newQuestion
-} from './helpers'
+import { getTypeChange, getTypeWarningByLoss } from './conversion'
+import { getQuestionDraft, isQuestionChanged, newQuestion } from './helpers'
+import { readQuestion, saveQuestion } from './questionSave'
+import { useQuestionError } from './useQuestionError'
 
 function useDirtyGuard(dirty, onDirty) {
     useEffect(() => {
@@ -32,27 +27,18 @@ export function useQuestion(props) {
     const { initialId, onDirty, onBusy, onSaved, onUnauthorized } = props
     const [saved, setSaved] = useState(() => initialId ? null : newQuestion())
     const [draft, setDraft] = useState(null)
-    const [typeChange, setTypeChange] = useState(null)
+    const [prompt, setPrompt] = useState(null)
     const [page, setPage] = useState('general')
     const [busy, setBusy] = useState(false)
-    const [error, setError] = useState('')
     const [notice, setNotice] = useState('')
+    const validation = useQuestionError(setPage, onUnauthorized)
+    const { reportError, clearError, form, error, errorId } = validation
     const lifetime = useRef(null)
     const saving = useRef(false)
     const original = useMemo(() => saved && getQuestionDraft(saved), [saved])
     const card = draft ?? original
     const dirty = Boolean(draft)
     useDirtyGuard(dirty, onDirty)
-
-    function reportError(problem) {
-        if (problem.status === 401 || problem.status === 403) {
-            onUnauthorized?.()
-        }
-        const unavailable = 'Не удалось связаться с сервером.'
-        const timeout = problem.name === 'AbortError'
-        const offline = problem instanceof TypeError || timeout
-        setError(offline ? unavailable : problem.message)
-    }
 
     const loadFailed = useEffectEvent(reportError)
     useEffect(() => {
@@ -62,10 +48,8 @@ export function useQuestion(props) {
 
         async function load() {
             try {
-                const path = 'questions/' + initialId
-                const record = await structureApi(path, 'GET', undefined, signal)
+                const record = await readQuestion(initialId, signal)
                 if (!signal.aborted) {
-                    checkQuestionResponse(record, initialId)
                     setSaved(record)
                 }
             } catch (problem) {
@@ -81,33 +65,44 @@ export function useQuestion(props) {
         return () => controller.abort()
     }, [initialId])
 
+    function ask(options, origin = document.activeElement) {
+        return new Promise(resolve => {
+            function answer(confirmed) {
+                // При отмене кнопка должна оставаться доступной для фокуса.
+                setBusy(saving.current && confirmed)
+                setPrompt(null)
+                resolve(confirmed)
+            }
+            setBusy(false)
+            setPrompt({ ...options, origin, answer })
+        })
+    }
+
     function applyDraft(next) {
         const changed = isQuestionChanged(original, next)
         setDraft(changed ? next : null)
-        setError('')
+        clearError()
         setNotice('')
     }
 
-    function update(name, value) {
+    async function update(name, value) {
         if (name === 'type') {
             const change = getTypeChange(card, value)
             if (change.loss) {
-                setTypeChange(change)
-                return
+                const message = getTypeWarningByLoss(change)
+                const confirmed = await ask({
+                    title: 'Изменение типа вопроса',
+                    message,
+                    confirm: 'Изменить тип'
+                })
+                if (!confirmed) {
+                    return
+                }
             }
             applyDraft(change.card)
             return
         }
         applyDraft({ ...card, [name]: value })
-    }
-
-    function confirmTypeChange() {
-        applyDraft(typeChange.card)
-        setTypeChange(null)
-    }
-
-    function cancelTypeChange() {
-        setTypeChange(null)
     }
 
     function updateData(changes) {
@@ -123,33 +118,38 @@ export function useQuestion(props) {
     async function save(event) {
         event?.preventDefault()
         const signal = lifetime.current
-        if (!saved || typeChange || saving.current || signal.aborted) {
+        if (!saved || prompt || saving.current || signal.aborted) {
             return false
         }
+        const origin = document.activeElement
         saving.current = true
         setBusy(true)
         onBusy(true)
-        setError('')
+        clearError()
         setNotice('')
         try {
-            const path = saved.id ? 'questions/' + saved.id : 'questions'
-            const method = saved.id ? 'PUT' : 'POST'
-            const body = getQuestionBody(card, saved)
-            const record = await structureApi(path, method, body, signal)
+            const result = await saveQuestion({
+                saved, card, signal, ask: options => ask(options, origin)
+            })
             if (signal.aborted) {
                 return false
             }
-            checkQuestionResponse(record, saved.id)
-            setSaved(record)
+            if (result.restoreStatus) {
+                applyDraft({ ...card, status: saved.status })
+            }
+            if (!result.record) {
+                return false
+            }
+            setSaved(result.record)
             setDraft(null)
+            if (!result.written) {
+                return false
+            }
             setNotice('Вопрос сохранён')
             onSaved()
             return true
         } catch (problem) {
             if (!signal.aborted) {
-                if (problem instanceof RangeError) {
-                    setPage('general')
-                }
                 reportError(problem)
             }
             return false
@@ -163,8 +163,7 @@ export function useQuestion(props) {
     }
 
     return {
-        saved, card, update, updateData, save, busy, dirty, error, notice,
-        page, setPage, showInvalidField,
-        typeChange, confirmTypeChange, cancelTypeChange
+        saved, card, update, updateData, save, busy, dirty,
+        error, errorId, form, notice, page, setPage, showInvalidField, prompt
     }
 }

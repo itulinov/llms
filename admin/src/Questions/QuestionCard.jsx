@@ -6,14 +6,14 @@ import GeneralFields from './GeneralFields'
 import QuestionAnswers from './QuestionAnswers'
 import QuestionDialog from './QuestionDialog'
 import QuestionSettings from './QuestionSettings'
+import QuestionUsage from './QuestionUsage'
 import { useQuestion } from './useQuestion'
-import { getUsageMessage } from './helpers'
 import styles from './QuestionCard.module.css'
 
 export default function QuestionCard(props) {
     const { onClose, onOpenRelated, closePrompt } = props
     const model = useQuestion(props)
-    const { saved, card, update, error, notice, page, setPage } = model
+    const { saved, card, update, error, page, setPage, save, form } = model
     const formId = React.useId()
     if (!saved) {
         return (
@@ -31,29 +31,30 @@ export default function QuestionCard(props) {
     const hideGeneral = page !== 'general'
     const hideAdditional = page !== 'additional'
     const editable = page !== 'usage'
-    const usage = getUsageMessage(saved)
+    const status = editable ? model.notice : ''
+    const usage = editable ? null : (
+        <QuestionUsage record={saved} onUnauthorized={props.onUnauthorized} />
+    )
 
     return (
         <RecordCard title={title} record={saved} onClose={onClose}
             onOpenRelated={onOpenRelated} closePrompt={closePrompt}
             sections={sections} page={page} onChange={setPage}
-            save={model.save} busy={model.busy} dirty={model.dirty}
+            save={save} busy={model.busy} dirty={model.dirty}
             formId={formId} sharedForm showSave={editable}>
-            <CardMessage error={error} status={notice} />
-            <form className={styles.form} id={formId} onSubmit={model.save}
+            <CardMessage id={model.errorId} error={error} status={status} />
+            <form className={styles.form} ref={form} id={formId} onSubmit={save}
                 onInvalidCapture={model.showInvalidField}>
-                <div hidden={hideGeneral}>
+                <div hidden={hideGeneral} data-page="general">
                     <GeneralFields card={card} update={update} />
                     <QuestionAnswers card={card} updateData={model.updateData} />
                 </div>
-                <div hidden={hideAdditional}>
+                <div hidden={hideAdditional} data-page="additional">
                     <QuestionSettings card={card} updateData={model.updateData} />
                 </div>
             </form>
-            <p className={styles.usage} hidden={editable}>{usage}</p>
-            <QuestionDialog change={model.typeChange}
-                onConfirm={model.confirmTypeChange}
-                onCancel={model.cancelTypeChange} />
+            {usage}
+            <QuestionDialog prompt={model.prompt} />
         </RecordCard>
     )
 }

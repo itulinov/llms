@@ -1,9 +1,8 @@
 import React from "react"
 import Button from '../Button'
-import { getTypeWarningByLoss } from './conversion'
 import styles from './QuestionDialog.module.css'
 
-export default function QuestionDialog({ change, onConfirm, onCancel }) {
+export default function QuestionDialog({ prompt }) {
     const dialog = React.useRef(null)
     const titleId = React.useId()
     const messageId = React.useId()
@@ -13,34 +12,35 @@ export default function QuestionDialog({ change, onConfirm, onCancel }) {
         if (!node) {
             return
         }
-        const origin = document.activeElement
+        const origin = prompt.origin
         node.showModal()
         return () => {
             node.close()
             origin?.focus({ preventScroll: true })
         }
-    }, [change])
+    }, [prompt])
 
-    if (!change) {
+    if (!prompt) {
         return null
     }
 
-    const warning = getTypeWarningByLoss(change)
+    const { title, message, cancel = 'Отмена', confirm, answer } = prompt
+    const accept = () => answer(true)
 
-    function cancel(event) {
+    function dismiss(event) {
         event.preventDefault()
         event.stopPropagation()
-        onCancel()
+        answer(false)
     }
 
     return (
         <dialog ref={dialog} className={styles.root} aria-labelledby={titleId}
-            aria-describedby={messageId} onCancel={cancel}>
-            <header id={titleId}>Изменение типа вопроса</header>
-            <p id={messageId}>{warning}</p>
+            aria-describedby={messageId} onCancel={dismiss}>
+            <header id={titleId}>{title}</header>
+            <p id={messageId}>{message}</p>
             <div className={styles.actions}>
-                <Button type="button" onClick={cancel}>Отмена</Button>
-                <Button type="button" onClick={onConfirm}>Изменить тип</Button>
+                <Button type="button" onClick={dismiss}>{cancel}</Button>
+                <Button type="button" onClick={accept}>{confirm}</Button>
             </div>
         </dialog>
     )

@@ -20,6 +20,7 @@ import {
     isQuestionChanged,
     newQuestion
 } from '../admin/src/Questions/helpers.js'
+import { saveQuestion } from '../admin/src/Questions/questionSave.js'
 import { structureApi } from '../admin/src/structure-api.js'
 
 test('Новый вопрос получает собственный пустой документ версии 1', () => {
@@ -80,6 +81,128 @@ test('POST и PUT включают только поля формы и ожид�
     assert.equal(isQuestionChanged(original, copy), true)
     copy.data.comment = ''
     assert.equal(isQuestionChanged(original, copy), false)
+})
+
+function setupSave(t, count = 5) {
+    const saved = {
+        ...newQuestion(), id: 'a', title: 'Вопрос', revision: 7,
+        status: 'active', tests_count: count
+    }
+    const card = { ...getQuestionDraft(saved), status: 'archive' }
+    const calls = []
+    const replies = []
+    const prompts = []
+    const ask = prompt => {
+        prompts.push(prompt)
+        return true
+    }
+    const { signal } = new AbortController()
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        assert.equal(url, '/api/admin/questions/a')
+        const body = options.body && JSON.parse(options.body)
+        calls.push({ method: options.method, body })
+        const reply = replies.shift()
+        assert.ok(reply, 'Лишний запрос')
+        return reply
+    })
+    const params = { card, saved, ask, signal }
+    return { params, calls, prompts, replies }
+}
+
+function confirmStatus(count) {
+    const error = 'question_status_confirmation_required'
+    return Response.json({ error, tests_count: count }, { status: 409 })
+}
+
+test('Подтверждение нужно только при выходе из активного статуса', async t => {
+    const { params, calls, prompts, replies } = setupSave(t)
+    const statuses = ['active', 'draft', 'archive']
+    for (const from of statuses) {
+        for (const to of statuses) {
+            params.saved.status = from
+            params.card.status = to
+            const record = { ...params.saved, status: to, revision: 8 }
+            replies.push(Response.json(record))
+            const result = await saveQuestion(params)
+            assert.deepEqual(result, { record, written: true })
+            const required = from === 'active' && to !== from
+            const expected = required ? { tests_count: 5 } : undefined
+            assert.equal(prompts.length, Number(required))
+            prompts.length = 0
+            const { body, method } = calls.pop()
+            assert.equal(method, 'PUT')
+            assert.equal(body.revision, 7)
+            assert.deepEqual(body.confirmation, expected)
+        }
+    }
+})
+
+test('Каждое новое число размещений требует подтверждения', async t => {
+    const { params, calls, prompts, replies } = setupSave(t, 0)
+    const record = {
+        ...params.saved, status: 'archive', tests_count: 0, revision: 8
+    }
+    replies.push(confirmStatus(1), confirmStatus(11), Response.json(record))
+    const result = await saveQuestion(params)
+    assert.deepEqual(result, { record, written: true })
+    assert.equal(prompts.length, 2)
+    assert.match(prompts[0].message, /в 1 тесте\./)
+    assert.match(prompts[1].message, /в 11 тестах\./)
+    const initial = getQuestionBody(params.card, params.saved)
+    assert.deepEqual(calls.map(call => call.body), [
+        initial,
+        { ...initial, confirmation: { tests_count: 1 } },
+        { ...initial, confirmation: { tests_count: 11 } }
+    ])
+    assert.equal(params.saved.revision, 7)
+    assert.equal(params.card.confirmation, undefined)
+})
+
+test('Отмена повторного предупреждения не отправляет ещё один PUT', async t => {
+    const { params, calls, replies } = setupSave(t)
+    params.card.status = 'draft'
+    params.card.data = { ...params.card.data, comment: 'Локальная правка' }
+    const before = structuredClone(params.card)
+    replies.push(confirmStatus(9))
+    params.ask = prompt => {
+        assert.equal(prompt.confirm, 'Перевести в черновик')
+        return !prompt.message.includes('9 тестах')
+    }
+    const result = await saveQuestion(params)
+    assert.deepEqual(result, { restoreStatus: true })
+    assert.equal(calls.length, 1)
+    assert.deepEqual(params.card, before)
+})
+
+test('Некорректный счётчик HTTP 409 не вызывает повторную запись', async t => {
+    const { params, calls, prompts, replies } = setupSave(t, 0)
+    for (const count of [undefined, '1', 0, -1, 0.5]) {
+        replies.push(confirmStatus(count))
+        await assert.rejects(saveQuestion(params), { status: 409 })
+    }
+    assert.equal(calls.length, 5)
+    assert.deepEqual(prompts, [])
+})
+
+test('Конфликт после подтверждения не перезаписывает вопрос', async t => {
+    const { params, calls, replies } = setupSave(t)
+    const conflict = { error: 'question_revision_conflict' }
+    const stale = () => Response.json(conflict, { status: 409 })
+    const before = structuredClone(params.card)
+    const newer = { ...params.saved, title: 'Актуальный вопрос', revision: 9 }
+    replies.push(stale(), stale(), Response.json({ ...newer, id: 'b' }))
+    const cancel = prompt => prompt.confirm === 'Архивировать'
+    const result = await saveQuestion({ ...params, ask: cancel })
+    assert.deepEqual(result, {})
+    assert.equal(calls.length, 1)
+    await assert.rejects(saveQuestion(params), /прочитать карточку/)
+    assert.deepEqual(params.card, before)
+    assert.equal(params.saved.revision, 7)
+    replies.push(stale(), Response.json(newer))
+    const reload = await saveQuestion(params)
+    assert.deepEqual(reload, { record: newer, written: false })
+    assert.deepEqual(calls.map(call => call.method),
+        ['PUT', 'PUT', 'GET', 'PUT', 'GET'])
 })
 
 test('Баллы проверяются до потери точности при записи JSON', () => {

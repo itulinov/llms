@@ -16,7 +16,7 @@ export default function QuestionAnswers({ card, updateData }) {
             <ChoiceLimit card={card} updateData={updateData} />
             <div className={styles.header}>
                 <h3>Ответы</h3>
-                <button ref={actions.addButton} type="button"
+                <button ref={actions.addButton} type="button" data-field="answers"
                     className={styles.add} onClick={actions.add}>
                     <span aria-hidden="true">+</span> {labels.add}
                 </button>

@@ -143,10 +143,12 @@ function parsePoints(input) {
     const valid = /^\+?(?:\d+(?:\.\d{0,4})?|\.\d{1,4})$/.test(decimal)
     const points = Number(decimal)
     if (!valid || points < 0.0001 || points > 99999999.9999) {
-        throw new RangeError(
+        const error = new RangeError(
             'Укажите баллы от 0,0001 до 99999999,9999 ' +
             'с точностью до 4 знаков после запятой'
         )
+        error.field = 'default_points'
+        throw error
     }
     return points
 }
@@ -171,14 +173,14 @@ export function getQuestionBody(draft, saved) {
     return body
 }
 
-export function getUsageMessage(record) {
-    if (!record.id) {
+export function getUsageMessage(id, list) {
+    if (!id) {
         return 'Сохраните вопрос для просмотра связанных тестов'
     }
-    if (!record.tests_count) {
-        return 'Вопрос не используется в тестах'
+    if (list.total) {
+        return 'Количество связанных тестов — ' + list.total
     }
-    return 'Количество связанных тестов — ' + record.tests_count
+    return list.error || list.busy ? '' : 'Вопрос не используется в тестах'
 }
 
 export function getAnswerLabelsByType(type) {

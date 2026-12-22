@@ -2,7 +2,7 @@
     composes: dialog from '../RecordCard/PasswordActions.module.css';
 }
 dialog.root {
-    width: min(400px, calc(100vw - 24px));
+    width: min(480px, calc(100vw - 24px));
 }
 dialog.root header {
     padding: 10px 16px;
