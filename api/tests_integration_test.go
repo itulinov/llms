@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -90,6 +93,7 @@ func testPostgresTests(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Run("CreateRetry", func(t *testing.T) { testBuilderCreateRetry(t, ctx, pool, admin) })
 	t.Run("CreateRollback", func(t *testing.T) { testBuilderCreateRollback(t, ctx, pool, admin) })
 	t.Run("CreateConcurrentIDs", func(t *testing.T) { testBuilderConcurrentIDs(t, ctx, pool, admin, editor) })
+	t.Run("Structure", func(t *testing.T) { testBuilderStructure(t, ctx, pool, admin) })
 }
 
 func testBuilderLists(t *testing.T, ctx context.Context, admin questionAdmin) {
@@ -508,8 +512,7 @@ func testBuilderCreateRollback(t *testing.T, ctx context.Context, pool *pgxpool.
 			t.Fatalf("создание не откатилось полностью или затронуло чужой тест: %v", err)
 		}
 	}
-	// Когда занят UUID второго размещения, раздел и первое размещение
-	// уже вставлены и тоже должны быть отменены.
+	// Занятый UUID любого элемента должен отменить создание всего теста.
 	for _, tc := range []struct {
 		field *string
 		id    string
@@ -577,5 +580,243 @@ func testBuilderConcurrentIDs(t *testing.T, ctx context.Context, pool *pgxpool.P
 	err := pool.QueryRow(ctx, "SELECT count(*) FROM tests WHERE name=$1", card.Name).Scan(&count)
 	if err != nil || count != 1 || card.Revision != 3 {
 		t.Fatalf("конфликт UUID раздела и размещения: создано %d тестов, редакция %d, ошибка %v", count, card.Revision, err)
+	}
+}
+
+// У каждого сценария свои разделы и размещения. Минимальные документы
+// разделов позволяют обнаружить лишнюю запись значений по умолчанию.
+func newStructureCard(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin) testCard {
+	t.Helper()
+	var id string
+	err := pool.QueryRow(ctx, `INSERT INTO tests(name) VALUES ('Структура') RETURNING id::text`).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO test_sections(test_id, name, sort_order, passing_percent)
+		VALUES ($1, 'Первый', 1, 50), ($1, 'Второй', 2, NULL)`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO test_questions(test_id, section_id, question_id, sort_order, points, is_required, data)
+		SELECT s.test_id, s.id, q.id, f.ord, f.points, f.required, f.data::jsonb
+		FROM (VALUES
+			(1, 'A', 1, 1.25, true, '{"schema_version":1,"extra":{"n":9007199254740993,"flag":false}}'),
+			(1, 'B', 2, NULL, false, '{"schema_version":1}'),
+			(2, 'C', 1, 4, false, '{"schema_version":1}')
+		) f(section_order, code, ord, points, required, data)
+		JOIN test_sections s ON s.sort_order=f.section_order
+		JOIN questions q ON q.code='structure-' || f.code
+		WHERE s.test_id=$1`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := getBuilderCard(t, ctx, admin, id)
+	if card.QuestionsCount != 3 || card.Revision != 6 {
+		t.Fatalf("ошибка подготовки состава: %s", builderJSON(t, card))
+	}
+	return card
+}
+
+// Вызываем синхронизацию в транзакции с заблокированным родителем.
+// Для проверки ограничений БД можно передать заведомо неверный порядок.
+func writeStructure(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id string, next []testSection) error {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT set_config('lms.actor_login','bank.editor',true)
+		FROM tests WHERE id=$1 FOR UPDATE`, id); err != nil {
+		t.Fatal(err)
+	}
+	card, err := readTestCard(ctx, tx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := diffTestStructure(card.Sections, next)
+	if err != nil {
+		return err
+	}
+	if err := changes.lock(ctx, tx); err != nil {
+		return err
+	}
+	if err := changes.apply(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("ограничения должны быть проверены до COMMIT: %v", err)
+	}
+	return nil
+}
+
+func testBuilderStructure(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin) {
+	var replacement string
+	err := pool.QueryRow(ctx, `WITH added AS (
+		INSERT INTO questions(code, title, status, content)
+		SELECT 'structure-' || k, k, 'active', k FROM unnest(ARRAY['A','B','C','D']) q(k)
+		RETURNING id, code
+	) SELECT id::text FROM added WHERE code='structure-D'`).Scan(&replacement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		delta int64
+		edit  func(a, b *testSection)
+	}{
+		{"Unchanged", 0, func(a, b *testSection) {}},
+		{"Equivalent", 0, func(a, b *testSection) {
+			*a.PassingPercent, *a.Items[0].Points = "5e1", "1.25"
+			a.Items[0].Data["extra"] = json.RawMessage(`{"flag":false,"n":9007199254740993.0}`)
+			slices.Reverse(a.Items)
+			*a, *b = *b, *a
+		}},
+		{"SectionOrder", 2, func(a, b *testSection) {
+			a.SortOrder, b.SortOrder = b.SortOrder, a.SortOrder
+		}},
+		{"ItemOrder", 2, func(a, b *testSection) {
+			a.Items[0].SortOrder, a.Items[1].SortOrder = 2, 1
+		}},
+		{"Move", 1, func(a, b *testSection) {
+			b.Items = append(b.Items, a.Items[1])
+			a.Items = a.Items[:1]
+		}},
+		{"MoveToNewAndDeleteSource", 4, func(a, b *testSection) {
+			// Новый раздел занимает тот же sort_order, пока старый ещё существует.
+			a.ID, a.Name = "71000000-0000-4000-8000-000000000001", "Новый"
+		}},
+		{"Swap", 4, func(a, b *testSection) {
+			x, y := &a.Items[0], &a.Items[1]
+			x.QuestionID, y.QuestionID = y.QuestionID, x.QuestionID
+		}},
+		{"Cycle", 6, func(a, b *testSection) {
+			x, y, z := &a.Items[0], &a.Items[1], &b.Items[0]
+			x.QuestionID, y.QuestionID, z.QuestionID = y.QuestionID, z.QuestionID, x.QuestionID
+		}},
+		{"ReplaceAndMove", 2, func(a, b *testSection) {
+			x := a.Items[0]
+			x.QuestionID, x.SortOrder = replacement, 2
+			*x.Points, x.IsRequired = "99999999.9999", false
+			x.Data["label"] = json.RawMessage(`"после переноса"`)
+			b.Items = append(b.Items, x)
+			a.Items = a.Items[1:]
+		}},
+		{"ReuseRemovedQuestion", 3, func(a, b *testSection) {
+			a.Items[0].QuestionID = a.Items[1].QuestionID
+			a.Items = a.Items[:1]
+		}},
+		{"NewPlacement", 2, func(a, b *testSection) {
+			a.Items[0].ID = "71000000-0000-4000-8000-000000000002"
+		}},
+		{"Settings", 2, func(a, b *testSection) {
+			count, seconds, skip, percent := 1, 30, false, testNumber("75.5")
+			a.Code, a.Name = ptr("SEC"), "Обновлённый"
+			a.SelectionMode, a.SelectionCount, a.OrderMode = "random", &count, "random"
+			a.PassingPercent, a.TimeLimitSeconds = &percent, &seconds
+			a.Data.Instructions, a.Data.Navigation.AllowSkip = "Инструкция", &skip
+			a.Items[0].Points, a.Items[0].IsRequired = nil, false
+			a.Items[0].Data["extra"] = json.RawMessage(`{"n":9007199254740992,"flag":false}`)
+		}},
+		{"ExtraOnly", 1, func(a, b *testSection) {
+			a.Items[0].Data["extra"] = json.RawMessage(`{"n":9007199254740992,"flag":false}`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := newStructureCard(t, ctx, pool, admin)
+			in := checkBuilderInput(t, builderJSON(t, testCreationFields(before.testInput)), "")
+			tc.edit(&in.Sections[0], &in.Sections[1])
+			next := checkBuilderInput(t, builderJSON(t, in), "")
+			if err := writeStructure(t, ctx, pool, before.ID, next.Sections); err != nil {
+				t.Fatal(err)
+			}
+			after := getBuilderCard(t, ctx, admin, before.ID)
+			// По одному срабатыванию touch_parent на каждую записанную строку.
+			// Перенос даёт +1, замена вопроса под прежним UUID даёт +2.
+			if after.Revision != before.Revision+tc.delta ||
+				(tc.delta == 0 && !reflect.DeepEqual(before, after)) ||
+				(tc.delta > 0 && (after.UpdatedBy == nil || *after.UpdatedBy != "bank.editor")) {
+				t.Fatalf("ожидался прирост редакции %d, карточка: %s", tc.delta, builderJSON(t, after))
+			}
+			var same bool
+			got, want := testCreationFields(after.testInput).Sections, testCreationFields(*next).Sections
+			err := pool.QueryRow(ctx, "SELECT $1::jsonb = $2::jsonb", got, want).Scan(&same)
+			if err != nil || !same {
+				t.Fatalf("состав после записи: %s, ожидалось %s, ошибка %v", builderJSON(t, got), builderJSON(t, want), err)
+			}
+			if err := writeStructure(t, ctx, pool, after.ID, got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(after, getBuilderCard(t, ctx, admin, after.ID)) {
+				t.Fatal("повторная запись сохранённой структуры изменила карточку")
+			}
+		})
+	}
+	t.Run("Rollback", func(t *testing.T) { testStructureRollback(t, ctx, pool, admin) })
+}
+
+func testStructureRollback(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin) {
+	before := newStructureCard(t, ctx, pool, admin)
+	foreign := getBuilderCard(t, ctx, admin, publishedTestID)
+	for _, tc := range []struct {
+		name, code, field string
+		edit              func(a, b *testSection)
+	}{
+		{"Duplicate", "test_validation_failed", "sections[1].items[0].question_id", func(a, b *testSection) {
+			b.Items[0].QuestionID = a.Items[0].QuestionID
+		}},
+		{"ForeignSection", "test_element_conflict", "sections", func(a, b *testSection) {
+			a.ID = foreign.Sections[0].ID
+		}},
+		{"ForeignItem", "test_element_conflict", "sections", func(a, b *testSection) {
+			a.Items[1].ID = foreign.Sections[0].Items[0].ID
+		}},
+		{"RemovedItemAsSection", "test_element_conflict", "sections", func(a, b *testSection) {
+			b.ID, a.Items = a.Items[1].ID, a.Items[:1]
+		}},
+		{"RemovedSectionAsItem", "test_element_conflict", "sections", func(a, b *testSection) {
+			a.Items[0].ID, b.ID = b.ID, "71000000-0000-4000-8000-000000000003"
+		}},
+		{"UnknownReplacement", "test_question_unavailable", builderFirstItem + "question_id", func(a, b *testSection) {
+			a.Items[0].QuestionID = "72000000-0000-4000-8000-000000000001"
+		}},
+		// В обход проверки входного документа создаём конфликт порядка.
+		// Сначала запись выполняет перенос, удаление и повторную вставку.
+		{"SectionOrder", "23505", "test_sections_test_id_sort_order_key", func(a, b *testSection) {
+			a.SortOrder = b.SortOrder
+		}},
+		{"ItemOrder", "23505", "test_questions_section_id_sort_order_key", func(a, b *testSection) {
+			a.Items[1].SortOrder = a.Items[0].SortOrder
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := testCreationFields(before.testInput).Sections
+			a, b := &next[0], &next[1]
+			if tc.code == "23505" {
+				b.ID = "71000000-0000-4000-8000-000000000004"
+				a.Items[0].QuestionID, a.Items[1].QuestionID = a.Items[1].QuestionID, a.Items[0].QuestionID
+			}
+			tc.edit(a, b)
+			err := writeStructure(t, ctx, pool, before.ID, next)
+			var pg *pgconn.PgError
+			var problem *testError
+			var conflict *testConflict
+			switch {
+			case errors.As(err, &pg):
+				if pg.Code != tc.code || pg.ConstraintName != tc.field {
+					t.Fatalf("ожидалась ошибка %s до COMMIT, получено %v", tc.field, err)
+				}
+			case errors.As(err, &problem):
+				checkTestProblem(t, problem, tc.code, tc.field)
+			case errors.As(err, &conflict):
+				checkTestProblem(t, &conflict.testError, tc.code, tc.field)
+			default:
+				t.Fatalf("ожидалась ошибка %s, получено %v", tc.code, err)
+			}
+			if !reflect.DeepEqual(before, getBuilderCard(t, ctx, admin, before.ID)) ||
+				!reflect.DeepEqual(foreign, getBuilderCard(t, ctx, admin, foreign.ID)) {
+				t.Fatal("после отката изменился состав или редакция своего либо чужого теста")
+			}
+		})
 	}
 }

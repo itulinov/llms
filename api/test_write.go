@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -37,25 +36,23 @@ func (s pgTestStore) create(ctx context.Context, in testInput, key string) (*tes
 				Data: testSectionData{SchemaVersion: 1}, Items: []testItem{},
 			}}
 		}
-		var questionIDs []string
-		for _, section := range in.Sections {
-			for _, item := range section.Items {
-				questionIDs = append(questionIDs, item.QuestionID)
-			}
-		}
-		if retry {
-			if err := lockCreatedTest(ctx, tx, id, 1+len(in.Sections)+len(questionIDs)); err != nil {
-				return err
-			}
-		}
-		// На повторе тоже фиксируем сведения банка до чтения всей карточки.
-		// Уже размещённый вопрос мог стать неактивным после первого POST.
-		statuses, err := lockTestQuestions(ctx, tx, questionIDs)
+		changes, err := diffTestStructure(nil, in.Sections)
 		if err != nil {
 			return err
 		}
-		if !retry {
-			if err := insertTestStructure(ctx, tx, id, in.Sections, statuses); err != nil {
+		if retry {
+			if err := lockCreatedTest(ctx, tx, id, 1+len(in.Sections)+len(changes.insertItems)); err != nil {
+				return err
+			}
+			// Уже размещённый вопрос мог стать неактивным после первого POST.
+			if _, err := lockTestQuestions(ctx, tx, changes.questionIDs); err != nil {
+				return err
+			}
+		} else {
+			if err := changes.lock(ctx, tx); err != nil {
+				return err
+			}
+			if err := changes.apply(ctx, tx, id); err != nil {
 				return err
 			}
 		}
@@ -148,66 +145,4 @@ func lockTestQuestions(ctx context.Context, tx pgx.Tx, ids []string) (map[string
 		statuses[id] = status
 	}
 	return statuses, rows.Err()
-}
-
-func insertTestStructure(ctx context.Context, tx pgx.Tx, id string, sections []testSection, statuses map[string]questionStatus) error {
-	elementIDs := make([]string, 0, len(sections)+len(statuses))
-	for i, section := range sections {
-		elementIDs = append(elementIDs, section.ID)
-		for j, item := range section.Items {
-			if statuses[item.QuestionID] != questionActive {
-				return &testConflict{
-					testError: testError{Code: "test_question_unavailable", Message: "Вопрос не найден или неактивен",
-						Field: fmt.Sprintf("sections[%d].items[%d].question_id", i, j)},
-					QuestionID: item.QuestionID,
-				}
-			}
-			elementIDs = append(elementIDs, item.ID)
-		}
-	}
-	// У разделов и размещений разные первичные ключи. Для общего пространства
-	// UUID синхронизируем конкурирующие вставки до проверки второй таблицы.
-	// Следующий запрос увидит результат транзакции, которую пришлось ждать.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('test_elements'), k)
-		FROM (SELECT DISTINCT hashtext(element_id) AS k FROM unnest($1::text[]) ids(element_id)) keys
-		ORDER BY k`, elementIDs); err != nil {
-		return err
-	}
-	// Вставляем каждый вид строк в порядке UUID. Первичные ключи защищают
-	// от чужих UUID, в том числе при одновременном создании разных тестов.
-	tag, err := tx.Exec(ctx, `INSERT INTO test_sections (id, test_id, code, name, sort_order,
-		selection_mode, selection_count, order_mode, passing_percent, time_limit_seconds, data)
-		SELECT s.id, $1, s.code, s.name, s.sort_order, s.selection_mode, s.selection_count,
-			s.order_mode, s.passing_percent, s.time_limit_seconds, s.data
-		FROM jsonb_to_recordset($2::jsonb) AS s(id uuid, code text, name text, sort_order int,
-			selection_mode text, selection_count int, order_mode text, passing_percent numeric,
-			time_limit_seconds int, data jsonb)
-		WHERE NOT EXISTS (SELECT FROM test_questions i WHERE i.id = s.id)
-		ORDER BY s.id ON CONFLICT (id) DO NOTHING`, id, sections)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != int64(len(sections)) {
-		return &testConflict{testError: testError{Code: "test_element_conflict", Field: "sections",
-			Message: "UUID раздела уже используется в другом тесте"}}
-	}
-	if len(statuses) == 0 {
-		return nil
-	}
-	tag, err = tx.Exec(ctx, `INSERT INTO test_questions (id, test_id, section_id, question_id,
-		sort_order, points, is_required, data)
-		SELECT i.id, $1, s.id, i.question_id, i.sort_order, i.points, i.is_required, i.data
-		FROM jsonb_to_recordset($2::jsonb) AS s(id uuid, items jsonb)
-		CROSS JOIN LATERAL jsonb_to_recordset(s.items) AS i(id uuid, question_id uuid, sort_order int,
-			points numeric, is_required boolean, data jsonb)
-		WHERE NOT EXISTS (SELECT FROM test_sections other WHERE other.id = i.id)
-		ORDER BY i.id ON CONFLICT (id) DO NOTHING`, id, sections)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != int64(len(statuses)) {
-		return &testConflict{testError: testError{Code: "test_element_conflict", Field: "sections",
-			Message: "UUID размещения уже используется в другом тесте"}}
-	}
-	return nil
 }
