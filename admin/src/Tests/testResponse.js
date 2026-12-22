@@ -3,6 +3,7 @@ import {
     getQuestionTypeLabels
 } from '../Questions/helpers.js'
 import { getDeadlinePolicies, getTestStatusLabels } from './helpers.js'
+import { getScaleError } from './gradingScale.js'
 import { isTestInteger } from './numbers.js'
 
 export function isTestUUID(value) {
@@ -92,7 +93,7 @@ function hasSettings(data) {
         Array.isArray(grading_scale.boundaries) &&
         grading_scale.boundaries.every(row => {
             return isPercent(row?.percent) && isText(row.grade)
-        })
+        }) && !getScaleError(grading_scale)
 }
 
 function hasOrderedRows(rows, ids) {

@@ -152,6 +152,12 @@ type testGradeBoundary struct {
 	Grade   string     `json:"grade"`
 }
 
+const testBoundariesField = "data.grading_scale.boundaries"
+
+func testBoundaryPath(index int) string {
+	return fmt.Sprintf("%s[%d]", testBoundariesField, index)
+}
+
 type testSectionData struct {
 	SchemaVersion int                     `json:"schema_version"`
 	Instructions  string                  `json:"instructions"`
@@ -258,7 +264,7 @@ func parseTestData(raw json.RawMessage) (*testData, *testError) {
 	}
 	for i, rawBoundary := range boundaries {
 		var boundary testGradeBoundary
-		b := readQuestionObject(rawBoundary, fmt.Sprintf("data.grading_scale.boundaries[%d]", i))
+		b := readQuestionObject(rawBoundary, testBoundaryPath(i))
 		b.readRequired("percent", &boundary.Percent)
 		b.readRequired("grade", &boundary.Grade)
 		if problem := finishTestObject(b); problem != nil {

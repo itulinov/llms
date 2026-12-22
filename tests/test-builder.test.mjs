@@ -5,6 +5,9 @@ import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
 import { CardSession } from '../admin/src/App/useCardSession.js'
 import { useTest } from '../admin/src/Tests/useTest.js'
 import {
+    useBoundaries
+} from '../admin/src/Tests/TestCard/GradingScale/useBoundaries.js'
+import {
     getMissingNameError,
     getTestPageByField,
     getTestPages
@@ -510,6 +513,167 @@ test('Срок и политика времени определяют обяз�
     }
 })
 
+test('Правки строк шкалы сохраняют исходный черновик и порядок', () => {
+    const saved = newTest()
+    const card = getTestDraft(saved)
+    const initial = card.data.grading_scale
+    assert.deepEqual(initial, { enabled: false, boundaries: [] })
+    assert.equal(card.data.require_all_sections, false)
+    let scale = { ...initial, enabled: true }
+    let actions
+    function Editor() {
+        actions = useBoundaries(scale, changes => {
+            scale = changes.grading_scale
+        })
+        return null
+    }
+
+    function change(action) {
+        const element = createElement(Editor)
+        renderToStaticMarkup(element)
+        action(actions)
+    }
+
+    change(editor => editor.add())
+    assert.deepEqual(scale.boundaries, [{ percent: '0', grade: '' }])
+    change(editor => editor.edit(0, 'grade', 'Первый уровень'))
+    change(editor => editor.add())
+    const previous = scale.boundaries
+    change(editor => editor.edit(1, 'percent', '75,25'))
+    change(editor => editor.edit(1, 'grade', ' Второй уровень '))
+    change(editor => editor.add())
+    change(editor => editor.remove(2))
+    assert.deepEqual(previous[1], { percent: '', grade: '' })
+    assert.deepEqual(initial.boundaries, [])
+    card.data.grading_scale = scale
+    const body = getTestBody(card, saved)
+    assert.deepEqual(body.data.grading_scale, {
+        enabled: true,
+        boundaries: [
+            { percent: 0, grade: 'Первый уровень' },
+            { percent: 75.25, grade: ' Второй уровень ' }
+        ]
+    })
+    change(editor => editor.remove(0))
+    assert.deepEqual(scale.boundaries, [
+        { percent: '75,25', grade: ' Второй уровень ' }
+    ])
+})
+
+test('Шкала и требование разделов не изменяют проходные баллы', () => {
+    const saved = savedTest()
+    const card = getTestDraft(saved)
+    const boundaries = saved.data.grading_scale.boundaries
+    const thresholds = [['', '0'], ['75,25', ''], ['0', '100']]
+    for (const enabled of [false, true]) {
+        const expected = { enabled, boundaries }
+        for (const require of [true, false]) {
+            card.data.grading_scale.enabled = enabled
+            card.data.require_all_sections = require
+            for (const [percent, section] of thresholds) {
+                card.passing_percent = percent
+                card.sections[0].passing_percent = section
+                const body = getTestBody(card, saved)
+                const testLimit = parseTestPercent(percent)
+                const sectionLimit = parseTestPercent(section)
+                assert.equal(body.passing_percent, testLimit)
+                const [main] = body.sections
+                assert.equal(main.passing_percent, sectionLimit)
+                assert.equal(body.data.require_all_sections, require)
+                assert.deepEqual(body.data.grading_scale, expected)
+                const reopened = getTestDraft({ ...saved, ...body })
+                assert.deepEqual(reopened.data, card.data)
+            }
+        }
+    }
+})
+
+test('Границы проверяются до записи, ошибка указывает строку и колонку', () => {
+    const saved = newTest()
+    const card = getTestDraft(saved)
+    const scale = card.data.grading_scale
+    scale.enabled = true
+    const field = 'data.grading_scale.boundaries'
+    assert.throws(() => getTestBody(card, saved), { field })
+    const first = { percent: '0,00', grade: 'А' }
+    const middle = { percent: '0.01', grade: 'Б' }
+    const last = { percent: '100,00', grade: 'В' }
+    scale.boundaries = [first, middle, last]
+    const accepted = getTestBody(card, saved)
+    const values = accepted.data.grading_scale.boundaries.map(row => row.percent)
+    assert.deepEqual(values, [0, 0.01, 100])
+    for (const [index, key, value] of [
+        [0, 'percent', '0.01'], [0, 'percent', '-0.01'],
+        [1, 'percent', '0'], [1, 'percent', '0,001'],
+        [1, 'percent', '75.000'], [1, 'percent', '74.9999999999999999'],
+        [1, 'percent', ''], [2, 'percent', '100.01'],
+        [2, 'percent', '0,01'], [2, 'percent', '0'],
+        [0, 'grade', ''], [2, 'grade', ' \t\n\u00a0\u0085']
+    ]) {
+        const original = scale.boundaries[index]
+        scale.boundaries[index] = { ...original, [key]: value }
+        const path = field + '[' + index + '].' + key
+        assert.throws(() => getTestBody(card, saved), { field: path })
+        scale.boundaries[index] = original
+    }
+    scale.enabled = false
+    scale.boundaries = [{ percent: '75', grade: '' }]
+    const disabled = getTestBody(card, saved)
+    const expected = [{ percent: 75, grade: '' }]
+    assert.deepEqual(disabled.data.grading_scale.boundaries, expected)
+    scale.boundaries[0].grade = 'А\0'
+    const grade = field + '[0].grade'
+    assert.throws(() => getTestBody(card, saved), { field: grade })
+    scale.boundaries[0].grade = ''
+    scale.boundaries[0].percent = '75.000'
+    const percent = field + '[0].percent'
+    assert.throws(() => getTestBody(card, saved), { field: percent })
+})
+
+test('Контракт успешности использует пороги до округления процента', () => {
+    const saved = newTest()
+    saved.sections.push(newTestSection('Раздел без порога'))
+    const card = getTestDraft(saved)
+    card.passing_percent = '75'
+    card.sections[0].passing_percent = '60,01'
+    card.data.grading_scale = {
+        enabled: true,
+        boundaries: [
+            { percent: '0', grade: 'Неудовлетворительно' },
+            { percent: '60', grade: 'Удовлетворительно' },
+            { percent: '75', grade: 'Хорошо' },
+            { percent: '90', grade: 'Отлично' }
+        ]
+    }
+    // В примерах максимум теста 100000, у первого раздела 50000.
+    // Второй раздел не имеет порога и не добавляет условия успешности.
+    for (const [score, sectionScore, require, passed, grade, display] of [
+        [74985, 30005, true, false, 'Удовлетворительно', 7499],
+        [74995, 30005, true, false, 'Удовлетворительно', 7500],
+        [74999, 30005, false, false, 'Удовлетворительно', 7500],
+        [75000, 30004, true, false, 'Хорошо', 7500],
+        [75000, 30004, false, true, 'Хорошо', 7500],
+        [75000, 30005, true, true, 'Хорошо', 7500],
+        [89999, 45000, true, true, 'Хорошо', 9000],
+        [90000, 45000, true, true, 'Отлично', 9000]
+    ]) {
+        card.data.require_all_sections = require
+        const body = getTestBody(card, saved)
+        const { boundaries } = body.data.grading_scale
+        const meets = percent => score * 100 >= percent * 100000
+        const reached = boundaries.findLast(row => meets(row.percent))
+        assert.equal(reached.grade, grade)
+        const [main, optional] = body.sections
+        assert.equal(optional.passing_percent, null)
+        const sectionOK = sectionScore * 100 >= main.passing_percent * 50000
+        const sectionsOK = !body.data.require_all_sections || sectionOK
+        const testOK = meets(body.passing_percent)
+        assert.equal(testOK && sectionsOK, passed)
+        const hundredths = Math.floor((score + 5) / 10)
+        assert.equal(hundredths, display)
+    }
+})
+
 test('Черновик, сведения вопросов и версия сервера разделены', () => {
     const record = savedTest()
     record.published_at = record.created_at
@@ -717,6 +881,13 @@ test('Проверка полной карточки отклоняет повр
         [record.data, 'deadline_policy', ['soft']],
         [record.data.results, 'show_grade', 'false'],
         [record.data, 'completion_message', null],
+        [record.data, 'require_all_sections', null],
+        [record.data.grading_scale, 'enabled', 1],
+        [record.data.grading_scale, 'boundaries', []],
+        [record.data.grading_scale.boundaries[0], 'percent', 1],
+        [record.data.grading_scale.boundaries[1], 'percent', 0],
+        [record.data.grading_scale.boundaries[1], 'percent', 85.251],
+        [record.data.grading_scale.boundaries[1], 'grade', ' '],
         [record.data.grading_scale.boundaries[1], 'percent', '50'],
         [record.sections[0].data.navigation, 'allow_skip', 0],
         [record.sections[0], 'selection_count', null],

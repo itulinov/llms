@@ -1,4 +1,5 @@
 import { newAnswerId as newUUID } from '../Questions/answers.js'
+import { getGradingScaleBody } from './gradingScale.js'
 import { parseSelectionCount } from './sections.js'
 import {
     formatTestMinutes,
@@ -235,17 +236,6 @@ function getSectionBody(section, saved, index, sort_order) {
     }
 }
 
-function getBoundaryBody(boundary, index) {
-    const field = 'data.grading_scale.boundaries[' + index + '].percent'
-    const percent = parseTestPercent(boundary.percent, field)
-    if (percent === null) {
-        const error = new RangeError('Укажите процент границы шкалы')
-        error.field = field
-        throw error
-    }
-    return { percent, grade: boundary.grade }
-}
-
 export function getTestBody(card, saved) {
     const { status, access_mode } = card
     const fields = getBodyFields(card, saved, '')
@@ -263,9 +253,7 @@ export function getTestBody(card, saved) {
         throw error
     }
     const validity = parseTestInteger(term, 'result_validity_days')
-    const scale = card.data.grading_scale
-    const boundaries = scale.boundaries.map(getBoundaryBody)
-    const grading_scale = { enabled: scale.enabled, boundaries }
+    const grading_scale = getGradingScaleBody(card.data.grading_scale)
     const data = { ...card.data, grading_scale }
     const order = getOrder(card.sections, saved.sections)
     const originals = new Map()

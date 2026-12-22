@@ -1,0 +1,61 @@
+.scale {
+    max-width: 640px;
+}
+
+.flag {
+    composes: flag from '../DisplaySettings/Flag/Flag.module.css';
+}
+
+.scale p {
+    margin: 4px 0;
+    line-height: 1.5;
+}
+
+.scale table {
+    table-layout: fixed;
+    width: 100%;
+    margin-top: 16px;
+    border-collapse: collapse;
+}
+
+.scale th {
+    padding: 8px;
+    background: #f4f6fb;
+    font-weight: 500;
+    text-align: left;
+}
+
+.scale th:first-child {
+    width: 100px;
+}
+
+.scale th:last-child {
+    width: 58px;
+}
+
+.scale .add {
+    margin-top: 12px;
+    padding: 7px 12px;
+    border-radius: 3px;
+    font: inherit;
+}
+
+@media (max-width: 700px) {
+    .scale .add {
+        min-height: 42px;
+    }
+}
+
+@media (max-width: 440px) {
+    .scale th {
+        padding: 8px 4px;
+    }
+
+    .scale th:first-child {
+        width: 82px;
+    }
+
+    .scale th:last-child {
+        width: 50px;
+    }
+}

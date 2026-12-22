@@ -68,7 +68,8 @@ export function findTestField(form, field, card) {
         if (control.type === 'radio' && !control.checked) {
             continue
         }
-        if (control.name === name || control.dataset.field === name) {
+        if (control.name === field || control.name === name ||
+            control.dataset.field === name) {
             return control
         }
     }

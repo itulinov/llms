@@ -401,6 +401,129 @@ async function checkDisplay(browser) {
     await page.close()
 }
 
+async function checkGradingScale(browser) {
+    const { page, card, writes, errors } = await openAdmin(browser)
+    const name = 'Процентная шкала'
+    const scale = button(card, 'Шкалы')
+    const save = button(card, 'Сохранить')
+    const finish = button(card, 'Сохранить и закрыть')
+    const enabled = card.getByRole('checkbox', {
+        name: 'Использовать шкалу оценок'
+    })
+    const required = card.getByRole('checkbox', {
+        name: 'Требовать прохождения всех разделов с заданным проходным баллом'
+    })
+    const table = card.getByRole('table', { name: 'Границы шкалы оценок' })
+    const add = button(card, '+ Добавить границу')
+    const percent = index => field(table, 'Процент от, граница ' + index)
+    const grade = index => field(table, 'Оценка, граница ' + index)
+    const remove = index => button(table, 'Удалить границу ' + index)
+    const threshold = field(card, 'Проходной балл (%)')
+
+    await button(page, 'Новая запись').click()
+    await field(card, 'Название').fill(name)
+    await threshold.fill('75')
+    await button(card, 'Основной').click()
+    await threshold.fill('60,01')
+    await scale.click()
+    assert.ok(!await required.isChecked())
+    assert.ok(!await enabled.isChecked())
+    assert.ok(await table.isHidden())
+    await required.check()
+    await enabled.check()
+    await button(card, 'Описание').click()
+    await finish.click()
+    await card.getByText('Добавьте хотя бы одну границу шкалы').waitFor()
+    assert.equal(await scale.getAttribute('aria-current'), 'page')
+    assert.ok(await add.evaluate(node => node.matches(':focus')))
+
+    await add.click()
+    assert.equal(await percent(1).inputValue(), '0')
+    assert.ok(await grade(1).evaluate(node => node.matches(':focus')))
+    await grade(1).fill('Низкая')
+    await percent(1).fill('1')
+    await save.click()
+    await checkError(card, 'Процент от, граница 1', /равна 0%/, 'Шкалы')
+    await percent(1).fill('0,00')
+    await add.click()
+    assert.ok(await percent(2).evaluate(node => node.matches(':focus')))
+    await percent(2).fill('74,999')
+    await button(card, 'Общие сведения').click()
+    await save.click()
+    await checkError(card, 'Процент от, граница 2', /до двух знаков/, 'Шкалы')
+    await percent(2).fill('75,25')
+    await grade(2).fill('   ')
+    await finish.click()
+    await checkError(card, 'Оценка, граница 2', /название оценки/, 'Шкалы')
+    await grade(2).fill('Хорошо')
+    await add.click()
+    await percent(3).fill('75.25')
+    await grade(3).fill('Отлично')
+    await save.click()
+    await checkError(card, 'Процент от, граница 3', /возрастать/, 'Шкалы')
+    assert.equal(writes.length, 0)
+    await percent(3).fill('100')
+    await save.click()
+    await card.getByText('Тест сохранён').waitFor()
+    await checkGuard(page, false)
+    const [{ method, body }] = writes
+    const boundaries = [
+        { percent: 0, grade: 'Низкая' },
+        { percent: 75.25, grade: 'Хорошо' },
+        { percent: 100, grade: 'Отлично' }
+    ]
+    assert.equal(method, 'POST')
+    assert.equal(body.passing_percent, 75)
+    assert.equal(body.sections[0].passing_percent, 60.01)
+    assert.equal(body.data.require_all_sections, true)
+    assert.deepEqual(body.data.grading_scale, { enabled: true, boundaries })
+
+    await enabled.uncheck()
+    await button(card, 'Общие сведения').click()
+    await threshold.fill('80')
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    const updated = writes[1].body
+    assert.equal(writes[1].method, 'PUT')
+    assert.equal(updated.passing_percent, 80)
+    assert.equal(updated.sections[0].passing_percent, 60.01)
+    assert.equal(updated.data.require_all_sections, true)
+    assert.deepEqual(updated.data.grading_scale, { enabled: false, boundaries })
+    await row(page, name).dblclick()
+    await scale.click()
+    assert.ok(!await enabled.isChecked())
+    assert.ok(await required.isChecked())
+    await required.uncheck()
+    await enabled.check()
+    assert.equal(await percent(2).inputValue(), '75.25')
+    assert.equal(await grade(2).inputValue(), 'Хорошо')
+    await remove(2).click()
+    assert.ok(await remove(2).evaluate(node => node.matches(':focus')))
+    assert.equal(await percent(2).inputValue(), '100')
+    await grade(2).fill('Максимум')
+    await button(card, 'Разделы').click()
+    const problem = {
+        field: 'data.grading_scale.boundaries[1].grade',
+        message: 'Проверьте вторую оценку'
+    }
+    await page.route('**/api/admin/tests/*', route =>
+        route.fulfill({ status: 400, json: problem }), { times: 1 })
+    await finish.click()
+    await checkError(card, 'Оценка, граница 2', problem.message, 'Шкалы')
+    assert.equal(await grade(2).inputValue(), 'Максимум')
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    const final = writes[2].body
+    assert.equal(final.passing_percent, 80)
+    assert.equal(final.data.require_all_sections, false)
+    assert.deepEqual(final.data.grading_scale, {
+        enabled: true,
+        boundaries: [boundaries[0], { percent: 100, grade: 'Максимум' }]
+    })
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkDescription(browser) {
     const { page, card, writes, record, errors } = await openAdmin(browser)
     const source = row(page, title)
@@ -921,6 +1044,19 @@ async function checkMobile(browser) {
     await button(card, 'Отображение').tap()
     await card.getByRole('radio', { name: /После запуска/ }).tap()
     assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth))
+    await button(card, 'Шкалы').tap()
+    const label = 'Использовать шкалу оценок'
+    const scale = card.getByRole('checkbox', { name: label })
+    await scale.tap()
+    const add = button(card, '+ Добавить границу')
+    await add.tap()
+    const grade = field(card, 'Оценка, граница 1')
+    await grade.fill('Неудовлетворительно')
+    assert.ok(await grade.evaluate(node => node.scrollWidth <= node.clientWidth))
+    assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth))
+    await button(card, 'Удалить границу 1').tap()
+    assert.ok(await add.evaluate(node => node.matches(':focus')))
+    await scale.tap()
     await button(card, 'Описание').tap()
     await field(card, 'Описание теста').fill('Описание\nтеста')
     assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth))
@@ -956,6 +1092,8 @@ try {
     console.log('PASS Firefox: таблица, вкладки, проверка полей, POST и PUT')
     await checkDisplay(browser)
     console.log('PASS Firefox: отображение, результаты и политика времени')
+    await checkGradingScale(browser)
+    console.log('PASS Firefox: шкала, пороги, фокус и повторное открытие')
     await checkDescription(browser)
     console.log('PASS Firefox: описание, переносы строк и сохранение с вкладки')
     await checkSectionSettings(browser)

@@ -308,6 +308,7 @@ func TestBuilderGradingScale(t *testing.T) {
 		field   string
 	}{
 		{"отключена", false, []testGradeBoundary{{"10", ""}}, ""},
+		{"отключена с лишним знаком", false, []testGradeBoundary{{"10.000", ""}}, boundaries + "[0].percent"},
 		{"нулевая граница", true, []testGradeBoundary{{"0", "Зачёт"}}, ""},
 		{"диапазон", true, []testGradeBoundary{{"0.00", "А"}, {"0.01", "Б"}, {"100", "В"}}, ""},
 		{"пустая", true, []testGradeBoundary{}, boundaries},
@@ -315,18 +316,100 @@ func TestBuilderGradingScale(t *testing.T) {
 		{"отрицательная", true, []testGradeBoundary{{"-0.01", "А"}}, boundaries + "[0].percent"},
 		{"максимум", true, []testGradeBoundary{{"0", "А"}, {"100.01", "Б"}}, boundaries + "[1].percent"},
 		{"точность", true, []testGradeBoundary{{"0", "А"}, {"0.001", "Б"}}, boundaries + "[1].percent"},
+		{"лишний ноль", true, []testGradeBoundary{{"0", "А"}, {"75.000", "Б"}}, boundaries + "[1].percent"},
+		{"без округления", true, []testGradeBoundary{{"0", "А"}, {"74.9999999999999999", "Б"}}, boundaries + "[1].percent"},
 		{"дубль", true, []testGradeBoundary{{"0", "А"}, {"75.00", "Б"}, {"75", "В"}}, boundaries + "[2].percent"},
 		{"порядок", true, []testGradeBoundary{{"0", "А"}, {"75", "Б"}, {"74.99", "В"}}, boundaries + "[2].percent"},
 		{"оценка", true, []testGradeBoundary{{"0", " \t\n"}}, boundaries + "[0].grade"},
+		{"нулевой символ", false, []testGradeBoundary{{"0", "А\x00"}}, boundaries + "[0].grade"},
+		{"вторая оценка", true, []testGradeBoundary{{"0", "А"}, {"75", "\u00a0\u0085"}}, boundaries + "[1].grade"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := checkBuilderInput(t, []byte(builderInputJSON), "")
 			in.Data.GradingScale = testGradingScale{Enabled: tc.enabled, Boundaries: tc.values}
-			got := checkBuilderInput(t, builderJSON(t, in), tc.field)
-			if got != nil && (*got.PassingPercent != "0" || *got.Sections[0].PassingPercent != "65.25") {
+			raw := builderJSON(t, in)
+			got := checkBuilderInput(t, raw, tc.field)
+			created, problem := validateTestInput(readTestRoot(raw), true)
+			if tc.field != "" {
+				checkTestProblem(t, problem, "test_validation_failed", tc.field)
+				return
+			}
+			if problem != nil || !reflect.DeepEqual(created, got) || !reflect.DeepEqual(got.Data.GradingScale, in.Data.GradingScale) {
+				t.Fatalf("шкала после POST и PUT должна совпадать с исходной, ошибка %v", problem)
+			}
+			if *got.PassingPercent != "0" || *got.Sections[0].PassingPercent != "65.25" {
 				t.Fatal("шкала изменила проходные баллы")
 			}
 		})
+	}
+}
+
+func TestBuilderGradingThresholds(t *testing.T) {
+	in := checkBuilderInput(t, []byte(builderInputJSON), "")
+	if in.Data.RequireAllSections || in.Data.GradingScale.Enabled {
+		t.Fatal("по умолчанию оба параметра должны быть выключены")
+	}
+	boundaries := []testGradeBoundary{{"0", "Низкая"}, {"60", "Средняя"}, {"90", "Высокая"}}
+	threshold := testNumber("75.01")
+	for _, enabled := range []bool{false, true} {
+		for _, require := range []bool{false, true} {
+			in.Data.GradingScale = testGradingScale{Enabled: enabled, Boundaries: boundaries}
+			in.Data.RequireAllSections = require
+			for _, percent := range []*testNumber{nil, &threshold} {
+				in.PassingPercent, in.Sections[0].PassingPercent = percent, percent
+				got := checkBuilderInput(t, builderJSON(t, in), "")
+				if !reflect.DeepEqual(got, in) {
+					t.Fatalf("пороги и шкала должны сохраняться независимо: %s", builderJSON(t, got))
+				}
+			}
+		}
+	}
+}
+
+// Контракт будущего проигрывателя на фиксированных примерах. Точность
+// сравнения задают сотые процента из документа, а не процент на экране.
+func TestBuilderComparisonBeforeRounding(t *testing.T) {
+	in := checkBuilderInput(t, []byte(builderInputJSON), "")
+	threshold := testNumber("75")
+	in.PassingPercent = &threshold
+	in.Data.GradingScale = testGradingScale{Enabled: true, Boundaries: []testGradeBoundary{
+		{"0", "Низкая"}, {"60", "Удовлетворительно"}, {"75.00", "Хорошо"}, {"90", "Отлично"},
+	}}
+	saved := checkBuilderInput(t, builderJSON(t, in), "")
+	for _, tc := range []struct {
+		score, maxScore int64
+		passed          bool
+		grade           string
+		display         int64 // сотые процента после half_up
+	}{
+		{0, 4, false, "Низкая", 0},
+		{74985, 100000, false, "Удовлетворительно", 7499},
+		{74994, 100000, false, "Удовлетворительно", 7499},
+		{74995, 100000, false, "Удовлетворительно", 7500},
+		{74999, 100000, false, "Удовлетворительно", 7500},
+		{3, 4, true, "Хорошо", 7500},
+		{89999, 100000, true, "Хорошо", 9000},
+		{9, 10, true, "Отлично", 9000},
+		{4, 4, true, "Отлично", 10000},
+	} {
+		reached := func(percent testNumber) bool {
+			units, ok := testPercent(percent)
+			if !ok {
+				t.Fatalf("недопустимый процент %s", percent)
+			}
+			return tc.score*10000 >= units*tc.maxScore
+		}
+		passed := reached(*saved.PassingPercent)
+		var grade string
+		for _, boundary := range saved.Data.GradingScale.Boundaries {
+			if reached(boundary.Percent) {
+				grade = boundary.Grade
+			}
+		}
+		display := (tc.score*10000 + tc.maxScore/2) / tc.maxScore
+		if passed != tc.passed || grade != tc.grade || display != tc.display {
+			t.Errorf("%d/%d: успех %t, оценка %q, сотых процента %d", tc.score, tc.maxScore, passed, grade, display)
+		}
 	}
 }
 

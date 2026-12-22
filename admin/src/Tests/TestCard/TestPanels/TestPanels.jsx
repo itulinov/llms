@@ -1,6 +1,7 @@
 import React from "react"
 import GeneralFields from '../GeneralFields'
 import DisplaySettings from '../DisplaySettings'
+import GradingScale from '../GradingScale'
 import Description from '../Description'
 import Sections from '../Sections'
 import SectionSettings from '../SectionSettings'
@@ -18,6 +19,7 @@ export default function TestPanels({ model, sections }) {
     const content = {
         display: <DisplaySettings {...settings} />,
         sections: <Sections model={model} />,
+        scale: <GradingScale {...settings} />,
         description: <Description {...settings} />
     }
     const parent = card.data.navigation

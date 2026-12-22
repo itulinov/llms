@@ -39,13 +39,18 @@ func validateTestData(data testData) *testError {
 	default:
 		return invalidTestField("data.deadline_policy", "Неизвестная политика времени")
 	}
-	scale := data.GradingScale
+	return validateTestGradingScale(data.GradingScale)
+}
+
+// Отключение шкалы сохраняет её границы. Проценты по-прежнему должны
+// помещаться в сотые без округления, как и проходные баллы.
+func validateTestGradingScale(scale testGradingScale) *testError {
 	if scale.Enabled && len(scale.Boundaries) == 0 {
-		return invalidTestField("data.grading_scale.boundaries", "Добавьте хотя бы одну границу шкалы")
+		return invalidTestField(testBoundariesField, "Добавьте хотя бы одну границу шкалы")
 	}
 	var previous int64
 	for i, boundary := range scale.Boundaries {
-		path := fmt.Sprintf("data.grading_scale.boundaries[%d]", i)
+		path := testBoundaryPath(i)
 		percent, ok := testPercent(boundary.Percent)
 		if !ok {
 			return invalidTestField(path+".percent", testPercentMessage)
