@@ -182,7 +182,7 @@ func TestCreateSessionFailure(t *testing.T) {
 	}
 }
 
-func TestCSRFQuestionBodyLimits(t *testing.T) {
+func TestCSRFCardBodyLimits(t *testing.T) {
 	const origin = "http://localhost:8082"
 	const card = "/admin/questions/" + answerID1
 	a := authService{config: authConfig{origins: map[string]bool{origin: true}}}
@@ -200,6 +200,13 @@ func TestCSRFQuestionBodyLimits(t *testing.T) {
 	}{
 		{"POST", "/admin/questions", 1 << 20},
 		{"PUT", card, 1 << 20},
+		{"POST", "/admin/tests", 1 << 20},
+		{"PUT", builderCardPath, 1 << 20},
+		{"POST", "/admin/tests-extra", 8192},
+		{"POST", builderCardPath, 8192},
+		{"PUT", "/admin/tests", 8192},
+		{"PUT", optionsPath, 8192},
+		{"PUT", builderCardPath + "/items", 8192},
 		{"POST", "/auth/login", 8192},
 		{"POST", "/admin/collaborators", 8192},
 		{"PUT", "/admin/orgs/" + answerID1, 8192},

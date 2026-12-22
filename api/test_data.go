@@ -332,7 +332,7 @@ func hasTestJSONNullChar(raw json.RawMessage) bool {
 
 // Разбираем только редактируемые поля. Статус вопроса, вычисляемые баллы
 // и сведения о публикации не могут поступить из документа администратора.
-func parseTestInput(raw json.RawMessage) (*testInput, *testError) {
+func parseTestInput(raw json.RawMessage, creating bool) (*testInput, *testError) {
 	if !utf8.Valid(raw) || !json.Valid(raw) || bytes.TrimSpace(raw)[0] != '{' {
 		return nil, invalidTestField("body", "Ожидается один объект JSON")
 	}
@@ -340,6 +340,10 @@ func parseTestInput(raw json.RawMessage) (*testInput, *testError) {
 	var in testInput
 	var data json.RawMessage
 	var sections []json.RawMessage
+	if creating {
+		in.Status, in.AccessMode = "draft", "assigned"
+		data = json.RawMessage(`{"schema_version":1}`)
+	}
 	root.read("code", &in.Code)
 	root.read("name", &in.Name)
 	root.read("status", &in.Status)
@@ -348,7 +352,11 @@ func parseTestInput(raw json.RawMessage) (*testInput, *testError) {
 	root.read("time_limit_seconds", &in.TimeLimitSeconds)
 	root.read("completion_period_days", &in.CompletionPeriodDays)
 	root.read("result_validity_days", &in.ResultValidityDays)
-	root.readRequired("data", &data)
+	if creating {
+		root.read("data", &data)
+	} else {
+		root.readRequired("data", &data)
+	}
 	root.read("sections", &sections)
 	if problem := finishTestObject(root); problem != nil {
 		return nil, problem

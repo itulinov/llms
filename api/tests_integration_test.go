@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -74,8 +76,9 @@ const (
 )
 
 func testPostgresTests(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
-	admin, _ := questionAdmins(t, ctx, pool)
+	admin, editor := questionAdmins(t, ctx, pool)
 	admin.handler = builderHandler(pgTestStore{pool}, pgAuthStore{pool})
+	editor.handler = admin.handler
 	if _, err := pool.Exec(ctx, builderReadFixture); err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +86,10 @@ func testPostgresTests(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Run("Card", func(t *testing.T) { testBuilderCard(t, ctx, admin) })
 	t.Run("QuestionChanges", func(t *testing.T) { testBuilderQuestionChanges(t, ctx, pool, admin) })
 	t.Run("StoredDocuments", func(t *testing.T) { testBuilderStoredDocuments(t, ctx, pool, admin) })
+	t.Run("CreateSimple", func(t *testing.T) { testBuilderCreateSimple(t, ctx, pool, admin, editor) })
+	t.Run("CreateRetry", func(t *testing.T) { testBuilderCreateRetry(t, ctx, pool, admin) })
+	t.Run("CreateRollback", func(t *testing.T) { testBuilderCreateRollback(t, ctx, pool, admin) })
+	t.Run("CreateConcurrentIDs", func(t *testing.T) { testBuilderConcurrentIDs(t, ctx, pool, admin, editor) })
 }
 
 func testBuilderLists(t *testing.T, ctx context.Context, admin questionAdmin) {
@@ -309,5 +316,266 @@ func testBuilderStoredDocuments(t *testing.T, ctx context.Context, pool *pgxpool
 			problem := questionResult[testError](t, w, 400)
 			checkTestProblem(t, &problem, tc.code, tc.field)
 		})
+	}
+}
+
+func checkTestCreationConflict(t *testing.T, w *httptest.ResponseRecorder, id string) {
+	t.Helper()
+	conflict := questionResult[testConflict](t, w, 409)
+	if conflict.Code != "test_creation_conflict" || conflict.ID != id || conflict.Message == "" {
+		t.Fatalf("конфликт повторного POST: %s", w.Body)
+	}
+}
+
+func testBuilderCreateSimple(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin, editor questionAdmin) {
+	post := func(a questionAdmin, key, body string) *httptest.ResponseRecorder {
+		return a.requestWithKey(ctx, "POST", testsPath, []byte(body), key)
+	}
+	first := questionResult[testCard](t, post(admin, answerID1, simpleTestBody), 201)
+	if !questionUUID.MatchString(first.ID) || first.ID == answerID1 || first.Status != "draft" ||
+		first.AccessMode != "assigned" || first.PassingPercent != nil || first.TimeLimitSeconds != nil ||
+		first.CompletionPeriodDays != nil || first.ResultValidityDays != nil || first.Revision != 2 ||
+		first.PublishedAt != nil || first.PublishedVersion != nil || first.CanPublish ||
+		first.CreatedBy == nil || *first.CreatedBy != admin.login || first.UpdatedBy == nil || *first.UpdatedBy != admin.login ||
+		first.CreatedAt.IsZero() || !first.CreatedAt.Equal(first.UpdatedAt) || !reflect.DeepEqual(first.Data, defaultTestData()) ||
+		len(first.Sections) != 1 || first.SectionsCount != 1 || first.QuestionsCount != 0 {
+		t.Fatalf("простой тест: %s", builderJSON(t, first))
+	}
+	s := first.Sections[0]
+	if !questionUUID.MatchString(s.ID) || s.Name != "Основной" || s.SortOrder != 1 || s.SelectionMode != "all" ||
+		s.OrderMode != "sequential" || s.Data.SchemaVersion != 1 || s.Items == nil || len(s.Items) != 0 {
+		t.Fatalf("раздел по умолчанию: %+v", s)
+	}
+	var actorID string
+	if err := pool.QueryRow(ctx, "SELECT id::text FROM accounts WHERE login=$1", admin.login).Scan(&actorID); err != nil {
+		t.Fatal(err)
+	}
+	if first.ID != creationID("tests", actorID, answerID1).String() ||
+		first.ID == creationID("questions", actorID, answerID1).String() {
+		t.Fatal("у тестов должно быть своё пространство UUID операций создания")
+	}
+
+	// Ответ потерян. Запрос с явными начальными значениями, в том числе
+	// со сгенерированным разделом, должен вернуть ту же самую карточку.
+	for _, body := range []string{
+		simpleTestBody, `{"name":"Новый тест","sections":[],"status":"draft","access_mode":"assigned","data":{"schema_version":1}}`,
+		string(builderJSON(t, first.testInput)),
+	} {
+		retry := questionResult[testCard](t, post(admin, strings.ToUpper(answerID1), body), 201)
+		if !reflect.DeepEqual(first, retry) {
+			t.Fatalf("повтор создания изменил карточку: %s", builderJSON(t, retry))
+		}
+	}
+	different := strings.Replace(string(builderJSON(t, first.testInput)), s.ID, answerID2, 1)
+	checkTestCreationConflict(t, post(admin, answerID1, different), first.ID)
+	ids := map[string]bool{first.ID: true, s.ID: true}
+	var other testCard
+	for _, req := range []struct {
+		who questionAdmin
+		key string
+	}{{editor, answerID1}, {admin, answerID2}, {admin, ""}, {admin, ""}} {
+		card := questionResult[testCard](t, post(req.who, req.key, simpleTestBody), 201)
+		if ids[card.ID] || ids[card.Sections[0].ID] || card.CreatedBy == nil || *card.CreatedBy != req.who.login {
+			t.Fatalf("разные авторы, ключи или POST без ключа: %s", builderJSON(t, card))
+		}
+		ids[card.ID], ids[card.Sections[0].ID] = true, true
+		if req.key == answerID2 {
+			other = card
+		}
+	}
+
+	// Даже при совпадении всех полей новая редакция исключает повтор.
+	if _, err := pool.Exec(ctx, "UPDATE tests SET name=name WHERE id=$1", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	checkTestCreationConflict(t, post(admin, answerID1, simpleTestBody), first.ID)
+	updated := getBuilderCard(t, ctx, admin, first.ID)
+	if updated.Revision != 3 || updated.UpdatedBy != nil || updated.Name != first.Name {
+		t.Fatalf("повтор записал изменения или автор остался в соединении: %+v", updated)
+	}
+
+	// После добавления раздела формула начальной редакции всё ещё выполняется.
+	if _, err := pool.Exec(ctx, `INSERT INTO test_sections(test_id, name, sort_order)
+		VALUES ($1, 'Новый раздел', 2)`, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	extended := getBuilderCard(t, ctx, admin, other.ID)
+	if extended.Revision != 3 || extended.SectionsCount != 2 {
+		t.Fatalf("редакция после вставки раздела: %d", extended.Revision)
+	}
+	checkTestCreationConflict(t, post(admin, answerID2, string(builderJSON(t, extended.testInput))), other.ID)
+}
+
+func testBuilderCreateRetry(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin) {
+	in := checkBuilderInput(t, []byte(builderInputJSON), "")
+	s := &in.Sections[0]
+	custom, inherited := s.Items[0], s.Items[1]
+	if _, err := pool.Exec(ctx, `INSERT INTO questions(id, title, status, content, default_points)
+		VALUES ($1, 'Первый', 'active', 'А', 2), ($2, 'Второй', 'active', 'Б', 3.75)`,
+		custom.QuestionID, inherited.QuestionID); err != nil {
+		t.Fatal(err)
+	}
+	in.Data.Description = "Два раздела"
+	allowSkip, count := false, 1
+	s.Data.Navigation.AllowSkip = &allowSkip
+	s.SelectionMode, s.SelectionCount = "random", &count
+	in.Sections = append(in.Sections, testSection{
+		ID: answerID1, Name: "Пустой", SortOrder: 5, SelectionMode: "all", OrderMode: "sequential",
+		Data: testSectionData{SchemaVersion: 1}, Items: []testItem{},
+	})
+	body := builderJSON(t, in)
+	post := func(ctx context.Context) *httptest.ResponseRecorder {
+		return admin.requestWithKey(ctx, "POST", testsPath, body, answerID3)
+	}
+	// Один POST ждёт вопрос, второй — завершения INSERT с тем же ключом.
+	results := blockedRequests(t, ctx, pool, "SELECT id FROM questions WHERE id=$1 FOR UPDATE",
+		[]any{inherited.QuestionID}, post, post)
+	first := questionResult[testCard](t, results[0], 201)
+	second := questionResult[testCard](t, results[1], 201)
+	if !reflect.DeepEqual(first, second) || !reflect.DeepEqual(first, getBuilderCard(t, ctx, admin, first.ID)) {
+		t.Fatal("параллельные POST и повторное чтение вернули разные карточки")
+	}
+	if first.Revision != 5 || first.SectionsCount != 2 || first.QuestionsCount != 2 || first.SelectedQuestionsCount != 1 ||
+		first.Status != "active" || first.CanPublish || first.PublishedVersion != nil ||
+		first.CreatedBy == nil || *first.CreatedBy != admin.login || first.UpdatedBy == nil || *first.UpdatedBy != admin.login ||
+		first.Sections[0].ID != in.Sections[0].ID || first.Sections[1].ID != answerID1 ||
+		len(first.Sections[0].Items) != 2 || !reflect.DeepEqual(first.Data, in.Data) {
+		t.Fatalf("создание с разделами: %s", builderJSON(t, first))
+	}
+	items := first.Sections[0].Items
+	if items[0].ID != custom.ID || !items[0].IsRequired || items[0].PointsSource != "test" ||
+		items[0].EffectivePoints != "1.2500" || items[1].ID != inherited.ID || items[1].Points != nil ||
+		items[1].PointsSource != "question" || items[1].EffectivePoints != "3.7500" {
+		t.Fatalf("размещения и баллы: %s", builderJSON(t, items))
+	}
+	checkBuilderJSON(t, items[0].Data, `{"schema_version":1,"extra":[12345678901234567]}`)
+
+	// Значения sort_order определяют порядок независимо от порядка массивов.
+	slices.Reverse(in.Sections[0].Items)
+	slices.Reverse(in.Sections)
+	equivalent := strings.Replace(string(builderJSON(t, in)), `"points":1.25`, `"points":1.2500`, 1)
+	equivalent = strings.Replace(equivalent, custom.ID, strings.ToUpper(custom.ID), 1)
+	retry := questionResult[testCard](t, admin.requestWithKey(ctx, "POST", testsPath, []byte(equivalent), answerID3), 201)
+	if !reflect.DeepEqual(first, retry) {
+		t.Fatal("нормализация изменила карточку")
+	}
+	for _, change := range [][2]string{
+		{" Основы ", "Правки"}, {"Два раздела", "Другое описание"}, {`"allow_skip":false`, `"allow_skip":true`},
+		{`"sort_order":5`, `"sort_order":7`}, {`"sort_order":2`, `"sort_order":3`}, {custom.ID, answerID2},
+		{inherited.QuestionID, gapQuestionID}, {`"is_required":true`, `"is_required":false`},
+		{`"points":1.25`, `"points":null`}, {"12345678901234567", "12345678901234568"},
+	} {
+		changed := strings.Replace(string(body), change[0], change[1], 1)
+		checkTestCreationConflict(t, admin.requestWithKey(ctx, "POST", testsPath, []byte(changed), answerID3), first.ID)
+	}
+	if !reflect.DeepEqual(first, getBuilderCard(t, ctx, admin, first.ID)) {
+		t.Fatal("конфликт создания изменил сохранённый тест")
+	}
+
+	if _, err := pool.Exec(ctx, `UPDATE questions SET title='Изменён', default_points=9, status='archive'
+		WHERE id IN ($1, $2)`, custom.QuestionID, inherited.QuestionID); err != nil {
+		t.Fatal(err)
+	}
+	retry = questionResult[testCard](t, post(ctx), 201)
+	items = retry.Sections[0].Items
+	if retry.ID != first.ID || retry.Revision != first.Revision || !retry.UpdatedAt.Equal(first.UpdatedAt) ||
+		!retry.HasArchivedQuestions || items[0].EffectivePoints != "1.2500" || items[0].DefaultPoints != "9.0000" ||
+		items[1].EffectivePoints != "9.0000" || items[1].QuestionRevision != 2 || items[1].QuestionTitle != "Изменён" {
+		t.Fatalf("повтор после изменения банка вопросов: %s", builderJSON(t, retry))
+	}
+}
+
+func testBuilderCreateRollback(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin) {
+	before := getBuilderCard(t, ctx, admin, publishedTestID)
+	used := before.Sections[0]
+	in := checkBuilderInput(t, []byte(builderInputJSON), "")
+	in.Name = "Проверка отката"
+	section := &in.Sections[0]
+	section.ID = answerID2
+	first, last := &section.Items[0], &section.Items[1]
+	first.ID, first.QuestionID = answerID3, gapQuestionID
+	last.ID, last.QuestionID = publishedTestID, before.Sections[1].Items[0].QuestionID
+	post := func() *httptest.ResponseRecorder {
+		return admin.requestWithKey(ctx, "POST", testsPath, builderJSON(t, in), publishedTestID)
+	}
+	checkRollback := func() {
+		t.Helper()
+		var clean bool
+		err := pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM tests WHERE name=$1)
+			AND NOT EXISTS (SELECT FROM test_sections WHERE id=$2)
+			AND NOT EXISTS (SELECT FROM test_questions WHERE id=$3)`, in.Name, answerID2, answerID3).Scan(&clean)
+		if err != nil || !clean || !reflect.DeepEqual(before, getBuilderCard(t, ctx, admin, publishedTestID)) {
+			t.Fatalf("создание не откатилось полностью или затронуло чужой тест: %v", err)
+		}
+	}
+	// Когда занят UUID второго размещения, раздел и первое размещение
+	// уже вставлены и тоже должны быть отменены.
+	for _, tc := range []struct {
+		field *string
+		id    string
+	}{
+		{&section.ID, used.ID}, {&section.ID, used.Items[0].ID},
+		{&last.ID, used.Items[1].ID}, {&last.ID, used.ID},
+	} {
+		original := *tc.field
+		*tc.field = tc.id
+		checkQuestionHTTPError(t, post(), 409, "test_element_conflict", "sections")
+		*tc.field = original
+		checkRollback()
+	}
+	first.QuestionID = answerID1
+	checkQuestionHTTPError(t, post(), 409, "test_question_unavailable", builderFirstItem+"question_id")
+	checkRollback()
+
+	// Пока POST ждёт блокировку, другой редактор архивирует вопрос.
+	if err := pool.QueryRow(ctx, `INSERT INTO questions(title, status, content)
+		VALUES ('Смена статуса', 'active', 'А') RETURNING id::text`).Scan(&first.QuestionID); err != nil {
+		t.Fatal(err)
+	}
+	body := builderJSON(t, in)
+	results := blockedRequests(t, ctx, pool, "UPDATE questions SET status='archive' WHERE id=$1", []any{first.QuestionID},
+		func(ctx context.Context) *httptest.ResponseRecorder {
+			return admin.requestWithKey(ctx, "POST", testsPath, body, publishedTestID)
+		})
+	checkQuestionHTTPError(t, results[0], 409, "test_question_unavailable", builderFirstItem+"question_id")
+	if conflict := questionResult[testConflict](t, results[0], 409); conflict.QuestionID != first.QuestionID {
+		t.Fatalf("не указан недоступный вопрос: %+v", conflict)
+	}
+	checkRollback()
+
+	// Тот же ключ и исходные UUID пригодны после отката.
+	first.QuestionID = gapQuestionID
+	card := questionResult[testCard](t, post(), 201)
+	if card.Revision != 4 || card.Sections[0].ID != section.ID || card.Sections[0].Items[1].ID != last.ID {
+		t.Fatalf("создание после отката: %s", builderJSON(t, card))
+	}
+}
+
+func testBuilderConcurrentIDs(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin, editor questionAdmin) {
+	const sharedID = "60000000-0000-4000-8000-000000000001"
+	request := func(actor questionAdmin, sectionID, itemID string) func(context.Context) *httptest.ResponseRecorder {
+		in := checkBuilderInput(t, []byte(builderInputJSON), "")
+		in.Name = "Конкурирующие UUID"
+		s := &in.Sections[0]
+		s.ID, s.Items = sectionID, s.Items[:1]
+		s.Items[0].ID, s.Items[0].QuestionID = itemID, gapQuestionID
+		body := builderJSON(t, in)
+		return func(ctx context.Context) *httptest.ResponseRecorder {
+			return actor.requestWithKey(ctx, "POST", testsPath, body, gapQuestionID)
+		}
+	}
+	// После освобождения вопроса оба POST могут взять FOR SHARE одновременно.
+	results := blockedRequests(t, ctx, pool, "SELECT id FROM questions WHERE id=$1 FOR UPDATE", []any{gapQuestionID},
+		request(admin, sharedID, "60000000-0000-4000-8000-000000000002"),
+		request(editor, "60000000-0000-4000-8000-000000000003", sharedID))
+	if results[0].Code != 201 {
+		slices.Reverse(results)
+	}
+	card := questionResult[testCard](t, results[0], 201)
+	checkQuestionHTTPError(t, results[1], 409, "test_element_conflict", "sections")
+	var count int
+	err := pool.QueryRow(ctx, "SELECT count(*) FROM tests WHERE name=$1", card.Name).Scan(&count)
+	if err != nil || count != 1 || card.Revision != 3 {
+		t.Fatalf("конфликт UUID раздела и размещения: создано %d тестов, редакция %d, ошибка %v", count, card.Revision, err)
 	}
 }

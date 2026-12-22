@@ -518,9 +518,21 @@ type questionEdit struct {
 	q     savedQuestion
 }
 
-// Фиксируем отдельную транзакцию только после того, как все PUT ждут
-// блокировку в PostgreSQL. Второй редактор может ждать первого в очереди.
 func blockedQuestionEdits(t *testing.T, ctx context.Context, pool *pgxpool.Pool, stmt string, args []any, edits ...questionEdit) []*httptest.ResponseRecorder {
+	t.Helper()
+	requests := make([]func(context.Context) *httptest.ResponseRecorder, len(edits))
+	for i, edit := range edits {
+		body := questionBody(t, edit.q.questionUpdateInput)
+		requests[i] = func(ctx context.Context) *httptest.ResponseRecorder {
+			return edit.admin.request(ctx, "PUT", edit.q.path(), body)
+		}
+	}
+	return blockedRequests(t, ctx, pool, stmt, args, requests...)
+}
+
+// Фиксируем отдельную транзакцию только после того, как все запросы ждут
+// блокировку в PostgreSQL. Второй редактор может ждать первого в очереди.
+func blockedRequests(t *testing.T, ctx context.Context, pool *pgxpool.Pool, stmt string, args []any, requests ...func(context.Context) *httptest.ResponseRecorder) []*httptest.ResponseRecorder {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -534,12 +546,9 @@ func blockedQuestionEdits(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		t.Fatalf("подготовка конкурирующей транзакции: %s, %v", tag, err)
 	}
 
-	done := make(chan *httptest.ResponseRecorder, len(edits))
-	for _, edit := range edits {
-		body := questionBody(t, edit.q.questionUpdateInput)
-		go func() {
-			done <- edit.admin.request(ctx, "PUT", edit.q.path(), body)
-		}()
+	done := make(chan *httptest.ResponseRecorder, len(requests))
+	for _, request := range requests {
+		go func() { done <- request(ctx) }()
 	}
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
@@ -553,26 +562,26 @@ func blockedQuestionEdits(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n == len(edits) {
+		if n == len(requests) {
 			break
 		}
 		select {
 		case w := <-done:
-			t.Fatalf("PUT завершился до освобождения блокировки: HTTP %d %s", w.Code, w.Body)
+			t.Fatalf("Запрос завершился до освобождения блокировки: HTTP %d %s", w.Code, w.Body)
 		case <-ctx.Done():
-			t.Fatalf("блокировку ожидают %d из %d запросов: %v", n, len(edits), ctx.Err())
+			t.Fatalf("блокировку ожидают %d из %d запросов: %v", n, len(requests), ctx.Err())
 		case <-ticker.C:
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	results := make([]*httptest.ResponseRecorder, len(edits))
+	results := make([]*httptest.ResponseRecorder, len(requests))
 	for i := range results {
 		select {
 		case results[i] = <-done:
 		case <-ctx.Done():
-			t.Fatal("PUT не завершился после снятия блокировки", ctx.Err())
+			t.Fatal("Запрос не завершился после снятия блокировки", ctx.Err())
 		}
 	}
 	return results

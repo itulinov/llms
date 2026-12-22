@@ -2,14 +2,24 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 const testsPath = "/admin/tests"
+
+func isTestWrite(r *http.Request) bool {
+	if r.Method == http.MethodPost {
+		return r.URL.Path == testsPath
+	}
+	id, ok := strings.CutPrefix(r.URL.Path, testsPath+"/")
+	return r.Method == http.MethodPut && ok && questionUUID.MatchString(id)
+}
 
 type testListItem struct {
 	ID                     string      `json:"id"`
@@ -40,6 +50,7 @@ type testStore interface {
 	list(context.Context, string, int, int) (testPage[testListItem], error)
 	questionOptions(context.Context, string, int, int) (testPage[testQuestionOption], error)
 	read(context.Context, string) (*testCard, error)
+	create(context.Context, testInput, string) (*testCard, error)
 }
 
 func registerTests(mux *http.ServeMux, a *authService, store testStore) {
@@ -48,6 +59,29 @@ func registerTests(mux *http.ServeMux, a *authService, store testStore) {
 	}
 	handle("GET "+testsPath, testListHandler(store.list))
 	handle("GET "+testsPath+"/question-options", testListHandler(store.questionOptions))
+	handle("POST "+testsPath, func(w http.ResponseWriter, r *http.Request) {
+		key, ok := creationKey(r)
+		if !ok {
+			writeTestError(w, invalidTestField("Idempotency-Key", "Укажите один UUID операции создания"))
+			return
+		}
+		var raw json.RawMessage
+		if decode(r, &raw) != nil {
+			writeTestError(w, invalidTestField("body", "Ожидается один объект JSON"))
+			return
+		}
+		in, problem := validateTestInput(raw, true)
+		if problem != nil {
+			writeTestError(w, problem)
+			return
+		}
+		card, err := store.create(r.Context(), *in, key)
+		if err != nil {
+			writeTestError(w, err)
+			return
+		}
+		reply(w, http.StatusCreated, card)
+	})
 	handle("GET "+testsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if !questionUUID.MatchString(id) {
@@ -79,9 +113,18 @@ func testListHandler[T any](list func(context.Context, string, int, int) (testPa
 	}
 }
 
+type testConflict struct {
+	testError
+	ID         string `json:"id,omitempty"`
+	QuestionID string `json:"question_id,omitempty"`
+}
+
 func writeTestError(w http.ResponseWriter, err error) {
 	var problem *testError
+	var conflict *testConflict
 	switch {
+	case errors.As(err, &conflict):
+		reply(w, http.StatusConflict, conflict)
 	case errors.As(err, &problem):
 		reply(w, http.StatusBadRequest, problem)
 	case errors.Is(err, pgx.ErrNoRows):

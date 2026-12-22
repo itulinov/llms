@@ -86,7 +86,11 @@ func checkTestLimits(percent *testNumber, seconds *int, prefix string) *testErro
 // Сохранить можно и незавершённый активный тест. Проверка не требует
 // опубликованной версии и не зависит от предварительной оценки v_tests.
 func validateTest(raw json.RawMessage) (*testInput, *testError) {
-	in, problem := parseTestInput(raw)
+	return validateTestInput(raw, false)
+}
+
+func validateTestInput(raw json.RawMessage, creating bool) (*testInput, *testError) {
+	in, problem := parseTestInput(raw, creating)
 	if problem != nil {
 		return nil, problem
 	}
@@ -115,7 +119,8 @@ func validateTest(raw json.RawMessage) (*testInput, *testError) {
 	if days := in.ResultValidityDays; days != nil && !validTestInteger(*days) {
 		return nil, invalidTestField("result_validity_days", "Укажите срок действия результата от 1 до 2147483647 целых дней")
 	}
-	if len(in.Sections) == 0 {
+	// При создании пустой состав получит раздел «Основной» с UUID от UUID теста.
+	if !creating && len(in.Sections) == 0 {
 		return nil, invalidTestField("sections", "Добавьте хотя бы один раздел")
 	}
 	ids := make(testIDs)

@@ -99,13 +99,10 @@ func registerQuestions(mux *http.ServeMux, a *authService, store questionStore) 
 		reply(w, http.StatusOK, card)
 	})
 	handle("POST "+questionsPath, func(w http.ResponseWriter, r *http.Request) {
-		var key string
-		if keys := r.Header.Values("Idempotency-Key"); len(keys) != 0 {
-			if len(keys) != 1 || !questionUUID.MatchString(keys[0]) {
-				invalidQuestionField("Idempotency-Key", "Укажите один UUID операции создания").writeBadRequest(w)
-				return
-			}
-			key = strings.ToLower(keys[0])
+		key, ok := creationKey(r)
+		if !ok {
+			invalidQuestionField("Idempotency-Key", "Укажите один UUID операции создания").writeBadRequest(w)
+			return
 		}
 		var in questionUpdateInput
 		if problem := decodeQuestion(r, &in); problem != nil {
@@ -137,6 +134,17 @@ func registerQuestions(mux *http.ServeMux, a *authService, store questionStore) 
 		}
 		reply(w, http.StatusOK, card)
 	})
+}
+
+func creationKey(r *http.Request) (string, bool) {
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) == 0 {
+		return "", true
+	}
+	if len(keys) != 1 || !questionUUID.MatchString(keys[0]) {
+		return "", false
+	}
+	return strings.ToLower(keys[0]), true
 }
 
 func (o *questionObject) readRequired(key string, target any) {
@@ -291,11 +299,11 @@ func (s pgQuestionStore) write(ctx context.Context, save func(pgx.Tx) (string, e
 
 // UUIDv8 вычисляет сервер. Повтор с тем же ключом и аккаунтом попадает
 // на тот же первичный ключ даже после перезапуска API.
-func questionCreationID(accountID, key string) pgtype.UUID {
+func creationID(namespace, ownerID, key string) pgtype.UUID {
 	if key == "" {
 		return pgtype.UUID{}
 	}
-	sum := sha256.Sum256([]byte("questions:" + accountID + ":" + key))
+	sum := sha256.Sum256([]byte(namespace + ":" + ownerID + ":" + key))
 	sum[6] = 0x80 | (sum[6] & 0x0f)
 	sum[8] = 0x80 | (sum[8] & 0x3f)
 	return pgtype.UUID{Bytes: [16]byte(sum[:16]), Valid: true}
@@ -304,7 +312,7 @@ func questionCreationID(accountID, key string) pgtype.UUID {
 func (s pgQuestionStore) create(ctx context.Context, fields questionFields, data *questionData, key string) (*questionCard, error) {
 	return s.write(ctx, func(tx pgx.Tx) (string, error) {
 		actor := ctx.Value(userKey{}).(user)
-		createID := questionCreationID(actor.ID, key)
+		createID := creationID("questions", actor.ID, key)
 		args := []any{fields.Code, fields.Title, fields.Type, fields.Status, fields.Content,
 			string(fields.DefaultPoints), data, createID}
 		var id string

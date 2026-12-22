@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -14,10 +15,13 @@ import (
 const (
 	builderCardPath = "/admin/tests/" + answerID1
 	optionsPath     = "/admin/tests/question-options"
+	simpleTestBody  = `{"name":"Новый тест"}`
 )
 
 type fakeTestStore struct {
 	q, id         string
+	key           string
+	created       *testInput
 	limit, offset int
 	err           error
 }
@@ -44,6 +48,12 @@ func (s *fakeTestStore) read(_ context.Context, id string) (*testCard, error) {
 	return &testCard{ID: id, Revision: 9}, s.err
 }
 
+func (s *fakeTestStore) create(ctx context.Context, in testInput, key string) (*testCard, error) {
+	s.key, s.created = key, &in
+	actor := ctx.Value(userKey{}).(user)
+	return &testCard{testInput: in, ID: answerID1, Revision: 4, CreatedBy: &actor.Login}, s.err
+}
+
 func builderHandler(store testStore, auth authStore) http.Handler {
 	a := &authService{store: auth, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
 	mux := http.NewServeMux()
@@ -52,11 +62,17 @@ func builderHandler(store testStore, auth authStore) http.Handler {
 }
 
 func TestBuilderHTTPPermissions(t *testing.T) {
-	for _, path := range []string{"/admin/tests", optionsPath, builderCardPath} {
-		t.Run(path, func(t *testing.T) {
+	for _, route := range []struct{ method, path, body string }{
+		{"GET", testsPath, ""}, {"GET", optionsPath, ""}, {"GET", builderCardPath, ""},
+		{"POST", testsPath, simpleTestBody},
+	} {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
 			store := &fakeTestStore{}
 			w := httptest.NewRecorder()
-			builderHandler(store, nil).ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+			r := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Origin", questionOrigin)
+			builderHandler(store, nil).ServeHTTP(w, r)
 			if w.Code != http.StatusUnauthorized {
 				t.Fatalf("без сессии получен HTTP %d", w.Code)
 			}
@@ -68,8 +84,8 @@ func TestBuilderHTTPPermissions(t *testing.T) {
 				{fakeStore{u: user{Role: "employee"}}, 403},
 				{fakeStore{err: errors.New("db down")}, 503},
 			} {
-				w := questionRequest(builderHandler(store, &tc.auth), "GET", path, "")
-				if w.Code != tc.want || store.id != "" || store.limit != 0 {
+				w := questionRequest(builderHandler(store, &tc.auth), route.method, route.path, route.body)
+				if w.Code != tc.want || store.id != "" || store.limit != 0 || store.created != nil {
 					t.Fatalf("получен HTTP %d, ожидался %d без обращения к конструктору", w.Code, tc.want)
 				}
 			}
@@ -128,4 +144,59 @@ func TestBuilderHTTPErrors(t *testing.T) {
 	for _, path := range []string{"/admin/tests", optionsPath, builderCardPath} {
 		checkQuestionResponse(t, get(path), 500, `{"error":"Internal Server Error"}`)
 	}
+}
+
+func TestBuilderHTTPCreate(t *testing.T) {
+	store := &fakeTestStore{}
+	handler := builderHandler(store, &fakeStore{u: user{Login: "author", Role: "admin"}})
+	post := func(body string, keys ...string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", testsPath, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", questionOrigin)
+		for _, key := range keys {
+			r.Header.Add("Idempotency-Key", key)
+		}
+		r.AddCookie(&http.Cookie{Name: "lms_session", Value: strings.Repeat("A", 43)})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	for _, keys := range [][]string{{""}, {"ошибка"}, {answerID1, answerID1}} {
+		checkQuestionHTTPError(t, post(simpleTestBody, keys...), 400, "test_validation_failed", "Idempotency-Key")
+	}
+	for _, tc := range []struct{ body, field string }{
+		{"", "body"}, {"null", "body"}, {simpleTestBody + "{}", "body"},
+		{`{"name":" "}`, "name"}, {`{"name":"Т","status":""}`, "status"},
+		{`{"name":"Т","access_mode":null}`, "access_mode"}, {`{"name":"Т","data":null}`, "data"},
+		{`{"name":"Т","sections":null}`, "sections"}, {`{"name":"Т","revision":1}`, "revision"},
+		{strings.Replace(builderInputJSON, `"points":1.25`, `"points":0`, 1), builderFirstItem + "points"},
+	} {
+		checkQuestionHTTPError(t, post(tc.body), 400, "test_validation_failed", tc.field)
+	}
+	checkQuestionHTTPError(t, post(`{"name":"Т","data":{"schema_version":2}}`), 400,
+		"test_unsupported_schema_version", "data.schema_version")
+	if store.created != nil {
+		t.Fatal("некорректный запрос передан в хранилище")
+	}
+
+	w := post(builderInputJSON, strings.ToUpper(answerID1))
+	card := questionResult[testCard](t, w, 201)
+	want := checkBuilderInput(t, []byte(builderInputJSON), "")
+	if store.key != answerID1 || !reflect.DeepEqual(store.created, want) ||
+		card.ID != answerID1 || card.Revision != 4 || card.CreatedBy == nil || *card.CreatedBy != "author" ||
+		!reflect.DeepEqual(card.testInput, *want) {
+		t.Fatalf("неверная карточка или ключ создания %q: %s", store.key, w.Body)
+	}
+	simple := questionResult[testCard](t, post(simpleTestBody), 201)
+	if store.key != "" || simple.Status != "draft" || simple.AccessMode != "assigned" ||
+		!reflect.DeepEqual(simple.Data, defaultTestData()) {
+		t.Fatalf("начальные значения простого теста: %+v", simple)
+	}
+	store.err = testCreationConflict(answerID1)
+	conflict := questionResult[testConflict](t, post(simpleTestBody, answerID1), 409)
+	if conflict.Code != "test_creation_conflict" || conflict.ID != answerID1 || conflict.Message == "" {
+		t.Fatalf("неверный ответ при конфликте создания: %+v", conflict)
+	}
+	store.err = errors.New("внутреннее сообщение базы")
+	checkQuestionResponse(t, post(simpleTestBody), 500, `{"error":"Internal Server Error"}`)
 }
