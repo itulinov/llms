@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import {
     addAnswer,
     changeAnswer,
+    getQuestionTypes,
     moveAnswer,
     newAnswerId,
     parseAnswerNumber,
@@ -22,6 +24,24 @@ import {
 } from '../admin/src/Questions/helpers.js'
 import { saveQuestion } from '../admin/src/Questions/questionSave.js'
 import { structureApi } from '../admin/src/structure-api.js'
+
+test('Примеры README сохраняются через форму без изменения документа', () => {
+    const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+    const examples = readme.matchAll(/^```json question\r?\n(.+?)^```\r?$/gms)
+    const types = []
+    for (const [, raw] of examples) {
+        const body = JSON.parse(raw)
+        types.push(body.type)
+        const record = { ...structuredClone(body), id: 'id', revision: 1 }
+        checkQuestionResponse(record, record.id)
+        const draft = getQuestionDraft(record)
+        assert.deepEqual(getQuestionBody(draft, newQuestion()), body, body.type)
+        assert.deepEqual(getQuestionBody(draft, record), {
+            ...body, revision: record.revision
+        }, body.type)
+    }
+    assert.deepEqual(types.sort(), Object.values(getQuestionTypes()).sort())
+})
 
 test('Новый вопрос получает собственный пустой документ версии 1', () => {
     const record = newQuestion()

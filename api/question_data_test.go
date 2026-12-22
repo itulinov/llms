@@ -3,7 +3,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
+	"os"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -43,6 +47,37 @@ func roundTripQuestionData(t *testing.T, kind questionType, raw, expected string
 		t.Fatalf("повторное чтение %s: %#v, ошибка %v", encoded, reloaded, problem)
 	}
 	return data
+}
+
+func TestQuestionDataREADME(t *testing.T) {
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Те же блоки json question читает tests/questions.test.mjs.
+	examples := regexp.MustCompile("(?ms)^```json question\\r?\\n(.+?)^```\\r?$")
+	var types []questionType
+	for i, match := range examples.FindAllStringSubmatch(string(readme), -1) {
+		req := httptest.NewRequest("POST", questionsPath, strings.NewReader(match[1]))
+		var in questionUpdateInput
+		if problem := decodeQuestion(req, &in); problem != nil {
+			t.Fatalf("пример %d в README.md: %v", i+1, problem)
+		}
+		types = append(types, in.Type)
+		t.Run(string(in.Type), func(t *testing.T) {
+			if _, problem := validateActiveQuestion(in.questionInput); problem != nil {
+				t.Fatal(problem)
+			}
+			raw := string(in.Data)
+			roundTripQuestionData(t, in.Type, raw, raw)
+		})
+	}
+	slices.Sort(types)
+	want := []questionType{questionGapFill, questionMatchItem, questionMultipleChoice,
+		questionMultipleResponse, questionNumerical, questionOrder}
+	if !slices.Equal(types, want) {
+		t.Fatalf("в README.md нужен один пример каждого типа, получено %v", types)
+	}
 }
 
 func TestQuestionDataRoundTrip(t *testing.T) {
