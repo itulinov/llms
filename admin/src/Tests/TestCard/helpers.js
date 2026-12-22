@@ -50,6 +50,9 @@ export function findTestField(form, field, card) {
     const name = key === 'time_limit_seconds' ? 'time_limit_minutes' : key
     const controls = page.querySelectorAll('[name], [data-field]')
     for (const control of controls) {
+        if (control.type === 'radio' && !control.checked) {
+            continue
+        }
         if (control.name === name || control.dataset.field === name) {
             return control
         }

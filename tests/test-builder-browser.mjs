@@ -278,6 +278,194 @@ async function checkCreate(browser) {
     await page.close()
 }
 
+async function checkDisplay(browser) {
+    const { page, card, writes, errors } = await openAdmin(browser)
+    const name = 'Настройки прохождения'
+    await button(page, 'Новая запись').click()
+    await field(card, 'Название').fill(name)
+    await field(card, 'Срок прохождения (дн.)').fill('7')
+    const display = button(card, 'Отображение')
+    await display.click()
+    const mode = card.getByRole('combobox', { name: 'Переход между вопросами' })
+    const policy = value => card.locator('input[type=radio][value=' + value + ']')
+    const result = card.getByRole('checkbox', {
+        name: 'Показывать результат после завершения'
+    })
+    const details = card.getByRole('group', { name: 'Состав результата' })
+    const flags = await details.getByRole('checkbox').all()
+    const hint = card.getByText(/Если задан срок прохождения/)
+    assert.equal(flags.length, 5)
+    assert.equal(await mode.inputValue(), 'sequential')
+    assert.ok(await policy('hard').isChecked())
+    assert.ok(await hint.isHidden())
+    assert.ok(await result.isChecked())
+    await mode.selectOption('free')
+    for (const label of [
+        'Разрешить возврат к предыдущим вопросам',
+        'Разрешить пропуск вопросов',
+        'Показывать название раздела',
+        'Показывать номер вопроса',
+        'Показывать прогресс прохождения',
+        'Показывать оставшееся время при наличии ограничения'
+    ]) {
+        const flag = card.getByRole('checkbox', { name: label })
+        assert.ok(await flag.isChecked())
+        await flag.uncheck()
+    }
+
+    const defaults = [true, true, true, false, false]
+    for (const [index, flag] of flags.entries()) {
+        assert.ok(await flag.isEnabled())
+        assert.equal(await flag.isChecked(), defaults[index])
+        await flag.click()
+    }
+    await result.uncheck()
+    for (const [index, flag] of flags.entries()) {
+        assert.ok(await flag.isDisabled())
+        assert.equal(await flag.isChecked(), !defaults[index])
+    }
+    const save = button(card, 'Сохранить')
+    const finish = button(card, 'Сохранить и закрыть')
+    const cases = [['soft', save], ['require_full_time', finish]]
+    for (const [value, action] of cases) {
+        await policy(value).check()
+        assert.ok(await hint.isVisible())
+        await action.click()
+        await checkError(card, 'Длительность (мин.)', /политики времени/)
+        assert.equal(writes.length, 0)
+        await display.click()
+        assert.ok(await policy(value).isChecked())
+        assert.equal(await mode.inputValue(), 'free')
+        assert.ok(await flags[0].isDisabled())
+    }
+    await button(card, 'Общие сведения').click()
+    await field(card, 'Длительность (мин.)').fill('1,5')
+    await display.click()
+    await save.click()
+    await card.getByText('Тест сохранён').waitFor()
+    assert.equal(await display.getAttribute('aria-current'), 'page')
+    await checkGuard(page, false)
+    assert.equal(writes.length, 1)
+    const [{ method, body }] = writes
+    assert.equal(method, 'POST')
+    assert.equal(body.time_limit_seconds, 90)
+    assert.equal(body.data.deadline_policy, 'require_full_time')
+    assert.deepEqual(body.data.navigation, {
+        mode: 'free', allow_back: false, allow_skip: false
+    })
+    assert.deepEqual(body.data.display, {
+        show_section_name: false, show_question_number: false,
+        show_progress: false, show_timer: false
+    })
+    assert.deepEqual(body.data.results, {
+        show_result: false, show_points: false, show_percent: false,
+        show_grade: false, show_correct_answers: true, show_feedback: true
+    })
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    await row(page, name).dblclick()
+    await display.click()
+    assert.ok(await policy('require_full_time').isChecked())
+    assert.equal(await mode.inputValue(), 'free')
+    assert.ok(await flags[4].isDisabled())
+    await result.check()
+    for (const [index, flag] of flags.entries()) {
+        assert.ok(await flag.isEnabled())
+        assert.equal(await flag.isChecked(), !defaults[index])
+    }
+    await checkGuard(page, true)
+    const soft = policy('soft')
+    await soft.check()
+    await button(card, 'Описание').click()
+    const problem = {
+        field: 'data.deadline_policy', message: 'Проверьте политику времени'
+    }
+    await page.route('**/api/admin/tests/*', route =>
+        route.fulfill({ status: 400, json: problem }), { times: 1 })
+    await finish.click()
+    await card.getByRole('alert').filter({ hasText: problem.message }).waitFor()
+    assert.equal(await display.getAttribute('aria-current'), 'page')
+    assert.ok(await soft.evaluate(node => node === document.activeElement))
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    assert.equal(writes[1].method, 'PUT')
+    assert.deepEqual(writes[1].body.data, {
+        ...body.data, deadline_policy: 'soft',
+        results: { ...body.data.results, show_result: true }
+    })
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkDescription(browser) {
+    const { page, card, writes, record, errors } = await openAdmin(browser)
+    const source = row(page, title)
+    await source.dblclick()
+    const description = button(card, 'Описание')
+    const display = button(card, 'Отображение')
+    const save = button(card, 'Сохранить')
+    await display.click()
+    await card.getByRole('checkbox', { name: 'Показывать прогресс прохождения' })
+        .uncheck()
+    await description.click()
+    const texts = {
+        description: '  <b>Текст</b> & описание\n\nВторая строка  ',
+        instructions: '\tПрочтите инструкцию.\n\n',
+        completion_message: '\nГотово!\nСпасибо за ответы. '
+    }
+    const content = field(card, 'Описание теста')
+    const instructions = field(card, 'Инструкция перед началом прохождения')
+    const fields = [
+        [content, texts.description],
+        [instructions, texts.instructions],
+        [field(card, 'Сообщение после завершения'), texts.completion_message]
+    ]
+    assert.equal(await card.locator('textarea:visible').count(), 3)
+    for (const [input, text] of fields) {
+        assert.equal(await input.inputValue(), '')
+        await input.fill(text)
+    }
+    await display.click()
+    const problem = {
+        field: 'data.instructions', message: 'Проверьте инструкцию'
+    }
+    await page.route('**/api/admin/tests/' + record.id, route =>
+        route.fulfill({ status: 400, json: problem }), { times: 1 })
+    await save.click()
+    await card.getByRole('alert').filter({ hasText: problem.message }).waitFor()
+    assert.equal(await description.getAttribute('aria-current'), 'page')
+    const focused = await instructions.evaluate(node => node.matches(':focus'))
+    assert.ok(focused)
+    for (const [input, text] of fields) {
+        assert.equal(await input.inputValue(), text)
+    }
+    await save.click()
+    await card.getByText('Тест сохранён').waitFor()
+    assert.equal(await description.getAttribute('aria-current'), 'page')
+    assert.equal(writes.length, 1)
+    const [{ method, body }] = writes
+    assert.equal(method, 'PUT')
+    assert.deepEqual(body.data, {
+        ...record.data, ...texts,
+        display: { ...record.data.display, show_progress: false }
+    })
+    await checkGuard(page, false)
+    await button(card, 'Закрыть карточку').click()
+    await card.waitFor({ state: 'hidden' })
+    await source.dblclick()
+    await description.click()
+    for (const [input, text] of fields) {
+        assert.equal(await input.inputValue(), text)
+    }
+    await content.fill('')
+    await checkGuard(page, true)
+    await button(card, 'Сохранить и закрыть').click()
+    await card.waitFor({ state: 'hidden' })
+    assert.deepEqual(writes[1].body.data, { ...body.data, description: '' })
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkEdit(browser) {
     const { page, card, record, writes, errors } = await openAdmin(browser)
     const source = row(page, title)
@@ -503,6 +691,12 @@ async function checkMobile(browser) {
     }
 
     await field(card, 'Длительность (мин.)').fill('0,05')
+    await button(card, 'Отображение').tap()
+    await card.getByRole('radio', { name: /После запуска/ }).tap()
+    assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth))
+    await button(card, 'Описание').tap()
+    await field(card, 'Описание теста').fill('Описание\nтеста')
+    assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth))
     const problem = { field: 'sections[1].name', message: 'Проверьте раздел' }
     await page.route('**/api/admin/tests/' + record.id, route =>
         route.fulfill({ status: 400, json: problem }), { times: 1 })
@@ -523,6 +717,10 @@ try {
     browser = await firefox.launch()
     await checkCreate(browser)
     console.log('PASS Firefox: таблица, вкладки, проверка полей, POST и PUT')
+    await checkDisplay(browser)
+    console.log('PASS Firefox: отображение, результаты и политика времени')
+    await checkDescription(browser)
+    console.log('PASS Firefox: описание, переносы строк и сохранение с вкладки')
     await checkEdit(browser)
     console.log('PASS Firefox: метаданные, точная длительность и защита закрытия')
     await checkConflict(browser)

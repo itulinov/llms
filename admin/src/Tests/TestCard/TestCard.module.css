@@ -3,13 +3,6 @@
     color: #536884;
 }
 
-.form h2 {
-    margin: 0 0 16px;
-    font-size: 15px;
-    color: #202b3b;
-    overflow-wrap: anywhere;
-}
-
 .form [aria-invalid='true'] {
     outline: 1px solid #ac3434;
     outline-offset: 1px;

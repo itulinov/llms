@@ -113,7 +113,8 @@ func validateTestInput(root *questionObject, creating bool) (*testInput, *testEr
 			return nil, invalidTestField("completion_period_days", "Укажите срок прохождения от 1 до 2147483647 целых дней")
 		}
 		if in.Data.DeadlinePolicy != "hard" && in.TimeLimitSeconds == nil {
-			return nil, invalidTestField("time_limit_seconds", "Для выбранной политики времени укажите длительность теста")
+			return nil, invalidTestField("time_limit_seconds",
+				"Для выбранной политики времени укажите длительность теста или уберите срок прохождения")
 		}
 	}
 	if days := in.ResultValidityDays; days != nil && !validTestInteger(*days) {

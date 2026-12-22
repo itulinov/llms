@@ -872,7 +872,13 @@ func testBuilderUpdate(t *testing.T, ctx context.Context, pool *pgxpool.Pool, ad
 	percent, seconds, days, validity := testNumber("75.5"), 75, 4, 300
 	next.PassingPercent, next.TimeLimitSeconds = &percent, &seconds
 	next.CompletionPeriodDays, next.ResultValidityDays = &days, &validity
-	next.Data.Instructions, next.Data.Navigation.AllowSkip = "Правила", false
+	next.Data.Description = "  <Описание>\n\nТест  "
+	next.Data.Instructions = " Правила\r\n\tпрохождения\n"
+	next.Data.CompletionMessage = "\nГотово!  "
+	next.Data.Navigation = testNavigation{Mode: "free", AllowBack: true, AllowSkip: false}
+	next.Data.Display.ShowTimer = false
+	next.Data.Results = testResults{ShowPoints: true, ShowFeedback: true}
+	next.Data.DeadlinePolicy = "soft"
 	next.Data.GradingScale = testGradingScale{Enabled: true, Boundaries: []testGradeBoundary{
 		{Percent: "0", Grade: "Повторить"}, {Percent: "80", Grade: "Хорошо"},
 	}}

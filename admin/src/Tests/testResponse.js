@@ -2,7 +2,7 @@ import {
     getQuestionStatusLabels,
     getQuestionTypeLabels
 } from '../Questions/helpers.js'
-import { getTestStatusLabels } from './helpers.js'
+import { getDeadlinePolicies, getTestStatusLabels } from './helpers.js'
 import { isTestInteger } from './numbers.js'
 
 export function isTestUUID(value) {
@@ -77,8 +77,9 @@ function hasNavigation(nav, inherit) {
 
 function hasSettings(data) {
     const { deadline_policy, display, results, grading_scale } = data
-    const policy = deadline_policy === 'hard' || deadline_policy === 'soft' ||
-        deadline_policy === 'require_full_time'
+    const policies = getDeadlinePolicies()
+    const policy = isText(deadline_policy) &&
+        Object.hasOwn(policies, deadline_policy)
     const texts = isText(data.description) && isText(data.completion_message)
     return policy && texts && hasNavigation(data.navigation, false) &&
         isFlag(display?.show_section_name) &&

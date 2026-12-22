@@ -5,14 +5,14 @@ import CardHeader from '../../RecordCard/CardHeader'
 import CardMessage from '../../RecordCard/CardMessage'
 import ConfirmationDialog from '../../RecordCard/ConfirmationDialog'
 import { useTest } from '../useTest'
-import GeneralFields from './GeneralFields'
+import TestPanels from './TestPanels'
 import { getTestPages } from './helpers'
 import styles from './TestCard.module.css'
 
 export default function TestCard(props) {
     const { onClose, onOpenRelated, closePrompt } = props
     const model = useTest(props)
-    const { saved, card, update, error, page, setPage, save, busy } = model
+    const { saved, card, error, page, setPage, save, busy } = model
     const formId = React.useId()
     if (!saved) {
         return (
@@ -24,16 +24,6 @@ export default function TestCard(props) {
 
     const title = saved.id ? saved.name + ' — Тест' : 'Новый тест'
     const sections = getTestPages(card)
-    const hideGeneral = page !== 'general'
-    const entries = Object.entries(sections)
-    const panels = entries.map(([id, item]) => {
-        const hidden = page !== id
-        return (
-            <h2 key={id} hidden={hidden} data-page={id} tabIndex={-1}>
-                {item.label}
-            </h2>
-        )
-    })
     const actions = (
         <Button type="button" disabled={busy} onClick={model.addSection}>
             + Новый раздел
@@ -49,10 +39,7 @@ export default function TestCard(props) {
             <CardMessage id={model.errorId} error={error} status={model.notice} />
             <form className={styles.form} ref={model.form} id={formId}
                 onSubmit={save} onInvalidCapture={model.showInvalidField}>
-                <div hidden={hideGeneral} data-page="general">
-                    <GeneralFields card={card} saved={saved} update={update} />
-                </div>
-                {panels}
+                <TestPanels model={model} sections={sections} />
             </form>
             <ConfirmationDialog prompt={model.prompt} />
         </RecordCard>

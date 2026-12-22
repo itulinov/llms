@@ -16,6 +16,14 @@ export function getTestStatusLabels() {
     }
 }
 
+export function getDeadlinePolicies() {
+    return {
+        hard: 'hard',
+        soft: 'soft',
+        require_full_time: 'require_full_time'
+    }
+}
+
 const publicationDate = new Intl.DateTimeFormat('ru-RU')
 
 export function formatTestPublication(record) {
@@ -52,6 +60,7 @@ export function newTestSection(name = 'Основной') {
 export function newTest() {
     const createKey = newUUID()
     const main = newTestSection()
+    const policies = getDeadlinePolicies()
     return {
         createKey,
         name: '',
@@ -86,7 +95,7 @@ export function newTest() {
                 show_correct_answers: false,
                 show_feedback: false
             },
-            deadline_policy: 'hard',
+            deadline_policy: policies.hard,
             require_all_sections: false,
             grading_scale: { enabled: false, boundaries: [] }
         },
@@ -242,6 +251,16 @@ export function getTestBody(card, saved) {
     const period = card.completion_period_days
     const term = card.result_validity_days
     const completion = parseTestInteger(period, 'completion_period_days')
+    const policies = getDeadlinePolicies()
+    const needsTimer = completion !== null &&
+        card.data.deadline_policy !== policies.hard
+    if (needsTimer && fields.time_limit_seconds === null) {
+        const message = 'Для выбранной политики времени укажите длительность ' +
+            'теста или уберите срок прохождения'
+        const error = new RangeError(message)
+        error.field = 'time_limit_seconds'
+        throw error
+    }
     const validity = parseTestInteger(term, 'result_validity_days')
     const scale = card.data.grading_scale
     const boundaries = scale.boundaries.map(getBoundaryBody)

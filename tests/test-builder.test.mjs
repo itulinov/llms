@@ -174,8 +174,11 @@ test('Меню и переход к ошибке учитывают текущи
         ['sections[1].items[0].points', 'structure'],
         ['data.deadline_policy', 'display'],
         ['data.navigation.mode', 'display'],
+        ['data.display.show_timer', 'display'],
+        ['data.results.show_feedback', 'display'],
         ['data.grading_scale.boundaries[1].percent', 'scale'],
         ['data.require_all_sections', 'scale'],
+        ['data.description', 'description'],
         ['data.instructions', 'description'],
         ['data.completion_message', 'description']
     ]) {
@@ -225,6 +228,84 @@ test('Новая карточка получает независимые нас
     first.sections[0].data.navigation.mode = 'free'
     assert.equal(second.data.navigation.allow_back, true)
     assert.equal(second.sections[0].data.navigation.mode, null)
+})
+
+test('Начальные настройки отображения и пустые тексты попадают в POST', () => {
+    const saved = newTest()
+    const card = getTestDraft(saved)
+    const { data } = getTestBody(card, saved)
+    assert.deepEqual(data.navigation, {
+        mode: 'sequential', allow_back: true, allow_skip: true
+    })
+    assert.deepEqual(data.display, {
+        show_section_name: true, show_question_number: true,
+        show_progress: true, show_timer: true
+    })
+    assert.deepEqual(data.results, {
+        show_result: true, show_points: true, show_percent: true,
+        show_grade: true, show_correct_answers: false, show_feedback: false
+    })
+    assert.equal(data.deadline_policy, 'hard')
+    assert.equal(data.description, '')
+    assert.equal(data.instructions, '')
+    assert.equal(data.completion_message, '')
+})
+
+test('PUT сохраняет настройки скрытого результата и точный текст', () => {
+    const saved = savedTest()
+    const original = getTestDraft(saved)
+    const card = getTestDraft(saved)
+    const results = {
+        show_result: false, show_points: false, show_percent: true,
+        show_grade: false, show_correct_answers: true, show_feedback: true
+    }
+    const changes = {
+        results,
+        navigation: { mode: 'free', allow_back: false, allow_skip: true },
+        display: { ...card.data.display, show_question_number: false },
+        deadline_policy: 'require_full_time',
+        description: '  <Текст> & описание\n\n',
+        instructions: '\tНачало\r\n\r\nКонец  ',
+        completion_message: '\nГотово!\n'
+    }
+    Object.assign(card.data, changes)
+    assert.equal(isTestChanged(original, card), true)
+    const body = getTestBody(card, saved)
+    assert.deepEqual(body.data, { ...saved.data, ...changes })
+    assert.deepEqual(getTestDraft(saved), original)
+    const reopened = getTestDraft({ ...saved, ...body })
+    assert.deepEqual(reopened, card)
+    reopened.data.results.show_result = true
+    const next = getTestBody(reopened, saved)
+    assert.deepEqual(next.data.results, { ...results, show_result: true })
+    assert.equal(body.data.results.show_result, false)
+})
+
+test('Срок и политика времени определяют обязательность таймера теста', () => {
+    const saved = newTest()
+    const card = getTestDraft(saved)
+    card.sections[0].time_limit_minutes = '5'
+    card.result_validity_days = '30'
+    for (const policy of ['hard', 'soft', 'require_full_time']) {
+        card.data.deadline_policy = policy
+        for (const period of ['', '7']) {
+            card.completion_period_days = period
+            card.time_limit_minutes = '  '
+            if (period && policy !== 'hard') {
+                assert.throws(() => getTestBody(card, saved), {
+                    field: 'time_limit_seconds', message: /длительность теста/
+                })
+            } else {
+                const body = getTestBody(card, saved)
+                assert.equal(body.time_limit_seconds, null)
+                assert.equal(body.data.deadline_policy, policy)
+            }
+            card.time_limit_minutes = '0,05'
+            const body = getTestBody(card, saved)
+            assert.equal(body.time_limit_seconds, 3)
+            assert.equal(body.data.deadline_policy, policy)
+        }
+    }
 })
 
 test('Черновик, сведения вопросов и версия сервера разделены', () => {
@@ -430,6 +511,10 @@ test('Проверка полной карточки отклоняет повр
         [record.data, 'display', {}],
         [record.data, 'results', null],
         [record.data, 'navigation', null],
+        [record.data, 'deadline_policy', 'other'],
+        [record.data, 'deadline_policy', ['soft']],
+        [record.data.results, 'show_grade', 'false'],
+        [record.data, 'completion_message', null],
         [record.data.grading_scale.boundaries[1], 'percent', '50'],
         [record.sections[0].data.navigation, 'allow_skip', 0],
         [record.sections[0], 'selection_count', null],

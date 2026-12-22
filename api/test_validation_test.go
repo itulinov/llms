@@ -247,6 +247,27 @@ func TestBuilderStatusReadinessAndPublication(t *testing.T) {
 	}
 }
 
+func TestBuilderHiddenResults(t *testing.T) {
+	// При отключении результата пропущенные флаги получают обычные значения
+	// по умолчанию, а переданные остаются в документе до повторного включения.
+	const data = `{"schema_version":1,"results":{"show_result":false,
+		"show_points":false,"show_correct_answers":true,"show_feedback":true}}`
+	raw := strings.Replace(builderInputJSON, minimalTestDocument, data, 1)
+	in := checkBuilderInput(t, []byte(raw), "")
+	want := testResults{ShowPercent: true, ShowGrade: true, ShowCorrectAnswers: true, ShowFeedback: true}
+	if in.Data.Results != want {
+		t.Fatalf("потеряны настройки скрытого результата: %+v", in.Data.Results)
+	}
+	in.Data.Results.ShowResult = true
+	want.ShowResult = true
+	saved := checkBuilderInput(t, builderJSON(t, in), "")
+	if saved.Data.Results != want {
+		t.Fatalf("изменились настройки при включении результата: %+v", saved.Data.Results)
+	}
+	invalid := strings.Replace(raw, `"show_feedback":true`, `"show_feedback":"true"`, 1)
+	checkBuilderInput(t, []byte(invalid), "data.results.show_feedback")
+}
+
 func TestBuilderDeadlinePolicy(t *testing.T) {
 	for _, policy := range []string{"hard", "soft", "require_full_time"} {
 		for _, hasPeriod := range []bool{false, true} {
@@ -264,7 +285,14 @@ func TestBuilderDeadlinePolicy(t *testing.T) {
 					if policy != "hard" && hasPeriod && !hasTimer {
 						field = "time_limit_seconds"
 					}
-					checkBuilderInput(t, builderJSON(t, in), field)
+					raw := builderJSON(t, in)
+					checkBuilderInput(t, raw, field)
+					created, problem := validateTestInput(readTestRoot(raw), true)
+					if field != "" {
+						checkTestProblem(t, problem, "test_validation_failed", field)
+					} else if problem != nil || created.Data.DeadlinePolicy != policy {
+						t.Fatalf("политика времени при создании: %+v, %v", created, problem)
+					}
 				})
 			}
 		}
