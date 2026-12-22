@@ -19,10 +19,6 @@
     gap: 8px;
 }
 
-.group {
-    display: grid;
-}
-
 .root nav button {
     height: 22px;
     margin: 0;
@@ -36,7 +32,7 @@
     transition: background-color 150ms, color 150ms;
 }
 
-.root nav button.active {
+.root nav button[aria-current="page"] {
     background: #f5f7ff;
     color: #315cff;
     box-shadow: inset 3px 0 currentColor;
@@ -47,7 +43,7 @@
     color: #194a9d;
 }
 
-.root nav button.active:hover {
+.root nav button[aria-current="page"]:hover {
     background: #e2ebff;
 }
 
@@ -66,10 +62,6 @@
     .heading {
         height: 36px;
         padding: 0 8px;
-    }
-    .group {
-        display: flex;
-        flex-wrap: wrap;
     }
     .root nav button {
         padding: 0 8px;

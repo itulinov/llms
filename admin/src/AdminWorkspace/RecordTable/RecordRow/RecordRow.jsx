@@ -1,21 +1,24 @@
-import React from 'react'
+import React from "react"
 import styles from './RecordRow.module.css'
 import RecordCell from './RecordCell'
+import { getRowStateByEntity } from './helpers'
 
 export default function RecordRow({
     row,
-    label,
-    dismissed,
+    entity,
     columns,
     selectedId,
     onSelect,
     onOpen
 }) {
+    const [[labelField]] = columns
+    const label = row[labelField]
+    const { description, dismissed } = getRowStateByEntity(entity, row)
     const className = dismissed
         ? styles.root + ' ' + styles.dismissed
         : styles.root
-    const description = dismissed ? 'Уволен' : undefined
     const selected = row.id === selectedId
+
     function select() {
         onSelect(row.id)
     }
@@ -41,7 +44,14 @@ export default function RecordRow({
             onDoubleClick={open}
             onKeyDown={handleKeyDown}>
             {columns.map(([field], index) => (
-                <RecordCell key={field} field={field} index={index} row={row} />
+                <RecordCell
+                    key={field}
+                    entity={entity}
+                    row={row}
+                    field={field}
+                    index={index}
+                    description={description}
+                />
             ))}
         </tr>
     )

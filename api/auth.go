@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -108,7 +109,11 @@ func (a *authService) csrf(next http.Handler) http.Handler {
 				fail(w, 403)
 				return
 			}
-			body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
+			limit := int64(8192)
+			if isQuestionWrite(r) {
+				limit = 1 << 20
+			}
+			body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 			if e != nil {
 				fail(w, 413)
 				return
@@ -124,7 +129,7 @@ func (a *authService) csrf(next http.Handler) http.Handler {
 					return
 				}
 			}
-			r.Body = io.NopCloser(strings.NewReader(string(body)))
+			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		next.ServeHTTP(w, r)
 	})

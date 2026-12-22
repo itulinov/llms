@@ -1,0 +1,921 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import {
+    addAnswer,
+    changeAnswer,
+    getQuestionTypes,
+    moveAnswer,
+    newAnswerId,
+    parseAnswerNumber,
+    removeAnswer
+} from '../admin/src/Questions/answers.js'
+import {
+    getTypeChange,
+    getTypeWarningByLoss
+} from '../admin/src/Questions/conversion.js'
+import {
+    checkQuestionResponse,
+    getQuestionBody,
+    getQuestionDraft,
+    getQuestionOptionsByType,
+    isQuestionChanged,
+    newQuestion
+} from '../admin/src/Questions/helpers.js'
+import { saveQuestion } from '../admin/src/Questions/questionSave.js'
+import { structureApi } from '../admin/src/structure-api.js'
+
+function savedRecord(question, revision = 1) {
+    const time = '2026-12-22T10:00:00Z'
+    return {
+        ...question, id: 'a', revision,
+        answers_count: question.data.answers.length, tests_count: 0,
+        created_at: time, updated_at: time, created_by: null, updated_by: null
+    }
+}
+
+test('Примеры README сохраняются через форму без изменения документа', () => {
+    const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+    const examples = readme.matchAll(/^```json question\r?\n(.+?)^```\r?$/gms)
+    const types = []
+    for (const [, raw] of examples) {
+        const body = JSON.parse(raw)
+        types.push(body.type)
+        const record = savedRecord(structuredClone(body))
+        checkQuestionResponse(record, record.id)
+        const draft = getQuestionDraft(record)
+        assert.deepEqual(getQuestionBody(draft, newQuestion()), body, body.type)
+        assert.deepEqual(getQuestionBody(draft, record), {
+            ...body, revision: record.revision
+        }, body.type)
+    }
+    assert.deepEqual(types.sort(), Object.values(getQuestionTypes()).sort())
+})
+
+test('Новый вопрос получает собственный пустой документ версии 1', () => {
+    const { createKey, ...record } = newQuestion()
+    assert.match(createKey, uuidV4)
+    const expected = {
+        code: '', title: '', type: 'multiple_choice', status: 'draft',
+        content: '', default_points: 1,
+        data: {
+            schema_version: 1,
+            answers: [],
+            settings: { shuffle_answers: false },
+            grading: {},
+            feedback: { correct: '', incorrect: '' },
+            comment: ''
+        }
+    }
+    assert.deepEqual(record, expected)
+    record.data.settings.shuffle_answers = true
+    record.data.answers.push({})
+    record.data.feedback.correct = 'Верно'
+    const { createKey: next, ...another } = newQuestion()
+    assert.notEqual(createKey, next)
+    assert.deepEqual(another, expected)
+    assert.deepEqual(getQuestionOptionsByType('multiple_response'), {
+        settings: { shuffle_answers: false, max_choices: null }, grading: {}
+    })
+    assert.deepEqual(getQuestionOptionsByType('gap_fill'), {
+        settings: {}, grading: { case_sensitive: false, trim_spaces: true }
+    })
+    for (const type of ['numerical_fill_in_blank', 'match_item', 'order']) {
+        const options = getQuestionOptionsByType(type)
+        assert.deepEqual(options, { settings: {}, grading: {} })
+    }
+})
+
+test('POST и PUT включают только поля формы и ожидаемую редакцию', () => {
+    const initial = newQuestion()
+    const draft = getQuestionDraft(initial)
+    draft.title = 'Новый вопрос'
+    const post = getQuestionBody(draft, initial)
+    const { createKey, ...fields } = initial
+    assert.deepEqual(post, {
+        ...fields, code: null, content: null, title: draft.title
+    })
+
+    const record = {
+        ...post, id: 'id', revision: 27, answers_count: 0, tests_count: 5,
+        created_at: '2026-12-22T12:00:00Z', created_by: 'admin',
+        updated_at: '2026-12-22T15:00:00Z', updated_by: 'editor'
+    }
+    const original = getQuestionDraft(record)
+    assert.deepEqual(original, draft)
+    const content = '  Строка 1\nСтрока 2  '
+    const edited = { ...original, code: '0001', content }
+    const put = getQuestionBody(edited, record)
+    assert.deepEqual(put, { ...post, code: '0001', content, revision: 27 })
+    assert.equal(isQuestionChanged(original, edited), true)
+    assert.equal(isQuestionChanged(original, draft), false)
+    const copy = structuredClone(draft)
+    copy.data.comment = 'Черновик'
+    assert.equal(isQuestionChanged(original, copy), true)
+    copy.data.comment = ''
+    assert.equal(isQuestionChanged(original, copy), false)
+})
+
+function setupSave(t, count = 5) {
+    const saved = {
+        ...savedRecord(newQuestion(), 7), title: 'Вопрос',
+        status: 'active', tests_count: count
+    }
+    const card = { ...getQuestionDraft(saved), status: 'archive' }
+    const calls = []
+    const replies = []
+    const prompts = []
+    const ask = prompt => {
+        prompts.push(prompt)
+        return true
+    }
+    const { signal } = new AbortController()
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        assert.equal(url, '/api/admin/questions/a')
+        const body = options.body && JSON.parse(options.body)
+        calls.push({ method: options.method, body })
+        const reply = replies.shift()
+        assert.ok(reply, 'Лишний запрос')
+        if (reply instanceof Error) {
+            throw reply
+        }
+        return reply
+    })
+    const params = { card, saved, ask, signal }
+    return { params, calls, prompts, replies }
+}
+
+function confirmStatus(count) {
+    const error = 'question_status_confirmation_required'
+    return Response.json({ error, tests_count: count }, { status: 409 })
+}
+
+test('Подтверждение нужно только при выходе из активного статуса', async t => {
+    const { params, calls, prompts, replies } = setupSave(t)
+    const statuses = ['active', 'draft', 'archive']
+    for (const from of statuses) {
+        for (const to of statuses) {
+            params.saved.status = from
+            params.card.status = to
+            const record = { ...params.saved, status: to, revision: 8 }
+            replies.push(Response.json(record))
+            const result = await saveQuestion(params)
+            assert.deepEqual(result, { record, written: true })
+            const required = from === 'active' && to !== from
+            const expected = required ? { tests_count: 5 } : undefined
+            assert.equal(prompts.length, Number(required))
+            prompts.length = 0
+            const { body, method } = calls.pop()
+            assert.equal(method, 'PUT')
+            assert.equal(body.revision, 7)
+            assert.deepEqual(body.confirmation, expected)
+        }
+    }
+})
+
+test('Каждое новое число размещений требует подтверждения', async t => {
+    const { params, calls, prompts, replies } = setupSave(t, 0)
+    const record = {
+        ...params.saved, status: 'archive', tests_count: 0, revision: 8
+    }
+    replies.push(confirmStatus(1), confirmStatus(11), Response.json(record))
+    const result = await saveQuestion(params)
+    assert.deepEqual(result, { record, written: true })
+    assert.equal(prompts.length, 2)
+    assert.match(prompts[0].message, /в 1 тесте\./)
+    assert.match(prompts[1].message, /в 11 тестах\./)
+    const initial = getQuestionBody(params.card, params.saved)
+    assert.deepEqual(calls.map(call => call.body), [
+        initial,
+        { ...initial, confirmation: { tests_count: 1 } },
+        { ...initial, confirmation: { tests_count: 11 } }
+    ])
+    assert.equal(params.saved.revision, 7)
+    assert.equal(params.card.confirmation, undefined)
+})
+
+test('Отмена повторного предупреждения не отправляет ещё один PUT', async t => {
+    const { params, calls, replies } = setupSave(t)
+    params.card.status = 'draft'
+    params.card.data = { ...params.card.data, comment: 'Локальная правка' }
+    const before = structuredClone(params.card)
+    replies.push(confirmStatus(9))
+    params.ask = prompt => {
+        assert.equal(prompt.confirm, 'Перевести в черновик')
+        return !prompt.message.includes('9 тестах')
+    }
+    const result = await saveQuestion(params)
+    assert.deepEqual(result, { restoreStatus: true })
+    assert.equal(calls.length, 1)
+    assert.deepEqual(params.card, before)
+})
+
+test('Некорректный счётчик HTTP 409 не вызывает повторную запись', async t => {
+    const { params, calls, prompts, replies } = setupSave(t, 0)
+    for (const count of [undefined, '1', 0, -1, 0.5]) {
+        replies.push(confirmStatus(count))
+        await assert.rejects(saveQuestion(params), { status: 409 })
+    }
+    assert.equal(calls.length, 5)
+    assert.deepEqual(prompts, [])
+})
+
+test('Оборванный HTTP 201 повторяется с прежним ключом только для POST', async t => {
+    const saved = newQuestion()
+    const card = { ...getQuestionDraft(saved), title: 'Пробный вопрос' }
+    const body = getQuestionBody(card, saved)
+    const record = savedRecord(body)
+    const { signal } = new AbortController()
+    const responses = [
+        new Response('{"id":', { status: 201 }),
+        Response.json(record, { status: 201 }),
+        Response.json({ ...record, revision: 2 })
+    ]
+    const fetch = t.mock.method(globalThis, 'fetch', async () => responses.shift())
+    await assert.rejects(saveQuestion({ saved, card, signal }), /прочитать ответ/)
+    const result = await saveQuestion({ saved, card, signal })
+    assert.deepEqual(result, { record, written: true })
+    await saveQuestion({ saved: result.record, card, signal })
+    const calls = fetch.mock.calls.map(call => call.arguments[1])
+    assert.deepEqual(calls.map(call => call.method), ['POST', 'POST', 'PUT'])
+    assert.deepEqual(calls.map(call => call.headers['Idempotency-Key']),
+        [saved.createKey, saved.createKey, undefined])
+    assert.equal(calls[0].body, calls[1].body)
+    assert.ok(!('createKey' in body))
+})
+
+test('После обрыва связи правки и UUID сохраняются до явного повтора', async t => {
+    const { params, calls, prompts, replies } = setupSave(t)
+    const answers = addAnswer(params.card.type, [])
+    answers[0].text = 'Новая строка\nответа'
+    params.card.data = { ...params.card.data, answers }
+    const before = structuredClone(params.card)
+    const updated = {
+        ...params.saved, ...getQuestionBody(before, params.saved),
+        revision: 8, answers_count: answers.length
+    }
+    replies.push(new TypeError('Нет связи'), Response.json(updated))
+    await assert.rejects(saveQuestion(params), /Нет связи/)
+    assert.equal(calls.length, 1)
+    assert.equal(params.saved.revision, 7)
+    assert.deepEqual(params.card, before)
+    const result = await saveQuestion(params)
+    assert.deepEqual(result, { record: updated, written: true })
+    assert.equal(prompts.length, 2)
+    assert.equal(calls.length, 2)
+    assert.deepEqual(calls[1], calls[0])
+    assert.deepEqual(calls[1].body.data.answers, answers)
+})
+
+test('Конфликт после подтверждения не перезаписывает вопрос', async t => {
+    const { params, calls, replies } = setupSave(t)
+    const conflict = { error: 'question_revision_conflict' }
+    const stale = () => Response.json(conflict, { status: 409 })
+    const before = structuredClone(params.card)
+    const newer = { ...params.saved, title: 'Актуальный вопрос', revision: 9 }
+    replies.push(stale(), stale(), Response.json({ ...newer, id: 'b' }))
+    const cancel = prompt => prompt.confirm === 'Архивировать'
+    const result = await saveQuestion({ ...params, ask: cancel })
+    assert.deepEqual(result, {})
+    assert.equal(calls.length, 1)
+    await assert.rejects(saveQuestion(params), /прочитать карточку/)
+    assert.deepEqual(params.card, before)
+    assert.equal(params.saved.revision, 7)
+    replies.push(stale(), Response.json(newer))
+    const reload = await saveQuestion(params)
+    assert.deepEqual(reload, { record: newer, written: false })
+    assert.deepEqual(calls.map(call => call.method),
+        ['PUT', 'PUT', 'GET', 'PUT', 'GET'])
+})
+
+test('Баллы проверяются до потери точности при записи JSON', () => {
+    const record = newQuestion()
+    const draft = getQuestionDraft(record)
+    for (const [source, expected] of [
+        ['0,0001', 0.0001], [' 1.25 ', 1.25], ['99999999,9999', 99999999.9999]
+    ]) {
+        draft.default_points = source
+        const body = getQuestionBody(draft, record)
+        assert.equal(body.default_points, expected)
+    }
+    for (const source of [
+        '', '0', '-1', '0.00001', '100000000', '1.00000000000000001', '0x10'
+    ]) {
+        draft.default_points = source
+        assert.throws(() => getQuestionBody(draft, record), /баллы/, source)
+    }
+})
+
+test('Повреждённая или чужая карточка не заменяет черновик', () => {
+    const record = savedRecord(newQuestion())
+    checkQuestionResponse(record, 'a')
+    checkQuestionResponse({ ...record, code: null, content: null }, 'a')
+    for (const changes of [
+        { id: 'b' }, { revision: 0 }, { data: null }, { title: null },
+        { created_at: 'вчера' }, { updated_at: null }, { updated_by: {} },
+        { created_by: 7 }, { answers_count: 1 }, { tests_count: '0' },
+        { code: 123 }, { code: undefined }, { content: [] }, { content: undefined },
+        { type: ['multiple_choice'] }, { status: ['draft'] },
+        { type: 'unknown' }, { status: 'unknown' }, { default_points: '2' },
+        { data: { ...record.data, schema_version: 2 } },
+        { data: { ...record.data, answers: {} } },
+        { data: { ...record.data, settings: [] } },
+        { data: { ...record.data, settings: { shuffle_answers: 'false' } } },
+        { data: { ...record.data, grading: [] } },
+        { data: { ...record.data, feedback: { correct: [], incorrect: null } } },
+        { data: { ...record.data, feedback: { correct: '' } } }
+    ]) {
+        const response = { ...record, ...changes }
+        assert.throws(() => checkQuestionResponse(response, 'a'), /карточку/)
+    }
+})
+
+test('Карточка должна содержать настройки своего типа', () => {
+    for (const [type, group, field] of [
+        ['multiple_choice', 'settings', 'shuffle_answers'],
+        ['multiple_response', 'settings', 'max_choices'],
+        ['gap_fill', 'grading', 'case_sensitive'],
+        ['gap_fill', 'grading', 'trim_spaces']
+    ]) {
+        const record = savedRecord(questionWithAnswers(type))
+        checkQuestionResponse(record, 'a')
+        record.data[group][field] = '1'
+        assert.throws(() => checkQuestionResponse(record, 'a'), /карточку/)
+        delete record.data[group][field]
+        assert.throws(() => checkQuestionResponse(record, 'a'), /карточку/)
+    }
+})
+
+test('Нельзя открыть повреждённые ответы как пустые поля', () => {
+    const id = newAnswerId()
+    for (const [type, answer] of [
+        ['multiple_choice', { id, text: '', is_correct: 'false' }],
+        ['gap_fill', null],
+        ['numerical_fill_in_blank', { id, value: '1', tolerance: 0 }],
+        ['match_item', { id, left: { id: newAnswerId(), text: 'Москва' } }],
+        ['order', { id, text: {} }],
+        ['order', { id, text: 'Элемент', correct_order: '1' }]
+    ]) {
+        const question = questionWithAnswers(type)
+        question.data.answers = [answer]
+        const record = savedRecord(question)
+        assert.throws(() => checkQuestionResponse(record, 'a'), /карточку/)
+    }
+})
+
+test('Изменение общих полей оставляет ответы и настройки неизменными', () => {
+    const record = newQuestion()
+    const { data } = record
+    data.settings.shuffle_answers = true
+    data.answers.push({
+        id: '06c2fdf4-50e1-4b9e-852d-372355b38308',
+        text: 'Москва', is_correct: true
+    })
+    const draft = getQuestionDraft(record)
+    draft.title = 'Столица'
+    const body = getQuestionBody(draft, record)
+    assert.deepEqual(body.data, data)
+})
+
+const uuidV4 = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/
+
+test('UUID ответа использует randomUUID и поддерживает HTTP без него', t => {
+    const native = t.mock.method(crypto, 'randomUUID')
+    assert.match(newAnswerId(), uuidV4)
+    assert.equal(native.mock.callCount(), 1)
+    const source = { getRandomValues: bytes => bytes.fill(255) }
+    const fallback = newAnswerId(source)
+    assert.equal(fallback, 'ffffffff-ffff-4fff-bfff-ffffffffffff')
+})
+
+const initialAnswers = [
+    ['multiple_choice', { text: '', is_correct: false }],
+    ['multiple_response', { text: '', is_correct: false }],
+    ['gap_fill', { text: '' }],
+    ['numerical_fill_in_blank', { value: '', tolerance: '0' }],
+    ['match_item', { left: { text: '' }, right: { text: '' } }],
+    ['order', { text: '', correct_order: 1 }]
+]
+
+for (const [type, initial] of initialAnswers) {
+    test(type + ' сохраняет UUID при изменении порядка и удалении', () => {
+        const one = addAnswer(type, [])
+        const two = addAnswer(type, one)
+        const three = addAnswer(type, two)
+        const ids = three.map(answer => answer.id)
+        const first = structuredClone(one[0])
+        delete first.id
+        if (type === 'match_item') {
+            delete first.left.id
+            delete first.right.id
+            for (const pair of three) {
+                ids.push(pair.left.id, pair.right.id)
+            }
+        }
+        assert.deepEqual(first, initial)
+        for (const id of ids) {
+            assert.match(id, uuidV4)
+        }
+        assert.equal(new Set(ids).size, ids.length)
+        const before = structuredClone(three)
+        assert.equal(moveAnswer(type, three, 0, -1), three)
+        assert.equal(moveAnswer(type, three, 2, 1), three)
+        const up = moveAnswer(type, three, 2, -1)
+        const down = moveAnswer(type, up, 0, 1)
+        const remaining = removeAnswer(type, down, 1)
+        assert.deepEqual(three, before)
+        assert.deepEqual(remaining.map(a => a.id), [ids[2], ids[1]])
+        if (type === 'order') {
+            for (const items of [one, two, three, up, down, remaining]) {
+                items.forEach((a, i) => assert.equal(a.correct_order, i + 1))
+            }
+        } else {
+            assert.deepEqual(remaining, [three[2], three[1]])
+        }
+    })
+}
+
+test('Добавление элемента исправляет пропуски в порядке черновика', () => {
+    const saved = [{ id: newAnswerId(), text: 'Начало', correct_order: 0 }]
+    const answers = addAnswer('order', saved)
+    assert.deepEqual(answers.map(answer => answer.correct_order), [1, 2])
+    assert.equal(answers[0].id, saved[0].id)
+    assert.equal(saved[0].correct_order, 0)
+})
+
+test('Активация ранжирования использует видимый порядок без перестановки', () => {
+    const saved = questionWithAnswers('order')
+    saved.data.answers = [
+        { id: newAnswerId(), text: 'Первый', correct_order: 0 },
+        { id: newAnswerId(), text: 'Второй', correct_order: 4 }
+    ]
+    const draft = getQuestionDraft(saved)
+    draft.status = 'active'
+    const body = getQuestionBody(draft, saved)
+    assert.deepEqual(body.data.answers, [
+        { ...saved.data.answers[0], correct_order: 1 },
+        { ...saved.data.answers[1], correct_order: 2 }
+    ])
+    assert.deepEqual(saved.data.answers.map(item => item.correct_order), [0, 4])
+})
+
+for (const type of ['multiple_choice', 'multiple_response']) {
+    test(type + ' сохраняет правильность вместе с текстом и UUID', () => {
+        const one = addAnswer(type, [])
+        const two = addAnswer(type, one)
+        const text = '  <b>Текст</b>\n**ответ**  '
+        const edited = changeAnswer(type, two, 1, 'text', text)
+        const first = changeAnswer(type, edited, 0, 'is_correct', true)
+        const both = changeAnswer(type, first, 1, 'is_correct', true)
+        const moved = moveAnswer(type, both, 1, -1)
+        assert.deepEqual(moved, [
+            { ...two[1], text, is_correct: true },
+            { ...two[0], is_correct: type === 'multiple_response' }
+        ])
+        assert.equal(first[0].is_correct, true)
+        assert.equal(first[1].is_correct, false)
+        assert.equal(two[1].text, '')
+    })
+}
+
+test('Редактирование пары сохраняет обе стороны и их UUID', () => {
+    const type = 'match_item'
+    const initial = addAnswer(type, [])
+    const left = changeAnswer(type, initial, 0, 'left', 'Москва')
+    const right = changeAnswer(type, left, 0, 'right', '  Россия\nРФ ')
+    const [pair] = initial
+    assert.deepEqual(right[0], {
+        id: pair.id,
+        left: { id: pair.left.id, text: 'Москва' },
+        right: { id: pair.right.id, text: '  Россия\nРФ ' }
+    })
+    assert.equal(pair.left.text, '')
+    assert.equal(left[0].right.text, '')
+})
+
+function questionWithAnswers(type) {
+    const record = newQuestion()
+    const options = getQuestionOptionsByType(type)
+    return { ...record, type, data: { ...record.data, ...options } }
+}
+
+const items = [
+    { id: newAnswerId(), text: '  Казань\n**город** ' },
+    { id: newAnswerId(), text: '<b>Москва</b>' }
+]
+const choices = items.map((item, i) => ({ ...item, is_correct: i === 1 }))
+const unchecked = items.map(item => ({ ...item, is_correct: false }))
+const ranked = items.map((item, i) => ({ ...item, correct_order: i + 1 }))
+const shuffled = { shuffle_answers: true }
+const conversionSources = {
+    multiple_choice: { answers: choices, settings: shuffled },
+    multiple_response: {
+        answers: items.map(item => ({ ...item, is_correct: true })),
+        settings: { ...shuffled, max_choices: '2' }
+    },
+    gap_fill: {
+        answers: items, grading: { case_sensitive: true, trim_spaces: false }
+    },
+    numerical_fill_in_blank: {
+        answers: [{ id: newAnswerId(), value: '-', tolerance: '0,05' }]
+    },
+    match_item: {
+        answers: [{ id: newAnswerId(), left: items[0], right: items[1] }]
+    },
+    order: { answers: ranked }
+}
+
+function conversionDraft(type, specifics = {}) {
+    const record = questionWithAnswers(type)
+    const draft = getQuestionDraft(record)
+    return {
+        ...draft, title: 'Города', code: '001', status: 'active',
+        default_points: '1,50', content: 'Текст\nвопроса',
+        data: {
+            ...draft.data, ...structuredClone(specifics),
+            feedback: { correct: 'Да\n!', incorrect: '  Нет  ' },
+            comment: '<b>Для автора</b>'
+        }
+    }
+}
+
+// Остальные 24 направления очищают несовместимые ответы и настройки.
+const compatible = {
+    multiple_choice: {
+        multiple_response: [null, choices, { ...shuffled, max_choices: null }],
+        order: ['marks', ranked, {}]
+    },
+    multiple_response: {
+        multiple_choice: ['marks', unchecked, shuffled],
+        order: ['marks', ranked, {}]
+    },
+    order: {
+        multiple_choice: ['order', unchecked, { shuffle_answers: false }],
+        multiple_response: [
+            'order', unchecked, { shuffle_answers: false, max_choices: null }
+        ]
+    }
+}
+
+for (const [from, source] of Object.entries(conversionSources)) {
+    for (const to of Object.keys(conversionSources)) {
+        if (from === to) {
+            continue
+        }
+        test('Смена типа ' + from + ' → ' + to, () => {
+            const draft = conversionDraft(from, source)
+            const before = structuredClone(draft)
+            const change = getTypeChange(draft, to)
+            const expected = conversionDraft(to)
+            const rule = compatible[from]?.[to]
+            const [loss, answers, settings] = rule ?? [
+                'answers', [], expected.data.settings
+            ]
+            expected.data.answers = answers
+            expected.data.settings = settings
+            assert.equal(change.loss, loss)
+            assert.deepEqual(change.card, expected)
+
+            const saved = { id: 'a', revision: 7 }
+            const body = getQuestionBody(change.card, saved)
+            const put = JSON.parse(JSON.stringify(body))
+            assert.deepEqual(put, { ...expected, default_points: 1.5, revision: 7 })
+            const record = savedRecord(put, 8)
+            checkQuestionResponse(record, saved.id)
+            assert.deepEqual(getQuestionDraft(record), {
+                ...expected, default_points: '1.5'
+            })
+            // При отмене достаточно отбросить результат преобразования.
+            assert.deepEqual(draft, before)
+
+            const empty = conversionDraft(from)
+            const direct = getTypeChange(empty, to)
+            assert.equal(direct.loss, null)
+            assert.equal(getTypeWarningByLoss(direct), '')
+            assert.deepEqual(direct.card, conversionDraft(to))
+        })
+    }
+}
+
+test('Предупреждение описывает только фактические потери', () => {
+    const single = conversionDraft('multiple_choice', { answers: choices })
+    const reset = getTypeChange(single, 'gap_fill')
+    assert.match(getTypeWarningByLoss(reset), /варианты ответов и связанные/)
+    const order = getTypeChange(single, 'order')
+    assert.match(getTypeWarningByLoss(order), /Отметки правильных ответов/)
+    const back = getTypeChange(order.card, 'multiple_choice')
+    assert.match(getTypeWarningByLoss(back), /Порядок вариантов/)
+    const multi = getTypeChange(single, 'multiple_response')
+    multi.card.data.settings.max_choices = '1'
+    const limited = getTypeChange(multi.card, 'multiple_choice')
+    const message = getTypeWarningByLoss(limited)
+    assert.match(message, /Тексты вариантов ответов сохранятся/)
+    assert.doesNotMatch(message, /Отметки/)
+    multi.card.data.answers = []
+    const empty = getTypeChange(multi.card, 'gap_fill')
+    const settings = getTypeWarningByLoss(empty)
+    assert.match(settings, /Настройки/)
+    assert.doesNotMatch(settings, /вариант/)
+})
+
+test('Одна отметка и перемешивание сохраняются в обоих направлениях', () => {
+    const single = conversionDraft('multiple_choice', {
+        answers: choices, settings: shuffled
+    })
+    const multi = getTypeChange(single, 'multiple_response')
+    const back = getTypeChange(multi.card, 'multiple_choice')
+    assert.equal(back.loss, null)
+    assert.deepEqual(back.card, single)
+    multi.card.data.settings.max_choices = '1'
+    const limited = getTypeChange(multi.card, 'multiple_choice')
+    assert.equal(limited.loss, 'settings')
+    assert.deepEqual(limited.card, single)
+    assert.equal(multi.card.data.settings.max_choices, '1')
+})
+
+test('Переход к множественному выбору сохраняет все отметки черновика', () => {
+    const { answers } = conversionSources.multiple_response
+    const draft = conversionDraft('multiple_choice', { answers })
+    draft.status = 'draft'
+    const change = getTypeChange(draft, 'multiple_response')
+    assert.equal(change.loss, null)
+    assert.deepEqual(change.card.data.answers, answers)
+})
+
+test('Предупреждение зависит от удаляемых настроек даже без вариантов', () => {
+    for (const [from, key, value, to] of [
+        ['multiple_choice', 'shuffle_answers', true, 'order'],
+        ['multiple_response', 'shuffle_answers', true, 'gap_fill'],
+        ['multiple_response', 'max_choices', '2', 'multiple_choice'],
+        ['multiple_response', 'max_choices', '0', 'order'],
+        ['multiple_response', 'max_choices', '1', 'match_item'],
+        ['gap_fill', 'case_sensitive', true, 'multiple_choice'],
+        ['gap_fill', 'trim_spaces', false, 'numerical_fill_in_blank']
+    ]) {
+        const draft = conversionDraft(from)
+        const options = from === 'gap_fill' ? 'grading' : 'settings'
+        draft.data[options][key] = value
+        const change = getTypeChange(draft, to)
+        assert.equal(change.loss, 'settings', key)
+        assert.deepEqual(change.card, conversionDraft(to))
+        assert.equal(draft.data[options][key], value)
+    }
+})
+
+test('Без отметок и особых настроек выбор можно сразу ранжировать', () => {
+    for (const type of ['multiple_choice', 'multiple_response']) {
+        const draft = conversionDraft(type, { answers: unchecked })
+        if (type === 'multiple_response') {
+            draft.data.settings.max_choices = '  '
+        }
+        const change = getTypeChange(draft, 'order')
+        assert.equal(change.loss, null)
+        assert.deepEqual(change.card.data.answers, ranked)
+    }
+})
+
+test('Смена типа защищает от удаления даже пустой ответ с UUID', () => {
+    const draft = conversionDraft('match_item')
+    draft.data.answers = addAnswer(draft.type, [])
+    const same = getTypeChange(draft, draft.type)
+    assert.equal(same.loss, null)
+    assert.equal(same.card, draft)
+    assert.equal(getTypeChange(draft, 'gap_fill').loss, 'answers')
+})
+
+test('max_choices допускает пустое значение или положительное целое', () => {
+    const record = questionWithAnswers('multiple_response')
+    record.data.settings.shuffle_answers = true
+    record.data.settings.max_choices = 3
+    const draft = getQuestionDraft(record)
+    const original = getQuestionBody(draft, record)
+    assert.deepEqual(original.data, record.data)
+    for (const [raw, expected] of [['', null], ['  ', null], ['02', 2]]) {
+        draft.data.settings.max_choices = raw
+        const body = getQuestionBody(draft, record)
+        assert.deepEqual(body.data.settings, {
+            max_choices: expected, shuffle_answers: true
+        })
+    }
+    for (const raw of ['0', '-1', '1.1', '1e2', '9007199254740993']) {
+        draft.data.settings.max_choices = raw
+        assert.throws(() => getQuestionBody(draft, record), {
+            name: 'RangeError', field: 'data.settings.max_choices'
+        })
+    }
+    assert.equal(record.data.settings.max_choices, 3)
+})
+
+test('Числовые строки проверяются только при подготовке тела запроса', () => {
+    const type = 'numerical_fill_in_blank'
+    const record = questionWithAnswers(type)
+    record.data.answers = [
+        { id: newAnswerId(), value: null, tolerance: 0 },
+        { id: newAnswerId(), value: -999999999.999999, tolerance: null }
+    ]
+    const draft = getQuestionDraft(record)
+    const [a, b] = draft.data.answers
+    assert.deepEqual([a.value, a.tolerance], ['', '0'])
+    assert.deepEqual([b.value, b.tolerance], ['-999999999.999999', ''])
+    const original = getQuestionBody(draft, record)
+    assert.deepEqual(original.data, record.data)
+    b.value = '-'
+    assert.throws(() => getQuestionBody(draft, record), {
+        name: 'RangeError', field: 'data.answers[1].value'
+    })
+    assert.equal(b.value, '-')
+    b.value = '0'
+    b.tolerance = '-0,1'
+    assert.throws(() => getQuestionBody(draft, record), {
+        name: 'RangeError', field: 'data.answers[1].tolerance'
+    })
+    b.tolerance = '999999999,999999'
+    const edited = getQuestionBody(draft, record)
+    assert.deepEqual(edited.data.answers[1], {
+        id: b.id, value: 0, tolerance: 999999999.999999
+    })
+    assert.equal(record.data.answers[1].value, -999999999.999999)
+    assert.equal(b.tolerance, '999999999,999999')
+})
+
+test('Числовой эталон сохраняет точную десятичную запись в JSON', () => {
+    const cases = [
+        ['', 'null'],
+        ['   ', 'null'],
+        ['0', '0'],
+        ['-0,000000', '0'],
+        ['  0000,500000  ', '0.5'],
+        ['0.000001', '0.000001'],
+        ['-0.123456', '-0.123456'],
+        ['999999999,999999', '999999999.999999'],
+        ['-999999999.999999', '-999999999.999999'],
+        ['1.2345678e1', '12.345678'],
+        ['999999999999999E-6', '999999999.999999'],
+        ['-1e-6', '-0.000001']
+    ]
+    for (const [source, expected] of cases) {
+        const number = parseAnswerNumber(source, 'value')
+        const serialized = JSON.stringify(number)
+        assert.equal(serialized, expected, source)
+        if (!expected.startsWith('-')) {
+            const tolerance = parseAnswerNumber(source, 'tolerance')
+            assert.equal(tolerance, number, source)
+        }
+    }
+})
+
+test('Ошибки числа обнаруживаются до округления исходной строки', () => {
+    const invalid = [
+        '-1000000000', '1000000000', '-999999999.9999991',
+        '999999999.99999901', '0.0000001', '0.5000000', '1e-7', '1e9',
+        '1e9999999999', '1e-9999999999', '1.2.3', '1,2.3', '0x10', '1 2',
+        'NaN', 'Infinity', '.', '-', ',', '1e', 'e1'
+    ]
+    for (const source of invalid) {
+        assert.throws(() => parseAnswerNumber(source), RangeError, source)
+    }
+    const negative = () => parseAnswerNumber('-0,000001', 'tolerance')
+    assert.throws(negative, /Допуск/)
+})
+
+function testApiError(status, data, message, path = 'questions') {
+    const raw = typeof data === 'string'
+    const details = raw ? null : data
+    const label = details?.error ?? message
+    test(`structureApi читает HTTP ${status} один раз (${label})`, async t => {
+        const body = raw ? data : JSON.stringify(details)
+        const response = new Response(body, { status })
+        const json = t.mock.method(response, 'json')
+        t.mock.method(globalThis, 'fetch', async () => response)
+
+        const request = structureApi(path)
+        await assert.rejects(request, {
+            status,
+            code: details?.error,
+            message,
+            field: details?.field,
+            details
+        })
+        const reads = json.mock.callCount()
+        assert.equal(reads, 1)
+    })
+}
+
+for (const [error, field, message] of [
+    [
+        'question_validation_failed',
+        'data.answers[2].text',
+        'Заполните текст ответа'
+    ],
+    ['question_invalid_type', 'type', 'Неизвестный тип вопроса'],
+    ['question_invalid_status', 'status', 'Неизвестный статус вопроса'],
+    [
+        'question_unsupported_schema_version',
+        'data.schema_version',
+        'Поддерживается только версия 1 документа вопроса'
+    ]
+]) {
+    testApiError(400, { error, message, field }, message)
+}
+
+const notFound = {
+    error: 'question_not_found',
+    field: 'id',
+    message: 'Вопрос не найден'
+}
+testApiError(404, notFound, notFound.message)
+testApiError(409, { error: 'question_revision_conflict' },
+    'Вопрос был изменён другим пользователем.')
+testApiError(409, {
+    error: 'question_status_confirmation_required',
+    tests_count: 7
+}, 'Подтвердите изменение статуса вопроса.')
+
+const unavailable = 'Сервис временно недоступен.'
+const tooLarge = 'Размер запроса превышает допустимый предел.'
+testApiError(401, { error: 'Unauthorized' }, 'Сессия завершена.')
+testApiError(403, { error: 'Forbidden' }, 'Доступ запрещён.')
+testApiError(413, { error: 'Request Entity Too Large' }, tooLarge)
+testApiError(500, { error: 'Internal Server Error' }, unavailable)
+testApiError(400, { message: '  ' }, 'Проверьте поля.')
+testApiError(404, { message: {} }, 'Объект не найден.')
+testApiError(401, '', 'Сессия завершена.')
+testApiError(413, '<html>413</html>', tooLarge)
+testApiError(503, '{', unavailable)
+
+for (const [label, body] of [['пустой', ''], ['повреждённый', '{"id":']]) {
+    test(`structureApi отклоняет ${label} ответ HTTP 200`, async t => {
+        const response = new Response(body)
+        t.mock.method(globalThis, 'fetch', async () => response)
+        const request = structureApi('questions')
+        await assert.rejects(request, {
+            message: 'Не удалось прочитать ответ сервера.'
+        })
+    })
+}
+
+testApiError(409, { error: 'position_not_active' },
+    'Назначить сотрудника можно только на действующую должность.', 'positions')
+testApiError(409, { error: 'position_org_change' },
+    'Выберите подразделение текущей организации должности.', 'positions')
+
+const conflict =
+    'Конфликт версии или недопустимая кадровая операция. Обновите данные.'
+for (const [path, error] of [
+    ['subdivisions/id/transfer', 'transfer_changed'],
+    ['accounts', 'account_login_taken'],
+    ['accounts/id', 'last_active_admin'],
+    ['accounts/id/password', 'account_changed'],
+    ['collaborators/id/password', 'portal_login_required']
+]) {
+    testApiError(409, { error }, conflict, path)
+}
+
+test('structureApi сохраняет формат PUT и снимает таймаут', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const body = { name: 'Инженер' }
+    const saved = { ...body, id: 'id' }
+    const response = Response.json(saved)
+    const fetch = t.mock.method(globalThis, 'fetch', async () => response)
+    const result = await structureApi('positions/id', 'PUT', body)
+    assert.deepEqual(result, saved)
+    const [url, options] = fetch.mock.calls[0].arguments
+    assert.equal(url, '/api/admin/positions/id')
+    assert.equal(options.method, 'PUT')
+    assert.equal(options.headers['Content-Type'], 'application/json')
+    const sent = JSON.parse(options.body)
+    assert.deepEqual(sent, body)
+    t.mock.timers.tick(10000)
+    assert.equal(options.signal.aborted, false)
+})
+
+test('Таймаут structureApi работает и с внешним сигналом', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const controller = new AbortController()
+    const fetch = t.mock.method(globalThis, 'fetch', (_, { signal }) => {
+        return new Promise((resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason))
+        })
+    })
+    const request = structureApi('questions', 'GET', undefined, controller.signal)
+    t.mock.timers.tick(9999)
+    const [, options] = fetch.mock.calls[0].arguments
+    assert.equal(options.signal.aborted, false)
+    t.mock.timers.tick(1)
+    await assert.rejects(request, { name: 'AbortError' })
+    assert.equal(controller.signal.aborted, false)
+})
+
+test('Отмена во время чтения ошибки не превращается в конфликт', async t => {
+    const controller = new AbortController()
+    t.mock.method(globalThis, 'fetch', async (_, { signal }) => ({
+        ok: false,
+        status: 409,
+        async json() {
+            controller.abort()
+            signal.throwIfAborted()
+        }
+    }))
+    const request = structureApi('questions', 'GET', undefined, controller.signal)
+    await assert.rejects(request, { name: 'AbortError' })
+})

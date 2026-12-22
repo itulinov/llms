@@ -1,5 +1,5 @@
-import React, { useState } from 'react'
-import { flushSync } from 'react-dom'
+import React from "react"
+import { getSaveActions } from './helpers'
 import { CardMessageTarget } from './CardMessage'
 import CardMetadata from './CardMetadata'
 import CardHeader from './CardHeader'
@@ -7,28 +7,18 @@ import CardNavigation from './CardNavigation'
 import SaveChangesDialog from './SaveChangesDialog'
 import styles from './RecordCard.module.css'
 
-export default function RecordCard({
-    record, title, onClose, onOpenRelated, formId, busy, sections, page, onChange, children,
-    closePrompt, save, dirty, extraActions, showSave = page === 'general'
-}) {
-    const [messageTarget, setMessageTarget] = useState(null)
-
-    async function saveAndClose() {
-        if (busy) return
-        if (record.id && !dirty) {
-            onClose()
-            return
-        }
-        // Сначала показываем форму, чтобы браузер мог сфокусировать ошибочное поле.
-        flushSync(() => {
-            closePrompt?.cancel()
-            onChange('general')
-        })
-        if (!document.getElementById(formId)?.reportValidity()) return
-        if (!await save()) return
-        if (closePrompt) closePrompt.finish()
-        else onClose()
-    }
+export default function RecordCard(props) {
+    const { record, title, onClose, onOpenRelated, busy, extraActions } = props
+    const { sections, page, onChange, children, closePrompt } = props
+    const [messageTarget, setMessageTarget] = React.useState(null)
+    const { formId, onSaveAndClose, onConfirm } = getSaveActions(props)
+    const prompt = closePrompt?.confirming && (
+        <SaveChangesDialog
+            onSave={onConfirm}
+            onDiscard={closePrompt.finish}
+            onCancel={closePrompt.cancel}
+        />
+    )
 
     return (
         <section className={styles.root}>
@@ -37,13 +27,17 @@ export default function RecordCard({
                 extraActions={extraActions}
                 messageRef={setMessageTarget}
                 onClose={onClose}
-                onSaveAndClose={formId ? saveAndClose : undefined}
-                formId={showSave ? formId : undefined}
+                onSaveAndClose={onSaveAndClose}
+                formId={formId}
                 busy={busy}
             />
             <div className={styles.layout} inert={busy}>
                 <div className={styles.sidebar}>
-                    <CardNavigation page={page} onChange={onChange} sections={sections} />
+                    <CardNavigation
+                        page={page}
+                        onChange={onChange}
+                        sections={sections}
+                    />
                     <CardMetadata record={record} onOpenRelated={onOpenRelated} />
                 </div>
                 <div className={styles.panel}>
@@ -52,13 +46,7 @@ export default function RecordCard({
                     </CardMessageTarget.Provider>
                 </div>
             </div>
-            {closePrompt?.confirming && (
-                <SaveChangesDialog
-                    onSave={dirty ? saveAndClose : undefined}
-                    onDiscard={closePrompt.finish}
-                    onCancel={closePrompt.cancel}
-                />
-            )}
+            {prompt}
         </section>
     )
 }

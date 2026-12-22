@@ -1,0 +1,25 @@
+export function getSectionEntities() {
+    return {
+        structure: [
+            'collaborators',
+            'accounts',
+            'positions',
+            'position_commons',
+            'subdivisions',
+            'orgs'
+        ],
+        tests: ['questions']
+    }
+}
+
+export function getStatesAfterSave(states, entity) {
+    // Связанные кадровые данные могут измениться сразу в нескольких списках.
+    const { structure } = getSectionEntities()
+    const affected = structure.includes(entity) ? structure : [entity]
+    const next = { ...states }
+    for (const id of affected) {
+        const state = states[id]
+        next[id] = { ...state, revision: state.revision + 1 }
+    }
+    return next
+}

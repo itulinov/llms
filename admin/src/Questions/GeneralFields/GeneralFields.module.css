@@ -1,0 +1,26 @@
+.group {
+    composes: group from '../../RecordCard/Fields.module.css';
+}
+.group select {
+    display: block;
+    margin-top: 4px;
+    min-height: 28px;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    color: #202b3b;
+    background: white;
+}
+.group select:focus-visible {
+    outline: none;
+    background: #eef0f2;
+}
+.content {
+    display: block;
+    margin-top: 16px;
+}
+@media (max-width: 700px) {
+    .group select {
+        width: 100%;
+    }
+}

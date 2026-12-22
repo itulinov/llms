@@ -50,6 +50,7 @@ export default function CardField({
         <label className={withHint ? undefined : className}>
             {label}
             <Input
+                data-field={name}
                 aria-label={label}
                 aria-invalid={Boolean(description)}
                 aria-describedby={description}

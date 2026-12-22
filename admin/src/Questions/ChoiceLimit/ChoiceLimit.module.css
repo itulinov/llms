@@ -1,0 +1,8 @@
+.limit {
+    display: block;
+    margin-bottom: 16px;
+    max-width: 290px;
+}
+.limit .input {
+    width: min(168px, 100%);
+}

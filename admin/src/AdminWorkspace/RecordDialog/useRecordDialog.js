@@ -1,0 +1,90 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { getEditorCallbacks } from './helpers'
+
+// У каждого уровня своя форма, прокрутка и подтверждение закрытия.
+export function useRecordDialog({ editor, close: onClose, refreshLists }) {
+    const dialog = useRef(null)
+    const dirty = useRef(false)
+    const saving = useRef(false)
+    const changed = useRef(false)
+    const [related, setRelated] = useState(null)
+    const [confirming, setConfirming] = useState(false)
+
+    useLayoutEffect(() => {
+        if (!editor) {
+            return
+        }
+        dirty.current = false
+        saving.current = false
+        changed.current = false
+        const node = dialog.current
+        node.showModal()
+        return () => node.close()
+    }, [editor])
+
+    async function close() {
+        dialog.current.close()
+        onClose()
+        if (changed.current && editor.refresh) {
+            await editor.refresh()
+        }
+        if (editor.origin) {
+            requestAnimationFrame(() => {
+                editor.origin.focus({ preventScroll: true })
+            })
+        }
+    }
+
+    function openRelated(entity, id, origin, refresh) {
+        if (saving.current || related) {
+            return
+        }
+        function refreshParent() {
+            // При возврате обновляем связи и на предыдущих уровнях вложенности.
+            changed.current = true
+            return refresh?.()
+        }
+        setRelated({ entity, id, origin, refresh: refreshParent })
+    }
+
+    function requestClose() {
+        if (saving.current) {
+            return
+        }
+        if (dirty.current) {
+            setConfirming(true)
+            return
+        }
+        close()
+    }
+
+    function cancel(event) {
+        event.preventDefault()
+        event.stopPropagation()
+        requestClose()
+    }
+
+    const closePrompt = {
+        confirming,
+        cancel: () => setConfirming(false),
+        finish: () => {
+            setConfirming(false)
+            close()
+        }
+    }
+    const callbacks = getEditorCallbacks({
+        dirty, saving, changed, entity: editor?.entity, refreshLists
+    })
+    const card = {
+        ...callbacks,
+        closePrompt,
+        onClose: requestClose,
+        onOpenRelated: openRelated
+    }
+    const nested = related && {
+        editor: related,
+        close: () => setRelated(null),
+        refreshLists
+    }
+    return { dialog, cancel, close, card, nested }
+}

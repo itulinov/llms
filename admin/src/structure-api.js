@@ -3,39 +3,69 @@ const messages = {
     401: 'Сессия завершена.',
     403: 'Доступ запрещён.',
     404: 'Объект не найден.',
-    409: 'Конфликт версии или недопустимая кадровая операция. Обновите данные.'
+    409: 'Конфликт версии или недопустимая кадровая операция. Обновите данные.',
+    413: 'Размер запроса превышает допустимый предел.'
 }
 
-export async function structureApi(path, method = 'GET', body, signal) {
+function getMessageByStatus(status, details) {
+    const { error, message } = details ?? {}
+    if (status === 409 && error === 'position_not_active') {
+        return 'Назначить сотрудника можно только на действующую должность.'
+    }
+
+    if (status === 409 && error === 'position_org_change') {
+        return 'Выберите подразделение текущей организации должности.'
+    }
+
+    if (typeof message === 'string' && message.trim()) {
+        return message
+    }
+
+    if (status === 409 && error === 'question_revision_conflict') {
+        return 'Вопрос был изменён другим пользователем.'
+    }
+
+    if (status === 409 && error === 'question_status_confirmation_required') {
+        return 'Подтвердите изменение статуса вопроса.'
+    }
+
+    return messages[status] || 'Сервис временно недоступен.'
+}
+
+export async function structureApi(path, method = 'GET', body, signal, extra) {
+    const headers = body ? { ...extra, 'Content-Type': 'application/json' } : {}
     const controller = new AbortController()
+    const requestSignal = signal
+        ? AbortSignal.any([signal, controller.signal])
+        : controller.signal
     const timer = setTimeout(() => controller.abort(), 10000)
     try {
         const response = await fetch('/api/admin/' + path, {
             method,
-            signal: signal
-                ? AbortSignal.any([signal, controller.signal])
-                : controller.signal,
-            headers: body ? { 'Content-Type': 'application/json' } : {},
+            signal: requestSignal,
+            headers,
             body: body ? JSON.stringify(body) : undefined
         })
-        if (!response.ok) {
-            const error = new Error(
-                messages[response.status] || 'Сервис временно недоступен.'
-            )
-            error.status = response.status
-            if (response.status === 409) {
-                const details = await response.json().catch(() => null)
-                error.code = details?.error
-                if (error.code === 'position_not_active') {
-                    error.message = 'Назначить сотрудника можно только на действующую должность.'
-                }
-                if (error.code === 'position_org_change') {
-                    error.message = 'Выберите подразделение текущей организации должности.'
-                }
+        let data = null
+        try {
+            data = await response.json()
+        } catch (cause) {
+            requestSignal.throwIfAborted()
+            if (response.ok) {
+                throw new Error('Не удалось прочитать ответ сервера.', { cause })
             }
-            throw error
         }
-        return await response.json()
+        if (response.ok) {
+            return data
+        }
+
+        const message = getMessageByStatus(response.status, data)
+        const error = new Error(message)
+        error.status = response.status
+        error.code = data?.error
+        error.field = data?.field
+        error.details = data
+        throw error
     } finally {
         clearTimeout(timer)
     }

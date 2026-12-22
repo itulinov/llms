@@ -1,0 +1,64 @@
+.root {
+    margin-top: 16px;
+}
+.warning {
+    margin: 8px 0;
+    color: #ac3434;
+}
+.header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+}
+.header h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: #202b3b;
+}
+.add {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    min-height: 34px;
+    border: 1px solid #bac8db;
+    border-radius: 3px;
+    font: inherit;
+    color: #295cb5;
+    background: white;
+    cursor: pointer;
+}
+.add span {
+    font-size: 18px;
+    line-height: 1;
+}
+.add:hover {
+    background: #eff3ff;
+}
+.add:focus-visible {
+    outline: 2px solid #5273a6;
+    outline-offset: 1px;
+}
+.list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    margin-top: 8px;
+}
+.root input[inputmode] {
+    min-height: 28px;
+    margin-top: 4px;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    color: #202b3b;
+    background: white;
+}
+.root input[inputmode]:focus-visible,
+.root textarea:focus-visible {
+    border-color: #5273a6;
+    background: #eef0f2;
+}

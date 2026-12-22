@@ -4,3 +4,20 @@
     text-align: left;
     white-space: nowrap;
 }
+
+.indicator {
+    margin-right: 6px;
+    vertical-align: middle;
+}
+
+.indicator[data-status='active'] {
+    fill: #249854;
+}
+
+.indicator[data-status='draft'] {
+    fill: #eab308;
+}
+
+.indicator[data-status='archive'] {
+    fill: #8792a2;
+}

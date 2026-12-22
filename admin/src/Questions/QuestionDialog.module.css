@@ -1,0 +1,39 @@
+.root {
+    composes: dialog from '../RecordCard/PasswordActions.module.css';
+}
+dialog.root {
+    width: min(480px, calc(100vw - 24px));
+}
+dialog.root header {
+    padding: 10px 16px;
+    font-weight: 600;
+}
+.root p {
+    padding: 16px;
+    margin: 0;
+    line-height: 1.5;
+    white-space: pre-line;
+}
+.actions {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0 16px 16px;
+    gap: 8px;
+}
+.actions button[type] {
+    min-height: 32px;
+    padding: 5px 12px;
+}
+.actions button:last-child {
+    color: white;
+    background: #295cb5;
+    border-color: #295cb5;
+}
+.actions button:last-child:hover {
+    background: #194a9d;
+}
+@media (max-width: 700px) {
+    .actions {
+        flex-direction: column;
+    }
+}

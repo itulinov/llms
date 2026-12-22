@@ -1,5 +1,24 @@
 import {firefox} from '../admin/node_modules/playwright/index.mjs';
+import { getStatesAfterSave } from '../admin/src/AdminWorkspace/helpers.js'
+import { getEditorCallbacks } from '../admin/src/AdminWorkspace/RecordDialog/helpers.js'
 import {createServer} from 'node:http';import {readFile} from 'node:fs/promises';import {resolve,extname} from 'node:path';import assert from 'node:assert/strict';
+
+// Проверяем уведомление о сохранении независимо от реализации формы вопроса.
+const staff = { q: 'Работает', selected: 'row1', revision: 3 }
+const bank = { q: 'Вопрос', selected: 'q64', revision: 2 }
+let states = { collaborators: staff, questions: bank }
+const changed = { current: false }
+const callbacks = getEditorCallbacks({
+    entity: 'questions', changed,
+    refreshLists(entity) {
+        states = getStatesAfterSave(states, entity)
+    }
+})
+callbacks.onSaved()
+assert.equal(changed.current, true)
+assert.equal(states.collaborators, staff)
+assert.deepEqual(states.questions, { ...bank, revision: 3 })
+
 const root=resolve(import.meta.dirname,'../admin/dist');
 const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.url==='/'?'/index.html':req.url));if(!path.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',extname(path)==='.js'?'application/javascript':extname(path)==='.css'?'text/css':'text/html');res.end(await readFile(path))}catch{res.statusCode=404;res.end()}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
 try{browser=await firefox.launch();const page=await browser.newPage();page.setDefaultTimeout(10000);
@@ -10,10 +29,26 @@ const accounts = [
     ...Array.from({length:50},(_,i)=>({id:'c'+i,login:'user'+i,role:'admin',is_active:true,fullname:'Имя '+i}))
 ]
 const requests = []
+const questionRequests = []
+const questions = Array.from({ length: 121 }, (_, i) => ({
+    id: 'q' + i,
+    title: i ? 'Вопрос ' + i : 'Вводное задание',
+    type: 'multiple_choice',
+    status: 'draft'
+}))
 let failOnce = true
 let passwordChanges = 0
 const mock=async route=>{const r=route.request(),u=new URL(r.url()),path=u.pathname;let data;
 if(path==='/api/auth/me')data={id:'a',login:'admin',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
+else if (path === '/api/admin/questions') {
+    assert.equal(r.method(), 'GET')
+    assert.equal(u.searchParams.get('limit'), '50')
+    const offset = Number(u.searchParams.get('offset'))
+    const q = u.searchParams.get('q') || ''
+    questionRequests.push([q, offset])
+    const matches = questions.filter(row => row.title.includes(q))
+    data = { items: matches.slice(offset, offset + 50), total: matches.length }
+}
 else if(path==='/api/admin/accounts' && r.method()==='POST'){
     const body=r.postDataJSON()
     assert.deepEqual(Object.keys(body).sort(),['collaborator_id','is_active','login','password'])
@@ -75,11 +110,36 @@ else if(path.endsWith('/positions'))data={collaborator:{main_position_id:null},p
     data = {items:Array.from({length:65},(_,i)=>({id:i,event_seq:65-i,event_type:['assigned','unassigned','main_set','main_unset'][i%4],
         date:'2026-12-18',created_at:'2026-12-18T12:05:00Z',position_name:'Эксперт',subdivision_name:'Отдел',org_name:'Компания'})).slice(start,start+50),total:65}
 }
-else if(path.includes('/collaborators/')){const id=path.split('/').at(-1);const row=rows.find(x=>x.id===id);if(r.method()==='PUT'){Object.assign(row,r.postDataJSON());data={id}}else data=row;}
+else if (path.includes('/collaborators/')) {
+    const id = path.split('/').at(-1)
+    const row = rows.find(x => x.id === id)
+    data = row
+    if (r.method() === 'PUT') {
+        Object.assign(row, r.postDataJSON())
+        row.fullname = row.lastname + ' ' + row.firstname
+        const account = accounts.find(item => item.collaborator_id === id)
+        if (account) {
+            account.fullname = row.fullname
+        }
+        data = { id }
+    }
+}
 else data={items:[{id:'org',name:'Компания'}],total:1};await route.fulfill({status:200,json:data});};await page.route('**/api/**',mock);
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
 await page.getByLabel('Поиск',{exact:true}).waitFor();assert.equal(await page.getByRole('textbox').count(),1);assert.equal(await page.getByRole('button',{name:'Обновить',exact:true}).count(),0);assert.equal(await page.getByRole('navigation',{name:'Разделы LMS'}).locator('small').count(),0);
 const workspace = page.getByRole('main');
+// Фиксированная ширина типа вопроса и узкая таблица относятся только к банку.
+async function checkPersonnelTable(secondColumn) {
+    const table = workspace.getByRole('table')
+    const layout = await table.evaluate(node => ({
+        minWidth: getComputedStyle(node).minWidth,
+        width: node.getBoundingClientRect().width,
+        column: node.querySelector('th:nth-child(2)').getBoundingClientRect().width
+    }))
+    assert.equal(layout.minWidth, '680px')
+    assert.ok(Math.abs(layout.column - layout.width * secondColumn) < 1)
+}
+await checkPersonnelTable(0.11)
 assert.equal(await workspace.getByRole('heading', { name: 'Сотрудники' }).count(), 0);
 assert.deepEqual(await workspace.getByRole('columnheader').allTextContents(), [
     'ФИО', 'Почта', 'Основная должность', 'Основное подразделение', 'Основная организация'
@@ -108,6 +168,7 @@ const administrators=items.filter({hasText:'Администраторы'})
 await administrators.click()
 const adminRow=workspace.getByRole('row',{name:'admin',exact:true})
 await adminRow.waitFor()
+await checkPersonnelTable(0.4)
 assert.deepEqual(await workspace.getByRole('columnheader').allTextContents(),['Логин','ФИО сотрудника','Роль','Статус'])
 const newAccount=workspace.getByRole('button',{name:'Новая запись',exact:true})
 await newAccount.getByText('+',{exact:true}).waitFor()
@@ -299,10 +360,68 @@ assert.deepEqual(await employeeAccount.locator('td').allTextContents(),['ivanov+
 await employeeAccount.press('Enter')
 assert.equal(await statusField(page.getByRole('dialog',{name:'ivanov+1 — Администратор'})).inputValue(),'blocked')
 await page.keyboard.press('Escape')
+await employeeAccount.click()
+
+const testing = navigation.getByRole('button', {
+    name: 'Тестирование', exact: true
+})
+const testingMenu = page.getByRole('navigation', { name: 'Меню тестирования' })
+const search = workspace.getByLabel('Поиск', { exact: true })
+const scrollTop = () => tableScroll.evaluate(el => el.scrollTop)
+const selectedRows = workspace.locator('tr[aria-selected="true"]')
+const question = id => workspace.locator('[data-record-id="q' + id + '"]')
+await testing.click()
+await question(0).waitFor()
+assert.deepEqual(await testingMenu.getByRole('button').allTextContents(), [
+    'База вопросов'
+])
+assert.equal(await testingMenu.getByRole('button').getAttribute('aria-current'), 'page')
+assert.equal(await items.count(), 0)
+assert.equal(await search.inputValue(), '')
+assert.equal(await selectedRows.count(), 0)
+await question(2).click()
+await search.fill('Вопр')
+await search.fill('Вопрос')
+await question(50).waitFor()
+assert.equal(await workspace.locator('tbody tr').count(), 50)
+assert.deepEqual(questionRequests, [['', 0], ['Вопрос', 0]])
+assert.equal(await selectedRows.count(), 0)
+assert.equal(await scrollTop(), 0)
+await bottom()
+await question(100).waitFor()
+await question(64).click()
+const questionPosition = await scrollTop()
+assert.ok(questionPosition > 0)
+
+async function checkQuestionState() {
+    await testing.click()
+    await question(100).waitFor()
+    assert.equal(await search.inputValue(), 'Вопрос')
+    assert.equal(await question(64).getAttribute('aria-selected'), 'true')
+    assert.equal(await scrollTop(), questionPosition)
+    assert.equal(await workspace.locator('tbody tr').count(), 100)
+    assert.deepEqual(questionRequests, [['', 0], ['Вопрос', 0], ['Вопрос', 50]])
+}
+
+for (const name of ['Курсы', 'Опросы']) {
+    await navigation.getByRole('button', { name, exact: true }).click()
+    await workspace.getByRole('heading', { name, exact: true }).waitFor()
+    await workspace.getByText(/Раздел находится в разработке/).waitFor()
+    assert.equal(await page.locator('aside nav').count(), 0)
+    assert.equal(await search.count(), 0)
+}
+await checkQuestionState()
+await personnel.click()
+assert.equal(await administrators.getAttribute('aria-current'), 'page')
+await checkPersonnelTable(0.4)
+assert.equal(await search.inputValue(), 'ivanov+1')
+assert.equal(await employeeAccount.getAttribute('aria-selected'), 'true')
 await items.filter({hasText:'Сотрудники'}).click()
 assert.equal(await workspace.getByLabel('Поиск').inputValue(),'')
+assert.equal(await selectedRows.count(), 0)
 await administrators.click()
 assert.equal(await workspace.getByLabel('Поиск').inputValue(),'ivanov+1')
+assert.equal(await employeeAccount.getAttribute('aria-selected'), 'true')
 await items.filter({hasText:'Сотрудники'}).click()
 await page.getByLabel('Поиск',{exact:true}).fill('Работает')
 await page.waitForResponse(r => new URL(r.url()).searchParams.get('q') === 'Работает')
@@ -320,7 +439,22 @@ await page.waitForTimeout(150)
 assert.deepEqual(requests,[0,50,50,100,150,200])
 assert.equal(await workspace.locator('tbody tr').count(),250)
 assert.equal(await workspace.locator('tbody tr').evaluateAll(rows=>new Set(rows.map(r=>r.dataset.recordId)).size),250)
-await page.getByRole('row',{name:'Иванов 51',exact:true}).click();assert.equal(await page.locator('dialog').evaluate(d=>d.open),false);const blankCell=page.getByRole('row',{name:'Иванов 51',exact:true}).locator('td').nth(1);const box=await blankCell.boundingBox();await blankCell.dblclick({position:{x:box.width-3,y:box.height-3}});
+const employee51 = workspace.getByRole('row', { name: 'Иванов 51', exact: true })
+await employee51.click()
+assert.equal(await page.locator('dialog').evaluate(d => d.open), false)
+const staffPosition = await scrollTop()
+assert.ok(staffPosition > 0)
+await checkQuestionState()
+await personnel.click()
+await checkPersonnelTable(0.11)
+assert.equal(await employee51.getAttribute('aria-selected'), 'true')
+assert.equal(await search.inputValue(), 'Работает')
+assert.equal(await scrollTop(), staffPosition)
+assert.equal(await workspace.locator('tbody tr').count(), 250)
+assert.deepEqual(requests, [0, 50, 50, 100, 150, 200])
+const blankCell = employee51.locator('td').nth(1)
+const box = await blankCell.boundingBox()
+await blankCell.dblclick({ position: { x: box.width - 3, y: box.height - 3 } })
 assert.equal(await page.locator('dialog').evaluate(d=>d.open),true);
 await page.getByLabel('Уволен',{exact:true}).check();await page.getByRole('button',{name:'Сохранить',exact:true}).click();await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();
 await page.getByRole('row',{name:'Иванов 250',exact:true}).waitFor();assert.equal(await page.getByLabel('Поиск',{exact:true}).inputValue(),'Работает');assert.equal(await page.getByLabel('Статус',{exact:true}).count(),0);await page.getByRole('row',{name:'Иванов 51',exact:true}).waitFor({state:'detached'});
@@ -329,6 +463,29 @@ const position = await tableScroll.evaluate(el=>el.scrollTop)
 assert.ok(position>0)
 await page.getByRole('button',{name:'Организации',exact:true}).click();await page.getByRole('row',{name:'Компания',exact:true}).waitFor();await page.getByRole('navigation',{name:'Меню персонала'}).getByRole('button',{name:'Сотрудники',exact:true}).click();await page.getByRole('row',{name:'Иванов 250',exact:true}).waitFor();
 assert.equal(await tableScroll.evaluate(el=>el.scrollTop),position)
+
+// Сохранение сотрудника во вложенной карточке обновляет оба кадровых списка.
+await administrators.click()
+await employeeAccount.dblclick()
+const parentCard = page.getByRole('dialog', { name: 'ivanov+1 — Администратор' })
+await parentCard.getByRole('button', { name: 'Иванов Иван' }).dblclick()
+const nestedCard = page.getByRole('dialog', { name: 'Иванов 01 — Сотрудник' })
+await nestedCard.getByLabel('Фамилия', { exact: true }).fill('Сидоров')
+// Запись снова попала в выборку до очередного обновления таблицы.
+rows[50].is_dismiss = false
+await nestedCard.getByRole('button', { name: 'Сохранить и закрыть' }).click()
+await parentCard.getByRole('button', { name: 'Сидоров 01' }).waitFor()
+await page.keyboard.press('Escape')
+await employeeAccount.getByText('Сидоров 01').waitFor()
+assert.equal(await employeeAccount.getAttribute('aria-selected'), 'true')
+await items.filter({ hasText: 'Сотрудники' }).click()
+await workspace.getByRole('row', { name: 'Сидоров 01' }).waitFor()
+await employee51.waitFor()
+assert.equal(await selectedRows.count(), 0)
+assert.equal(await workspace.locator('tbody tr').count(), 250)
+assert.deepEqual(requests.slice(-5), [0, 50, 100, 150, 200])
+await checkQuestionState()
+await personnel.click()
 await page.getByRole('row',{name:'Иванов 52',exact:true}).dblclick()
 const surname = page.getByLabel('Фамилия',{exact:true})
 await surname.fill('Петров')
@@ -366,9 +523,11 @@ assert.ok(await historyTable.evaluate(t=>t.parentElement.scrollWidth>t.parentEle
 assert.ok(await page.locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth))
 assert.equal(await page.locator('dialog').evaluate(d=>d.open),true);await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();await page.setViewportSize({width:375,height:812});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 const mobileMenu = await items.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect()))
+await checkPersonnelTable(0.11)
+assert.ok(await tableScroll.evaluate(el => el.scrollWidth > el.clientWidth))
 assert.equal(mobileMenu[0].top, mobileMenu[1].top)
 assert.equal(mobileMenu[2].top - mobileMenu[1].bottom, 8)
 await page.getByRole('button',{name:'Курсы',exact:true}).click();await page.getByText('Раздел находится в разработке. Функциональность появится в следующих версиях LMS.',{exact:true}).waitFor();const touchContext=await browser.newContext({hasTouch:true,viewport:{width:375,height:812}});const touch=await touchContext.newPage();await touch.route('**/api/**',mock);await touch.goto(`http://127.0.0.1:${server.address().port}/`);await touch.getByRole('row',{name:'Иванов 50',exact:true}).scrollIntoViewIfNeeded()
 await touch.getByRole('row',{name:'Иванов 51',exact:true}).tap();await touch.getByRole('button',{name:'Открыть выбранную запись',exact:true}).tap();assert.equal(await touch.locator('dialog').evaluate(d=>d.open),true);await touchContext.close();
-console.log('PASS Firefox: таблицы, состояние, исчезновение строки, фокус, Escape и мобильная ширина');
+console.log('PASS Firefox: состояние разделов и таблиц, вложенные карточки, сброс выделения, фокус, Escape и мобильная ширина')
 }finally{await browser?.close();await new Promise(r=>server.close(r))}

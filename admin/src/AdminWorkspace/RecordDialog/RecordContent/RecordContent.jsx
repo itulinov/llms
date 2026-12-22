@@ -1,10 +1,12 @@
-import React from 'react'
+import React from "react"
 import styles from './RecordContent.module.css'
 import AccountCard from '../../../AccountCard'
 import Employees from '../../../Employees'
+import QuestionCard from '../../../Questions'
 import Structure from '../../../Structure'
 
-export default function RecordContent({ editor, service, currentUserId, ...callbacks }) {
+export default function RecordContent(props) {
+    const { editor, service, currentUserId, ...callbacks } = props
     if (!editor) {
         return null
     }
@@ -16,17 +18,31 @@ export default function RecordContent({ editor, service, currentUserId, ...callb
         )
     }
     if (editor.entity === 'accounts') {
-        return <AccountCard currentUserId={currentUserId} login={editor.id} {...callbacks} />
+        return (
+            <AccountCard
+                currentUserId={currentUserId}
+                login={editor.id}
+                {...callbacks}
+            />
+        )
     }
     if (editor.entity === 'collaborators') {
-        return <Employees currentUserId={currentUserId} embedded initialId={editor.id} {...callbacks} />
+        return (
+            <Employees
+                currentUserId={currentUserId}
+                embedded
+                initialId={editor.id}
+                {...callbacks}
+            />
+        )
+    }
+    if (editor.entity === 'questions') {
+        return (
+            <QuestionCard key={editor.id} initialId={editor.id} {...callbacks} />
+        )
     }
     return (
-        <Structure
-            embedded
-            initialType={editor.entity}
-            initialId={editor.id}
-            {...callbacks}
-        />
+        <Structure embedded initialType={editor.entity}
+            initialId={editor.id} {...callbacks} />
     )
 }

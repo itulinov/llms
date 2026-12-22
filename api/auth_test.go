@@ -3,13 +3,15 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/jackc/pgx/v5"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 type fakeStore struct {
@@ -177,5 +179,68 @@ func TestCreateSessionFailure(t *testing.T) {
 	a.login(w, r)
 	if w.Code != 503 || len(w.Result().Cookies()) != 0 {
 		t.Fatal(w.Code, w.Header())
+	}
+}
+
+func TestCSRFQuestionBodyLimits(t *testing.T) {
+	const origin = "http://localhost:8082"
+	const card = "/admin/questions/" + answerID1
+	a := authService{config: authConfig{origins: map[string]bool{origin: true}}}
+	handler := a.csrf(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || int64(len(body)) != r.ContentLength {
+			t.Fatalf("Тело запроса изменилось, прочитано %d из %d байт, ошибка %v", len(body), r.ContentLength, err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	for _, tc := range []struct {
+		method, path string
+		limit        int
+	}{
+		{"POST", "/admin/questions", 1 << 20},
+		{"PUT", card, 1 << 20},
+		{"POST", "/auth/login", 8192},
+		{"POST", "/admin/collaborators", 8192},
+		{"PUT", "/admin/orgs/" + answerID1, 8192},
+		{"POST", "/admin/questions-extra", 8192},
+		{"POST", card, 8192},
+		{"PUT", "/admin/questions", 8192},
+		{"PUT", card + "/tests", 8192},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			for size, want := range map[int]int{tc.limit: 204, tc.limit + 1: 413} {
+				body := `"` + strings.Repeat("x", size-2) + `"`
+				r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(body))
+				r.Header.Set("Origin", origin)
+				r.Header.Set("Content-Type", "application/json; charset=utf-8")
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Code != want {
+					t.Errorf("%d байт, HTTP %d, ожидался %d", size, w.Code, want)
+				}
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		origin, contentType, body string
+		want                      int
+	}{
+		{"", "application/json", "{}", 403},
+		{"http://localhost:8081", "application/json", "{}", 403},
+		{origin, "text/plain", "{}", 415},
+		{origin, "application/json", "\xff", 400},
+	} {
+		r := httptest.NewRequest("POST", "/admin/questions", strings.NewReader(tc.body))
+		if tc.origin != "" {
+			r.Header.Set("Origin", tc.origin)
+		}
+		r.Header.Set("Content-Type", tc.contentType)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("Origin %q, Content-Type %q, HTTP %d, ожидался %d", tc.origin, tc.contentType, w.Code, tc.want)
+		}
 	}
 }

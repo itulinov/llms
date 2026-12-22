@@ -1,0 +1,27 @@
+.form {
+    color: #536884;
+    font-size: 13px;
+}
+.form textarea {
+    display: block;
+    width: 100%;
+    min-height: 72px;
+    margin-top: 4px;
+    padding: 6px;
+    resize: vertical;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    font: inherit;
+    line-height: 1.5;
+    color: #202b3b;
+    background: #fff;
+}
+.form textarea:focus-visible {
+    outline: none;
+    background: #eef0f2;
+}
+.form :is(input, select, textarea, button)[aria-invalid='true'] {
+    border-color: #ac3434;
+    outline: 1px solid #ac3434;
+    outline-offset: 1px;
+}
