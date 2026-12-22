@@ -1328,6 +1328,34 @@ test('GET проверяет UUID, содержимое и отмену при �
     assert.equal(calls[1].signal.aborted, true)
 })
 
+test('GET и повторные PUT сохраняют точные числа параметров размещения', async t => {
+    const saved = savedTest()
+    const extra = '{"n":9007199254740993,"parts":[0.1234567890123456789]}'
+    saved.sections[0].items[0].data.extra = 'ЗАМЕНИТЬ'
+    const json = JSON.stringify(saved).replace('"ЗАМЕНИТЬ"', extra)
+    const requests = createTestRequests()
+    t.after(requests.abort)
+    const bodies = []
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        if (options.method === 'PUT') {
+            bodies.push(options.body)
+        }
+        return new Response(json)
+    })
+    let record = await readTest(saved.id, requests.signal)
+    for (let i = 0; i < 2; i++) {
+        const { original, questions } = getTestState({ record })
+        const written = await requests.save({
+            saved: record, card: original, questions,
+            onBusy() {},
+            onSaved(result) { record = result.record },
+            onError: assert.fail
+        })
+        assert.ok(written)
+        assert.ok(bodies[i].includes(extra), bodies[i])
+    }
+})
+
 test('PUT обновляет карточку и вопросы без отправки метаданных', async t => {
     const context = setup(t)
     const { saved, params, card, save, calls, replies, results } = context
@@ -1809,6 +1837,14 @@ test('Обновление банка сохраняет версию, пара�
     assert.equal(state.questions[id].status, 'active')
     assert.equal(getTestSummary(card, next.questions).test.points, 112700n)
 
+    const late = refreshTestQuestions(next, {
+        record: saved, questions: state.questions
+    })
+    assert.equal(late.questions[id].status, 'archive')
+    assert.equal(late.saved, next.saved)
+    assert.equal(late.saved.can_publish, false)
+    assert.equal(late.saved.has_archived_questions, true)
+
     latest.revision++
     latest.name = 'Правки другого администратора'
     latest.sections.reverse()
@@ -1822,6 +1858,35 @@ test('Обновление банка сохраняет версию, пара�
     assert.equal(getTestBody(card, refreshed.saved).revision, saved.revision)
     const stale = refreshTestQuestions(refreshed, update)
     assert.equal(stale.questions[id].revision, item.question_revision)
+    assert.equal(stale.saved, refreshed.saved)
+})
+
+test('После обмена обновляются и сведения о сохранённом составе', async t => {
+    const { saved, requests, calls, replies, card } = setup(t)
+    const [a, b] = card.sections[0].items
+    const state = getTestState({ record: saved })
+    const current = state.questions[a.question_id]
+    const option = state.questions[b.question_id]
+    const target = { sectionId: card.sections[0].id, current }
+    card.sections = placeQuestions(card.sections, target, [option])
+    state.draft = card
+    const swapped = card.sections[0].items[0]
+    assert.equal(swapped.id, a.id)
+    assert.equal(swapped.question_id, b.question_id)
+    const latest = structuredClone(saved)
+    const item = latest.sections[0].items[1]
+    item.question_revision++
+    item.question_status = 'archive'
+    latest.has_archived_questions = true
+    latest.can_publish = false
+    replies.push(Response.json(latest))
+    const incoming = await readRelatedQuestions(saved, swapped, requests.signal)
+    assert.equal(calls[0].url, '/api/admin/tests/' + saved.id)
+    const next = refreshTestQuestions(state, incoming)
+    assert.equal(next.saved.has_archived_questions, true)
+    assert.equal(next.saved.can_publish, false)
+    assert.equal(next.questions[option.id].status, 'archive')
+    assert.equal(next.draft, card)
 })
 
 test('Новые размещения читают из банка только сведения для теста', async t => {

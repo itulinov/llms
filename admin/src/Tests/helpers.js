@@ -4,6 +4,7 @@ import { parseSelectionCount } from './sections.js'
 import {
     formatTestMinutes,
     parseTestInteger,
+    parseTestJSON,
     parseTestMinutes,
     parseTestPercent,
     parseTestPoints
@@ -141,7 +142,9 @@ function getDraftFields(row) {
 function getItemDraft(item) {
     const { id, question_id, is_required } = item
     const points = String(item.points ?? '')
-    const data = structuredClone(item.data)
+    // structuredClone не поддерживает JSON.rawJSON.
+    const json = JSON.stringify(item.data)
+    const data = parseTestJSON(json)
     return { id, question_id, is_required, points, data }
 }
 

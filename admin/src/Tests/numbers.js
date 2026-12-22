@@ -1,3 +1,26 @@
+// PostgreSQL возвращает numeric без экспоненты, иногда с нулями справа.
+// Числа, которые Number изменил бы при записи, допустимы только внутри
+// дополнительных данных размещения. Передаём их исходные литералы в PUT.
+export function parseTestJSON(text) {
+    return JSON.parse(text, (key, value, context) => {
+        if (typeof value !== 'number') {
+            return value
+        }
+        const { source } = context
+        const decimal = String(value)
+        if (source === decimal) {
+            return value
+        }
+        if (source.startsWith(decimal) && source.includes('.')) {
+            const suffix = source.slice(decimal.length)
+            if (/^\.?0+$/.test(suffix)) {
+                return value
+            }
+        }
+        return JSON.rawJSON(source)
+    })
+}
+
 function invalid(field, message) {
     const error = new RangeError(message)
     error.field = field

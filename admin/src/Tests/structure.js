@@ -137,19 +137,26 @@ export function getChangedQuestions(record, questions) {
     return changed
 }
 
-export function refreshTestQuestions(state, update) {
-    const questions = { ...state.questions }
-    const incoming = Object.values(update.questions)
+export function mergeTestQuestions(previous, incoming) {
+    const questions = { ...previous }
     for (const question of incoming) {
         const known = questions[question.id]
-        if (known && known.revision <= question.revision) {
+        if (!known || known.revision <= question.revision) {
             questions[question.id] = question
         }
     }
-    // У другой редакции может быть уже другой состав. Её показатели и
-    // версия не должны стать основой для сохранения открытого черновика.
+    return questions
+}
+
+export function refreshTestQuestions(state, update) {
+    const values = Object.values(update.questions)
+    const incoming = values.filter(question => state.questions[question.id])
+    const questions = mergeTestQuestions(state.questions, incoming)
+    // Редакция теста не меняется при правках в банке. Поздний ответ
+    // с прежней редакцией вопроса содержит и устаревшие показатели.
     const current = update.record &&
-        update.record.revision === state.saved.revision
+        update.record.revision === state.saved.revision &&
+        incoming.every(row => row.revision === questions[row.id].revision)
     const saved = current ? update.record : state.saved
     return { ...state, saved, questions }
 }

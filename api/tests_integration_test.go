@@ -836,7 +836,7 @@ func testStructureRollback(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			b.ID, a.Items = a.Items[1].ID, a.Items[:1]
 		}},
 		{"RemovedSectionAsItem", "test_element_conflict", "sections", func(a, b *testSection) {
-			a.Items[0].ID, b.ID = b.ID, "71000000-0000-4000-8000-000000000003"
+			a.Items[0].ID, b.ID = b.ID, creationID("test_sections", before.ID, "replacement").String()
 		}},
 		{"UnknownReplacement", "test_question_unavailable", builderFirstItem + "question_id", func(a, b *testSection) {
 			a.Items[0].QuestionID = "72000000-0000-4000-8000-000000000001"

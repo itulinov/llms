@@ -24,6 +24,7 @@ export default function TestCard(props) {
     }
 
     const title = saved.id ? saved.name + ' — Тест' : 'Новый тест'
+    const checkQuestions = saved.questions_count > 0
     const sections = getTestPages(card)
     const notice = model.notice && (
         <div className={styles.notice}>{model.notice}</div>
@@ -42,7 +43,7 @@ export default function TestCard(props) {
             onOpenRelated={onOpenRelated} closePrompt={closePrompt}
             sections={sections} page={page} onChange={setPage}
             save={save} busy={busy} dirty={model.dirty} extraActions={actions}
-            formId={formId} sharedForm showSave>
+            formId={formId} sharedForm showSave saveUnchanged={checkQuestions}>
             <CardMessage id={model.errorId} error={error} status={notice} />
             <form className={styles.form} ref={model.form} id={formId}
                 onSubmit={save} onInvalidCapture={model.showInvalidField}>

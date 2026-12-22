@@ -1492,13 +1492,34 @@ async function checkQuestionRefresh(browser, creating) {
     if (!creating) {
         await combo(nested, 'Статус').selectOption('archive')
     }
+    // Успеваем открыть выбор до ответа на GET и применяем выбор после него.
+    const refresh = Promise.withResolvers()
+    if (!creating) {
+        await page.route('**/api/admin/tests/' + record.id, async route => {
+            await refresh.promise
+            await route.fallback()
+        }, { times: 1 })
+    }
     await button(nested, 'Сохранить и закрыть').click()
     if (!creating) {
         await button(page, 'Архивировать').click()
+        bank.push(added)
+        const picker = page.getByRole('dialog', { name: 'Выбор вопросов' })
+        try {
+            await button(main, '+ Добавить вопросы').click()
+            await choice(picker, added).check()
+        } finally {
+            refresh.resolve()
+        }
+        await card.locator('[data-placement]').filter({ hasText: changed }).waitFor()
+        await button(picker, 'Добавить').click()
+        await placement(main, added).waitFor()
     }
     const link = button(main, changed)
     await link.waitFor()
-    await main.locator('button[data-placement]:focus').waitFor()
+    if (creating) {
+        await main.locator('button[data-placement]:focus').waitFor()
+    }
     assert.equal(writes.length, 0)
     const updated = placement(main, question)
     await updated.getByText('К-24').waitFor()
@@ -1550,7 +1571,8 @@ async function checkChangesBeforeClose(browser) {
     const [question] = Object.values(getTestQuestions(record))
     bank.push(question)
     await row(page, title).dblclick()
-    await field(card, 'Код').fill('Изменение 1')
+    await field(card, 'Код').waitFor()
+    await checkGuard(page, false)
     question.revision++
     question.title = 'Новые требования'
     question.default_points = 11

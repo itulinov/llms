@@ -1,7 +1,8 @@
 import React from "react"
 import ListEnd from '../ListEnd'
 import { useQuestionUsage } from './useQuestionUsage'
-import { getQuestionStatusLabels, getUsageMessage } from './helpers'
+import { getTestStatusLabels } from '../Tests/helpers'
+import { getUsageMessage } from './helpers'
 import UsageRow from './UsageRow'
 import styles from './QuestionUsage.module.css'
 
@@ -13,8 +14,7 @@ export default function QuestionUsage(props) {
         return <p className={styles.message}>{message}</p>
     }
 
-    const labels = getQuestionStatusLabels()
-    const statuses = { ...labels, closed: 'Закрытый' }
+    const statuses = getTestStatusLabels()
     const empty = list.items.length === 0
     const hideMessage = !message
 

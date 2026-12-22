@@ -476,6 +476,30 @@ async function editQuestion(editor, question, points, archive) {
     await card.waitFor({ state: 'hidden' })
 }
 
+async function checkPlacementData(page, sql) {
+    // Сравниваем в PostgreSQL, чтобы JSON.parse не округлил обе стороны.
+    const data = '{"schema_version":1,"extra":[9007199254740993,0.1234567890123456789]}'
+    const id = sql(`UPDATE test_questions SET data = '${data}'
+        WHERE id = (SELECT i.id FROM test_questions i JOIN tests t ON t.id = i.test_id
+            WHERE t.code = 'T-12' ORDER BY i.id LIMIT 1) RETURNING id`)
+    assert.ok(id)
+    const revision = sql("SELECT revision FROM tests WHERE code = 'T-12'")
+    const card = await reopen(page)
+    await field(card, 'Срок действия результата (дн.)').fill('180')
+    const updated = await save(card, sql)
+    assert.equal(sql(`SELECT data = '${data}'::jsonb FROM test_questions WHERE id = '${id}'`), 't')
+    assert.equal(updated.revision, Number(revision) + 1)
+    const unchanged = page.waitForResponse(response =>
+        response.request().method() === 'PUT' &&
+        response.url().endsWith('/api/admin/tests/' + updated.id))
+    await button(card, 'Сохранить и закрыть').click()
+    const response = await unchanged
+    assert.equal(response.status(), 200)
+    assert.deepEqual(await response.json(), updated)
+    await card.waitFor({ state: 'hidden' })
+    assert.equal(sql("SELECT revision FROM tests WHERE code = 'T-12'"), String(updated.revision))
+}
+
 async function checkPublished(page, editor, sql, bank, current) {
     sql(readFileSync(new URL('./test-builder-publication.sql', import.meta.url)))
     const before = history(sql)
@@ -557,6 +581,7 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     const current = await checkEditors(page, editor, sql, updated)
     console.log('Проверены вложенные карточки и конфликт двух администраторов')
     await checkPublished(page, editor, sql, bank, current)
+    await checkPlacementData(page, sql)
 })
 if (!process.exitCode) {
     console.log('PASS Firefox E2E: конструктор, публикация, назначения, ответы и результаты')

@@ -1,6 +1,7 @@
 import { structureApi } from '../structure-api.js'
 import { readQuestion } from '../Questions/questionSave.js'
 import { getTestBody, getTestQuestions } from './helpers.js'
+import { parseTestJSON } from './numbers.js'
 import { getChangedQuestions } from './structure.js'
 import {
     checkTestResponse,
@@ -13,7 +14,9 @@ export async function readTest(id, signal) {
     if (!isTestUUID(id)) {
         throw new Error('Некорректный идентификатор теста.')
     }
-    const record = await structureApi('tests/' + id, 'GET', undefined, signal)
+    const path = 'tests/' + id
+    const options = { parse: parseTestJSON }
+    const record = await structureApi(path, 'GET', undefined, signal, options)
     signal.throwIfAborted()
     checkTestResponse(record, id)
     return record
@@ -21,11 +24,10 @@ export async function readTest(id, signal) {
 
 export async function readRelatedQuestions(saved, item, signal) {
     const id = item.question_id
-    const placed = saved.sections.some(section => {
-        return section.items.some(row => {
-            return row.id === item.id && row.question_id === id
-        })
-    })
+    // При обмене вопрос остаётся в тесте под другим UUID размещения.
+    const items = saved.sections.flatMap(section => section.items)
+    const placed = items.some(row => row.id === item.id) &&
+        items.some(row => row.question_id === id)
     if (saved.id && placed) {
         const record = await readTest(saved.id, signal)
         const questions = getTestQuestions(record)
@@ -83,7 +85,8 @@ async function writeTest({ saved, card, ask }, signal) {
     const path = saved.id ? 'tests/' + saved.id : 'tests'
     const headers = saved.id ? undefined : { 'Idempotency-Key': saved.createKey }
     try {
-        const record = await structureApi(path, method, body, signal, headers)
+        const options = { headers, parse: parseTestJSON }
+        const record = await structureApi(path, method, body, signal, options)
         signal.throwIfAborted()
         checkTestWrite(record, saved.id, body)
         return { record, written: true }

@@ -15,7 +15,11 @@ import {
     moveSection,
     removeSection
 } from './sections.js'
-import { placeQuestions, refreshTestQuestions } from './structure.js'
+import {
+    mergeTestQuestions,
+    placeQuestions,
+    refreshTestQuestions
+} from './structure.js'
 import {
     findTestField,
     getMissingNameError,
@@ -82,12 +86,14 @@ export function useTest(props) {
         return current.abort
     }, [initialId])
 
-    function update(name, value, relatedQuestions) {
+    function update(name, value, selected) {
         setState(previous => {
             const before = previous.draft ?? previous.original
             const next = { ...before, [name]: value }
             const changed = isTestChanged(previous.original, next)
-            const questions = relatedQuestions ?? previous.questions
+            const questions = selected
+                ? mergeTestQuestions(previous.questions, selected)
+                : previous.questions
             return { ...previous, draft: changed ? next : null, questions }
         })
         clearError()
@@ -119,11 +125,7 @@ export function useTest(props) {
             const target = { sectionId, current }
             const next = placeQuestions(card.sections, target, options)
             if (next !== card.sections) {
-                const related = { ...questions }
-                for (const question of options) {
-                    related[question.id] = question
-                }
-                update('sections', next, related)
+                update('sections', next, options)
             }
             close()
         }

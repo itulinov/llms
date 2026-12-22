@@ -33,7 +33,7 @@ const builderFirstItem = "sections[0].items[0]."
 
 func checkBuilderInput(t *testing.T, raw json.RawMessage, field string) *testInput {
 	t.Helper()
-	in, problem := validateTest(raw)
+	in, problem := validateTestInput(readTestRoot(raw), false)
 	if field == "" {
 		if problem != nil || in == nil {
 			t.Fatalf("ожидалась допустимая карточка, получено %v", problem)
@@ -104,7 +104,7 @@ func TestBuilderInputTypes(t *testing.T) {
 		parts := strings.Split(builderInputJSON, `"schema_version":1`)
 		raw := strings.Join(parts[:i+1], `"schema_version":1`) + `"schema_version":2` +
 			strings.Join(parts[i+1:], `"schema_version":1`)
-		in, problem := validateTest([]byte(raw))
+		in, problem := validateTestInput(readTestRoot([]byte(raw)), false)
 		checkTestProblem(t, problem, "test_unsupported_schema_version", field+".schema_version")
 		if in != nil {
 			t.Fatalf("неизвестную версию %s нельзя перезаписывать", field)
