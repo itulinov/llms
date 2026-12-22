@@ -473,6 +473,16 @@ for (const [from, source] of Object.entries(conversionSources)) {
             expected.data.settings = settings
             assert.equal(change.loss, loss)
             assert.deepEqual(change.card, expected)
+
+            const saved = { id: 'a', revision: 7 }
+            const body = getQuestionBody(change.card, saved)
+            const put = JSON.parse(JSON.stringify(body))
+            assert.deepEqual(put, { ...expected, default_points: 1.5, revision: 7 })
+            const record = { ...put, id: saved.id, revision: 8 }
+            checkQuestionResponse(record, saved.id)
+            assert.deepEqual(getQuestionDraft(record), {
+                ...expected, default_points: '1.5'
+            })
             // При отмене достаточно отбросить результат преобразования.
             assert.deepEqual(draft, before)
 

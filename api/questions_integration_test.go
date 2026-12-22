@@ -198,6 +198,17 @@ func testQuestionLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 					t.Fatalf("GET после PUT %s: %+v", status, got)
 				}
 				checkData(q, sample.Data)
+				if status == questionArchive {
+					// Восстановление требует полной проверки даже при заполненной формулировке.
+					invalid := q.questionUpdateInput
+					invalid.Status = questionActive
+					invalid.Data = json.RawMessage(`{"schema_version":1,"answers":[]}`)
+					w := author.request(ctx, "PUT", q.path(), questionBody(t, invalid))
+					checkQuestionHTTPError(t, w, 400, "question_validation_failed", "data.answers")
+					if got := editor.read(t, ctx, q.ID); !reflect.DeepEqual(got, q) {
+						t.Fatalf("отклонённое восстановление изменило архивный вопрос: %+v", got)
+					}
+				}
 			}
 		})
 	}
@@ -557,5 +568,28 @@ func testQuestionPlacements(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	if archived.Status != questionArchive || archived.Revision != q.Revision+1 || archived.TestsCount != 0 ||
 		!reflect.DeepEqual(admin.read(t, ctx, q.ID), archived) {
 		t.Fatalf("после удаления последнего размещения: %s", w.Body)
+	}
+
+	// Подтверждается количество, даже если за время диалога сменился сам тест.
+	archived.Status = questionActive
+	q = admin.save(t, ctx, archived)
+	if _, err := pool.Exec(ctx, insertPlacement, first.ID, first.SectionID, q.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	q.Status = questionDraft
+	checkConfirmation(t, admin.request(ctx, "PUT", q.path(), questionBody(t, q.questionUpdateInput)), 1)
+	third := newQuestionTest(t, ctx, pool, "P-C", "Третий", "draft")
+	w = confirm(1, `WITH removed AS (
+			DELETE FROM test_questions WHERE test_id=$1 RETURNING question_id, sort_order
+		)
+		INSERT INTO test_questions(test_id,section_id,question_id,sort_order)
+		SELECT $2,$3,question_id,sort_order FROM removed`, first.ID, third.ID, third.SectionID)
+	draft := questionResult[savedQuestion](t, w, 200)
+	if draft.Status != questionDraft || draft.Revision != q.Revision+1 || draft.TestsCount != 1 {
+		t.Fatalf("после смены теста с сохранением количества размещений: %s", w.Body)
+	}
+	usage := questionResult[questionUsagePage](t, admin.request(ctx, "GET", q.path()+"/tests", nil), 200)
+	if len(usage.Items) != 1 || usage.Items[0].ID != third.ID {
+		t.Fatalf("ожидалось размещение только в третьем тесте: %+v", usage)
 	}
 }

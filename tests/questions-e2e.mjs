@@ -191,15 +191,20 @@ function readQuestion(sql) {
     return rows[0]
 }
 
-function addPlacement(sql) {
-    sql(`BEGIN;
-        INSERT INTO tests(code, name) VALUES ('Т01', 'География');
-        INSERT INTO test_sections(test_id, name, sort_order)
-            SELECT id, 'Столицы', 1 FROM tests;
-        INSERT INTO test_questions(test_id, section_id, question_id, sort_order)
-            SELECT s.test_id, s.id, q.id, 1
-            FROM test_sections s CROSS JOIN questions q WHERE q.status = 'active';
-        COMMIT;`)
+function addPlacement(sql, override = false) {
+    const test = override ? "('Т02', 'История')" : "('Т01', 'География')"
+    const points = override ? '5' : 'NULL'
+    const inserted = sql(`WITH added AS (
+            INSERT INTO tests(code, name) VALUES ${test} RETURNING id
+        ), section AS (
+            INSERT INTO test_sections(test_id, name, sort_order)
+            SELECT id, 'Столицы', 1 FROM added RETURNING test_id, id
+        )
+        INSERT INTO test_questions(test_id, section_id, question_id, sort_order, points)
+        SELECT s.test_id, s.id, q.id, 1, ${points}
+        FROM section s CROSS JOIN questions q WHERE q.status = 'active'
+        RETURNING question_id`)
+    assert.match(inserted, uuid)
 }
 
 async function openBank(page) {
@@ -313,14 +318,55 @@ async function activate(ui, sql, expected) {
     assert.deepEqual(readQuestion(sql), expected)
 }
 
-async function checkUsage(card, points) {
+async function checkUsage(card, points, withOverride = false) {
     await button(card, 'Используется в тестах').click()
-    await card.getByText('Количество связанных тестов — 1').waitFor()
+    const count = withOverride ? 2 : 1
+    await card.getByText('Количество связанных тестов — ' + count, { exact: true }).waitFor()
     const table = card.getByRole('table', { name: 'Используется в тестах' })
-    assert.deepEqual(await table.getByRole('cell').allTextContents(), [
+    const cells = [
         'Т01', 'География', 'Столицы', String(points), 'Из вопроса', 'Черновик'
-    ])
+    ]
+    if (withOverride) {
+        cells.push('Т02', 'История', 'Столицы', '5', 'Из теста', 'Черновик')
+    }
+    assert.deepEqual(await table.getByRole('cell').allTextContents(), cells)
     await button(card, 'Общие сведения').click()
+}
+
+async function checkConcurrentEdit(page, ui, sql, expected) {
+    const local = 'Правка во время изменения баллов'
+    await ui.answer(2).fill(local)
+    const tab = await page.context().newPage()
+    try {
+        await tab.goto(page.url())
+        await openBank(tab)
+        const editor = questionUI(tab)
+        await reopen(editor, expected)
+        await editor.field('Баллы').fill('2,75')
+        await editor.save.click()
+        await editor.saved.waitFor()
+        expected.default_points = 2.75
+        expected.revision = 4
+        assert.deepEqual(readQuestion(sql), expected)
+        await checkUsage(editor.card, expected.default_points)
+    } finally {
+        await tab.close()
+    }
+
+    const conflict = page.getByRole('dialog', {
+        name: 'Вопрос был изменён другим пользователем'
+    })
+    await ui.finish.click()
+    await button(conflict, 'Вернуться к редактированию').click()
+    assert.equal(await ui.answer(2).inputValue(), local)
+    assert.equal(await ui.field('Баллы').inputValue(), '1')
+    assert.deepEqual(readQuestion(sql), expected)
+
+    await ui.finish.click()
+    await button(conflict, 'Загрузить актуальную версию').click()
+    await ui.card.locator('[data-field="default_points"][value="2.75"]').waitFor()
+    assert.equal(await ui.answer(2).inputValue(), expected.data.answers[1].text)
+    assert.deepEqual(readQuestion(sql), expected)
 }
 
 async function checkStatusChanges(page, ui, sql, expected) {
@@ -337,6 +383,12 @@ async function checkStatusChanges(page, ui, sql, expected) {
 
     await status.selectOption('archive')
     await finish.click()
+    await archive.getByText(/используется в 1 тесте\./).waitFor()
+    // Пока открыт диалог, меняется только состав тестов, редакция вопроса та же.
+    addPlacement(sql, true)
+    await button(archive, 'Архивировать').click()
+    await archive.getByText(/используется в 2 тестах\./).waitFor()
+    assert.deepEqual(readQuestion(sql), expected)
     await button(archive, 'Архивировать').click()
     await card.waitFor({ state: 'hidden' })
     expected.status = 'archive'
@@ -359,7 +411,7 @@ async function checkStatusChanges(page, ui, sql, expected) {
     await status.selectOption('draft')
     await finish.click()
     const draft = page.getByRole('dialog', { name: 'Перевод вопроса в черновик' })
-    await draft.getByText(/используется в 1 тесте\./).waitFor()
+    await draft.getByText(/используется в 2 тестах\./).waitFor()
     await button(draft, 'Перевести в черновик').click()
     await card.waitFor({ state: 'hidden' })
     expected.status = 'draft'
@@ -367,16 +419,17 @@ async function checkStatusChanges(page, ui, sql, expected) {
     assert.deepEqual(readQuestion(sql), expected)
     await row.getByRole('img', { name: 'Черновик' }).waitFor()
     await reopen(ui, expected)
-    await checkUsage(card, expected.default_points)
+    await checkUsage(card, expected.default_points, true)
 }
 
 async function runBrowser(origin, sql) {
     const browser = await firefox.launch()
     try {
-        const page = await browser.newPage()
-        page.setDefaultTimeout(10000)
+        const context = await browser.newContext()
+        context.setDefaultTimeout(10000)
         const errors = []
-        page.on('pageerror', error => errors.push(error.message))
+        context.on('weberror', event => errors.push(event.error().message))
+        const page = await context.newPage()
         await page.goto(origin)
         await page.getByLabel('Логин', { exact: true }).fill('bootstrap')
         await page.getByLabel('Пароль', { exact: true }).fill('bootstrap-password-123')
@@ -396,15 +449,10 @@ async function runBrowser(origin, sql) {
         await ui.row.getByRole('img', { name: 'Активный' }).waitFor()
         await reopen(ui, expected)
         await checkUsage(ui.card, 1)
-        await ui.field('Баллы').fill('2,75')
-        await ui.save.click()
-        await ui.saved.waitFor()
-        expected.default_points = 2.75
-        expected.revision = 4
-        assert.deepEqual(readQuestion(sql), expected)
-        await checkUsage(ui.card, expected.default_points)
-        console.log('Проверены отказ активации, исправление, размещение и баллы')
+        await checkConcurrentEdit(page, ui, sql, expected)
+        console.log('Проверены активация, баллы и конфликт редакций в двух вкладках')
         await checkStatusChanges(page, ui, sql, expected)
+        console.log('Проверены повторное подтверждение и оба источника баллов')
         assert.deepEqual(errors, [])
     } finally {
         await browser.close()

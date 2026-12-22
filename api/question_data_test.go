@@ -204,12 +204,16 @@ func TestQuestionDataIdentifiers(t *testing.T) {
 			id, left, right)
 	}
 	first := pair(answerID1, answerID2, answerID3)
+	const pairID = "c76e5e77-8a94-4da6-ac40-f5183fa08df0"
+	const sideID = "5512b787-dd5b-4bfc-a0bc-226cb53abb1c"
 	for _, tc := range []struct{ answers, field string }{
 		{pair(answerID1, answerID1, answerID3), "[0].left.id"},
 		{pair(answerID1, answerID2, strings.ToUpper(answerID2)), "[0].right.id"},
 		{pair(answerID1, "a1", answerID3), "[0].left.id"},
 		{`{"id":"` + answerID1 + `","left":{"id":"` + answerID2 + `"}}`, "[0].right.id"},
 		{first + "," + pair(strings.ToUpper(answerID3), answerID2, answerID1), "[1].id"},
+		{first + "," + pair(pairID, answerID3, sideID), "[1].left.id"},
+		{first + "," + pair(pairID, sideID, strings.ToUpper(answerID3)), "[1].right.id"},
 	} {
 		rejectQuestionData(t, questionMatchItem, prefix+tc.answers+suffix, "question_validation_failed", "data.answers"+tc.field)
 	}
