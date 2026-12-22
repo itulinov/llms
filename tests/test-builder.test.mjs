@@ -2,8 +2,14 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from '../admin/node_modules/react/index.js'
 import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
+import { CardSession } from '../admin/src/App/useCardSession.js'
 import { useTest } from '../admin/src/Tests/useTest.js'
 import {
+    getTestPageByField,
+    getTestPages
+} from '../admin/src/Tests/TestCard/helpers.js'
+import {
+    formatTestPublication,
     getSectionDraft,
     getTestBody,
     getTestDraft,
@@ -111,6 +117,79 @@ test('useTest создаёт только новую карточку до пе�
     const empty = createElement(InitialCard)
     assert.equal(renderToStaticMarkup(existing), '')
     assert.equal(renderToStaticMarkup(empty), 'Основной')
+})
+
+test('Карточка теста принимает только свой снимок с исходной редакцией', () => {
+    const saved = savedTest()
+    const state = getTestState({ record: saved })
+    const { questions } = state
+    const draft = { ...state.original, name: 'Локальные правки' }
+    const page = draft.sections[0].id
+    const restored = { entity: 'tests', saved, draft, questions, page }
+
+    function RestoredCard({ expected }) {
+        const model = useTest({})
+        assert.equal(model.dirty, expected)
+        if (expected) {
+            assert.equal(model.saved.revision, saved.revision)
+            assert.equal(model.questions, questions)
+            assert.equal(model.card, draft)
+            assert.equal(model.page, page)
+            return null
+        }
+        assert.equal(model.saved.id, undefined)
+        assert.equal(model.card.name, '')
+        assert.equal(model.page, 'general')
+        return null
+    }
+
+    for (const entity of ['tests', 'questions']) {
+        const value = { restored: { ...restored, entity } }
+        const card = createElement(RestoredCard, { expected: entity === 'tests' })
+        const provider = createElement(CardSession.Provider, { value }, card)
+        renderToStaticMarkup(provider)
+    }
+})
+
+test('Меню и переход к ошибке учитывают текущий порядок разделов', () => {
+    const record = newTest()
+    const extra = newTestSection('Дополнение')
+    const [main] = record.sections
+    record.sections.unshift(extra)
+    const card = getTestDraft(record)
+    const pages = getTestPages(card)
+    assert.deepEqual(Object.keys(pages), [
+        'display', 'sections', extra.id, main.id,
+        'structure', 'scale', 'description'
+    ])
+    assert.equal(pages[main.id].nested, true)
+    assert.equal(pages[extra.id].label, extra.name)
+    for (const [field, page] of [
+        ['name', 'general'],
+        ['time_limit_seconds', 'general'],
+        ['sections', 'sections'],
+        ['sections[0].name', extra.id],
+        ['sections[1].data.navigation.mode', main.id],
+        ['sections[2].name', 'sections'],
+        ['sections[1].items[0].points', 'structure'],
+        ['data.deadline_policy', 'display'],
+        ['data.navigation.mode', 'display'],
+        ['data.grading_scale.boundaries[1].percent', 'scale'],
+        ['data.require_all_sections', 'scale'],
+        ['data.instructions', 'description'],
+        ['data.completion_message', 'description']
+    ]) {
+        assert.equal(getTestPageByField(card, field), page, field)
+    }
+})
+
+test('Сведения о публикации не зависят от статуса и готовности', () => {
+    const record = savedTest()
+    assert.equal(formatTestPublication(record), 'Не публиковался')
+    record.published_at = '2026-12-22T11:00:00'
+    record.published_version = 3
+    record.can_publish = false
+    assert.equal(formatTestPublication(record), 'Версия 3 от 22.12.2026')
 })
 
 test('Новая карточка получает независимые настройки, UUID и ключ POST', () => {

@@ -1,5 +1,5 @@
 .root {
-    composes: dialog from '../RecordCard/PasswordActions.module.css';
+    composes: dialog from '../PasswordActions.module.css';
 }
 dialog.root {
     width: min(480px, calc(100vw - 24px));

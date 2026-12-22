@@ -1,30 +1,6 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { extname, resolve } from 'node:path'
 import { firefox } from '../admin/node_modules/playwright/index.mjs'
-
-const root = resolve(import.meta.dirname, '../admin/dist')
-const types = {
-    '.js': 'application/javascript',
-    '.css': 'text/css',
-    '.html': 'text/html'
-}
-const server = createServer(async (req, res) => {
-    try {
-        const { pathname } = new URL(req.url, 'http://localhost')
-        const path = pathname === '/' ? 'index.html' : '.' + pathname
-        const file = resolve(root, path)
-        if (!file.startsWith(root + '/')) {
-            throw new Error('Путь за пределами admin/dist')
-        }
-        const type = types[extname(file)] || 'application/octet-stream'
-        res.setHeader('Content-Type', type)
-        res.end(await readFile(file))
-    } catch {
-        res.writeHead(404).end()
-    }
-})
+import { server } from './admin-browser-server.mjs'
 
 const questionTypes = [
     ['multiple_choice', 'Единственный выбор'],
@@ -277,8 +253,9 @@ async function checkDesktop(browser) {
     const heading = page.getByRole('heading', { name: 'Тестирование' })
     await heading.waitFor()
     const menu = page.getByRole('navigation', { name: 'Меню тестирования' })
-    const bank = menu.getByRole('button')
-    assert.deepEqual(await bank.allTextContents(), ['База вопросов'])
+    const bank = button(menu, 'База вопросов')
+    const entries = await menu.getByRole('button').allTextContents()
+    assert.deepEqual(entries, ['База вопросов', 'Тесты'])
     assert.equal(await bank.getAttribute('aria-current'), 'page')
     await page.getByRole('button', { name: 'Новая запись' }).waitFor()
     const row = name => page.getByRole('row', { name, exact: true })
@@ -1594,6 +1571,8 @@ async function checkExpiredCreate(browser) {
     await checkGuard(page, true)
     await signInAgain(page)
     await checkGuard(page, true)
+    const current = page.locator('aside [aria-current="page"]')
+    assert.equal(await current.textContent(), 'База вопросов')
     assert.equal(await comment.inputValue(), adminComment)
     await button(card, 'Общие сведения').click()
     assert.equal(await title.inputValue(), 'Несохранённый вопрос')

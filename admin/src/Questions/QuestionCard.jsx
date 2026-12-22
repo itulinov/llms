@@ -4,7 +4,7 @@ import CardHeader from '../RecordCard/CardHeader'
 import CardMessage from '../RecordCard/CardMessage'
 import GeneralFields from './GeneralFields'
 import QuestionAnswers from './QuestionAnswers'
-import QuestionDialog from './QuestionDialog'
+import ConfirmationDialog from '../RecordCard/ConfirmationDialog'
 import QuestionSettings from './QuestionSettings'
 import QuestionUsage from './QuestionUsage'
 import { useQuestion } from './useQuestion'
@@ -51,7 +51,7 @@ export default function QuestionCard(props) {
             {page === 'usage' && (
                 <QuestionUsage record={saved} onUnauthorized={props.onUnauthorized} />
             )}
-            <QuestionDialog prompt={model.prompt} />
+            <ConfirmationDialog prompt={model.prompt} />
         </RecordCard>
     )
 }

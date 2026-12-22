@@ -1,8 +1,23 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { getTestState, isTestChanged, newTest } from './helpers.js'
+import { useCardSnapshot, useRestoredCard } from '../App/useCardSession.js'
+import { useCardError } from '../RecordCard/useCardError.js'
+import {
+    getSectionDraft,
+    getTestDraft,
+    getTestState,
+    isTestChanged,
+    newTest,
+    newTestSection
+} from './helpers.js'
+import { findTestField, getTestPages } from './TestCard/helpers.js'
 import { createTestRequests, readTest } from './testSave.js'
 
-function initialState(id) {
+function initialState(id, restored) {
+    if (restored) {
+        const { saved, draft, questions } = restored
+        const original = getTestDraft(saved)
+        return { saved, original, draft, questions }
+    }
     if (id) {
         return {}
     }
@@ -12,26 +27,24 @@ function initialState(id) {
 
 export function useTest(props) {
     const { initialId, onBusy, onDirty, onSaved, onUnauthorized } = props
-    const [state, setState] = useState(() => initialState(initialId))
+    const restored = useRestoredCard('tests')
+    const [state, setState] = useState(() => initialState(initialId, restored))
+    const [page, setPage] = useState(restored?.page ?? 'general')
     const [busy, setBusy] = useState(false)
     const [prompt, setPrompt] = useState(null)
-    const [issue, setIssue] = useState(null)
     const [notice, setNotice] = useState('')
     const requests = useRef(null)
     const { saved, original, draft, questions } = state
     const card = draft ?? original
     const dirty = Boolean(draft)
+    const locate = (form, field) => findTestField(form, field, card)
+    const validation = useCardError(setPage, onUnauthorized, locate)
+    const { reportError: onError, clearError, form, error, errorId } = validation
+    useCardSnapshot({ entity: 'tests', saved, draft, page, questions })
 
     useEffect(() => {
         onDirty(dirty)
     }, [dirty, onDirty])
-
-    function onError(problem) {
-        if (problem.status === 401 || problem.status === 403) {
-            onUnauthorized?.()
-        }
-        setIssue(problem)
-    }
 
     const loadFailed = useEffectEvent(onError)
     useEffect(() => {
@@ -64,19 +77,38 @@ export function useTest(props) {
             const changed = isTestChanged(previous.original, next)
             return { ...previous, draft: changed ? next : null }
         })
-        setIssue(null)
+        clearError()
         setNotice('')
+    }
+
+    function addSection() {
+        const section = newTestSection('Новый раздел')
+        const next = getSectionDraft(section)
+        update('sections', [...card.sections, next])
+        setPage(next.id)
+    }
+
+    function showInvalidField(event) {
+        event?.preventDefault()
+        setNotice('')
+        onError({ field: 'name', message: 'Заполните название теста' })
     }
 
     function save(event) {
         event?.preventDefault()
+        if (!card.name.trim()) {
+            showInvalidField()
+            return false
+        }
         const origin = document.activeElement
         function ask(options) {
             return new Promise(resolve => {
                 function answer(confirmed) {
+                    setBusy(confirmed)
                     setPrompt(null)
                     resolve(confirmed)
                 }
+                setBusy(false)
                 setPrompt({ ...options, origin, answer })
             })
         }
@@ -84,6 +116,10 @@ export function useTest(props) {
         function apply(result) {
             const next = getTestState(result, { card, questions })
             setState(next)
+            const pages = getTestPages(next.draft ?? next.original)
+            if (!Object.hasOwn(pages, page)) {
+                setPage('general')
+            }
             onSaved()
             if (result.keepDraft) {
                 setNotice('Тест уже создан. Проверьте и сохраните правки.')
@@ -97,7 +133,7 @@ export function useTest(props) {
             setBusy(value)
             onBusy(value)
             if (value) {
-                setIssue(null)
+                clearError()
                 setNotice('')
             }
         }
@@ -108,6 +144,7 @@ export function useTest(props) {
 
     return {
         saved, card, draft, questions, update, save, busy, dirty,
-        prompt, issue, notice
+        prompt, error, errorId, form, notice, showInvalidField,
+        page, setPage, addSection
     }
 }

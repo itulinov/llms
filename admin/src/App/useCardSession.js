@@ -8,15 +8,15 @@ import {
     useState
 } from 'react'
 
-export const QuestionSession = createContext(null)
+export const CardSession = createContext({})
 
-export function useQuestionSession(user) {
+export function useCardSession(user) {
     const active = useRef(null)
     const [pending, setPending] = useState(null)
     const userId = user?.id
     const restored = pending?.userId === userId ? pending : null
-    const questionSession = { active, userId, restored }
-    useQuestionGuard(pending !== null && !user)
+    const cardSession = { active, userId, restored }
+    useCardGuard(pending !== null && !user)
 
     const onAuthChange = useCallback(next => {
         if (next.action === 'logout') {
@@ -34,10 +34,10 @@ export function useQuestionSession(user) {
         }
     }, [user, pending])
 
-    return { questionSession, onAuthChange }
+    return { cardSession, onAuthChange }
 }
 
-export function useQuestionGuard(dirty) {
+function useCardGuard(dirty) {
     useEffect(() => {
         if (!dirty) {
             return
@@ -51,16 +51,22 @@ export function useQuestionGuard(dirty) {
     }, [dirty])
 }
 
-export function useQuestionSnapshot(saved, draft, page) {
-    const { active, userId } = useContext(QuestionSession)
+export function useRestoredCard(entity) {
+    const { restored } = useContext(CardSession)
+    return restored?.entity === entity ? restored : null
+}
+
+export function useCardSnapshot({ entity, saved, draft, page, questions }) {
+    const { active, userId } = useContext(CardSession)
+    useCardGuard(Boolean(draft))
     // В App нужна последняя правка до размонтирования карточки при HTTP 401.
     useLayoutEffect(() => {
         if (!draft || !userId) {
             return
         }
-        active.current = { userId, saved, draft, page }
+        active.current = { userId, entity, saved, draft, page, questions }
         return () => {
             active.current = null
         }
-    }, [active, userId, saved, draft, page])
+    }, [active, userId, entity, saved, draft, page, questions])
 }

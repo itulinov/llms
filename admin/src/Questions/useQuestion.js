@@ -1,5 +1,4 @@
 import {
-    useContext,
     useEffect,
     useEffectEvent,
     useMemo,
@@ -10,15 +9,11 @@ import { getTypeChange, getTypeWarningByLoss } from './conversion'
 import { getQuestionDraft, isQuestionChanged, newQuestion } from './helpers'
 import { readQuestion, saveQuestion } from './questionSave'
 import { useQuestionError } from './useQuestionError'
-import {
-    QuestionSession,
-    useQuestionGuard,
-    useQuestionSnapshot
-} from './useQuestionSession'
+import { useCardSnapshot, useRestoredCard } from '../App/useCardSession'
 
 export function useQuestion(props) {
     const { initialId, onDirty, onBusy, onSaved, onUnauthorized } = props
-    const { restored } = useContext(QuestionSession)
+    const restored = useRestoredCard('questions')
     const [saved, setSaved] = useState(() => {
         if (restored) {
             return restored.saved
@@ -37,8 +32,7 @@ export function useQuestion(props) {
     const original = useMemo(() => saved && getQuestionDraft(saved), [saved])
     const card = draft ?? original
     const dirty = Boolean(draft)
-    useQuestionSnapshot(saved, draft, page)
-    useQuestionGuard(dirty)
+    useCardSnapshot({ entity: 'questions', saved, draft, page })
     useEffect(() => {
         onDirty(dirty)
     }, [dirty, onDirty])

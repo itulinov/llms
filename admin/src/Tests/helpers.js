@@ -16,6 +16,18 @@ export function getTestStatusLabels() {
     }
 }
 
+const publicationDate = new Intl.DateTimeFormat('ru-RU')
+
+export function formatTestPublication(record) {
+    const { published_version, published_at } = record
+    if (published_version == null) {
+        return 'Не публиковался'
+    }
+    const date = new Date(published_at)
+    const day = publicationDate.format(date)
+    return 'Версия ' + published_version + ' от ' + day
+}
+
 export function newTestSection(name = 'Основной') {
     const id = newUUID()
     return {

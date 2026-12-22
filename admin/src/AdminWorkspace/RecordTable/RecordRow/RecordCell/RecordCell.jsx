@@ -26,6 +26,6 @@ export default function RecordCell(props) {
         )
     }
 
-    const value = getCellValue(entity, field, row[field])
+    const value = getCellValue(entity, field, row)
     return <td className={styles.root} title={value}>{value}</td>
 }

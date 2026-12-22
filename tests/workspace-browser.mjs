@@ -6,7 +6,8 @@ import {createServer} from 'node:http';import {readFile} from 'node:fs/promises'
 // Проверяем уведомление о сохранении независимо от реализации формы вопроса.
 const staff = { q: 'Работает', selected: 'row1', revision: 3 }
 const bank = { q: 'Вопрос', selected: 'q64', revision: 2 }
-let states = { collaborators: staff, questions: bank }
+const tests = { q: 'Контроль', selected: 't70', revision: 1 }
+let states = { collaborators: staff, questions: bank, tests }
 const changed = { current: false }
 const callbacks = getEditorCallbacks({
     entity: 'questions', changed,
@@ -18,6 +19,11 @@ callbacks.onSaved()
 assert.equal(changed.current, true)
 assert.equal(states.collaborators, staff)
 assert.deepEqual(states.questions, { ...bank, revision: 3 })
+assert.equal(states.tests, tests)
+const refreshed = getStatesAfterSave(states, 'tests')
+assert.equal(refreshed.questions, states.questions)
+assert.equal(refreshed.collaborators, staff)
+assert.deepEqual(refreshed.tests, { ...tests, revision: 2 })
 
 const root=resolve(import.meta.dirname,'../admin/dist');
 const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.url==='/'?'/index.html':req.url));if(!path.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',extname(path)==='.js'?'application/javascript':extname(path)==='.css'?'text/css':'text/html');res.end(await readFile(path))}catch{res.statusCode=404;res.end()}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
@@ -30,6 +36,15 @@ const accounts = [
 ]
 const requests = []
 const questionRequests = []
+const testRequests = []
+const testRows = Array.from({ length: 123 }, (_, i) => ({
+    id: 't' + i,
+    name: i ? 'Контроль ' + i : 'Вводный тест',
+    status: 'draft',
+    sections_count: 1,
+    questions_count: 0,
+    selected_questions_count: 0
+}))
 const questions = Array.from({ length: 121 }, (_, i) => ({
     id: 'q' + i,
     title: i ? 'Вопрос ' + i : 'Вводное задание',
@@ -47,6 +62,15 @@ else if (path === '/api/admin/questions') {
     const q = u.searchParams.get('q') || ''
     questionRequests.push([q, offset])
     const matches = questions.filter(row => row.title.includes(q))
+    data = { items: matches.slice(offset, offset + 50), total: matches.length }
+}
+else if (path === '/api/admin/tests') {
+    assert.equal(r.method(), 'GET')
+    assert.equal(u.searchParams.get('limit'), '50')
+    const offset = Number(u.searchParams.get('offset'))
+    const q = u.searchParams.get('q') || ''
+    testRequests.push([q, offset])
+    const matches = testRows.filter(row => row.name.includes(q))
     data = { items: matches.slice(offset, offset + 50), total: matches.length }
 }
 else if(path==='/api/admin/accounts' && r.method()==='POST'){
@@ -373,9 +397,11 @@ const question = id => workspace.locator('[data-record-id="q' + id + '"]')
 await testing.click()
 await question(0).waitFor()
 assert.deepEqual(await testingMenu.getByRole('button').allTextContents(), [
-    'База вопросов'
+    'База вопросов', 'Тесты'
 ])
-assert.equal(await testingMenu.getByRole('button').getAttribute('aria-current'), 'page')
+const bankMenu = testingMenu.getByRole('button', { name: 'База вопросов' })
+const testsMenu = testingMenu.getByRole('button', { name: 'Тесты' })
+assert.equal(await bankMenu.getAttribute('aria-current'), 'page')
 assert.equal(await items.count(), 0)
 assert.equal(await search.inputValue(), '')
 assert.equal(await selectedRows.count(), 0)
@@ -392,6 +418,33 @@ await question(100).waitFor()
 await question(64).click()
 const questionPosition = await scrollTop()
 assert.ok(questionPosition > 0)
+
+await testsMenu.click()
+await workspace.getByRole('row', { name: 'Вводный тест' }).waitFor()
+assert.equal(await search.inputValue(), '')
+assert.equal(await selectedRows.count(), 0)
+assert.equal(await scrollTop(), 0)
+await search.fill('Кон')
+await search.fill('Контроль')
+await workspace.locator('[data-record-id="t50"]').waitFor()
+await bottom()
+await workspace.locator('[data-record-id="t100"]').waitFor()
+const chosenTest = workspace.locator('[data-record-id="t70"]')
+await chosenTest.click()
+const testPosition = await scrollTop()
+assert.ok(testPosition > 0)
+await bankMenu.click()
+await checkQuestionState()
+await testsMenu.click()
+await personnel.click()
+await testing.click()
+assert.equal(await testsMenu.getAttribute('aria-current'), 'page')
+assert.equal(await search.inputValue(), 'Контроль')
+assert.equal(await chosenTest.getAttribute('aria-selected'), 'true')
+assert.equal(await scrollTop(), testPosition)
+assert.equal(await workspace.locator('tbody tr').count(), 100)
+assert.deepEqual(testRequests, [['', 0], ['Контроль', 0], ['Контроль', 50]])
+await bankMenu.click()
 
 async function checkQuestionState() {
     await testing.click()

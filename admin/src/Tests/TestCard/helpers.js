@@ -1,0 +1,58 @@
+export function getTestPages(card) {
+    const pages = {
+        display: { label: 'Отображение' },
+        sections: { label: 'Разделы' }
+    }
+    for (const section of card.sections) {
+        pages[section.id] = {
+            label: section.name,
+            nested: true,
+            description: 'Раздел теста'
+        }
+    }
+    return {
+        ...pages,
+        structure: { label: 'Структура теста' },
+        scale: { label: 'Шкалы' },
+        description: { label: 'Описание' }
+    }
+}
+
+export function getTestPageByField(card, field) {
+    const section = /^sections\[(\d+)\]/.exec(field)
+    if (section && !field.includes('.items')) {
+        return card.sections[section[1]]?.id ?? 'sections'
+    }
+
+    if (field.startsWith('sections')) {
+        return field.includes('.items') ? 'structure' : 'sections'
+    }
+
+    if (/^data\.(grading_scale|require_all_sections)/.test(field)) {
+        return 'scale'
+    }
+
+    if (/^data\.(description|instructions|completion_message)/.test(field)) {
+        return 'description'
+    }
+
+    return field.startsWith('data.') ? 'display' : 'general'
+}
+
+export function findTestField(form, field, card) {
+    const id = getTestPageByField(card, field)
+    const page = form.querySelector('[data-page="' + id + '"]')
+    if (!page) {
+        return null
+    }
+    const parts = field.split('.')
+    const key = parts.at(-1)
+    const name = key === 'time_limit_seconds' ? 'time_limit_minutes' : key
+    const controls = page.querySelectorAll('[name], [data-field]')
+    for (const control of controls) {
+        if (control.name === name || control.dataset.field === name) {
+            return control
+        }
+    }
+    return page.hasAttribute('tabindex') ? page : null
+}

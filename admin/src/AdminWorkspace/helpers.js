@@ -8,7 +8,7 @@ export function getSectionEntities() {
             'subdivisions',
             'orgs'
         ],
-        tests: ['questions']
+        tests: ['questions', 'tests']
     }
 }
 

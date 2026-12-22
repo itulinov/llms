@@ -1,17 +1,29 @@
-import React from 'react'
+import React from "react"
 import Button from '../../Button'
 import styles from './CardNavigation.module.css'
 
 export default function CardNavigation({ page, onChange, sections }) {
     const pages = { general: 'Общие сведения', ...sections }
+    const entries = Object.entries(pages)
+    const items = entries.map(([key, value]) => {
+        const label = value.label ?? value
+        const current = page === key ? 'page' : undefined
+        const select = () => onChange(key)
+        const nested = value.nested ? styles.nested : undefined
+        const description = value.description
+        return { key, label, current, select, nested, description }
+    })
+
     return (
         <nav className={styles.root} aria-label="Разделы карточки">
-            {Object.entries(pages).map(([key, label]) => (
+            {items.map(item => (
                 <Button
-                    key={key}
-                    onClick={() => onChange(key)}
-                    aria-current={page === key ? 'page' : undefined}>
-                    {label}
+                    key={item.key}
+                    className={item.nested}
+                    aria-description={item.description}
+                    onClick={item.select}
+                    aria-current={item.current}>
+                    {item.label}
                 </Button>
             ))}
         </nav>

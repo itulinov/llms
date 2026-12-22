@@ -54,3 +54,23 @@
 .root .questions th:nth-child(2) {
     width: 200px;
 }
+
+.root .tests {
+    min-width: 965px;
+}
+
+.tests th:nth-child(3) {
+    width: 94px;
+}
+
+.tests th:nth-child(n+4):nth-child(-n+6) {
+    width: 82px;
+}
+
+.tests th:nth-child(7) {
+    width: 148px;
+}
+
+.tests th:last-child {
+    width: 198px;
+}

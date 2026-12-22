@@ -1,0 +1,57 @@
+.group {
+    composes: group from '../../../RecordCard/Fields.module.css';
+}
+
+.group select {
+    display: block;
+    margin-top: 4px;
+    min-height: 28px;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    background: white;
+    color: #202b3b;
+}
+
+.group select:focus-visible {
+    outline: none;
+    background: #eef0f2;
+}
+
+.limits {
+    composes: group from '../../../RecordCard/Fields.module.css';
+    align-items: flex-end;
+}
+
+.limits label:last-child {
+    width: 224px;
+}
+
+.access {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    width: fit-content;
+    color: #202b3b;
+}
+
+.access input {
+    margin: 0;
+    accent-color: #315cff;
+}
+
+.publication {
+    margin: 16px 0 0;
+}
+
+.publication dd {
+    margin: 4px 0 0;
+    color: #202b3b;
+}
+
+@media (max-width: 700px) {
+    .group select,
+    .limits label:last-child {
+        width: 100%;
+    }
+}
