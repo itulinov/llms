@@ -455,3 +455,13 @@ API, Admin и Portal для тестирования относятся к сл�
   до перехода в completed. Последующая запись возможна только для аннулирования.
 - `postgres/tests/testing_schema.sql` выполняется через `./scripts/check-testing-schema.sh`
   в отдельной временной базе Compose. В профиле проверка называется `db.testing`.
+
+## Этап 11. Модель банка вопросов
+
+Для входных и сохранённых `questions.data` версии 1 используй
+`parseQuestionData(kind, raw)` из `api/question_data.go`. При ошибке разбора
+нельзя подменять документ пустым или перезаписывать его. UUID вариантов,
+пар и сторон уникальны в пределах вопроса. Числа `value` и `tolerance` хранятся
+в Go в миллионных долях, в JSON передаются числами или `null`.
+В Admin `parseAnswerNumber` из `admin/src/Questions/answers.js` проверяет строку
+до преобразования в Number и сверяет значение после сериализации.
