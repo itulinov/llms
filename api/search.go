@@ -20,3 +20,37 @@ func structureSearchDocument(table string) string {
 	}
 	return base
 }
+
+// Передаём в cardSearch только отображаемые поля. Проверки типов не дают
+// вложенному объекту из несовместимой версии документа попасть в поиск.
+const questionSearchDocument = `jsonb_build_array(
+	v.code, v.title, q.content, v.created_by, v.updated_by,
+	CASE v.type
+		WHEN 'multiple_choice' THEN 'Единственный выбор'
+		WHEN 'multiple_response' THEN 'Множественный выбор'
+		WHEN 'gap_fill' THEN 'Текстовый ввод'
+		WHEN 'numerical_fill_in_blank' THEN 'Цифровой ввод'
+		WHEN 'match_item' THEN 'Соответствие'
+		WHEN 'order' THEN 'Ранжирование'
+	END,
+	CASE v.status
+		WHEN 'draft' THEN 'Черновик'
+		WHEN 'active' THEN 'Активный'
+		WHEN 'archive' THEN 'Архивный'
+	END,
+	trim_scale(v.default_points)::text, replace(trim_scale(v.default_points)::text, '.', ','),
+	jsonb_path_query_array(q.data, '$.feedback.correct ? (@.type() == "string")'),
+	jsonb_path_query_array(q.data, '$.feedback.incorrect ? (@.type() == "string")'),
+	jsonb_path_query_array(q.data, '$.comment ? (@.type() == "string")'),
+	CASE v.type
+		WHEN 'match_item' THEN jsonb_build_array(
+			jsonb_path_query_array(q.data, '$.answers[*].left.text ? (@.type() == "string")'),
+			jsonb_path_query_array(q.data, '$.answers[*].right.text ? (@.type() == "string")'))
+		WHEN 'numerical_fill_in_blank' THEN (
+			SELECT jsonb_agg(jsonb_build_array(n, replace(n::text, '.', ',')))
+			FROM jsonb_array_elements(q.data->'answers') AS a
+			CROSS JOIN LATERAL (VALUES (a->'value'), (a->'tolerance')) AS numbers(n)
+			WHERE jsonb_typeof(n) = 'number')
+		ELSE jsonb_path_query_array(q.data, '$.answers[*].text ? (@.type() == "string")')
+	END
+)`

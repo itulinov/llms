@@ -263,6 +263,13 @@ type questionObject struct {
 	problem *questionError
 }
 
+func (o *questionObject) field(name string) string {
+	if o.path == "" {
+		return name
+	}
+	return o.path + "." + name
+}
+
 func readQuestionObject(raw json.RawMessage, path string) *questionObject {
 	o := &questionObject{path: path, fields: make(map[string]json.RawMessage)}
 	if raw == nil {
@@ -284,7 +291,7 @@ func readQuestionObject(raw json.RawMessage, path string) *questionObject {
 			return o
 		}
 		if _, exists := o.fields[key]; exists {
-			o.problem = invalidQuestionField(path+"."+key, "Поле указано несколько раз")
+			o.problem = invalidQuestionField(o.field(key), "Поле указано несколько раз")
 			return o
 		}
 		o.fields[key] = value
@@ -298,16 +305,20 @@ func (o *questionObject) read(key string, target any) {
 		return
 	}
 	delete(o.fields, key)
-	field := o.path + "." + key
+	field := o.field(key)
 	if bytes.Equal(raw, []byte("null")) {
 		switch target.(type) {
-		case **int, **questionDecimal:
+		case **int, **questionDecimal, **string:
 		default:
 			o.problem = invalidQuestionField(field, "Значение null недопустимо")
 			return
 		}
 	}
 	if err := json.Unmarshal(raw, target); err != nil {
+		if problem, ok := err.(*questionError); ok {
+			o.problem = problem
+			return
+		}
 		message := "Неверный тип значения"
 		if errors.Is(err, errQuestionDecimal) {
 			message = errQuestionDecimal.Error()
@@ -316,6 +327,18 @@ func (o *questionObject) read(key string, target any) {
 			}
 		}
 		o.problem = invalidQuestionField(field, message)
+		return
+	}
+	// PostgreSQL не принимает нулевой символ ни в text, ни в строках JSONB.
+	var text *string
+	switch value := target.(type) {
+	case *string:
+		text = value
+	case **string:
+		text = *value
+	}
+	if text != nil && strings.ContainsRune(*text, 0) {
+		o.problem = invalidQuestionField(field, "Нулевой символ недопустим")
 	}
 }
 
@@ -324,7 +347,7 @@ func (o *questionObject) finish() *questionError {
 		return o.problem
 	}
 	for name := range o.fields {
-		return invalidQuestionField(o.path+"."+name, "Поле не поддерживается для этого типа вопроса")
+		return invalidQuestionField(o.field(name), "Поле не поддерживается для этого типа вопроса")
 	}
 	return nil
 }
