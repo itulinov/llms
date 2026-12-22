@@ -30,19 +30,14 @@ export default function QuestionCard(props) {
     }
     const hideGeneral = page !== 'general'
     const hideAdditional = page !== 'additional'
-    const editable = page !== 'usage'
-    const status = editable ? model.notice : ''
-    const usage = editable ? null : (
-        <QuestionUsage record={saved} onUnauthorized={props.onUnauthorized} />
-    )
 
     return (
         <RecordCard title={title} record={saved} onClose={onClose}
             onOpenRelated={onOpenRelated} closePrompt={closePrompt}
             sections={sections} page={page} onChange={setPage}
             save={save} busy={model.busy} dirty={model.dirty}
-            formId={formId} sharedForm showSave={editable}>
-            <CardMessage id={model.errorId} error={error} status={status} />
+            formId={formId} sharedForm showSave>
+            <CardMessage id={model.errorId} error={error} status={model.notice} />
             <form className={styles.form} ref={form} id={formId} onSubmit={save}
                 onInvalidCapture={model.showInvalidField}>
                 <div hidden={hideGeneral} data-page="general">
@@ -53,7 +48,9 @@ export default function QuestionCard(props) {
                     <QuestionSettings card={card} updateData={model.updateData} />
                 </div>
             </form>
-            {usage}
+            {page === 'usage' && (
+                <QuestionUsage record={saved} onUnauthorized={props.onUnauthorized} />
+            )}
             <QuestionDialog prompt={model.prompt} />
         </RecordCard>
     )
