@@ -22,7 +22,7 @@ export function useCardSession(user) {
         if (next.action === 'logout') {
             setPending(null)
         }
-        const latest = active.current.at(-1)
+        const latest = active.current.at(-1)?.current
         if (next.action === 'check' && !next.user && latest) {
             setPending(latest)
         }
@@ -59,17 +59,24 @@ export function useRestoredCard(entity) {
 
 export function useCardSnapshot({ entity, saved, draft, page, questions }) {
     const { active, userId } = useContext(CardSession)
-    useCardGuard(Boolean(draft))
-    // В App нужна последняя правка до размонтирования карточки при HTTP 401.
+    const snapshot = useRef(null)
+    const dirty = Boolean(draft)
+    useCardGuard(dirty)
+
+    // Фоновое обновление родителя сохраняет порядок открытых черновиков.
     useLayoutEffect(() => {
-        if (!draft || !userId) {
+        snapshot.current = draft
+            ? { userId, entity, saved, draft, page, questions }
+            : null
+    }, [userId, entity, saved, draft, page, questions])
+
+    useLayoutEffect(() => {
+        if (!dirty || !userId) {
             return
         }
-        // Закрытие вложенной формы не должно очищать снимок родительской.
-        const snapshot = { userId, entity, saved, draft, page, questions }
         active.current.push(snapshot)
         return () => {
             active.current = active.current.filter(entry => entry !== snapshot)
         }
-    }, [active, userId, entity, saved, draft, page, questions])
+    }, [active, userId, dirty])
 }

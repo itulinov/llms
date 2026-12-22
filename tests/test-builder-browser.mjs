@@ -1423,18 +1423,11 @@ async function checkSummary(browser) {
     await page.close()
 }
 
-async function checkQuestionRefresh(browser, creating) {
-    const { page, card, record, bank, reads, writes, errors } =
-        await openAdmin(browser)
-    const [existing] = Object.values(getTestQuestions(record))
-    const [added] = questionOptions(1)
-    const question = creating ? added : existing
-    const name = 'Локальное название теста'
-    const changed = 'Новая формулировка'
+async function mockQuestion(page, question, record) {
     const requests = []
     const json = {
         ...newQuestion(), ...question, answers_count: 0,
-        tests_count: creating ? 0 : 1, created_at: published,
+        tests_count: record ? 1 : 0, created_at: published,
         updated_at: published, created_by: null, updated_by: null
     }
     await page.route('**/api/admin/questions/' + question.id, route => {
@@ -1444,18 +1437,68 @@ async function checkQuestionRefresh(browser, creating) {
             const body = request.postDataJSON()
             Object.assign(json, body, { revision: body.revision + 1 })
             Object.assign(question, json)
-            if (!creating) {
+            if (record) {
                 const safety = record.sections[1]
                 safety.items[0] = withQuestionInfo(safety.items[0], json)
-                record.has_archived_questions = true
+                record.has_archived_questions = json.status === 'archive'
                 record.has_changed_questions = true
                 record.changed_questions_count = 1
-                record.revision++
-                record.name = 'Правки коллеги'
             }
         }
         return route.fulfill({ json })
     })
+    return requests
+}
+
+async function checkExpiredNestedEdit(browser) {
+    const { page, card, record, writes, errors } = await openAdmin(browser)
+    const [question] = Object.values(getTestQuestions(record))
+    const requests = await mockQuestion(page, question, record)
+    await row(page, title).dblclick()
+    await field(card, 'Название').fill('Локальные правки теста')
+    await button(card, 'Структура теста').click()
+    const link = button(card, question.title)
+    await link.click()
+    const child = page.getByRole('dialog', { name: / — Вопрос$/ })
+    const changed = 'Сохранённый заголовок'
+    await field(child, 'Заголовок').fill(changed)
+
+    // Обновление теста завершается уже после следующей правки вопроса.
+    const refresh = Promise.withResolvers()
+    await page.route('**/api/admin/tests/' + record.id, async route => {
+        await refresh.promise
+        await route.fallback()
+    }, { times: 1 })
+    const draft = 'Последняя правка вопроса'
+    try {
+        await button(child, 'Сохранить и закрыть').click()
+        await link.click()
+        await field(child, 'Заголовок').fill(draft)
+    } finally {
+        refresh.resolve()
+    }
+    await card.locator('[data-placement]').filter({ hasText: changed }).waitFor()
+    await expire(page)
+    await signIn(page)
+    const current = page.locator('aside [aria-current="page"]')
+    assert.equal(await current.textContent(), 'База вопросов')
+    assert.equal(await field(card, 'Заголовок').inputValue(), draft)
+    await checkGuard(page, true)
+    assert.deepEqual(requests, ['GET', 'PUT', 'GET'])
+    assert.equal(writes.length, 0)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkQuestionRefresh(browser, creating) {
+    const { page, card, record, bank, reads, writes, errors } =
+        await openAdmin(browser)
+    const [existing] = Object.values(getTestQuestions(record))
+    const [added] = questionOptions(1)
+    const question = creating ? added : existing
+    const name = 'Локальное название теста'
+    const changed = 'Новая формулировка'
+    const requests = await mockQuestion(page, question, creating ? null : record)
     if (creating) {
         bank.push(added)
         await button(page, 'Новая запись').click()
@@ -1491,17 +1534,27 @@ async function checkQuestionRefresh(browser, creating) {
     await combo(nested, 'Тип').selectOption('multiple_response')
     if (!creating) {
         await combo(nested, 'Статус').selectOption('archive')
+        record.revision++
+        record.name = 'Правки коллеги'
     }
-    // Успеваем открыть выбор до ответа на GET и применяем выбор после него.
+    // Возвращаемся к работе в тесте до ответа на фоновый GET.
     const refresh = Promise.withResolvers()
-    if (!creating) {
-        await page.route('**/api/admin/tests/' + record.id, async route => {
+    const path = creating ? 'questions/' + question.id : 'tests/' + record.id
+    await page.route('**/api/admin/' + path, async route => {
+        if (route.request().method() === 'GET') {
             await refresh.promise
-            await route.fallback()
-        }, { times: 1 })
-    }
+        }
+        await route.fallback()
+    })
     await button(nested, 'Сохранить и закрыть').click()
-    if (!creating) {
+    if (creating) {
+        try {
+            await main.locator('button[data-placement]:focus').waitFor()
+            await field(main, 'Баллы').focus()
+        } finally {
+            refresh.resolve()
+        }
+    } else {
         await button(page, 'Архивировать').click()
         bank.push(added)
         const picker = page.getByRole('dialog', { name: 'Выбор вопросов' })
@@ -1518,7 +1571,11 @@ async function checkQuestionRefresh(browser, creating) {
     const link = button(main, changed)
     await link.waitFor()
     if (creating) {
-        await main.locator('button[data-placement]:focus').waitFor()
+        // Запоздалое восстановление фокуса прервало бы ввод баллов.
+        await page.evaluate(() => new Promise(requestAnimationFrame))
+        const input = field(main, 'Баллы')
+        assert.ok(await input.evaluate(node => node.matches(':focus')))
+        await input.blur()
     }
     assert.equal(writes.length, 0)
     const updated = placement(main, question)
@@ -1756,6 +1813,7 @@ try {
     console.log('PASS Firefox: отмена, ошибка и разрешение конфликта редакций')
     await checkExpiredCreate(browser)
     await checkExpiredEdit(browser)
+    await checkExpiredNestedEdit(browser)
     await checkOwner(browser)
     console.log('PASS Firefox: восстановление теста и изоляция черновиков')
     await checkMobile(browser)
