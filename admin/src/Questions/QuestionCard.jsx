@@ -4,6 +4,8 @@ import CardHeader from '../RecordCard/CardHeader'
 import CardMessage from '../RecordCard/CardMessage'
 import GeneralFields from './GeneralFields'
 import QuestionAnswers from './QuestionAnswers'
+import QuestionDialog from './QuestionDialog'
+import QuestionSettings from './QuestionSettings'
 import { useQuestion } from './useQuestion'
 import { getUsageMessage } from './helpers'
 import styles from './QuestionCard.module.css'
@@ -31,10 +33,6 @@ export default function QuestionCard(props) {
     const editable = page !== 'usage'
     const usage = getUsageMessage(saved)
 
-    function changeComment(event) {
-        model.updateData({ comment: event.target.value })
-    }
-
     return (
         <RecordCard title={title} record={saved} onClose={onClose}
             onOpenRelated={onOpenRelated} closePrompt={closePrompt}
@@ -48,13 +46,14 @@ export default function QuestionCard(props) {
                     <GeneralFields card={card} update={update} />
                     <QuestionAnswers card={card} updateData={model.updateData} />
                 </div>
-                <label hidden={hideAdditional}>
-                    Комментарий
-                    <textarea rows={6} value={card.data.comment}
-                        onChange={changeComment} />
-                </label>
+                <div hidden={hideAdditional}>
+                    <QuestionSettings card={card} updateData={model.updateData} />
+                </div>
             </form>
             <p className={styles.usage} hidden={editable}>{usage}</p>
+            <QuestionDialog change={model.typeChange}
+                onConfirm={model.confirmTypeChange}
+                onCancel={model.cancelTypeChange} />
         </RecordCard>
     )
 }

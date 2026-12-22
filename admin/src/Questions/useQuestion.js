@@ -1,11 +1,11 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { structureApi } from '../structure-api'
+import { getTypeChange } from './conversion'
 import {
     checkQuestionResponse,
     getQuestionBody,
     getQuestionDraft,
-    getQuestionOptionsByType,
     isQuestionChanged,
     newQuestion
 } from './helpers'
@@ -32,6 +32,7 @@ export function useQuestion(props) {
     const { initialId, onDirty, onBusy, onSaved, onUnauthorized } = props
     const [saved, setSaved] = useState(() => initialId ? null : newQuestion())
     const [draft, setDraft] = useState(null)
+    const [typeChange, setTypeChange] = useState(null)
     const [page, setPage] = useState('general')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
@@ -80,16 +81,33 @@ export function useQuestion(props) {
         return () => controller.abort()
     }, [initialId])
 
-    function update(name, value) {
-        const next = { ...card, [name]: value }
-        if (name === 'type') {
-            const options = getQuestionOptionsByType(value)
-            next.data = { ...card.data, ...options }
-        }
+    function applyDraft(next) {
         const changed = isQuestionChanged(original, next)
         setDraft(changed ? next : null)
         setError('')
         setNotice('')
+    }
+
+    function update(name, value) {
+        if (name === 'type') {
+            const change = getTypeChange(card, value)
+            if (change.loss) {
+                setTypeChange(change)
+                return
+            }
+            applyDraft(change.card)
+            return
+        }
+        applyDraft({ ...card, [name]: value })
+    }
+
+    function confirmTypeChange() {
+        applyDraft(typeChange.card)
+        setTypeChange(null)
+    }
+
+    function cancelTypeChange() {
+        setTypeChange(null)
     }
 
     function updateData(changes) {
@@ -105,7 +123,7 @@ export function useQuestion(props) {
     async function save(event) {
         event?.preventDefault()
         const signal = lifetime.current
-        if (!saved || saving.current || signal.aborted) {
+        if (!saved || typeChange || saving.current || signal.aborted) {
             return false
         }
         saving.current = true
@@ -146,6 +164,7 @@ export function useQuestion(props) {
 
     return {
         saved, card, update, updateData, save, busy, dirty, error, notice,
-        page, setPage, showInvalidField
+        page, setPage, showInvalidField,
+        typeChange, confirmTypeChange, cancelTypeChange
     }
 }

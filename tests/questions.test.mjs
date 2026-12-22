@@ -9,7 +9,10 @@ import {
     removeAnswer
 } from '../admin/src/Questions/answers.js'
 import {
-    canChangeQuestionType,
+    getTypeChange,
+    getTypeWarningByLoss
+} from '../admin/src/Questions/conversion.js'
+import {
     checkQuestionResponse,
     getQuestionBody,
     getQuestionDraft,
@@ -129,15 +132,11 @@ test('Нельзя открыть повреждённые ответы как �
 test('Изменение общих полей оставляет ответы и настройки неизменными', () => {
     const record = newQuestion()
     const { data } = record
-    assert.equal(canChangeQuestionType(data), true)
     data.settings.shuffle_answers = true
-    assert.equal(canChangeQuestionType(data), false)
-    data.settings.shuffle_answers = false
     data.answers.push({
         id: '06c2fdf4-50e1-4b9e-852d-372355b38308',
         text: 'Москва', is_correct: true
     })
-    assert.equal(canChangeQuestionType(data), false)
     const draft = getQuestionDraft(record)
     draft.title = 'Столица'
     const body = getQuestionBody(draft, record)
@@ -249,6 +248,180 @@ function questionWithAnswers(type) {
     const options = getQuestionOptionsByType(type)
     return { ...record, type, data: { ...record.data, ...options } }
 }
+
+const items = [
+    { id: newAnswerId(), text: '  Казань\n**город** ' },
+    { id: newAnswerId(), text: '<b>Москва</b>' }
+]
+const choices = items.map((item, i) => ({ ...item, is_correct: i === 1 }))
+const unchecked = items.map(item => ({ ...item, is_correct: false }))
+const ranked = items.map((item, i) => ({ ...item, correct_order: i + 1 }))
+const shuffled = { shuffle_answers: true }
+const conversionSources = {
+    multiple_choice: { answers: choices, settings: shuffled },
+    multiple_response: {
+        answers: items.map(item => ({ ...item, is_correct: true })),
+        settings: { ...shuffled, max_choices: '2' }
+    },
+    gap_fill: {
+        answers: items, grading: { case_sensitive: true, trim_spaces: false }
+    },
+    numerical_fill_in_blank: {
+        answers: [{ id: newAnswerId(), value: '-', tolerance: '0,05' }]
+    },
+    match_item: {
+        answers: [{ id: newAnswerId(), left: items[0], right: items[1] }]
+    },
+    order: { answers: ranked }
+}
+
+function conversionDraft(type, specifics = {}) {
+    const record = questionWithAnswers(type)
+    const draft = getQuestionDraft(record)
+    return {
+        ...draft, title: 'Города', code: '001', status: 'active',
+        default_points: '1,50', content: 'Текст\nвопроса',
+        data: {
+            ...draft.data, ...structuredClone(specifics),
+            feedback: { correct: 'Да\n!', incorrect: '  Нет  ' },
+            comment: '<b>Для автора</b>'
+        }
+    }
+}
+
+// Остальные 24 направления очищают несовместимые ответы и настройки.
+const compatible = {
+    multiple_choice: {
+        multiple_response: [null, choices, { ...shuffled, max_choices: null }],
+        order: ['marks', ranked, {}]
+    },
+    multiple_response: {
+        multiple_choice: ['marks', unchecked, shuffled],
+        order: ['marks', ranked, {}]
+    },
+    order: {
+        multiple_choice: ['order', unchecked, { shuffle_answers: false }],
+        multiple_response: [
+            'order', unchecked, { shuffle_answers: false, max_choices: null }
+        ]
+    }
+}
+
+for (const [from, source] of Object.entries(conversionSources)) {
+    for (const to of Object.keys(conversionSources)) {
+        if (from === to) {
+            continue
+        }
+        test('Смена типа ' + from + ' → ' + to, () => {
+            const draft = conversionDraft(from, source)
+            const before = structuredClone(draft)
+            const change = getTypeChange(draft, to)
+            const expected = conversionDraft(to)
+            const rule = compatible[from]?.[to]
+            const [loss, answers, settings] = rule ?? [
+                'answers', [], expected.data.settings
+            ]
+            expected.data.answers = answers
+            expected.data.settings = settings
+            assert.equal(change.loss, loss)
+            assert.deepEqual(change.card, expected)
+            // При отмене достаточно отбросить результат преобразования.
+            assert.deepEqual(draft, before)
+
+            const empty = conversionDraft(from)
+            const direct = getTypeChange(empty, to)
+            assert.equal(direct.loss, null)
+            assert.equal(getTypeWarningByLoss(direct), '')
+            assert.deepEqual(direct.card, conversionDraft(to))
+        })
+    }
+}
+
+test('Предупреждение описывает только фактические потери', () => {
+    const single = conversionDraft('multiple_choice', { answers: choices })
+    const reset = getTypeChange(single, 'gap_fill')
+    assert.match(getTypeWarningByLoss(reset), /варианты ответов и связанные/)
+    const order = getTypeChange(single, 'order')
+    assert.match(getTypeWarningByLoss(order), /Отметки правильных ответов/)
+    const back = getTypeChange(order.card, 'multiple_choice')
+    assert.match(getTypeWarningByLoss(back), /Порядок вариантов/)
+    const multi = getTypeChange(single, 'multiple_response')
+    multi.card.data.settings.max_choices = '1'
+    const limited = getTypeChange(multi.card, 'multiple_choice')
+    const message = getTypeWarningByLoss(limited)
+    assert.match(message, /Тексты вариантов ответов сохранятся/)
+    assert.doesNotMatch(message, /Отметки/)
+    multi.card.data.answers = []
+    const empty = getTypeChange(multi.card, 'gap_fill')
+    const settings = getTypeWarningByLoss(empty)
+    assert.match(settings, /Настройки/)
+    assert.doesNotMatch(settings, /вариант/)
+})
+
+test('Одна отметка и перемешивание сохраняются в обоих направлениях', () => {
+    const single = conversionDraft('multiple_choice', {
+        answers: choices, settings: shuffled
+    })
+    const multi = getTypeChange(single, 'multiple_response')
+    const back = getTypeChange(multi.card, 'multiple_choice')
+    assert.equal(back.loss, null)
+    assert.deepEqual(back.card, single)
+    multi.card.data.settings.max_choices = '1'
+    const limited = getTypeChange(multi.card, 'multiple_choice')
+    assert.equal(limited.loss, 'settings')
+    assert.deepEqual(limited.card, single)
+    assert.equal(multi.card.data.settings.max_choices, '1')
+})
+
+test('Переход к множественному выбору сохраняет все отметки черновика', () => {
+    const { answers } = conversionSources.multiple_response
+    const draft = conversionDraft('multiple_choice', { answers })
+    draft.status = 'draft'
+    const change = getTypeChange(draft, 'multiple_response')
+    assert.equal(change.loss, null)
+    assert.deepEqual(change.card.data.answers, answers)
+})
+
+test('Предупреждение зависит от удаляемых настроек даже без вариантов', () => {
+    for (const [from, key, value, to] of [
+        ['multiple_choice', 'shuffle_answers', true, 'order'],
+        ['multiple_response', 'shuffle_answers', true, 'gap_fill'],
+        ['multiple_response', 'max_choices', '2', 'multiple_choice'],
+        ['multiple_response', 'max_choices', '0', 'order'],
+        ['multiple_response', 'max_choices', '1', 'match_item'],
+        ['gap_fill', 'case_sensitive', true, 'multiple_choice'],
+        ['gap_fill', 'trim_spaces', false, 'numerical_fill_in_blank']
+    ]) {
+        const draft = conversionDraft(from)
+        const options = from === 'gap_fill' ? 'grading' : 'settings'
+        draft.data[options][key] = value
+        const change = getTypeChange(draft, to)
+        assert.equal(change.loss, 'settings', key)
+        assert.deepEqual(change.card, conversionDraft(to))
+        assert.equal(draft.data[options][key], value)
+    }
+})
+
+test('Без отметок и особых настроек выбор можно сразу ранжировать', () => {
+    for (const type of ['multiple_choice', 'multiple_response']) {
+        const draft = conversionDraft(type, { answers: unchecked })
+        if (type === 'multiple_response') {
+            draft.data.settings.max_choices = '  '
+        }
+        const change = getTypeChange(draft, 'order')
+        assert.equal(change.loss, null)
+        assert.deepEqual(change.card.data.answers, ranked)
+    }
+})
+
+test('Смена типа защищает от удаления даже пустой ответ с UUID', () => {
+    const draft = conversionDraft('match_item')
+    draft.data.answers = addAnswer(draft.type, [])
+    const same = getTypeChange(draft, draft.type)
+    assert.equal(same.loss, null)
+    assert.equal(same.card, draft)
+    assert.equal(getTypeChange(draft, 'gap_fill').loss, 'answers')
+})
 
 test('max_choices допускает пустое значение или положительное целое', () => {
     const record = questionWithAnswers('multiple_response')

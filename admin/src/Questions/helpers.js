@@ -48,6 +48,28 @@ export function getQuestionOptionsByType(type) {
     return { settings: {}, grading: {} }
 }
 
+export function getQuestionFlagsByType(type) {
+    const types = getQuestionTypes()
+    if (type === types.single || type === types.multiple) {
+        return {
+            group: 'settings',
+            labels: { shuffle_answers: 'Перемешивать варианты' }
+        }
+    }
+
+    if (type === types.gap) {
+        return {
+            group: 'grading',
+            labels: {
+                case_sensitive: 'Учитывать регистр',
+                trim_spaces: 'Удалять пробелы по краям'
+            }
+        }
+    }
+
+    return { labels: {} }
+}
+
 export function newQuestion() {
     const types = getQuestionTypes()
     const type = types.single
@@ -113,15 +135,6 @@ export function isQuestionChanged(original, draft) {
     const before = JSON.stringify(original.data)
     const after = JSON.stringify(draft.data)
     return before !== after
-}
-
-// Без преобразования ответов можно сменить тип только у пустого набора
-// с исходными настройками. Не теряем сохранённые варианты и параметры.
-export function canChangeQuestionType(data) {
-    const { answers, settings, grading } = data
-    return !answers.length && !settings.shuffle_answers &&
-        settings.max_choices == null && !grading.case_sensitive &&
-        grading.trim_spaces !== false
 }
 
 function parsePoints(input) {

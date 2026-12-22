@@ -503,6 +503,14 @@ const answerLabels = {
 const rawText = '  <b>Москва</b>\n**столица**  '
 const limitLabel = 'Максимальное количество выбираемых вариантов ответа'
 const deviation = 'Допустимое отклонение'
+const shuffleLabel = 'Перемешивать варианты'
+const caseLabel = 'Учитывать регистр'
+const trimLabel = 'Удалять пробелы по краям'
+const feedback = {
+    correct: 'Верно!\n<b>Отлично</b>',
+    incorrect: '  Повторите\n**материал**  '
+}
+const adminComment = 'Для автора\nВторая строка'
 
 function textField(scope, name) {
     return scope.getByRole('textbox', { name, exact: true })
@@ -510,6 +518,41 @@ function textField(scope, name) {
 
 async function checkFocus(field) {
     assert.ok(await field.evaluate(node => node === document.activeElement))
+}
+
+async function checkSettings(card, type, edit) {
+    await button(card, 'Дополнительно').click()
+    const choice = type === 'multiple_choice' || type === 'multiple_response'
+    const gap = type === 'gap_fill'
+    for (const [label, applicable, initial] of [
+        [shuffleLabel, choice, false],
+        [caseLabel, gap, false],
+        [trimLabel, gap, true]
+    ]) {
+        const field = card.getByRole('checkbox', { name: label, exact: true })
+        assert.equal(await field.count(), applicable ? 1 : 0, label)
+        if (!applicable) {
+            continue
+        }
+        if (edit) {
+            assert.equal(await field.isChecked(), initial)
+            await field.setChecked(!initial)
+        }
+        assert.equal(await field.isChecked(), !initial)
+    }
+    for (const [name, value] of [
+        ['Обратная связь при правильном ответе', feedback.correct],
+        ['Обратная связь при неправильном ответе', feedback.incorrect],
+        ['Комментарий', adminComment]
+    ]) {
+        const field = textField(card, name)
+        if (edit) {
+            assert.equal(await field.inputValue(), '')
+            await field.fill(value)
+        }
+        assert.equal(await field.inputValue(), value)
+    }
+    await button(card, 'Общие сведения').click()
 }
 
 async function fillNumbers(card, first, second) {
@@ -579,6 +622,16 @@ function checkInitialAnswers(type, data) {
     const [a, b] = data.answers
     assert.equal(data.answers.length, 2)
     checkAnswerIds(type, data.answers)
+    assert.deepEqual(data.feedback, feedback)
+    assert.equal(data.comment, adminComment)
+    const gap = type === 'gap_fill'
+    const grading = gap ? { case_sensitive: true, trim_spaces: false } : {}
+    assert.deepEqual(data.grading, grading)
+    if (type === 'multiple_choice' || type === 'multiple_response') {
+        assert.equal(data.settings.shuffle_answers, true)
+    } else {
+        assert.deepEqual(data.settings, {})
+    }
     if (type === 'numerical_fill_in_blank') {
         assert.deepEqual([a.value, a.tolerance], [-999999999.999999, 0.000001])
         assert.deepEqual([b.value, b.tolerance], [null, null])
@@ -670,6 +723,7 @@ async function checkAnswerEditor(browser, type, title) {
             await fillChoices(card, type, row(1), row(2))
         }
     }
+    await checkSettings(card, type, true)
     assert.equal(writes.length, 0)
     await button(card, 'Сохранить').click()
     await card.getByText('Вопрос сохранён').waitFor()
@@ -727,12 +781,139 @@ async function checkAnswerEditor(browser, type, title) {
     if (multiple) {
         assert.equal(await textField(card, limitLabel).inputValue(), '2')
     }
+    await checkSettings(card, type, false)
     await checkGuard(page, false)
     await remove(2).click()
     await checkFocus(input(1))
     await remove(1).click()
     await checkFocus(add)
     await checkGuard(page, true)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function changeType(page, to, warning, action = 'Изменить тип') {
+    const type = page.locator('select[name="type"]')
+    const before = await type.inputValue()
+    const prompt = page.getByRole('dialog', { name: 'Изменение типа вопроса' })
+    await type.focus()
+    await type.selectOption(to)
+    if (!warning) {
+        assert.equal(await prompt.count(), 0)
+        assert.equal(await type.inputValue(), to)
+        return
+    }
+
+    await prompt.filter({ hasText: warning }).waitFor()
+    assert.equal(await type.inputValue(), before)
+    await checkFocus(button(prompt, 'Отмена'))
+    if (action === 'Escape') {
+        await page.keyboard.press('Escape')
+    } else {
+        await button(prompt, action).click()
+    }
+    await prompt.waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('dialog[open]').count(), 1)
+    await checkFocus(type)
+    const expected = action === 'Изменить тип' ? to : before
+    assert.equal(await type.inputValue(), expected)
+}
+
+async function checkTypeChanges(browser) {
+    const { page, testing, errors, writes } = await openAdmin(browser)
+    await testing.click()
+    await button(page, 'Новая запись').click()
+    const card = page.getByRole('dialog').first()
+    const title = 'Смена типа'
+    await textField(card, 'Заголовок').fill(title)
+    await textField(card, 'Вопрос').fill('Столица?')
+    for (const text of [rawText, 'Казань']) {
+        await button(card, 'Добавить ответ').click()
+        await textField(card, 'Ответ').last().fill(text)
+    }
+    await card.getByRole('radio').first().check()
+    await checkSettings(card, 'multiple_choice', true)
+
+    async function save(type) {
+        const count = writes.length
+        await button(card, 'Сохранить').click()
+        await card.getByText('Вопрос сохранён').waitFor()
+        await checkGuard(page, false)
+        assert.equal(writes.length, count + 1)
+        const { body } = writes[count]
+        assert.equal(body.type, type)
+        assert.equal(body.title, title)
+        assert.equal(body.content, 'Столица?')
+        assert.deepEqual(body.data.feedback, feedback)
+        assert.equal(body.data.comment, adminComment)
+        return body.data
+    }
+
+    const initial = await save('multiple_choice')
+    const reset = /существующие варианты ответов и связанные с ними настройки/
+    await changeType(page, 'match_item', reset, 'Escape')
+    await checkGuard(page, false)
+    assert.ok(await card.getByRole('radio').first().isChecked())
+    assert.equal(await textField(card, 'Ответ').first().inputValue(), rawText)
+    await changeType(page, 'multiple_response')
+    const checks = card.getByRole('checkbox', { name: 'Правильный ответ' })
+    assert.ok(await checks.first().isChecked())
+    await changeType(page, 'multiple_choice')
+    await checkGuard(page, false)
+    await changeType(page, 'multiple_response')
+    await checks.last().check()
+    await textField(card, limitLabel).fill('2')
+    await button(card, 'Переместить вверх').last().click()
+    const marks = /Отметки правильных ответов и настройки/
+    await changeType(page, 'multiple_choice', marks, 'Отмена')
+    await checkGuard(page, true)
+    assert.equal(await textField(card, limitLabel).inputValue(), '2')
+    assert.ok(await checks.first().isChecked())
+    assert.ok(await checks.last().isChecked())
+    assert.equal(writes.length, 1)
+    const multiple = await save('multiple_response')
+    const moved = initial.answers.toReversed()
+    const marked = moved.map(item => ({ ...item, is_correct: true }))
+    assert.deepEqual(multiple.answers, marked)
+    assert.deepEqual(multiple.settings, { shuffle_answers: true, max_choices: 2 })
+
+    await changeType(page, 'multiple_choice', marks)
+    assert.equal(await card.locator('input[type="radio"]:checked').count(), 0)
+    assert.equal(await textField(card, limitLabel).count(), 0)
+    const single = await save('multiple_choice')
+    const unchecked = moved.map(item => ({ ...item, is_correct: false }))
+    assert.deepEqual(single.answers, unchecked)
+    assert.deepEqual(single.settings, { shuffle_answers: true })
+
+    const settings = /Настройки, недоступные для нового типа/
+    await changeType(page, 'order', settings)
+    const ordered = await save('order')
+    const ranked = moved.map(({ id, text }, i) => ({
+        id, text, correct_order: i + 1
+    }))
+    assert.deepEqual(ordered.answers, ranked)
+    assert.deepEqual(ordered.settings, {})
+    await changeType(page, 'multiple_response', /Порядок вариантов/)
+    const back = await save('multiple_response')
+    assert.deepEqual(back.answers, unchecked)
+    assert.deepEqual(back.settings, { shuffle_answers: false, max_choices: null })
+
+    await changeType(page, 'gap_fill', reset)
+    const gap = await save('gap_fill')
+    assert.deepEqual(gap.answers, [])
+    assert.deepEqual(gap.settings, {})
+    assert.deepEqual(gap.grading, { case_sensitive: false, trim_spaces: true })
+    await button(card, 'Дополнительно').click()
+    await card.getByRole('checkbox', { name: trimLabel }).uncheck()
+    await button(card, 'Общие сведения').click()
+    await changeType(page, 'numerical_fill_in_blank', settings, 'Отмена')
+    await button(card, 'Дополнительно').click()
+    const trim = card.getByRole('checkbox', { name: trimLabel })
+    assert.equal(await trim.isChecked(), false)
+    await button(card, 'Общие сведения').click()
+    await changeType(page, 'numerical_fill_in_blank', settings)
+    const numeric = await save('numerical_fill_in_blank')
+    assert.deepEqual(numeric.grading, {})
     assert.deepEqual(errors, [])
     await page.close()
 }
@@ -811,6 +992,8 @@ try {
     await checkDesktop(browser)
     await checkTouch(browser)
     await checkQuestionCard(browser)
+    await checkTypeChanges(browser)
+    console.log('PASS Firefox: смена типа, подтверждение и отмена')
     for (const [type, title] of questionTypes) {
         await checkAnswerEditor(browser, type, title)
         console.log('PASS Firefox: редактор «' + title + '»')

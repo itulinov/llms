@@ -1,0 +1,13 @@
+.root {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+}
+.root label + label:not(.flag) {
+    margin-top: 12px;
+}
+.flag {
+    composes: choice from './AnswerBlock/AnswerChoice/AnswerChoice.module.css';
+    width: fit-content;
+    color: #202b3b;
+}

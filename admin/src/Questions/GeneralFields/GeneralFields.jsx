@@ -1,11 +1,7 @@
 import React from "react"
 import CardField from '../../RecordCard/CardField'
 import Select from '../../Select'
-import {
-    canChangeQuestionType,
-    getQuestionStatusLabels,
-    getQuestionTypeLabels
-} from '../helpers'
+import { getQuestionStatusLabels, getQuestionTypeLabels } from '../helpers'
 import styles from './GeneralFields.module.css'
 
 export default function GeneralFields({ card, update }) {
@@ -20,7 +16,6 @@ export default function GeneralFields({ card, update }) {
     const statusOptions = statusLabels.map(([value, label]) => (
         <option key={value} value={value}>{label}</option>
     ))
-    const typeLocked = !canChangeQuestionType(card.data)
 
     function change(event) {
         const { name, value } = event.target
@@ -35,7 +30,7 @@ export default function GeneralFields({ card, update }) {
                     wide required />
                 <label>
                     Тип
-                    <Select name="type" value={card.type} disabled={typeLocked}
+                    <Select name="type" value={card.type}
                         onChange={change} required>
                         {typeOptions}
                     </Select>
