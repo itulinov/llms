@@ -128,6 +128,18 @@ else data={items:[{id:'org',name:'Компания'}],total:1};await route.fulfi
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
 await page.getByLabel('Поиск',{exact:true}).waitFor();assert.equal(await page.getByRole('textbox').count(),1);assert.equal(await page.getByRole('button',{name:'Обновить',exact:true}).count(),0);assert.equal(await page.getByRole('navigation',{name:'Разделы LMS'}).locator('small').count(),0);
 const workspace = page.getByRole('main');
+// Фиксированная ширина типа вопроса и узкая таблица относятся только к банку.
+async function checkPersonnelTable(secondColumn) {
+    const table = workspace.getByRole('table')
+    const layout = await table.evaluate(node => ({
+        minWidth: getComputedStyle(node).minWidth,
+        width: node.getBoundingClientRect().width,
+        column: node.querySelector('th:nth-child(2)').getBoundingClientRect().width
+    }))
+    assert.equal(layout.minWidth, '680px')
+    assert.ok(Math.abs(layout.column - layout.width * secondColumn) < 1)
+}
+await checkPersonnelTable(0.11)
 assert.equal(await workspace.getByRole('heading', { name: 'Сотрудники' }).count(), 0);
 assert.deepEqual(await workspace.getByRole('columnheader').allTextContents(), [
     'ФИО', 'Почта', 'Основная должность', 'Основное подразделение', 'Основная организация'
@@ -156,6 +168,7 @@ const administrators=items.filter({hasText:'Администраторы'})
 await administrators.click()
 const adminRow=workspace.getByRole('row',{name:'admin',exact:true})
 await adminRow.waitFor()
+await checkPersonnelTable(0.4)
 assert.deepEqual(await workspace.getByRole('columnheader').allTextContents(),['Логин','ФИО сотрудника','Роль','Статус'])
 const newAccount=workspace.getByRole('button',{name:'Новая запись',exact:true})
 await newAccount.getByText('+',{exact:true}).waitFor()
@@ -400,6 +413,7 @@ for (const name of ['Курсы', 'Опросы']) {
 await checkQuestionState()
 await personnel.click()
 assert.equal(await administrators.getAttribute('aria-current'), 'page')
+await checkPersonnelTable(0.4)
 assert.equal(await search.inputValue(), 'ivanov+1')
 assert.equal(await employeeAccount.getAttribute('aria-selected'), 'true')
 await items.filter({hasText:'Сотрудники'}).click()
@@ -432,6 +446,7 @@ const staffPosition = await scrollTop()
 assert.ok(staffPosition > 0)
 await checkQuestionState()
 await personnel.click()
+await checkPersonnelTable(0.11)
 assert.equal(await employee51.getAttribute('aria-selected'), 'true')
 assert.equal(await search.inputValue(), 'Работает')
 assert.equal(await scrollTop(), staffPosition)
@@ -508,6 +523,8 @@ assert.ok(await historyTable.evaluate(t=>t.parentElement.scrollWidth>t.parentEle
 assert.ok(await page.locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth))
 assert.equal(await page.locator('dialog').evaluate(d=>d.open),true);await page.getByRole('button',{name:'Закрыть карточку',exact:true}).click();await page.setViewportSize({width:375,height:812});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 const mobileMenu = await items.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect()))
+await checkPersonnelTable(0.11)
+assert.ok(await tableScroll.evaluate(el => el.scrollWidth > el.clientWidth))
 assert.equal(mobileMenu[0].top, mobileMenu[1].top)
 assert.equal(mobileMenu[2].top - mobileMenu[1].bottom, 8)
 await page.getByRole('button',{name:'Курсы',exact:true}).click();await page.getByText('Раздел находится в разработке. Функциональность появится в следующих версиях LMS.',{exact:true}).waitFor();const touchContext=await browser.newContext({hasTouch:true,viewport:{width:375,height:812}});const touch=await touchContext.newPage();await touch.route('**/api/**',mock);await touch.goto(`http://127.0.0.1:${server.address().port}/`);await touch.getByRole('row',{name:'Иванов 50',exact:true}).scrollIntoViewIfNeeded()

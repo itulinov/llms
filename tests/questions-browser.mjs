@@ -80,9 +80,12 @@ function getPlacement(record, index) {
     }
 }
 
-async function openAdmin(browser, options) {
+async function openAdmin(browser, options, init) {
     const page = await browser.newPage(options)
     page.setDefaultTimeout(10000)
+    if (init) {
+        await page.addInitScript(init)
+    }
     const requests = []
     const errors = []
     const rows = [...questions]
@@ -135,6 +138,7 @@ async function openAdmin(browser, options) {
             reads.push(id)
             const row = rows.find(item => item.id === id)
             const json = records.get(id) ?? getRecord(row)
+            records.set(id, json)
             return route.fulfill({ json })
         }
         const put = method === 'PUT' && records.has(id) &&
@@ -315,6 +319,31 @@ async function checkDesktop(browser) {
     assert.equal(await row('Задание 55').getAttribute('aria-selected'), 'true')
     assert.equal(await page.locator('tbody tr').count(), 100)
     assert.deepEqual(requests, [['', 0], ['Задание', 0], ['Задание', 50]])
+
+    // Обновление второй страницы сохраняет диапазон и возвращает фокус по id.
+    const renamed = row('Задание после правки')
+    const save = button(dialog, 'Сохранить и закрыть')
+    await row('Задание 55').press('Enter')
+    await textField(dialog, 'Заголовок').fill('Задание после правки')
+    await save.click()
+    await renamed.waitFor()
+    await page.locator('tbody tr:focus').waitFor()
+    await checkFocus(renamed)
+    assert.equal(await renamed.getAttribute('aria-selected'), 'true')
+    assert.equal(await search.inputValue(), 'Задание')
+    assert.equal(await list.evaluate(node => node.scrollTop), position)
+    assert.equal(await page.locator('tbody tr').count(), 100)
+    assert.deepEqual(requests.slice(3), [['Задание', 0], ['Задание', 50]])
+
+    await renamed.press('Enter')
+    await textField(dialog, 'Заголовок').fill('Вне текущего поиска')
+    await save.click()
+    await renamed.waitFor({ state: 'detached' })
+    await page.locator('main button:focus').waitFor()
+    await checkFocus(button(page, 'Новая запись'))
+    assert.equal(await page.locator('tr[aria-selected="true"]').count(), 0)
+    assert.equal(await page.locator('tbody tr').count(), 100)
+    assert.equal(await list.evaluate(node => node.scrollTop), position)
     await search.fill('Несуществующий вопрос')
     await page.getByText('Записей не найдено.').waitFor()
     assert.equal(await list.evaluate(node => node.scrollTop), 0)
@@ -831,6 +860,31 @@ async function checkAnswerEditor(browser, type, title) {
     }
     await checkSettings(card, type, false)
     await checkGuard(page, false)
+
+    const status = card.getByRole('combobox', { name: 'Статус' })
+    const question = page.getByRole('row', { name: title, exact: true })
+    const content = 'Формулировка\n' + title
+    await textField(card, 'Вопрос').fill(content)
+    for (const [value, label, revision] of [
+        ['active', 'Активный', 2], ['archive', 'Архивный', 3]
+    ]) {
+        await status.selectOption(value)
+        await button(card, 'Сохранить и закрыть').click()
+        await card.waitFor({ state: 'hidden' })
+        await question.getByRole('img', { name: label, exact: true }).waitFor()
+        assert.equal(await question.getAttribute('aria-description'), label)
+        assert.equal(writes.length, revision + 1)
+        assert.deepEqual(writes.at(-1), {
+            method: 'PUT',
+            body: { ...writes[1].body, revision, content, status: value }
+        })
+        await question.press('Enter')
+        assert.equal(await status.inputValue(), value)
+        assert.equal(await textField(card, 'Вопрос').inputValue(), content)
+        assert.equal(await input(2).inputValue(), expected)
+        await checkGuard(page, false)
+    }
+
     await remove(2).click()
     await checkFocus(input(1))
     await remove(1).click()
@@ -1348,9 +1402,38 @@ async function checkCloseDuringLoad(browser) {
     await page.close()
 }
 
+async function checkNetworkRetry(browser) {
+    const { page, card, record, writes, reads, errors } =
+        await openActiveQuestion(browser, 0)
+    const answer = textField(card.getByRole('group', { name: 'Ответ 2' }), 'Ответ')
+    await answer.fill(rawText)
+    await textField(card, 'Вопрос').fill('Правка без связи')
+    const path = '**/api/admin/questions/' + record.id
+    await page.route(path, route => route.abort('failed'), { times: 1 })
+    const failed = page.waitForRequest(path)
+    await button(card, 'Сохранить и закрыть').click()
+    await card.getByRole('alert').filter({ hasText: /связаться с сервером/ }).waitFor()
+    await checkGuard(page, true)
+    assert.equal(await answer.inputValue(), rawText)
+    assert.equal(await textField(card, 'Вопрос').inputValue(), 'Правка без связи')
+    assert.equal(writes.length, 0)
+    await button(card, 'Сохранить').click()
+    await card.getByText('Вопрос сохранён').waitFor()
+    assert.deepEqual(writes, [{ method: 'PUT', body: (await failed).postDataJSON() }])
+    assert.equal(writes[0].body.data.answers[1].id, record.data.answers[1].id)
+    assert.deepEqual(reads, [record.id])
+    await checkGuard(page, false)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkTouch(browser) {
     const options = { hasTouch: true, viewport: { width: 375, height: 812 } }
-    const { page, testing, errors } = await openAdmin(browser, options)
+    const admin = await openAdmin(browser, options, () => {
+        Object.defineProperty(crypto, 'randomUUID', { value: undefined })
+    })
+    const { page, testing, errors, writes } = admin
+    assert.equal(await page.evaluate(() => typeof crypto.randomUUID), 'undefined')
     await testing.tap()
     const first = page.getByRole('row', { name: longTitle, exact: true })
     await first.waitFor()
@@ -1362,7 +1445,45 @@ async function checkTouch(browser) {
     await first.tap()
     assert.equal(await first.getAttribute('aria-selected'), 'true')
     await open.tap()
-    await page.getByRole('dialog').waitFor()
+    const name = longTitle + ' — Вопрос'
+    const card = page.getByRole('dialog', { name, exact: true })
+    const heading = card.getByRole('heading', { name, exact: true })
+    await heading.waitFor()
+    assert.ok(await heading.evaluate(el =>
+        el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
+    ))
+    await button(card, 'Закрыть карточку').tap()
+    await button(page, 'Новая запись').tap()
+    const draft = page.getByRole('dialog', { name: 'Новый вопрос' })
+    await textField(draft, 'Заголовок').fill('Пары')
+    await draft.getByRole('combobox', { name: 'Тип' }).selectOption('match_item')
+    const add = button(draft, 'Добавить пару')
+    const pair = draft.getByRole('group', { name: 'Ответ 1', exact: true })
+    const left = textField(pair, 'Левый элемент')
+    const right = textField(pair, 'Правый элемент')
+    await add.tap()
+    await checkFocus(left)
+    await left.fill('Москва')
+    await right.fill('Россия')
+    const box = await left.boundingBox()
+    assert.ok((await right.boundingBox()).y >= box.y + box.height)
+    await add.tap()
+    await button(pair, 'Переместить вниз').tap()
+    const moved = draft.getByRole('group', { name: 'Ответ 2', exact: true })
+    await checkFocus(textField(moved, 'Левый элемент'))
+    assert.equal(await left.inputValue(), '')
+    await button(pair, 'Удалить ответ').tap()
+    await checkFocus(left)
+    assert.equal(await left.inputValue(), 'Москва')
+    assert.ok(await draft.evaluate(el => el.scrollWidth <= el.clientWidth))
+    assert.ok(await pair.evaluate(el => el.scrollWidth <= el.clientWidth))
+    await button(draft, 'Сохранить и закрыть').tap()
+    await draft.waitFor({ state: 'hidden' })
+    assert.equal(writes.length, 1)
+    const { answers } = writes[0].body.data
+    assert.equal(answers.length, 1)
+    checkAnswerIds('match_item', answers)
+    assert.equal(answers[0].right.text, 'Россия')
     assert.deepEqual(errors, [])
     await page.close()
 }
@@ -1373,7 +1494,10 @@ try {
     browser = await firefox.launch()
     await checkDesktop(browser)
     await checkTouch(browser)
+    console.log('PASS Firefox: фокус, сенсорное управление и UUID без randomUUID')
     await checkQuestionCard(browser)
+    await checkNetworkRetry(browser)
+    console.log('PASS Firefox: повторная отправка после обрыва связи')
     await checkUsage(browser)
     console.log('PASS Firefox: связанные тесты и актуальные баллы')
     await checkStatusChanges(browser)
@@ -1386,7 +1510,7 @@ try {
     console.log('PASS Firefox: смена типа, подтверждение и отмена')
     for (const [type, title] of questionTypes) {
         await checkAnswerEditor(browser, type, title)
-        console.log('PASS Firefox: редактор «' + title + '»')
+        console.log('PASS Firefox: создание, правка, активация и архив «' + title + '»')
     }
     await checkLoadError(browser)
     await checkCloseDuringLoad(browser)

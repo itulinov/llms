@@ -103,6 +103,9 @@ function setupSave(t, count = 5) {
         calls.push({ method: options.method, body })
         const reply = replies.shift()
         assert.ok(reply, 'Лишний запрос')
+        if (reply instanceof Error) {
+            throw reply
+        }
         return reply
     })
     const params = { card, saved, ask, signal }
@@ -182,6 +185,28 @@ test('Некорректный счётчик HTTP 409 не вызывает п�
     }
     assert.equal(calls.length, 5)
     assert.deepEqual(prompts, [])
+})
+
+test('После обрыва связи правки и UUID сохраняются до явного повтора', async t => {
+    const { params, calls, prompts, replies } = setupSave(t)
+    const answers = addAnswer(params.card.type, [])
+    answers[0].text = 'Новая строка\nответа'
+    params.card.data = { ...params.card.data, answers }
+    const before = structuredClone(params.card)
+    const updated = {
+        ...params.saved, ...getQuestionBody(before, params.saved), revision: 8
+    }
+    replies.push(new TypeError('Нет связи'), Response.json(updated))
+    await assert.rejects(saveQuestion(params), /Нет связи/)
+    assert.equal(calls.length, 1)
+    assert.equal(params.saved.revision, 7)
+    assert.deepEqual(params.card, before)
+    const result = await saveQuestion(params)
+    assert.deepEqual(result, { record: updated, written: true })
+    assert.equal(prompts.length, 2)
+    assert.equal(calls.length, 2)
+    assert.deepEqual(calls[1], calls[0])
+    assert.deepEqual(calls[1].body.data.answers, answers)
 })
 
 test('Конфликт после подтверждения не перезаписывает вопрос', async t => {
