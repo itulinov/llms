@@ -66,39 +66,69 @@ func (s pgTestStore) read(ctx context.Context, id string) (*testCard, error) {
 	return card, err
 }
 
-const testCardSQL = `SELECT v.id::text, v.code, v.name, v.status, v.access_mode,
-	v.passing_percent::text, v.time_limit_seconds, t.completion_period_days, t.result_validity_days,
-	v.revision, v.sections_count, v.questions_count, v.selected_questions_count,
+const testFieldsSQL = `SELECT t.id::text, t.code, t.name, t.status, t.access_mode,
+	t.passing_percent::text, t.time_limit_seconds, t.completion_period_days, t.result_validity_days,
+	t.revision, t.data`
+
+func testFieldTargets(card *testCard, raw *json.RawMessage) []any {
+	return []any{&card.ID, &card.Code, &card.Name, &card.Status, &card.AccessMode,
+		&card.PassingPercent, &card.TimeLimitSeconds, &card.CompletionPeriodDays, &card.ResultValidityDays,
+		&card.Revision, raw}
+}
+
+// Для сравнения правок не нужны показатели публикации из v_tests.
+// До разбора сохранённых документов проверяем ожидаемую редакцию.
+func lockTestForUpdate(ctx context.Context, tx pgx.Tx, id string, revision int64) (*testInput, error) {
+	var card testCard
+	var raw json.RawMessage
+	err := tx.QueryRow(ctx, testFieldsSQL+" FROM tests t WHERE t.id=$1 FOR UPDATE", id).
+		Scan(testFieldTargets(&card, &raw)...)
+	if err != nil {
+		return nil, err
+	}
+	if card.Revision != revision {
+		return nil, errTestRevisionConflict
+	}
+	if err := readTestDocuments(ctx, tx, &card, raw); err != nil {
+		return nil, err
+	}
+	return &card.testInput, nil
+}
+
+const testCardSQL = testFieldsSQL + `, v.sections_count, v.questions_count, v.selected_questions_count,
 	v.published_version, v.published_at, v.has_unpublished_changes, v.has_changed_questions,
 	v.changed_questions_count, v.has_archived_questions, v.can_publish,
-	t.created_at, t.updated_at, t.created_by, t.updated_by, t.data
+	t.created_at, t.updated_at, t.created_by, t.updated_by
 FROM v_tests v JOIN tests t ON t.id = v.id WHERE v.id = $1`
 
 func readTestCard(ctx context.Context, tx pgx.Tx, id string) (*testCard, error) {
 	var card testCard
 	var raw json.RawMessage
-	err := tx.QueryRow(ctx, testCardSQL, id).Scan(
-		&card.ID, &card.Code, &card.Name, &card.Status, &card.AccessMode,
-		&card.PassingPercent, &card.TimeLimitSeconds, &card.CompletionPeriodDays, &card.ResultValidityDays,
-		&card.Revision, &card.SectionsCount, &card.QuestionsCount, &card.SelectedQuestionsCount,
+	targets := append(testFieldTargets(&card, &raw),
+		&card.SectionsCount, &card.QuestionsCount, &card.SelectedQuestionsCount,
 		&card.PublishedVersion, &card.PublishedAt, &card.HasUnpublishedChanges, &card.HasChangedQuestions,
 		&card.ChangedQuestionsCount, &card.HasArchivedQuestions, &card.CanPublish,
-		&card.CreatedAt, &card.UpdatedAt, &card.CreatedBy, &card.UpdatedBy, &raw)
-	if err != nil {
+		&card.CreatedAt, &card.UpdatedAt, &card.CreatedBy, &card.UpdatedBy)
+	if err := tx.QueryRow(ctx, testCardSQL, id).Scan(targets...); err != nil {
 		return nil, err
 	}
+	if err := readTestDocuments(ctx, tx, &card, raw); err != nil {
+		return nil, err
+	}
+	card.Warnings = card.publicationWarnings()
+	return &card, nil
+}
+
+func readTestDocuments(ctx context.Context, tx pgx.Tx, card *testCard, raw json.RawMessage) error {
 	data, problem := parseTestData(raw)
 	if problem != nil {
-		return nil, problem
+		return problem
 	}
 	card.Data = *data
-	if err := readTestSections(ctx, tx, &card); err != nil {
-		return nil, err
+	if err := readTestSections(ctx, tx, card); err != nil {
+		return err
 	}
-	if err := readTestItems(ctx, tx, &card); err != nil {
-		return nil, err
-	}
-	return &card, nil
+	return readTestItems(ctx, tx, card)
 }
 
 func readTestSections(ctx context.Context, tx pgx.Tx, card *testCard) error {

@@ -134,12 +134,12 @@ func diffTestStructure(saved, next []testSection) (*testStructureChanges, error)
 // Сначала блокируем все вопросы исходного и итогового состава в порядке
 // UUID. Активность нужна только при добавлении и замене, включая обмен.
 func (c *testStructureChanges) lock(ctx context.Context, tx pgx.Tx) error {
-	statuses, err := lockTestQuestions(ctx, tx, c.questionIDs)
+	questions, err := lockTestQuestions(ctx, tx, c.questionIDs)
 	if err != nil {
 		return err
 	}
 	for _, item := range c.insertItems {
-		if statuses[item.QuestionID] != questionActive {
+		if questions[item.QuestionID].Status != questionActive {
 			return &testConflict{
 				testError: testError{Code: "test_question_unavailable", Message: "Вопрос не найден или неактивен",
 					Field: item.questionField},

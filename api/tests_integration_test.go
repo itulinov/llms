@@ -80,6 +80,7 @@ const (
 
 func testPostgresTests(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	admin, editor := questionAdmins(t, ctx, pool)
+	bank := editor
 	admin.handler = builderHandler(pgTestStore{pool}, pgAuthStore{pool})
 	editor.handler = admin.handler
 	if _, err := pool.Exec(ctx, builderReadFixture); err != nil {
@@ -93,7 +94,12 @@ func testPostgresTests(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Run("CreateRetry", func(t *testing.T) { testBuilderCreateRetry(t, ctx, pool, admin) })
 	t.Run("CreateRollback", func(t *testing.T) { testBuilderCreateRollback(t, ctx, pool, admin) })
 	t.Run("CreateConcurrentIDs", func(t *testing.T) { testBuilderConcurrentIDs(t, ctx, pool, admin, editor) })
-	t.Run("Structure", func(t *testing.T) { testBuilderStructure(t, ctx, pool, admin) })
+	t.Run("Structure", func(t *testing.T) { testBuilderStructure(t, ctx, pool, editor) })
+	t.Run("Update", func(t *testing.T) { testBuilderUpdate(t, ctx, pool, admin, editor) })
+	t.Run("ConcurrentEditors", func(t *testing.T) { testBuilderEditors(t, ctx, pool, admin, editor) })
+	t.Run("ConcurrentPlacements", func(t *testing.T) { testBuilderPlacements(t, ctx, pool, admin, bank) })
+	t.Run("ConcurrentReplacements", func(t *testing.T) { testBuilderReplacements(t, ctx, pool, admin, editor, bank) })
+	t.Run("Published", func(t *testing.T) { testBuilderPublished(t, ctx, pool, admin) })
 }
 
 func testBuilderLists(t *testing.T, ctx context.Context, admin questionAdmin) {
@@ -164,6 +170,30 @@ func getBuilderCard(t *testing.T, ctx context.Context, admin questionAdmin, id s
 		}
 	}
 	return card
+}
+
+// Формируем тело заранее, до запуска конкурирующих запросов. Из ответа
+// переносим только редактируемые данные и ожидаемую редакцию теста.
+func builderEdit(t *testing.T, admin questionAdmin, card testCard) func(context.Context) *httptest.ResponseRecorder {
+	t.Helper()
+	body := builderJSON(t, struct {
+		testInput
+		Revision int64 `json:"revision"`
+	}{testCreationFields(card.testInput), card.Revision})
+	return func(ctx context.Context) *httptest.ResponseRecorder {
+		return admin.request(ctx, "PUT", testsPath+"/"+card.ID, body)
+	}
+}
+
+func putBuilderCard(t *testing.T, ctx context.Context, admin questionAdmin, card testCard) testCard {
+	t.Helper()
+	w := builderEdit(t, admin, card)(ctx)
+	saved := questionResult[testCard](t, w, 200)
+	checkBuilderJSON(t, saved, w.Body.String())
+	if !reflect.DeepEqual(saved, getBuilderCard(t, ctx, admin, card.ID)) {
+		t.Fatalf("ответ PUT отличается от повторно открытой карточки: %s", w.Body)
+	}
+	return saved
 }
 
 func testBuilderCard(t *testing.T, ctx context.Context, admin questionAdmin) {
@@ -269,6 +299,9 @@ func testBuilderQuestionChanges(t *testing.T, ctx context.Context, pool *pgxpool
 		changed.DefaultPoints != "6.7891" || changed.EffectivePoints != "6.7891" || changed.Points != nil {
 		t.Fatalf("изменение вопроса после публикации: %s", builderJSON(t, after))
 	}
+	if !reflect.DeepEqual(putBuilderCard(t, ctx, admin, before), after) {
+		t.Fatal("PUT без изменений должен вернуть актуальные наследуемые баллы без записи теста")
+	}
 	customID := before.Sections[0].Items[1].QuestionID
 	if _, err := pool.Exec(ctx, `UPDATE questions SET status='archive', default_points=10 WHERE id=$1`, customID); err != nil {
 		t.Fatal(err)
@@ -280,12 +313,20 @@ func testBuilderQuestionChanges(t *testing.T, ctx context.Context, pool *pgxpool
 		custom.DefaultPoints != "10.0000" || custom.EffectivePoints != "0.0001" || custom.PointsSource != "test" {
 		t.Fatalf("архивация вопроса с индивидуальными баллами: %s", builderJSON(t, archived))
 	}
+	if !reflect.DeepEqual(putBuilderCard(t, ctx, admin, before), archived) ||
+		len(archived.Warnings) != 1 || archived.Warnings[0].Field != "sections[0].items[1].question_id" {
+		t.Fatal("PUT должен сохранить свои баллы и предупредить об архивном вопросе")
+	}
 	if _, err := pool.Exec(ctx, `UPDATE questions SET status='draft' WHERE id=$1`, custom.QuestionID); err != nil {
 		t.Fatal(err)
 	}
 	draft := getBuilderCard(t, ctx, admin, publishedTestID)
 	if draft.CanPublish || draft.HasArchivedQuestions || draft.Sections[0].Items[1].QuestionStatus != questionDraft {
 		t.Fatalf("вопрос переведён в черновик: %s", builderJSON(t, draft))
+	}
+	if !reflect.DeepEqual(putBuilderCard(t, ctx, admin, before), draft) ||
+		len(draft.Warnings) != 1 || draft.Warnings[0].Message == "" {
+		t.Fatal("нет предупреждения о вопросе в черновике")
 	}
 	options := admin.request(ctx, "GET", optionsPath+"?q="+url.QueryEscape("Обновлённый"), nil)
 	checkQuestionResponse(t, options, 200, `{"total":1,"items":[{
@@ -303,6 +344,7 @@ func testBuilderStoredDocuments(t *testing.T, ctx context.Context, pool *pgxpool
 			"data.schema_version", "test_unsupported_schema_version"},
 	} {
 		t.Run(tc.table, func(t *testing.T) {
+			card := getBuilderCard(t, ctx, admin, publishedTestID)
 			var original string
 			selectData := "SELECT data::text FROM " + tc.table + " WHERE " + tc.where
 			if err := pool.QueryRow(ctx, selectData, publishedTestID).Scan(&original); err != nil {
@@ -313,6 +355,12 @@ func testBuilderStoredDocuments(t *testing.T, ctx context.Context, pool *pgxpool
 				t.Fatal(err)
 			}
 			w := admin.request(ctx, "GET", testsPath+"/"+publishedTestID, nil)
+			if err := pool.QueryRow(ctx, "SELECT revision FROM tests WHERE id=$1", card.ID).Scan(&card.Revision); err != nil {
+				t.Fatal(err)
+			}
+			// Даже удаляемый документ обязан пройти проверку до изменения теста.
+			card.Name, card.Sections = "Не записывать", card.Sections[1:]
+			checkQuestionHTTPError(t, builderEdit(t, admin, card)(ctx), 400, tc.code, tc.field)
 			tag, err := pool.Exec(ctx, update+" AND data=$3", publishedTestID, original, tc.data)
 			if err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("исходный документ изменился при чтении: %v, %v", tag, err)
@@ -727,10 +775,9 @@ func testBuilderStructure(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 			in := checkBuilderInput(t, builderJSON(t, testCreationFields(before.testInput)), "")
 			tc.edit(&in.Sections[0], &in.Sections[1])
 			next := checkBuilderInput(t, builderJSON(t, in), "")
-			if err := writeStructure(t, ctx, pool, before.ID, next.Sections); err != nil {
-				t.Fatal(err)
-			}
-			after := getBuilderCard(t, ctx, admin, before.ID)
+			request := before
+			request.Sections = next.Sections
+			after := putBuilderCard(t, ctx, admin, request)
 			// По одному срабатыванию touch_parent на каждую записанную строку.
 			// Перенос даёт +1, замена вопроса под прежним UUID даёт +2.
 			if after.Revision != before.Revision+tc.delta ||
@@ -744,10 +791,7 @@ func testBuilderStructure(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 			if err != nil || !same {
 				t.Fatalf("состав после записи: %s, ожидалось %s, ошибка %v", builderJSON(t, got), builderJSON(t, want), err)
 			}
-			if err := writeStructure(t, ctx, pool, after.ID, got); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(after, getBuilderCard(t, ctx, admin, after.ID)) {
+			if !reflect.DeepEqual(after, putBuilderCard(t, ctx, admin, after)) {
 				t.Fatal("повторная запись сохранённой структуры изменила карточку")
 			}
 		})
@@ -818,5 +862,267 @@ func testStructureRollback(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 				t.Fatal("после отката изменился состав или редакция своего либо чужого теста")
 			}
 		})
+	}
+}
+
+func testBuilderUpdate(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin, editor questionAdmin) {
+	before := questionResult[testCard](t, admin.request(ctx, "POST", testsPath, []byte(simpleTestBody)), 201)
+	next := getBuilderCard(t, ctx, editor, before.ID)
+	next.Code, next.Name, next.Status, next.AccessMode = ptr("Э-1"), "Экзамен", "active", "open"
+	percent, seconds, days, validity := testNumber("75.5"), 75, 4, 300
+	next.PassingPercent, next.TimeLimitSeconds = &percent, &seconds
+	next.CompletionPeriodDays, next.ResultValidityDays = &days, &validity
+	next.Data.Instructions, next.Data.Navigation.AllowSkip = "Правила", false
+	next.Data.GradingScale = testGradingScale{Enabled: true, Boundaries: []testGradeBoundary{
+		{Percent: "0", Grade: "Повторить"}, {Percent: "80", Grade: "Хорошо"},
+	}}
+	next.Sections[0].Name = "Проверка"
+	next.Sections[0].Items = []testItem{builderItem(next.ID, gapQuestionID)}
+	// Пока PUT ожидает FOR SHARE, в банке меняется стоимость вопроса.
+	w := blockedRequests(t, ctx, pool, "UPDATE questions SET default_points=5.4321 WHERE id=$1",
+		[]any{gapQuestionID}, builderEdit(t, editor, next))[0]
+	saved := questionResult[testCard](t, w, 200)
+	if saved.Revision != before.Revision+3 || saved.CreatedBy == nil || *saved.CreatedBy != admin.login ||
+		saved.UpdatedBy == nil || *saved.UpdatedBy != editor.login || !saved.CreatedAt.Equal(before.CreatedAt) ||
+		!saved.UpdatedAt.After(before.UpdatedAt) || !saved.CanPublish || len(saved.Warnings) != 0 ||
+		saved.QuestionsCount != 1 || saved.Sections[0].Items[0].EffectivePoints != "5.4321" ||
+		!reflect.DeepEqual(saved, getBuilderCard(t, ctx, admin, saved.ID)) {
+		t.Fatalf("обновление всей карточки: %s", w.Body)
+	}
+	var same bool
+	err := pool.QueryRow(ctx, "SELECT $1::jsonb = $2::jsonb",
+		testCreationFields(saved.testInput), next.testInput).Scan(&same)
+	if err != nil || !same {
+		t.Fatalf("потеряны изменения карточки: %v, %s", err, w.Body)
+	}
+
+	// Старую редакцию отклоняем до проверки ошибочных полей.
+	before.Name = ""
+	checkQuestionHTTPError(t, builderEdit(t, admin, before)(ctx), 409, "test_revision_conflict", "revision")
+	before.Revision = saved.Revision
+	checkQuestionHTTPError(t, builderEdit(t, admin, before)(ctx), 400, "test_validation_failed", "name")
+	before.ID = answerID1
+	checkQuestionHTTPError(t, builderEdit(t, admin, before)(ctx), 404, "test_not_found", "id")
+
+	next.Revision, *next.PassingPercent = saved.Revision, "755e-1"
+	next.Data.GradingScale.Boundaries[1].Percent = "80.00"
+	if !reflect.DeepEqual(putBuilderCard(t, ctx, admin, next), saved) {
+		t.Fatal("эквивалентные проценты изменили редакцию, время или автора")
+	}
+	next.Data.GradingScale.Boundaries[1].Percent = "80.01"
+	changed := putBuilderCard(t, ctx, admin, next)
+	if changed.Revision != saved.Revision+1 || changed.Data.GradingScale.Boundaries[1].Percent != "80.01" {
+		t.Fatal("изменение только границы шкалы не записано")
+	}
+	changed.Code, changed.PassingPercent, changed.TimeLimitSeconds = nil, nil, nil
+	changed.CompletionPeriodDays, changed.ResultValidityDays = nil, nil
+	cleared := putBuilderCard(t, ctx, editor, changed)
+	if cleared.Revision != changed.Revision+1 || cleared.CanPublish || cleared.Code != nil ||
+		cleared.PassingPercent != nil || cleared.TimeLimitSeconds != nil ||
+		cleared.CompletionPeriodDays != nil || cleared.ResultValidityDays != nil {
+		t.Fatalf("не очищены необязательные поля: %s", builderJSON(t, cleared))
+	}
+}
+
+func builderItem(testID, questionID string) testItem {
+	return testItem{
+		ID: creationID("item", testID, questionID).String(), QuestionID: questionID,
+		SortOrder: 1, Data: testQuestionData{"schema_version": json.RawMessage("1")},
+	}
+}
+
+func testBuilderEditors(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin, editor questionAdmin) {
+	first := questionResult[testCard](t, admin.request(ctx, "POST", testsPath, []byte(simpleTestBody)), 201)
+	second := getBuilderCard(t, ctx, editor, first.ID)
+	first.Name, first.Sections[0].Name = admin.login, admin.login
+	second.Name, second.Sections[0].Name = editor.login, editor.login
+	results := blockedRequests(t, ctx, pool, "SELECT id FROM tests WHERE id=$1 FOR UPDATE", []any{first.ID},
+		builderEdit(t, admin, first), builderEdit(t, editor, second))
+	if results[0].Code != 200 {
+		slices.Reverse(results)
+	}
+	winner := questionResult[testCard](t, results[0], 200)
+	checkQuestionHTTPError(t, results[1], 409, "test_revision_conflict", "revision")
+	if winner.Revision != first.Revision+2 || winner.UpdatedBy == nil || *winner.UpdatedBy != winner.Name ||
+		winner.Name != winner.Sections[0].Name || (winner.Name != first.Name && winner.Name != second.Name) ||
+		!reflect.DeepEqual(winner, getBuilderCard(t, ctx, admin, first.ID)) {
+		t.Fatalf("правки двух редакторов смешались: %s", results[0].Body)
+	}
+}
+
+func testBuilderPlacements(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin, bank questionAdmin) {
+	q := bank.create(t, ctx, questionSamples()[2])
+	before := questionResult[testCard](t, admin.request(ctx, "POST", testsPath, []byte(simpleTestBody)), 201)
+	next := getBuilderCard(t, ctx, admin, before.ID)
+	next.Name = "С вопросом"
+	item := builderItem(next.ID, q.ID)
+	next.Sections[0].Items = []testItem{item}
+	w := blockedRequests(t, ctx, pool, "UPDATE questions SET status='archive' WHERE id=$1",
+		[]any{q.ID}, builderEdit(t, admin, next))[0]
+	conflict := questionResult[testConflict](t, w, 409)
+	checkTestProblem(t, &conflict.testError, "test_question_unavailable", builderFirstItem+"question_id")
+	if conflict.QuestionID != q.ID || !reflect.DeepEqual(before, getBuilderCard(t, ctx, admin, before.ID)) {
+		t.Fatalf("конфликт добавления архивного вопроса: %s", w.Body)
+	}
+
+	q = bank.read(t, ctx, q.ID)
+	q.Status = questionActive
+	q = bank.save(t, ctx, q)
+	saved := putBuilderCard(t, ctx, admin, next)
+	if saved.QuestionsCount != 1 || saved.Sections[0].Items[0].QuestionRevision != q.Revision ||
+		bank.read(t, ctx, q.ID).TestsCount != 1 {
+		t.Fatalf("добавление после активации: %s", builderJSON(t, saved))
+	}
+	q.Status = questionArchive
+	body := questionBody(t, q.questionUpdateInput)
+	archive := func(ctx context.Context) *httptest.ResponseRecorder {
+		return bank.request(ctx, "PUT", q.path(), body)
+	}
+	checkConfirmation(t, archive(ctx), 1)
+
+	// Оба API ждут один вопрос. Если первым успел банк, ему ещё нужно
+	// подтверждение. После удаления размещения оно уже не требуется.
+	saved.Sections[0].Items = []testItem{}
+	results := blockedRequests(t, ctx, pool, "SELECT id FROM questions WHERE id=$1 FOR UPDATE",
+		[]any{q.ID}, builderEdit(t, admin, saved), archive)
+	var removed testCard
+	var archived savedQuestion
+	for _, result := range results {
+		if result.Code == 409 {
+			checkConfirmation(t, result, 1)
+			result = archive(ctx)
+		}
+		switch questionResult[struct{ ID string }](t, result, 200).ID {
+		case saved.ID:
+			removed = questionResult[testCard](t, result, 200)
+		case q.ID:
+			archived = questionResult[savedQuestion](t, result, 200)
+		}
+	}
+	usage := questionResult[questionUsagePage](t, bank.request(ctx, "GET", q.path()+"/tests", nil), 200)
+	if removed.Revision != saved.Revision+1 || removed.QuestionsCount != 0 || removed.HasArchivedQuestions ||
+		archived.Status != questionArchive || archived.Revision != q.Revision+1 || archived.TestsCount != 0 ||
+		usage.Total != 0 || len(usage.Items) != 0 || !reflect.DeepEqual(removed, getBuilderCard(t, ctx, admin, saved.ID)) {
+		t.Fatalf("удаление и смена статуса: %+v, %+v, %+v", removed, archived, usage)
+	}
+}
+
+func testBuilderReplacements(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin, editor, bank questionAdmin) {
+	questions := []savedQuestion{bank.create(t, ctx, questionSamples()[0]), bank.create(t, ctx, questionSamples()[2])}
+	cards := make(map[string]testCard)
+	var edits []func(context.Context) *httptest.ResponseRecorder
+	for i, actor := range []questionAdmin{admin, editor} {
+		test := newQuestionTest(t, ctx, pool, actor.login, actor.login, "active")
+		if _, err := pool.Exec(ctx, insertPlacement, test.ID, test.SectionID, questions[i].ID, "2.5"); err != nil {
+			t.Fatal(err)
+		}
+		card := getBuilderCard(t, ctx, actor, test.ID)
+		card.Sections[0].Items[0].QuestionID = questions[1-i].ID
+		cards[card.ID] = card
+		edits = append(edits, builderEdit(t, actor, card))
+	}
+	// В двух тестах одновременно заменяем A на B и B на A.
+	results := blockedRequests(t, ctx, pool, "SELECT id FROM questions WHERE id=$1 FOR UPDATE",
+		[]any{questions[0].ID}, edits...)
+	for _, w := range results {
+		got := questionResult[testCard](t, w, 200)
+		want := cards[got.ID]
+		item := got.Sections[0].Items[0]
+		expected := want.Sections[0].Items[0]
+		q := bank.read(t, ctx, expected.QuestionID)
+		usage := questionResult[questionUsagePage](t, bank.request(ctx, "GET", q.path()+"/tests", nil), 200)
+		if got.Revision != want.Revision+2 || !got.CanPublish || got.QuestionsCount != 1 ||
+			item.ID != expected.ID || item.QuestionID != q.ID || item.QuestionType != q.Type ||
+			item.QuestionRevision != q.Revision || item.EffectivePoints != "2.5000" ||
+			q.TestsCount != 1 || usage.Total != 1 || len(usage.Items) != 1 || usage.Items[0].ID != got.ID ||
+			usage.Items[0].SectionID != got.Sections[0].ID || usage.Items[0].PointsSource != "test" ||
+			usage.Items[0].Points != item.EffectivePoints {
+			t.Fatalf("замена и использование вопроса: %s, %+v", w.Body, usage)
+		}
+	}
+
+	// Архивный вопрос можно перенести вместе с размещением. Заменить
+	// им другой вопрос или добавить его под новым UUID уже нельзя.
+	q := questions[0]
+	q.Status, q.Confirmation = questionArchive, &questionConfirmation{TestsCount: 1}
+	q = bank.save(t, ctx, q)
+	for id, card := range cards {
+		saved := getBuilderCard(t, ctx, admin, id)
+		if card.Sections[0].Items[0].QuestionID == q.ID {
+			placement := saved.Sections[0].Items[0].ID
+			saved.Sections[0].ID = creationID("section", id, "new").String()
+			saved = putBuilderCard(t, ctx, admin, saved)
+			if saved.CanPublish || !saved.HasArchivedQuestions || len(saved.Warnings) != 1 ||
+				saved.Sections[0].Items[0].ID != placement || saved.Sections[0].Items[0].QuestionStatus != questionArchive {
+				t.Fatalf("перенос архивного вопроса: %s", builderJSON(t, saved))
+			}
+			saved.Sections[0].Items[0].ID = creationID("item", id, "new").String()
+		} else {
+			saved.Sections[0].Items[0].QuestionID = q.ID
+		}
+		w := builderEdit(t, admin, saved)(ctx)
+		checkQuestionHTTPError(t, w, 409, "test_question_unavailable", builderFirstItem+"question_id")
+		if questionResult[testConflict](t, w, 409).QuestionID != q.ID {
+			t.Fatalf("нет UUID неактивного вопроса: %s", w.Body)
+		}
+	}
+}
+
+func testBuilderPublished(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin) {
+	// Выдаём вопрос из снимка публикации. Его текущая редакция в банке
+	// может отличаться. Второе назначение пока не начато.
+	_, err := pool.Exec(ctx, `
+		WITH person AS (INSERT INTO collaborators(lastname) VALUES ('Сидоров') RETURNING id)
+		INSERT INTO test_assignments(test_id, test_version_id, collaborator_id, source_type, creation_method, assignment_key)
+			SELECT v.test_id, v.id, p.id, 'manual', 'manual', k
+			FROM test_versions v CROSS JOIN person p CROSS JOIN unnest(ARRAY['done','pending']) k
+			WHERE v.test_id='`+publishedTestID+`' AND v.version=1;
+		UPDATE test_assignments SET status='in_progress', started_at=now() WHERE assignment_key='done';
+		INSERT INTO test_assignment_answers(assignment_id, question_id, question_revision, section_id, item_id,
+			position, max_score, score, is_correct, started_at, answered_at, answer)
+			SELECT a.id, (item->>'question_id')::uuid, (item->>'question_revision')::bigint,
+				(v.data #>> '{sections,0,id}')::uuid, (item->>'id')::uuid,
+				1, 3.4567, 3.4567, true, now(), now(), '{"schema_version":1,"text":"Ответ"}'
+			FROM test_assignments a JOIN test_versions v ON v.id=a.test_version_id
+			CROSS JOIN LATERAL (SELECT v.data #> '{sections,0,items,0}' AS item) issued
+			WHERE a.assignment_key='done';
+		UPDATE test_assignments SET status='completed', finished_at=now(), finish_reason='submitted',
+			score=3.4567, max_score=3.4567, score_percent=100, is_passed=true, grade='Отлично'
+			WHERE assignment_key='done';`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() string {
+		t.Helper()
+		var result string
+		err := pool.QueryRow(ctx, `SELECT jsonb_build_array(
+			(SELECT jsonb_agg(v ORDER BY version) FROM test_versions v WHERE test_id=$1),
+			(SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a WHERE test_id=$1),
+			(SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
+			(SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s WHERE test_id=$1)
+		)::text WHERE EXISTS (SELECT FROM v_test_results WHERE test_id=$1 AND is_passed AND grade='Отлично')
+			AND EXISTS (SELECT FROM test_assignment_answers WHERE score=3.4567 AND answer IS NOT NULL)`,
+			publishedTestID).Scan(&result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := snapshot()
+	card := getBuilderCard(t, ctx, admin, publishedTestID)
+	card.Name, card.PassingPercent = "Незавершённый", nil
+	card.Sections = card.Sections[1:]
+	card.Sections[0].Items = []testItem{}
+	saved := putBuilderCard(t, ctx, admin, card)
+	if saved.Status != "active" || saved.CanPublish || !saved.HasUnpublishedChanges || saved.QuestionsCount != 0 ||
+		saved.SectionsCount != 1 || saved.Revision != card.Revision+5 || saved.PublishedVersion == nil ||
+		*saved.PublishedVersion != 1 || !saved.PublishedAt.Equal(*card.PublishedAt) || len(saved.Warnings) != 2 ||
+		snapshot() != before {
+		t.Fatalf("сохранение незавершённого опубликованного теста: %s", builderJSON(t, saved))
+	}
+	saved.Status = "closed"
+	closed := putBuilderCard(t, ctx, admin, saved)
+	if closed.Revision != saved.Revision+1 || closed.Status != "closed" || snapshot() != before {
+		t.Fatal("смена статуса затронула публикацию, назначения, ответы или результаты")
 	}
 }

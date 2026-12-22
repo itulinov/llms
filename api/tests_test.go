@@ -22,6 +22,7 @@ type fakeTestStore struct {
 	q, id         string
 	key           string
 	created       *testInput
+	revision      int64
 	limit, offset int
 	err           error
 }
@@ -54,6 +55,19 @@ func (s *fakeTestStore) create(ctx context.Context, in testInput, key string) (*
 	return &testCard{testInput: in, ID: answerID1, Revision: 4, CreatedBy: &actor.Login}, s.err
 }
 
+func (s *fakeTestStore) update(ctx context.Context, id string, request testUpdateInput) (*testCard, error) {
+	s.id, s.revision = id, request.revision
+	if s.err != nil {
+		return nil, s.err
+	}
+	in, problem := validateTestInput(request.fields, false)
+	if problem != nil {
+		return nil, problem
+	}
+	actor := ctx.Value(userKey{}).(user)
+	return &testCard{testInput: *in, ID: id, Revision: request.revision + 1, UpdatedBy: &actor.Login}, nil
+}
+
 func builderHandler(store testStore, auth authStore) http.Handler {
 	a := &authService{store: auth, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
 	mux := http.NewServeMux()
@@ -64,7 +78,7 @@ func builderHandler(store testStore, auth authStore) http.Handler {
 func TestBuilderHTTPPermissions(t *testing.T) {
 	for _, route := range []struct{ method, path, body string }{
 		{"GET", testsPath, ""}, {"GET", optionsPath, ""}, {"GET", builderCardPath, ""},
-		{"POST", testsPath, simpleTestBody},
+		{"POST", testsPath, simpleTestBody}, {"PUT", builderCardPath, `{"revision":1}`},
 	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
 			store := &fakeTestStore{}
@@ -199,4 +213,46 @@ func TestBuilderHTTPCreate(t *testing.T) {
 	}
 	store.err = errors.New("внутреннее сообщение базы")
 	checkQuestionResponse(t, post(simpleTestBody), 500, `{"error":"Internal Server Error"}`)
+}
+
+func TestBuilderHTTPUpdate(t *testing.T) {
+	store := &fakeTestStore{}
+	handler := builderHandler(store, &fakeStore{u: user{Login: "editor", Role: "admin"}})
+	put := func(body string) *httptest.ResponseRecorder {
+		return questionRequest(handler, "PUT", builderCardPath, body)
+	}
+	checkQuestionHTTPError(t, questionRequest(handler, "PUT", testsPath+"/bad", "{}"), 400, "test_validation_failed", "id")
+	// Некорректный UTF-8 отсекается общей проверкой CSRF до обработчика.
+	checkQuestionResponse(t, put("{\"revision\":1,\"name\":\"\xff\"}"), 400, `{"error":"Bad Request"}`)
+	for _, body := range []string{"", "null", "[]", "{", "{} {}"} {
+		checkQuestionHTTPError(t, put(body), 400, "test_validation_failed", "body")
+	}
+	for _, body := range []string{builderInputJSON, `{"revision":1,"revision":1}`, `{"revision":null}`,
+		`{"revision":"1"}`, `{"revision":0}`, `{"revision":-1}`, `{"revision":1.5}`, `{"revision":9223372036854775808}`} {
+		checkQuestionHTTPError(t, put(body), 400, "test_validation_failed", "revision")
+	}
+	if store.id != "" {
+		t.Fatal("некорректный UUID, JSON или номер редакции передан в хранилище")
+	}
+	body := `{"revision":9007199254740993,` + builderInputJSON[1:]
+	for _, tc := range []struct{ from, to, field string }{
+		{`"points":1.25`, `"points":0`, builderFirstItem + "points"},
+		{`"points":1.25`, `"question_revision":9`, builderFirstItem + "question_revision"},
+		{`"code":"Т-01"`, `"can_publish":true`, "can_publish"},
+		{`"status":"active"`, `"status":"old"`, "status"},
+	} {
+		checkQuestionHTTPError(t, put(strings.Replace(body, tc.from, tc.to, 1)), 400, "test_validation_failed", tc.field)
+	}
+	card := questionResult[testCard](t, put(body), 200)
+	if store.id != answerID1 || store.revision != 9007199254740993 || card.ID != store.id ||
+		card.Revision != store.revision+1 || card.UpdatedBy == nil || *card.UpdatedBy != "editor" ||
+		!reflect.DeepEqual(card.testInput, *checkBuilderInput(t, []byte(builderInputJSON), "")) {
+		t.Fatalf("потеряны поля PUT или редакция: %+v", card)
+	}
+	store.err = errTestRevisionConflict
+	checkQuestionHTTPError(t, put(body), 409, "test_revision_conflict", "revision")
+	store.err = pgx.ErrNoRows
+	checkQuestionHTTPError(t, put(body), 404, "test_not_found", "id")
+	store.err = errors.New("внутреннее сообщение базы")
+	checkQuestionResponse(t, put(body), 500, `{"error":"Internal Server Error"}`)
 }

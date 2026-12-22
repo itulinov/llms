@@ -46,11 +46,17 @@ type testPage[T any] struct {
 	Total int64 `json:"total"`
 }
 
+type testUpdateInput struct {
+	revision int64
+	fields   *questionObject
+}
+
 type testStore interface {
 	list(context.Context, string, int, int) (testPage[testListItem], error)
 	questionOptions(context.Context, string, int, int) (testPage[testQuestionOption], error)
 	read(context.Context, string) (*testCard, error)
 	create(context.Context, testInput, string) (*testCard, error)
+	update(context.Context, string, testUpdateInput) (*testCard, error)
 }
 
 func registerTests(mux *http.ServeMux, a *authService, store testStore) {
@@ -70,7 +76,7 @@ func registerTests(mux *http.ServeMux, a *authService, store testStore) {
 			writeTestError(w, invalidTestField("body", "Ожидается один объект JSON"))
 			return
 		}
-		in, problem := validateTestInput(raw, true)
+		in, problem := validateTestInput(readTestRoot(raw), true)
 		if problem != nil {
 			writeTestError(w, problem)
 			return
@@ -82,18 +88,38 @@ func registerTests(mux *http.ServeMux, a *authService, store testStore) {
 		}
 		reply(w, http.StatusCreated, card)
 	})
-	handle("GET "+testsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		if !questionUUID.MatchString(id) {
-			writeTestError(w, invalidTestField("id", "Требуется полный UUID теста"))
-			return
+	handleCard := func(method string, action func(*http.Request, string) (*testCard, error)) {
+		handle(method+" "+testsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+			id := r.PathValue("id")
+			if !questionUUID.MatchString(id) {
+				writeTestError(w, invalidTestField("id", "Требуется полный UUID теста"))
+				return
+			}
+			card, err := action(r, id)
+			if err != nil {
+				writeTestError(w, err)
+				return
+			}
+			reply(w, http.StatusOK, card)
+		})
+	}
+	handleCard("GET", func(r *http.Request, id string) (*testCard, error) {
+		return store.read(r.Context(), id)
+	})
+	handleCard("PUT", func(r *http.Request, id string) (*testCard, error) {
+		var raw json.RawMessage
+		if decode(r, &raw) != nil {
+			return nil, invalidTestField("body", "Ожидается один объект JSON")
 		}
-		card, err := store.read(r.Context(), id)
-		if err != nil {
-			writeTestError(w, err)
-			return
+		in := testUpdateInput{fields: readTestRoot(raw)}
+		in.fields.readRequired("revision", &in.revision)
+		if problem := in.fields.problem; problem != nil {
+			return nil, invalidTestField(problem.Field, problem.Message)
 		}
-		reply(w, http.StatusOK, card)
+		if in.revision <= 0 {
+			return nil, invalidTestField("revision", "Укажите положительный целый номер редакции")
+		}
+		return store.update(r.Context(), id, in)
 	})
 }
 

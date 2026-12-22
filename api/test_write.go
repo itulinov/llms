@@ -3,19 +3,33 @@ package main
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 )
 
-func (s pgTestStore) create(ctx context.Context, in testInput, key string) (*testCard, error) {
+func (s pgTestStore) write(ctx context.Context, save func(pgx.Tx) (*testCard, error)) (*testCard, error) {
 	actor := ctx.Value(userKey{}).(user)
-	createID := creationID("tests", actor.ID, key)
 	var card *testCard
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT set_config('lms.actor_login', $1, true)", actor.Login); err != nil {
 			return err
 		}
+		var err error
+		card, err = save(tx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return card, nil
+}
+
+func (s pgTestStore) create(ctx context.Context, in testInput, key string) (*testCard, error) {
+	actor := ctx.Value(userKey{}).(user)
+	createID := creationID("tests", actor.ID, key)
+	return s.write(ctx, func(tx pgx.Tx) (*testCard, error) {
 		var id string
 		err := tx.QueryRow(ctx, `INSERT INTO tests (id, code, name, status, access_mode, passing_percent,
 			time_limit_seconds, completion_period_days, result_validity_days, data)
@@ -27,7 +41,7 @@ func (s pgTestStore) create(ctx context.Context, in testInput, key string) (*tes
 		if retry {
 			id = createID.String()
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 		if len(in.Sections) == 0 {
 			in.Sections = []testSection{{
@@ -38,37 +52,33 @@ func (s pgTestStore) create(ctx context.Context, in testInput, key string) (*tes
 		}
 		changes, err := diffTestStructure(nil, in.Sections)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if retry {
 			if err := lockCreatedTest(ctx, tx, id, 1+len(in.Sections)+len(changes.insertItems)); err != nil {
-				return err
+				return nil, err
 			}
 			// Уже размещённый вопрос мог стать неактивным после первого POST.
 			if _, err := lockTestQuestions(ctx, tx, changes.questionIDs); err != nil {
-				return err
+				return nil, err
 			}
 		} else {
 			if err := changes.lock(ctx, tx); err != nil {
-				return err
+				return nil, err
 			}
 			if err := changes.apply(ctx, tx, id); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		card, err = readTestCard(ctx, tx, id)
+		card, err := readTestCard(ctx, tx, id)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if retry {
-			return compareTestCreation(ctx, tx, card, in)
+			return card, compareTestCreation(ctx, tx, card, in)
 		}
-		return nil
+		return card, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return card, nil
 }
 
 func testCreationConflict(id string) *testConflict {
@@ -125,24 +135,85 @@ func compareTestCreation(ctx context.Context, tx pgx.Tx, card *testCard, in test
 	return nil
 }
 
-func lockTestQuestions(ctx context.Context, tx pgx.Tx, ids []string) (map[string]questionStatus, error) {
+// До блокировки вопросов нельзя менять размещения. При смене статуса
+// банк сначала блокирует вопрос, затем читает его размещения FOR SHARE.
+func lockTestQuestions(ctx context.Context, tx pgx.Tx, ids []string) (map[string]testQuestionOption, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `SELECT id::text, status FROM questions
+	rows, err := tx.Query(ctx, `SELECT id::text, code, title, type, status, revision, default_points::text FROM questions
 		WHERE id = ANY($1::text[]::uuid[]) ORDER BY questions.id FOR SHARE`, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	statuses := make(map[string]questionStatus, len(ids))
+	questions := make(map[string]testQuestionOption, len(ids))
 	for rows.Next() {
-		var id string
-		var status questionStatus
-		if err := rows.Scan(&id, &status); err != nil {
+		var q testQuestionOption
+		if err := rows.Scan(&q.ID, &q.Code, &q.Title, &q.Type, &q.Status, &q.Revision, &q.DefaultPoints); err != nil {
 			return nil, err
 		}
-		statuses[id] = status
+		questions[q.ID] = q
 	}
-	return statuses, rows.Err()
+	return questions, rows.Err()
+}
+
+var errTestRevisionConflict = &testConflict{testError: testError{
+	Code: "test_revision_conflict", Field: "revision", Message: "Тест уже изменён. Загрузите актуальную редакцию",
+}}
+
+func (s pgTestStore) update(ctx context.Context, id string, request testUpdateInput) (*testCard, error) {
+	return s.write(ctx, func(tx pgx.Tx) (*testCard, error) {
+		// Проверяем и те документы, которые запрос собирается удалить.
+		saved, err := lockTestForUpdate(ctx, tx, id, request.revision)
+		if err != nil {
+			return nil, err
+		}
+		in, problem := validateTestInput(request.fields, false)
+		if problem != nil {
+			return nil, problem
+		}
+		changes, err := diffTestStructure(saved.Sections, in.Sections)
+		if err != nil {
+			return nil, err
+		}
+		if err := changes.lock(ctx, tx); err != nil {
+			return nil, err
+		}
+		// Каждая запись дочерней строки увеличивает revision родителя.
+		// Поэтому основные поля записываем первыми и только при изменениях.
+		if !sameTestFields(*saved, *in) {
+			tag, err := tx.Exec(ctx, `UPDATE tests SET code=$3, name=$4, status=$5, access_mode=$6,
+				passing_percent=$7::text::numeric, time_limit_seconds=$8, completion_period_days=$9,
+				result_validity_days=$10, data=$11 WHERE id=$1 AND revision=$2`,
+				id, request.revision, in.Code, in.Name, in.Status, in.AccessMode, in.PassingPercent,
+				in.TimeLimitSeconds, in.CompletionPeriodDays, in.ResultValidityDays, in.Data)
+			if err != nil {
+				return nil, err
+			}
+			if tag.RowsAffected() != 1 {
+				return nil, errTestRevisionConflict
+			}
+		}
+		if err := changes.apply(ctx, tx, id); err != nil {
+			return nil, err
+		}
+		// Даже без правок теста у вопросов могли измениться редакции и баллы.
+		return readTestCard(ctx, tx, id)
+	})
+}
+
+func sameTestFields(a, b testInput) bool {
+	if !sameTestNumber(a.PassingPercent, b.PassingPercent) {
+		return false
+	}
+	if !slices.EqualFunc(a.Data.GradingScale.Boundaries, b.Data.GradingScale.Boundaries, func(x, y testGradeBoundary) bool {
+		return x.Grade == y.Grade && sameTestNumber(&x.Percent, &y.Percent)
+	}) {
+		return false
+	}
+	a.Sections, b.Sections = nil, nil
+	a.PassingPercent, b.PassingPercent = nil, nil
+	a.Data.GradingScale.Boundaries, b.Data.GradingScale.Boundaries = nil, nil
+	return reflect.DeepEqual(a, b)
 }

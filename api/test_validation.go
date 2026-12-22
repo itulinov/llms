@@ -86,11 +86,11 @@ func checkTestLimits(percent *testNumber, seconds *int, prefix string) *testErro
 // Сохранить можно и незавершённый активный тест. Проверка не требует
 // опубликованной версии и не зависит от предварительной оценки v_tests.
 func validateTest(raw json.RawMessage) (*testInput, *testError) {
-	return validateTestInput(raw, false)
+	return validateTestInput(readTestRoot(raw), false)
 }
 
-func validateTestInput(raw json.RawMessage, creating bool) (*testInput, *testError) {
-	in, problem := parseTestInput(raw, creating)
+func validateTestInput(root *questionObject, creating bool) (*testInput, *testError) {
+	in, problem := parseTestInput(root, creating)
 	if problem != nil {
 		return nil, problem
 	}

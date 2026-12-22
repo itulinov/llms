@@ -26,22 +26,23 @@ type testInput struct {
 
 type testCard struct {
 	testInput
-	ID                     string     `json:"id"`
-	Revision               int64      `json:"revision"`
-	SectionsCount          int64      `json:"sections_count"`
-	QuestionsCount         int64      `json:"questions_count"`
-	SelectedQuestionsCount int64      `json:"selected_questions_count"`
-	PublishedVersion       *int       `json:"published_version"`
-	PublishedAt            *time.Time `json:"published_at"`
-	HasUnpublishedChanges  bool       `json:"has_unpublished_changes"`
-	HasChangedQuestions    bool       `json:"has_changed_questions"`
-	ChangedQuestionsCount  int64      `json:"changed_questions_count"`
-	HasArchivedQuestions   bool       `json:"has_archived_questions"`
-	CanPublish             bool       `json:"can_publish"`
-	CreatedAt              time.Time  `json:"created_at"`
-	UpdatedAt              time.Time  `json:"updated_at"`
-	CreatedBy              *string    `json:"created_by"`
-	UpdatedBy              *string    `json:"updated_by"`
+	ID                     string        `json:"id"`
+	Revision               int64         `json:"revision"`
+	SectionsCount          int64         `json:"sections_count"`
+	QuestionsCount         int64         `json:"questions_count"`
+	SelectedQuestionsCount int64         `json:"selected_questions_count"`
+	PublishedVersion       *int          `json:"published_version"`
+	PublishedAt            *time.Time    `json:"published_at"`
+	HasUnpublishedChanges  bool          `json:"has_unpublished_changes"`
+	HasChangedQuestions    bool          `json:"has_changed_questions"`
+	ChangedQuestionsCount  int64         `json:"changed_questions_count"`
+	HasArchivedQuestions   bool          `json:"has_archived_questions"`
+	CanPublish             bool          `json:"can_publish"`
+	Warnings               []testWarning `json:"warnings,omitempty"`
+	CreatedAt              time.Time     `json:"created_at"`
+	UpdatedAt              time.Time     `json:"updated_at"`
+	CreatedBy              *string       `json:"created_by"`
+	UpdatedBy              *string       `json:"updated_by"`
 }
 
 type testSection struct {
@@ -330,13 +331,18 @@ func hasTestJSONNullChar(raw json.RawMessage) bool {
 	}
 }
 
+// В PUT сначала извлекаем revision, а остальные поля разбираем после
+// проверки редакции и сохранённых документов под блокировкой теста.
+func readTestRoot(raw json.RawMessage) *questionObject {
+	if !utf8.Valid(raw) || !json.Valid(raw) || bytes.TrimSpace(raw)[0] != '{' {
+		return &questionObject{problem: invalidQuestionField("body", "Ожидается один объект JSON")}
+	}
+	return readQuestionObject(raw, "")
+}
+
 // Разбираем только редактируемые поля. Статус вопроса, вычисляемые баллы
 // и сведения о публикации не могут поступить из документа администратора.
-func parseTestInput(raw json.RawMessage, creating bool) (*testInput, *testError) {
-	if !utf8.Valid(raw) || !json.Valid(raw) || bytes.TrimSpace(raw)[0] != '{' {
-		return nil, invalidTestField("body", "Ожидается один объект JSON")
-	}
-	root := readQuestionObject(raw, "")
+func parseTestInput(root *questionObject, creating bool) (*testInput, *testError) {
 	var in testInput
 	var data json.RawMessage
 	var sections []json.RawMessage
