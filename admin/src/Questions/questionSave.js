@@ -40,11 +40,28 @@ async function resolveRevisionConflict(id, ask, signal) {
     return { record, written: false }
 }
 
+async function recoverCreation(problem, signal, ask) {
+    const id = problem.details?.id
+    const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i
+    if (problem.code !== 'question_creation_conflict' ||
+        typeof id !== 'string' || !uuid.test(id)) {
+        throw problem
+    }
+
+    // Ответ первого POST потерян. Не подменяем правки, сделанные после него.
+    const record = await readQuestion(id, signal)
+    if (record.revision !== 1) {
+        return resolveRevisionConflict(id, ask, signal)
+    }
+    return { record, written: false, keepDraft: true }
+}
+
 // Один вызов save ждёт всех решений. RecordCard закроется только после записи.
 export async function saveQuestion({ saved, card, signal, ask }) {
     const body = getQuestionBody(card, saved)
     const path = saved.id ? 'questions/' + saved.id : 'questions'
     const method = saved.id ? 'PUT' : 'POST'
+    const headers = saved.id ? undefined : { 'Idempotency-Key': saved.createKey }
     const leavingActive = saved.id && saved.status === 'active' &&
         (card.status === 'archive' || card.status === 'draft')
     let count = leavingActive ? saved.tests_count : 0
@@ -61,14 +78,17 @@ export async function saveQuestion({ saved, card, signal, ask }) {
 
         signal.throwIfAborted()
         try {
-            const record = await structureApi(path, method, body, signal)
+            const record = await structureApi(path, method, body, signal, headers)
             signal.throwIfAborted()
             checkQuestionResponse(record, saved.id)
             return { record, written: true }
         } catch (problem) {
             signal.throwIfAborted()
-            if (!saved.id || problem.status !== 409) {
+            if (problem.status !== 409) {
                 throw problem
+            }
+            if (!saved.id) {
+                return recoverCreation(problem, signal, ask)
             }
             if (problem.code === 'question_revision_conflict') {
                 return resolveRevisionConflict(saved.id, ask, signal)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -31,7 +33,7 @@ type questionPage struct {
 type questionStore interface {
 	list(context.Context, string, int, int) (questionPage, error)
 	read(context.Context, string) (*questionCard, error)
-	create(context.Context, questionFields, *questionData) (*questionCard, error)
+	create(context.Context, questionFields, *questionData, string) (*questionCard, error)
 	update(context.Context, string, questionUpdateInput) (*questionCard, error)
 	usage(context.Context, string, string, int, int) (questionUsagePage, error)
 }
@@ -97,6 +99,14 @@ func registerQuestions(mux *http.ServeMux, a *authService, store questionStore) 
 		reply(w, http.StatusOK, card)
 	})
 	handle("POST "+questionsPath, func(w http.ResponseWriter, r *http.Request) {
+		var key string
+		if keys := r.Header.Values("Idempotency-Key"); len(keys) != 0 {
+			if len(keys) != 1 || !questionUUID.MatchString(keys[0]) {
+				invalidQuestionField("Idempotency-Key", "Укажите один UUID операции создания").writeBadRequest(w)
+				return
+			}
+			key = strings.ToLower(keys[0])
+		}
 		var in questionUpdateInput
 		if problem := decodeQuestion(r, &in); problem != nil {
 			problem.writeBadRequest(w)
@@ -107,7 +117,7 @@ func registerQuestions(mux *http.ServeMux, a *authService, store questionStore) 
 			problem.writeBadRequest(w)
 			return
 		}
-		card, err := store.create(r.Context(), in.questionFields, data)
+		card, err := store.create(r.Context(), in.questionFields, data, key)
 		if err != nil {
 			writeQuestionError(w, err)
 			return
@@ -184,6 +194,7 @@ func decodeQuestion(r *http.Request, in *questionUpdateInput) *questionError {
 type questionConflict struct {
 	Code       string `json:"error"`
 	TestsCount int64  `json:"tests_count,omitempty"`
+	ID         string `json:"id,omitempty"`
 }
 
 func (e *questionConflict) Error() string { return e.Code }
@@ -278,13 +289,45 @@ func (s pgQuestionStore) write(ctx context.Context, save func(pgx.Tx) (string, e
 	return card, err
 }
 
-func (s pgQuestionStore) create(ctx context.Context, fields questionFields, data *questionData) (*questionCard, error) {
+// UUIDv8 вычисляет сервер. Повтор с тем же ключом и аккаунтом попадает
+// на тот же первичный ключ даже после перезапуска API.
+func questionCreationID(accountID, key string) pgtype.UUID {
+	if key == "" {
+		return pgtype.UUID{}
+	}
+	sum := sha256.Sum256([]byte("questions:" + accountID + ":" + key))
+	sum[6] = 0x80 | (sum[6] & 0x0f)
+	sum[8] = 0x80 | (sum[8] & 0x3f)
+	return pgtype.UUID{Bytes: [16]byte(sum[:16]), Valid: true}
+}
+
+func (s pgQuestionStore) create(ctx context.Context, fields questionFields, data *questionData, key string) (*questionCard, error) {
 	return s.write(ctx, func(tx pgx.Tx) (string, error) {
+		actor := ctx.Value(userKey{}).(user)
+		createID := questionCreationID(actor.ID, key)
+		args := []any{fields.Code, fields.Title, fields.Type, fields.Status, fields.Content,
+			string(fields.DefaultPoints), data, createID}
 		var id string
-		err := tx.QueryRow(ctx, `INSERT INTO questions (code, title, type, status, content, default_points, data)
-			VALUES ($1, $2, $3, $4, $5, $6::text::numeric, $7) RETURNING id::text`,
-			fields.Code, fields.Title, fields.Type, fields.Status, fields.Content, string(fields.DefaultPoints), data).Scan(&id)
-		return id, err
+		err := tx.QueryRow(ctx, `INSERT INTO questions (code, title, type, status, content, default_points, data, id)
+			VALUES ($1, $2, $3, $4, $5, $6::text::numeric, $7, coalesce($8::uuid, gen_random_uuid()))
+			ON CONFLICT (id) DO NOTHING RETURNING id::text`, args...).Scan(&id)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return id, err
+		}
+		// Отдельный SELECT видит и параллельный INSERT, завершения которого
+		// ждал ON CONFLICT. До перечитывания карточки не даём изменить её.
+		var same bool
+		err = tx.QueryRow(ctx, `SELECT revision = 1 AND
+			(code, title, type, status, content, default_points, data) IS NOT DISTINCT FROM
+			($1::text, $2::text, $3::text, $4::text, $5::text, $6::text::numeric, $7::jsonb)
+			FROM questions WHERE id = $8 FOR SHARE`, args...).Scan(&same)
+		if err != nil {
+			return "", err
+		}
+		if !same {
+			return "", &questionConflict{Code: "question_creation_conflict", ID: createID.String()}
+		}
+		return createID.String(), nil
 	})
 }
 

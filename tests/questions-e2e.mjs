@@ -180,7 +180,8 @@ function button(scope, name) {
 
 const title = 'Города России'
 const content = 'Какой город является столицей России?\nВыберите один вариант.'
-const uuid = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/
+const questionUUID = /^[a-f\d]{8}-[a-f\d]{4}-8[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/
+const answerUUID = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/
 
 function readQuestion(sql) {
     const rows = JSON.parse(sql(`SELECT coalesce(json_agg(q), '[]') FROM (
@@ -204,7 +205,7 @@ function addPlacement(sql, override = false) {
         SELECT s.test_id, s.id, q.id, 1, ${points}
         FROM section s CROSS JOIN questions q WHERE q.status = 'active'
         RETURNING question_id`)
-    assert.match(inserted, uuid)
+    assert.match(inserted, questionUUID)
 }
 
 async function openBank(page) {
@@ -237,7 +238,7 @@ async function createDraft(ui, sql) {
     await save.click()
     await saved.waitFor()
     const created = readQuestion(sql)
-    assert.match(created.id, uuid)
+    assert.match(created.id, questionUUID)
     const expected = {
         id: created.id, revision: 1, created_by: 'bootstrap', updated_by: 'bootstrap',
         code: '00042', title, type: 'multiple_choice', status: 'draft',
@@ -260,7 +261,7 @@ async function createDraft(ui, sql) {
     const ids = updated.data.answers.map(a => a.id)
     assert.equal(new Set(ids).size, 2)
     expected.data.answers = texts.map((text, i) => {
-        assert.match(ids[i], uuid)
+        assert.match(ids[i], answerUUID)
         return { id: ids[i], text, is_correct: false }
     })
     expected.revision = 2

@@ -32,7 +32,8 @@ function getMessageByStatus(status, details) {
     return messages[status] || 'Сервис временно недоступен.'
 }
 
-export async function structureApi(path, method = 'GET', body, signal) {
+export async function structureApi(path, method = 'GET', body, signal, extra) {
+    const headers = body ? { ...extra, 'Content-Type': 'application/json' } : {}
     const controller = new AbortController()
     const requestSignal = signal
         ? AbortSignal.any([signal, controller.signal])
@@ -42,7 +43,7 @@ export async function structureApi(path, method = 'GET', body, signal) {
         const response = await fetch('/api/admin/' + path, {
             method,
             signal: requestSignal,
-            headers: body ? { 'Content-Type': 'application/json' } : {},
+            headers,
             body: body ? JSON.stringify(body) : undefined
         })
         let data = null

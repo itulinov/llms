@@ -53,7 +53,8 @@ test('Примеры README сохраняются через форму без 
 })
 
 test('Новый вопрос получает собственный пустой документ версии 1', () => {
-    const record = newQuestion()
+    const { createKey, ...record } = newQuestion()
+    assert.match(createKey, uuidV4)
     const expected = {
         code: '', title: '', type: 'multiple_choice', status: 'draft',
         content: '', default_points: 1,
@@ -70,7 +71,9 @@ test('Новый вопрос получает собственный пусто
     record.data.settings.shuffle_answers = true
     record.data.answers.push({})
     record.data.feedback.correct = 'Верно'
-    assert.deepEqual(newQuestion(), expected)
+    const { createKey: next, ...another } = newQuestion()
+    assert.notEqual(createKey, next)
+    assert.deepEqual(another, expected)
     assert.deepEqual(getQuestionOptionsByType('multiple_response'), {
         settings: { shuffle_answers: false, max_choices: null }, grading: {}
     })
@@ -88,8 +91,9 @@ test('POST и PUT включают только поля формы и ожид�
     const draft = getQuestionDraft(initial)
     draft.title = 'Новый вопрос'
     const post = getQuestionBody(draft, initial)
+    const { createKey, ...fields } = initial
     assert.deepEqual(post, {
-        ...initial, code: null, content: null, title: draft.title
+        ...fields, code: null, content: null, title: draft.title
     })
 
     const record = {
@@ -214,6 +218,30 @@ test('Некорректный счётчик HTTP 409 не вызывает п�
     }
     assert.equal(calls.length, 5)
     assert.deepEqual(prompts, [])
+})
+
+test('Оборванный HTTP 201 повторяется с прежним ключом только для POST', async t => {
+    const saved = newQuestion()
+    const card = { ...getQuestionDraft(saved), title: 'Пробный вопрос' }
+    const body = getQuestionBody(card, saved)
+    const record = savedRecord(body)
+    const { signal } = new AbortController()
+    const responses = [
+        new Response('{"id":', { status: 201 }),
+        Response.json(record, { status: 201 }),
+        Response.json({ ...record, revision: 2 })
+    ]
+    const fetch = t.mock.method(globalThis, 'fetch', async () => responses.shift())
+    await assert.rejects(saveQuestion({ saved, card, signal }), /прочитать ответ/)
+    const result = await saveQuestion({ saved, card, signal })
+    assert.deepEqual(result, { record, written: true })
+    await saveQuestion({ saved: result.record, card, signal })
+    const calls = fetch.mock.calls.map(call => call.arguments[1])
+    assert.deepEqual(calls.map(call => call.method), ['POST', 'POST', 'PUT'])
+    assert.deepEqual(calls.map(call => call.headers['Idempotency-Key']),
+        [saved.createKey, saved.createKey, undefined])
+    assert.equal(calls[0].body, calls[1].body)
+    assert.ok(!('createKey' in body))
 })
 
 test('После обрыва связи правки и UUID сохраняются до явного повтора', async t => {

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,6 +69,7 @@ func questionAdmins(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (ques
 
 func testPostgresQuestions(t *testing.T, ctx context.Context, pool *pgxpool.Pool, raw string) {
 	author, editor := questionAdmins(t, ctx, pool)
+	t.Run("CreateRetry", func(t *testing.T) { testQuestionCreateRetry(t, ctx, pool, author, editor) })
 	t.Run("Lifecycle", func(t *testing.T) { testQuestionLifecycle(t, ctx, pool, author, editor) })
 	t.Run("Search", func(t *testing.T) {
 		// Поиск проверяет total всего банка независимо от остальных сценариев.
@@ -91,9 +93,16 @@ func questionBody(t *testing.T, in any) []byte {
 }
 
 func (a questionAdmin) request(ctx context.Context, method, path string, body []byte) *httptest.ResponseRecorder {
+	return a.requestWithKey(ctx, method, path, body, "")
+}
+
+func (a questionAdmin) requestWithKey(ctx context.Context, method, path string, body []byte, key string) *httptest.ResponseRecorder {
 	r := httptest.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", questionOrigin)
+	if key != "" {
+		r.Header.Set("Idempotency-Key", key)
+	}
 	r.AddCookie(a.cookie)
 	w := httptest.NewRecorder()
 	a.handler.ServeHTTP(w, r)
@@ -164,6 +173,55 @@ func questionSamples() []questionInput {
 		samples[i].DefaultPoints = "9.8765"
 	}
 	return samples
+}
+
+func testQuestionCreateRetry(t *testing.T, ctx context.Context, pool *pgxpool.Pool, author, editor questionAdmin) {
+	in := questionSamples()[0]
+	in.Title = "Повтор создания после обрыва"
+	body := questionBody(t, in)
+	post := func(a questionAdmin, key string, b []byte) *httptest.ResponseRecorder {
+		return a.requestWithKey(ctx, "POST", questionsPath, b, key)
+	}
+	// Первая транзакция завершилась, но клиент не получил тело ответа.
+	first := questionResult[savedQuestion](t, post(author, answerID1, body), 201)
+	retry := questionResult[savedQuestion](t, post(author, strings.ToUpper(answerID1), body), 201)
+	var count int
+	err := pool.QueryRow(ctx, "SELECT count(*) FROM questions WHERE title=$1", in.Title).Scan(&count)
+	if err != nil || count != 1 || !reflect.DeepEqual(first, retry) {
+		t.Fatalf("повтор POST: строк %d, UUID %s и %s, ошибка %v", count, first.ID, retry.ID, err)
+	}
+	checkQuestionHTTPError(t, post(author, "не UUID", body), 400, "question_validation_failed", "Idempotency-Key")
+	other := questionResult[savedQuestion](t, post(editor, answerID1, body), 201)
+	separate := questionResult[savedQuestion](t, post(author, answerID2, body), 201)
+	if first.ID == answerID1 || first.ID == other.ID || first.ID == separate.ID {
+		t.Fatal("сервер должен различать учётные записи и отдельные карточки")
+	}
+	checkConflict := func(b []byte, want savedQuestion) {
+		t.Helper()
+		conflict := questionResult[questionConflict](t, post(author, answerID1, b), 409)
+		if conflict.Code != "question_creation_conflict" || conflict.ID != first.ID {
+			t.Fatalf("конфликт создания: %+v", conflict)
+		}
+		if got := author.read(t, ctx, first.ID); !reflect.DeepEqual(got, want) {
+			t.Fatal("повтор POST изменил ранее созданный вопрос")
+		}
+	}
+	in.Title = "Локальные правки после обрыва"
+	checkConflict(questionBody(t, in), first)
+	// Новая редакция конфликтует даже при тех же значениях полей.
+	checkConflict(body, editor.save(t, ctx, first))
+
+	// Повтор может прийти ещё до получения результата первого запроса.
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { results <- post(author, answerID3, []byte(draftRequest)) }()
+	}
+	left, right := <-results, <-results
+	draft := questionResult[savedQuestion](t, left, 201)
+	duplicate := questionResult[savedQuestion](t, right, 201)
+	if draft.Revision != 1 || draft.Code != nil || !reflect.DeepEqual(draft, duplicate) {
+		t.Fatal("параллельное создание черновика вернуло разные карточки или изменило редакцию")
+	}
 }
 
 func testQuestionLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.Pool, author, editor questionAdmin) {

@@ -2,7 +2,8 @@ import {
     canEditAnswers,
     getAnswerDataByType,
     getAnswerDraftByType,
-    getQuestionTypes
+    getQuestionTypes,
+    newAnswerId as newUUID
 } from './answers.js'
 
 export function getQuestionTypeLabels() {
@@ -71,10 +72,12 @@ export function getQuestionFlagsByType(type) {
 }
 
 export function newQuestion() {
+    const createKey = newUUID()
     const types = getQuestionTypes()
     const type = types.single
     const options = getQuestionOptionsByType(type)
     return {
+        createKey,
         code: '',
         title: '',
         type,

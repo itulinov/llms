@@ -1454,6 +1454,67 @@ async function checkCloseDuringLoad(browser) {
     await page.close()
 }
 
+async function checkCreateRetry(browser, concurrentEdit) {
+    const { page, testing, records, rows, writes, errors } = await openAdmin(browser)
+    await testing.click()
+    await button(page, 'Новая запись').click()
+    const card = page.getByRole('dialog').first()
+    const title = textField(card, 'Заголовок')
+    const finish = button(card, 'Сохранить и закрыть')
+    const keys = []
+    await page.route('**/api/admin/questions', route => {
+        const request = route.request()
+        if (request.method() !== 'POST') {
+            return route.fallback()
+        }
+        keys.push(request.headers()['idempotency-key'])
+        if (keys.length === 1) {
+            const row = { ...request.postDataJSON(), id: newId }
+            rows.unshift(row)
+            records.set(newId, getRecord(row))
+            return route.fulfill({ status: 201, body: '{"id":' })
+        }
+        const json = { error: 'question_creation_conflict', id: newId }
+        return route.fulfill({ status: 409, json })
+    })
+    await title.fill('Исходный заголовок')
+    await finish.click()
+    await card.getByRole('alert').filter({ hasText: /прочитать ответ/ }).waitFor()
+    await checkGuard(page, true)
+    assert.equal(await title.inputValue(), 'Исходный заголовок')
+    await title.fill('Локальные правки')
+    if (concurrentEdit) {
+        Object.assign(records.get(newId), { revision: 2, title: 'Чужая правка' })
+        rows[0].title = 'Чужая правка'
+        await finish.click()
+        await button(page, 'Вернуться к редактированию').click()
+        assert.equal(await title.inputValue(), 'Локальные правки')
+        await checkGuard(page, true)
+        await finish.click()
+        await button(page, 'Загрузить актуальную версию').click()
+        await card.getByRole('heading', { name: 'Чужая правка — Вопрос' }).waitFor()
+        assert.equal(await title.inputValue(), 'Чужая правка')
+        assert.deepEqual(writes, [])
+    } else {
+        await finish.click()
+        await card.getByText(/Вопрос уже создан/).waitFor()
+        assert.equal(await title.inputValue(), 'Локальные правки')
+        await checkGuard(page, true)
+        await finish.click()
+        await card.waitFor({ state: 'hidden' })
+        assert.equal(writes.length, 1)
+        assert.equal(writes[0].method, 'PUT')
+        assert.equal(writes[0].body.revision, 1)
+        assert.equal(records.get(newId).title, 'Локальные правки')
+    }
+    assert.equal(keys.length, concurrentEdit ? 3 : 2)
+    assert.match(keys[0], /^[a-f\d-]{36}$/)
+    assert.equal(new Set(keys).size, 1)
+    await checkGuard(page, false)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkNetworkRetry(browser) {
     const { page, card, record, writes, reads, errors } =
         await openActiveQuestion(browser, 0)
@@ -1628,6 +1689,8 @@ try {
     await checkQuestionCard(browser)
     await checkIncompleteDrafts(browser)
     console.log('PASS Firefox: активация неполных черновиков выбора и ранжирования')
+    await checkCreateRetry(browser, false)
+    await checkCreateRetry(browser, true)
     await checkNetworkRetry(browser)
     console.log('PASS Firefox: повторная отправка после обрыва связи')
     await checkUsage(browser)

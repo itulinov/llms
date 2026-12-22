@@ -147,9 +147,13 @@ export function useQuestion(props) {
                 return false
             }
             setSaved(result.record)
-            setDraft(null)
+            setDraft(result.keepDraft ? card : null)
             // Обновляем таблицу и после явной загрузки чужой редакции.
             onSaved()
+            if (result.keepDraft) {
+                setNotice('Вопрос уже создан. Проверьте и сохраните правки.')
+                return false
+            }
             if (!result.written) {
                 return false
             }

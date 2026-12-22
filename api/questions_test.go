@@ -80,7 +80,7 @@ func (s *fakeQuestionStore) update(ctx context.Context, id string, in questionUp
 	return card, nil
 }
 
-func (s *fakeQuestionStore) create(ctx context.Context, fields questionFields, data *questionData) (*questionCard, error) {
+func (s *fakeQuestionStore) create(ctx context.Context, fields questionFields, data *questionData, _ string) (*questionCard, error) {
 	login := ctx.Value(userKey{}).(user).Login
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	s.card = &questionCard{
