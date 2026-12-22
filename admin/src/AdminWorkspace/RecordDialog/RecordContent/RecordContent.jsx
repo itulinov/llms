@@ -2,6 +2,7 @@ import React from "react"
 import styles from './RecordContent.module.css'
 import AccountCard from '../../../AccountCard'
 import Employees from '../../../Employees'
+import QuestionCard from '../../../Questions'
 import CardHeader from '../../../RecordCard/CardHeader'
 import Structure from '../../../Structure'
 import { configs } from '../../../Structure/helpers'
@@ -37,6 +38,11 @@ export default function RecordContent(props) {
             />
         )
     }
+    if (editor.entity === 'questions') {
+        return (
+            <QuestionCard key={editor.id} initialId={editor.id} {...callbacks} />
+        )
+    }
     if (!configs[editor.entity]) {
         return (
             <CardHeader
@@ -46,11 +52,7 @@ export default function RecordContent(props) {
         )
     }
     return (
-        <Structure
-            embedded
-            initialType={editor.entity}
-            initialId={editor.id}
-            {...callbacks}
-        />
+        <Structure embedded initialType={editor.entity}
+            initialId={editor.id} {...callbacks} />
     )
 }

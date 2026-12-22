@@ -1,7 +1,126 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseAnswerNumber } from '../admin/src/Questions/answers.js'
+import {
+    canChangeQuestionType,
+    checkQuestionResponse,
+    getQuestionBody,
+    getQuestionDraft,
+    getQuestionOptionsByType,
+    isQuestionChanged,
+    newQuestion
+} from '../admin/src/Questions/helpers.js'
 import { structureApi } from '../admin/src/structure-api.js'
+
+test('Новый вопрос получает собственный пустой документ версии 1', () => {
+    const record = newQuestion()
+    const expected = {
+        code: '', title: '', type: 'multiple_choice', status: 'draft',
+        content: '', default_points: 1,
+        data: {
+            schema_version: 1,
+            answers: [],
+            settings: { shuffle_answers: false },
+            grading: {},
+            feedback: { correct: '', incorrect: '' },
+            comment: ''
+        }
+    }
+    assert.deepEqual(record, expected)
+    record.data.settings.shuffle_answers = true
+    record.data.answers.push({})
+    record.data.feedback.correct = 'Верно'
+    assert.deepEqual(newQuestion(), expected)
+    assert.deepEqual(getQuestionOptionsByType('multiple_response'), {
+        settings: { shuffle_answers: false, max_choices: null }, grading: {}
+    })
+    assert.deepEqual(getQuestionOptionsByType('gap_fill'), {
+        settings: {}, grading: { case_sensitive: false, trim_spaces: true }
+    })
+    for (const type of ['numerical_fill_in_blank', 'match_item', 'order']) {
+        const options = getQuestionOptionsByType(type)
+        assert.deepEqual(options, { settings: {}, grading: {} })
+    }
+})
+
+test('POST и PUT включают только поля формы и ожидаемую редакцию', () => {
+    const initial = newQuestion()
+    const draft = getQuestionDraft(initial)
+    draft.title = 'Новый вопрос'
+    const post = getQuestionBody(draft, initial)
+    assert.deepEqual(post, {
+        ...initial, code: null, content: null, title: draft.title
+    })
+
+    const record = {
+        ...post, id: 'id', revision: 27, answers_count: 0, tests_count: 5,
+        created_at: '2026-12-22T12:00:00Z', created_by: 'admin',
+        updated_at: '2026-12-22T15:00:00Z', updated_by: 'editor'
+    }
+    const original = getQuestionDraft(record)
+    assert.deepEqual(original, draft)
+    const content = '  Строка 1\nСтрока 2  '
+    const edited = { ...original, code: '0001', content }
+    const put = getQuestionBody(edited, record)
+    assert.deepEqual(put, { ...post, code: '0001', content, revision: 27 })
+    assert.equal(isQuestionChanged(original, edited), true)
+    assert.equal(isQuestionChanged(original, draft), false)
+    const copy = structuredClone(draft)
+    copy.data.comment = 'Черновик'
+    assert.equal(isQuestionChanged(original, copy), true)
+    copy.data.comment = ''
+    assert.equal(isQuestionChanged(original, copy), false)
+})
+
+test('Баллы проверяются до потери точности при записи JSON', () => {
+    const record = newQuestion()
+    const draft = getQuestionDraft(record)
+    for (const [source, expected] of [
+        ['0,0001', 0.0001], [' 1.25 ', 1.25], ['99999999,9999', 99999999.9999]
+    ]) {
+        draft.default_points = source
+        const body = getQuestionBody(draft, record)
+        assert.equal(body.default_points, expected)
+    }
+    for (const source of [
+        '', '0', '-1', '0.00001', '100000000', '1.00000000000000001', '0x10'
+    ]) {
+        draft.default_points = source
+        assert.throws(() => getQuestionBody(draft, record), /баллы/, source)
+    }
+})
+
+test('Повреждённая или чужая карточка не заменяет черновик', () => {
+    const record = { ...newQuestion(), id: 'a', revision: 1 }
+    checkQuestionResponse(record, 'a')
+    for (const changes of [
+        { id: 'b' }, { revision: 0 }, { data: null }, { title: null },
+        { type: 'unknown' }, { status: 'unknown' }, { default_points: '2' },
+        { data: { ...record.data, schema_version: 2 } },
+        { data: { ...record.data, answers: {} } }
+    ]) {
+        const response = { ...record, ...changes }
+        assert.throws(() => checkQuestionResponse(response, 'a'), /карточку/)
+    }
+})
+
+test('Изменение общих полей оставляет ответы и настройки неизменными', () => {
+    const record = newQuestion()
+    const { data } = record
+    assert.equal(canChangeQuestionType(data), true)
+    data.settings.shuffle_answers = true
+    assert.equal(canChangeQuestionType(data), false)
+    data.settings.shuffle_answers = false
+    data.answers.push({
+        id: '06c2fdf4-50e1-4b9e-852d-372355b38308',
+        text: 'Москва', is_correct: true
+    })
+    assert.equal(canChangeQuestionType(data), false)
+    const draft = getQuestionDraft(record)
+    draft.title = 'Столица'
+    const body = getQuestionBody(draft, record)
+    assert.deepEqual(body.data, data)
+})
 
 test('Числовой эталон сохраняет точную десятичную запись в JSON', () => {
     const cases = [

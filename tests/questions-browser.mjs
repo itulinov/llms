@@ -47,12 +47,34 @@ const questions = Array.from({ length: 106 }, (_, i) => ({
     type: questionTypes[i % questionTypes.length][0],
     status: statuses[i % statuses.length][0]
 }))
+const newId = '41fb819c-57dd-4f2c-8102-c5ffadb51592'
+const created = '2026-12-22T10:00:00Z'
+const updated = '2026-12-22T12:15:00Z'
+
+function getRecord(row) {
+    const choice = row.type === 'multiple_choice'
+    return {
+        ...row, code: null, content: null, default_points: 1,
+        revision: 1, tests_count: 0, answers_count: 0,
+        created_at: created, updated_at: created,
+        created_by: 'author', updated_by: 'author',
+        data: {
+            schema_version: 1, answers: [],
+            settings: choice ? { shuffle_answers: false } : {},
+            grading: {}, feedback: { correct: '', incorrect: '' }, comment: ''
+        }
+    }
+}
 
 async function openAdmin(browser, options) {
     const page = await browser.newPage(options)
     page.setDefaultTimeout(10000)
     const requests = []
     const errors = []
+    const rows = [...questions]
+    const reads = []
+    const writes = []
+    const records = new Map()
     page.on('pageerror', error => errors.push(error.message))
     await page.route('**/api/**', route => {
         const request = route.request()
@@ -64,15 +86,52 @@ async function openAdmin(browser, options) {
         if (pathname === '/api/admin/collaborators') {
             return route.fulfill({ json: { items: [], total: 0 } })
         }
-        if (pathname === '/api/admin/questions') {
-            assert.equal(request.method(), 'GET')
+        if (pathname === '/api/admin/accounts/by-login') {
+            const login = searchParams.get('login')
+            const json = { id: 'b', login, role: 'admin', is_active: true }
+            return route.fulfill({ json })
+        }
+        const method = request.method()
+        if (pathname === '/api/admin/questions' && method === 'GET') {
             assert.equal(searchParams.get('limit'), '50')
             const offset = Number(searchParams.get('offset'))
             const q = searchParams.get('q') || ''
             requests.push([q, offset])
-            const matches = questions.filter(row => row.title.includes(q))
+            const matches = rows.filter(row => row.title.includes(q))
             const items = matches.slice(offset, offset + 50)
             return route.fulfill({ json: { items, total: matches.length } })
+        }
+        if (pathname.startsWith('/api/admin/questions/') && method === 'GET') {
+            const id = pathname.split('/').pop()
+            reads.push(id)
+            const row = rows.find(item => item.id === id)
+            const json = records.get(id) ?? getRecord(row)
+            return route.fulfill({ json })
+        }
+        const post = pathname === '/api/admin/questions' && method === 'POST'
+        const put = method === 'PUT' &&
+            pathname === '/api/admin/questions/' + newId
+        if (post || put) {
+            const body = request.postDataJSON()
+            writes.push({ method, body })
+            const previous = records.get(newId)
+            const row = {
+                id: newId, title: body.title, type: body.type, status: body.status
+            }
+            const record = { ...getRecord(row), ...body }
+            if (post) {
+                assert.equal(previous, undefined)
+                rows.unshift(row)
+            } else {
+                assert.equal(body.revision, previous.revision)
+                record.revision = previous.revision + 1
+                record.updated_by = 'editor'
+                record.updated_at = updated
+                record.tests_count = 3
+                rows[0] = row
+            }
+            records.set(newId, record)
+            return route.fulfill({ status: post ? 201 : 200, json: record })
         }
         errors.push('Неожиданный запрос ' + pathname)
         return route.fulfill({ status: 404, json: {} })
@@ -83,7 +142,7 @@ async function openAdmin(browser, options) {
         name: 'Тестирование', exact: true
     })
     await testing.waitFor()
-    return { page, rail, testing, requests, errors }
+    return { page, rail, testing, requests, errors, reads, writes }
 }
 
 async function checkNavigation(rail, testing) {
@@ -217,6 +276,270 @@ async function checkDesktop(browser) {
     await page.close()
 }
 
+function button(scope, name) {
+    return scope.getByRole('button', { name, exact: true })
+}
+
+async function checkGuard(page, dirty) {
+    const prevented = await page.evaluate(() => {
+        const event = new Event('beforeunload', { cancelable: true })
+        window.dispatchEvent(event)
+        return event.defaultPrevented
+    })
+    assert.equal(prevented, dirty)
+}
+
+async function checkNewQuestion(page) {
+    await button(page, 'Новая запись').click()
+    const card = page.getByRole('dialog', { name: 'Новый вопрос' })
+    const field = name => {
+        const role = ['Тип', 'Статус'].includes(name) ? 'combobox' : 'textbox'
+        return card.getByRole(role, { name, exact: true })
+    }
+    await card.waitFor()
+    const nav = card.getByRole('navigation', { name: 'Разделы карточки' })
+    const sections = await nav.getByRole('button').allTextContents()
+    assert.deepEqual(sections, [
+        'Общие сведения', 'Дополнительно', 'Используется в тестах'
+    ])
+    await checkGuard(page, false)
+    for (const [label, value] of [
+        ['Код', ''], ['Заголовок', ''], ['Тип', 'multiple_choice'],
+        ['Статус', 'draft'], ['Баллы', '1'], ['Вопрос', '']
+    ]) {
+        assert.equal(await field(label).inputValue(), value, label)
+    }
+    const options = await field('Тип').locator('option').allTextContents()
+    assert.deepEqual(options, questionTypes.map(([, label]) => label))
+    await button(card, 'Используется в тестах').click()
+    await card.getByText('Сохраните вопрос для просмотра связанных тестов')
+        .waitFor()
+    assert.equal(await button(card, 'Сохранить').count(), 0)
+    assert.equal(await button(card, 'Сохранить и закрыть').count(), 0)
+    await button(card, 'Дополнительно').click()
+    assert.equal(await field('Комментарий').inputValue(), '')
+    await button(card, 'Сохранить').click()
+    await field('Заголовок').waitFor()
+    assert.ok(await field('Заголовок').evaluate(node => node.matches(':invalid')))
+    await field('Код').fill('0012')
+    await field('Заголовок').fill('Пробный вопрос')
+    assert.equal(await field('Вопрос').inputValue(), '')
+    await field('Баллы').fill('01,2500')
+    await checkGuard(page, true)
+
+    const gate = Promise.withResolvers()
+    await page.route('**/api/admin/questions', async route => {
+        await gate.promise
+        await route.fallback()
+    }, { times: 1 })
+    const sent = page.waitForRequest(req => req.method() === 'POST')
+    await button(card, 'Сохранить').click()
+    await sent
+    try {
+        assert.ok(await button(card, 'Сохранить').isDisabled())
+        assert.ok(await button(card, 'Сохранить и закрыть').isDisabled())
+        await card.locator('form').evaluate(form => form.requestSubmit())
+        await page.keyboard.press('Escape')
+        await button(card, 'Закрыть карточку').click()
+        assert.ok(await card.isVisible())
+        assert.equal(await page.getByText('Сохранить изменения?').count(), 0)
+    } finally {
+        gate.resolve()
+    }
+    await page.getByText('Вопрос сохранён').waitFor()
+    await checkGuard(page, false)
+}
+
+async function checkAuthor(page, card) {
+    const author = button(card, 'author')
+    await author.click()
+    const nested = page.getByRole('dialog', { name: 'author — Администратор' })
+    await nested.locator('form').waitFor()
+    const ids = await page.locator('dialog[open] form').evaluateAll(forms =>
+        forms.map(form => form.id)
+    )
+    assert.equal(ids.length, 2)
+    assert.ok(ids[0] && ids[1] && ids[0] !== ids[1])
+    await page.keyboard.press('Escape')
+    await nested.waitFor({ state: 'hidden' })
+    await page.locator('dialog[open] dl button:focus').waitFor()
+    assert.ok(await author.evaluate(node => node === document.activeElement))
+    await checkGuard(page, true)
+}
+
+async function checkSavePrompt(page, card) {
+    const prompt = page.getByRole('dialog', { name: 'Внимание' })
+    await button(card, 'Закрыть карточку').click()
+    await prompt.getByText('Сохранить изменения?').waitFor()
+    await button(prompt, 'Отмена').click()
+    await page.keyboard.press('Escape')
+    await prompt.waitFor()
+    await page.keyboard.press('Escape')
+    await prompt.waitFor({ state: 'hidden' })
+    assert.ok(await card.isVisible())
+    await page.keyboard.press('Escape')
+    await button(prompt, 'Да').click()
+    await card.waitFor({ state: 'hidden' })
+    await checkGuard(page, false)
+}
+
+async function checkQuestionCard(browser) {
+    const admin = await openAdmin(browser)
+    const { page, testing, requests, errors, reads, writes } = admin
+    await testing.click()
+    await page.getByRole('row', { name: 'Задание 49' }).waitFor()
+    const list = page.locator('[data-list-scroll]')
+    await list.evaluate(node => { node.scrollTop = node.scrollHeight })
+    await page.getByRole('row', { name: 'Задание 99' }).waitFor()
+    await checkNewQuestion(page)
+
+    const card = page.getByRole('dialog', { name: 'Пробный вопрос — Вопрос' })
+    const field = name => card.getByRole('textbox', { name, exact: true })
+    assert.equal(await field('Баллы').inputValue(), '1.25')
+    const metadata = card.locator('dl[aria-label="Сведения о карточке"]')
+    assert.equal(await metadata.locator('time').count(), 2)
+    assert.equal(await button(metadata, 'author').count(), 2)
+    const row = page.locator('[data-record-id="' + newId + '"]')
+    await row.waitFor({ state: 'attached' })
+    assert.equal(await page.locator('tbody tr').count(), 100)
+    assert.deepEqual(requests, [['', 0], ['', 50], ['', 0], ['', 50]])
+    const body = {
+        code: '0012', title: 'Пробный вопрос', type: 'multiple_choice',
+        status: 'draft', content: null, default_points: 1.25,
+        data: {
+            schema_version: 1, answers: [],
+            settings: { shuffle_answers: false }, grading: {},
+            feedback: { correct: '', incorrect: '' }, comment: ''
+        }
+    }
+    assert.deepEqual(writes, [{ method: 'POST', body }])
+    await button(card, 'Используется в тестах').click()
+    await card.getByText('Вопрос не используется в тестах').waitFor()
+    await button(card, 'Дополнительно').click()
+    const comment = 'Первая строка\nВторая строка'
+    await field('Комментарий').fill(comment)
+    await button(card, 'Сохранить').click()
+    await button(metadata, 'editor').waitFor()
+    assert.equal(await field('Комментарий').inputValue(), comment)
+    const dates = await metadata.locator('time').evaluateAll(nodes =>
+        nodes.map(node => node.dateTime)
+    )
+    assert.deepEqual(dates, [created, updated])
+    assert.deepEqual(writes[1], {
+        method: 'PUT',
+        body: { ...body, revision: 1, data: { ...body.data, comment } }
+    })
+    await checkGuard(page, false)
+    await field('Комментарий').fill('')
+    await checkGuard(page, true)
+    await field('Комментарий').fill(comment)
+    await checkGuard(page, false)
+    await button(card, 'Используется в тестах').click()
+    await card.getByText('Количество связанных тестов — 3').waitFor()
+
+    await button(card, 'Общие сведения').click()
+    await field('Заголовок').fill('Новое название')
+    await field('Вопрос').fill('Текст вопроса')
+    await checkAuthor(page, card)
+    assert.equal(await field('Заголовок').inputValue(), 'Новое название')
+    await button(card, 'Дополнительно').click()
+    const path = '**/api/admin/questions/' + newId
+    await page.route(path, route => route.fulfill({
+        status: 413, json: { error: 'Request Entity Too Large' }
+    }), { times: 1 })
+    await button(card, 'Сохранить и закрыть').click()
+    const alert = card.getByRole('alert')
+    await alert.filter({ hasText: /Размер запроса/ }).waitFor()
+    assert.equal(await field('Комментарий').inputValue(), comment)
+    await checkGuard(page, true)
+    assert.equal(writes.length, 2)
+    await checkSavePrompt(page, card)
+    assert.equal(writes.length, 3)
+    assert.equal(writes[2].body.revision, 2)
+    assert.equal(writes[2].body.content, 'Текст вопроса')
+    assert.deepEqual(reads, [])
+    await page.locator('button:focus').waitFor()
+    const create = button(page, 'Новая запись')
+    assert.ok(await create.evaluate(node => node === document.activeElement))
+    const renamed = page.getByRole('row', { name: 'Новое название' })
+    await renamed.dblclick()
+    const reopened = page.getByRole('dialog', { name: 'Новое название — Вопрос' })
+    const title = reopened.getByLabel('Заголовок', { exact: true })
+    assert.equal(await title.inputValue(), 'Новое название')
+    assert.deepEqual(reads, [newId])
+    await button(reopened, 'Дополнительно').click()
+    const savedComment = reopened.getByLabel('Комментарий')
+    assert.equal(await savedComment.inputValue(), comment)
+    await savedComment.fill('Не сохранять')
+    await page.keyboard.press('Escape')
+    await button(page.getByRole('dialog', { name: 'Внимание' }), 'Нет').click()
+    await page.locator('tbody tr:focus').waitFor()
+    assert.ok(await renamed.evaluate(node => node === document.activeElement))
+    assert.equal(writes.length, 3)
+    await checkGuard(page, false)
+
+    await renamed.press('Enter')
+    await button(reopened, 'Дополнительно').click()
+    assert.equal(await savedComment.inputValue(), comment)
+    await savedComment.fill('Уточнение')
+    await button(reopened, 'Сохранить и закрыть').click()
+    await reopened.waitFor({ state: 'hidden' })
+    assert.equal(writes.length, 4)
+    assert.equal(writes[3].body.revision, 3)
+    assert.equal(writes[3].body.data.comment, 'Уточнение')
+    assert.deepEqual(reads, [newId, newId])
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkLoadError(browser) {
+    const { page, testing, errors } = await openAdmin(browser)
+    await testing.click()
+    const message = 'Поддерживается только версия 1 документа вопроса'
+    await page.route('**/api/admin/questions/q3', route => route.fulfill({
+        status: 400,
+        json: { error: 'question_unsupported_schema_version', message }
+    }))
+    await page.getByRole('row', { name: 'Задание 3', exact: true }).dblclick()
+    const card = page.getByRole('dialog')
+    await card.getByText(message).waitFor()
+    assert.equal(await card.locator('form').count(), 0)
+    assert.equal(await button(card, 'Сохранить').count(), 0)
+    await page.keyboard.press('Escape')
+    await card.waitFor({ state: 'hidden' })
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkCloseDuringLoad(browser) {
+    const { page, testing, errors } = await openAdmin(browser)
+    await testing.click()
+    const path = '**/api/admin/questions/q3'
+    const pending = page.waitForRequest(path)
+    const gate = Promise.withResolvers()
+    await page.route(path, async route => {
+        await gate.promise
+        await route.fulfill({ json: getRecord(questions[3]) })
+    })
+    await page.getByRole('row', { name: 'Задание 3', exact: true }).dblclick()
+    const loading = await pending
+    await page.getByText('Загрузка карточки…').waitFor()
+    const aborted = page.waitForEvent('requestfailed', {
+        predicate: request => request === loading
+    })
+    await page.keyboard.press('Escape')
+    await button(page, 'Новая запись').click()
+    const card = page.getByRole('dialog', { name: 'Новый вопрос' })
+    const title = card.getByLabel('Заголовок')
+    await title.fill('Другой вопрос')
+    gate.resolve()
+    await aborted
+    assert.equal(await title.inputValue(), 'Другой вопрос')
+    await checkGuard(page, true)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkTouch(browser) {
     const options = { hasTouch: true, viewport: { width: 375, height: 812 } }
     const { page, testing, errors } = await openAdmin(browser, options)
@@ -242,6 +565,10 @@ try {
     browser = await firefox.launch()
     await checkDesktop(browser)
     await checkTouch(browser)
+    await checkQuestionCard(browser)
+    await checkLoadError(browser)
+    await checkCloseDuringLoad(browser)
+    console.log('PASS Firefox: создание, сохранение, автор и защита карточки')
     console.log('PASS Firefox: база вопросов, поиск, подгрузка и управление')
 } finally {
     await browser?.close()
