@@ -32,21 +32,40 @@ type questionStore interface {
 	list(context.Context, string, int, int) (questionPage, error)
 	read(context.Context, string) (*questionCard, error)
 	create(context.Context, questionFields, *questionData) (*questionCard, error)
+	update(context.Context, string, questionUpdateInput) (*questionCard, error)
+	usage(context.Context, string, string, int, int) (questionUsagePage, error)
+}
+
+func questionListParams(r *http.Request) (string, int, int, *questionError) {
+	limit, offset, err := pagination(r)
+	if err != nil {
+		return "", 0, 0, invalidQuestionField("pagination", "Укажите limit от 1 до 100 и неотрицательный offset")
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
+		return "", 0, 0, invalidQuestionField("q", "Некорректная поисковая строка")
+	}
+	return q, limit, offset, nil
 }
 
 func registerQuestions(mux *http.ServeMux, a *authService, store questionStore) {
 	handle := func(pattern string, h http.HandlerFunc) {
 		mux.Handle(pattern, a.RequireAuth(RequireRole("admin", h)))
 	}
+	handleID := func(pattern string, h func(http.ResponseWriter, *http.Request, string)) {
+		handle(pattern, func(w http.ResponseWriter, r *http.Request) {
+			id := r.PathValue("id")
+			if !questionUUID.MatchString(id) {
+				invalidQuestionField("id", "Требуется полный UUID вопроса").writeBadRequest(w)
+				return
+			}
+			h(w, r, id)
+		})
+	}
 	handle("GET "+questionsPath, func(w http.ResponseWriter, r *http.Request) {
-		limit, offset, err := pagination(r)
-		if err != nil {
-			invalidQuestionField("pagination", "Укажите limit от 1 до 100 и неотрицательный offset").writeBadRequest(w)
-			return
-		}
-		q := strings.TrimSpace(r.URL.Query().Get("q"))
-		if !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
-			invalidQuestionField("q", "Некорректная поисковая строка").writeBadRequest(w)
+		q, limit, offset, problem := questionListParams(r)
+		if problem != nil {
+			problem.writeBadRequest(w)
 			return
 		}
 		page, err := store.list(r.Context(), q, limit, offset)
@@ -56,12 +75,20 @@ func registerQuestions(mux *http.ServeMux, a *authService, store questionStore) 
 		}
 		reply(w, http.StatusOK, page)
 	})
-	handle("GET "+questionsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		if !questionUUID.MatchString(id) {
-			invalidQuestionField("id", "Требуется полный UUID вопроса").writeBadRequest(w)
+	handleID("GET "+questionsPath+"/{id}/tests", func(w http.ResponseWriter, r *http.Request, id string) {
+		q, limit, offset, problem := questionListParams(r)
+		if problem != nil {
+			problem.writeBadRequest(w)
 			return
 		}
+		page, err := store.usage(r.Context(), id, q, limit, offset)
+		if err != nil {
+			writeQuestionError(w, err)
+			return
+		}
+		reply(w, http.StatusOK, page)
+	})
+	handleID("GET "+questionsPath+"/{id}", func(w http.ResponseWriter, r *http.Request, id string) {
 		card, err := store.read(r.Context(), id)
 		if err != nil {
 			writeQuestionError(w, err)
@@ -70,12 +97,12 @@ func registerQuestions(mux *http.ServeMux, a *authService, store questionStore) 
 		reply(w, http.StatusOK, card)
 	})
 	handle("POST "+questionsPath, func(w http.ResponseWriter, r *http.Request) {
-		var in questionInput
+		var in questionUpdateInput
 		if problem := decodeQuestion(r, &in); problem != nil {
 			problem.writeBadRequest(w)
 			return
 		}
-		data, problem := validateQuestion(in)
+		data, problem := validateQuestion(in.questionInput)
 		if problem != nil {
 			problem.writeBadRequest(w)
 			return
@@ -87,32 +114,90 @@ func registerQuestions(mux *http.ServeMux, a *authService, store questionStore) 
 		}
 		reply(w, http.StatusCreated, card)
 	})
+	handleID("PUT "+questionsPath+"/{id}", func(w http.ResponseWriter, r *http.Request, id string) {
+		var in questionUpdateInput
+		if problem := decodeQuestion(r, &in); problem != nil {
+			problem.writeBadRequest(w)
+			return
+		}
+		card, err := store.update(r.Context(), id, in)
+		if err != nil {
+			writeQuestionError(w, err)
+			return
+		}
+		reply(w, http.StatusOK, card)
+	})
 }
 
-func decodeQuestion(r *http.Request, in *questionInput) *questionError {
+func (o *questionObject) readRequired(key string, target any) {
+	if _, ok := o.fields[key]; !ok && o.problem == nil {
+		o.problem = invalidQuestionField(o.field(key), "Обязательное поле отсутствует")
+		return
+	}
+	o.read(key, target)
+}
+
+func decodeQuestion(r *http.Request, in *questionUpdateInput) *questionError {
 	var raw json.RawMessage
 	if decode(r, &raw) != nil || raw[0] != '{' {
 		return invalidQuestionField("body", "Ожидается один объект JSON")
 	}
 	obj := readQuestionObject(raw, "")
-	obj.read("code", &in.Code)
-	obj.read("title", &in.Title)
-	obj.read("type", &in.Type)
-	obj.read("status", &in.Status)
-	obj.read("content", &in.Content)
-	obj.read("default_points", &in.DefaultPoints)
-	obj.read("data", &in.Data)
+	read := obj.read
+	var confirmation json.RawMessage
+	if r.Method == http.MethodPut {
+		// В PUT даже очищенные code и content передаются явно.
+		read = obj.readRequired
+		read("revision", &in.Revision)
+		obj.read("confirmation", &confirmation)
+	}
+	read("code", &in.Code)
+	read("title", &in.Title)
+	read("type", &in.Type)
+	read("status", &in.Status)
+	read("content", &in.Content)
+	read("default_points", &in.DefaultPoints)
+	read("data", &in.Data)
+	if problem := obj.finish(); problem != nil {
+		return problem
+	}
 	if in.Code != nil && strings.TrimSpace(*in.Code) == "" {
 		in.Code = nil
 	}
-	return obj.finish()
+	if r.Method == http.MethodPut && in.Revision <= 0 {
+		return invalidQuestionField("revision", "Укажите положительный целый номер редакции")
+	}
+	if confirmation != nil {
+		c := readQuestionObject(confirmation, "confirmation")
+		in.Confirmation = &questionConfirmation{}
+		c.readRequired("tests_count", &in.Confirmation.TestsCount)
+		if problem := c.finish(); problem != nil {
+			return problem
+		}
+		if in.Confirmation.TestsCount < 0 {
+			return invalidQuestionField("confirmation.tests_count", "Количество тестов не может быть отрицательным")
+		}
+	}
+	return nil
 }
+
+type questionConflict struct {
+	Code       string `json:"error"`
+	TestsCount int64  `json:"tests_count,omitempty"`
+}
+
+func (e *questionConflict) Error() string { return e.Code }
+
+var errQuestionRevisionConflict = &questionConflict{Code: "question_revision_conflict"}
 
 func writeQuestionError(w http.ResponseWriter, err error) {
 	var problem *questionError
+	var conflict *questionConflict
 	switch {
 	case errors.As(err, &problem):
 		problem.writeBadRequest(w)
+	case errors.As(err, &conflict):
+		reply(w, http.StatusConflict, conflict)
 	case errors.Is(err, pgx.ErrNoRows):
 		reply(w, http.StatusNotFound, questionError{Code: "question_not_found", Message: "Вопрос не найден", Field: "id"})
 	default:
@@ -135,12 +220,16 @@ SELECT coalesce(jsonb_agg(page ORDER BY lower(title), id), '[]'::jsonb),
 	(SELECT count(*) FROM matches)
 FROM page`
 
+func questionSearchPattern(q string) string {
+	if q == "" {
+		return ""
+	}
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+}
+
 func (s pgQuestionStore) list(ctx context.Context, q string, limit, offset int) (questionPage, error) {
 	var page questionPage
-	if q != "" {
-		q = "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
-	}
-	err := s.pool.QueryRow(ctx, questionListSQL, q, limit, offset).Scan(&page.Items, &page.Total)
+	err := s.pool.QueryRow(ctx, questionListSQL, questionSearchPattern(q), limit, offset).Scan(&page.Items, &page.Total)
 	return page, err
 }
 
@@ -170,17 +259,16 @@ func (s pgQuestionStore) read(ctx context.Context, id string) (*questionCard, er
 	return scanQuestion(s.pool.QueryRow(ctx, questionCardSQL, id))
 }
 
-func (s pgQuestionStore) create(ctx context.Context, fields questionFields, data *questionData) (*questionCard, error) {
+// Автор и повторное чтение карточки после триггеров общие для POST и PUT.
+// Даже при запросе подтверждения транзакция завершается до отправки ответа.
+func (s pgQuestionStore) write(ctx context.Context, save func(pgx.Tx) (string, error)) (*questionCard, error) {
 	var card *questionCard
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		actor := ctx.Value(userKey{}).(user)
 		if _, err := tx.Exec(ctx, "SELECT set_config('lms.actor_login', $1, true)", actor.Login); err != nil {
 			return err
 		}
-		var id string
-		err := tx.QueryRow(ctx, `INSERT INTO questions (code, title, type, status, content, default_points, data)
-			VALUES ($1, $2, $3, $4, $5, $6::text::numeric, $7) RETURNING id::text`,
-			fields.Code, fields.Title, fields.Type, fields.Status, fields.Content, string(fields.DefaultPoints), data).Scan(&id)
+		id, err := save(tx)
 		if err != nil {
 			return err
 		}
@@ -188,4 +276,77 @@ func (s pgQuestionStore) create(ctx context.Context, fields questionFields, data
 		return err
 	})
 	return card, err
+}
+
+func (s pgQuestionStore) create(ctx context.Context, fields questionFields, data *questionData) (*questionCard, error) {
+	return s.write(ctx, func(tx pgx.Tx) (string, error) {
+		var id string
+		err := tx.QueryRow(ctx, `INSERT INTO questions (code, title, type, status, content, default_points, data)
+			VALUES ($1, $2, $3, $4, $5, $6::text::numeric, $7) RETURNING id::text`,
+			fields.Code, fields.Title, fields.Type, fields.Status, fields.Content, string(fields.DefaultPoints), data).Scan(&id)
+		return id, err
+	})
+}
+
+type lockedQuestion struct {
+	Revision int64
+	Type     questionType
+	Status   questionStatus
+	Data     json.RawMessage
+}
+
+func (current lockedQuestion) prepareUpdate(in questionUpdateInput, lockTests func() (int64, error)) (*questionData, error) {
+	if current.Revision != in.Revision {
+		return nil, errQuestionRevisionConflict
+	}
+	// Проверяем сохранённый документ по прежнему типу даже при смене типа.
+	if _, problem := parseQuestionData(current.Type, current.Data); problem != nil {
+		return nil, problem
+	}
+	data, problem := validateQuestion(in.questionInput)
+	if problem != nil {
+		return nil, problem
+	}
+	if current.Status == questionActive && (in.Status == questionDraft || in.Status == questionArchive) {
+		count, err := lockTests()
+		if err != nil {
+			return nil, err
+		}
+		if count > 0 && (in.Confirmation == nil || in.Confirmation.TestsCount != count) {
+			return nil, &questionConflict{Code: "question_status_confirmation_required", TestsCount: count}
+		}
+	}
+	return data, nil
+}
+
+func (s pgQuestionStore) update(ctx context.Context, id string, in questionUpdateInput) (*questionCard, error) {
+	return s.write(ctx, func(tx pgx.Tx) (string, error) {
+		var current lockedQuestion
+		err := tx.QueryRow(ctx, `SELECT revision, type, status, data FROM questions WHERE id = $1 FOR UPDATE`, id).
+			Scan(&current.Revision, &current.Type, &current.Status, &current.Data)
+		if err != nil {
+			return "", err
+		}
+		data, err := current.prepareUpdate(in, func() (int64, error) {
+			// Внутренняя выборка блокирует сами размещения до подсчёта.
+			var count int64
+			err := tx.QueryRow(ctx, `SELECT count(*) FROM (
+				SELECT test_id FROM test_questions WHERE question_id = $1 ORDER BY test_id FOR SHARE
+			) AS placements`, id).Scan(&count)
+			return count, err
+		})
+		if err != nil {
+			return "", err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE questions SET code = $3, title = $4, type = $5, status = $6,
+			content = $7, default_points = $8::text::numeric, data = $9 WHERE id = $1 AND revision = $2`,
+			id, in.Revision, in.Code, in.Title, in.Type, in.Status, in.Content, string(in.DefaultPoints), data)
+		if err != nil {
+			return "", err
+		}
+		if tag.RowsAffected() == 0 {
+			return "", errQuestionRevisionConflict
+		}
+		return id, nil
+	})
 }

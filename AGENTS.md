@@ -459,12 +459,22 @@ touch-команда доступна после выбора. Hover/active/focu
 ## Этап 11. Модель и API банка вопросов
 
 `api/questions.go` регистрирует для администраторов список и поиск
-`GET /admin/questions`, чтение `GET /admin/questions/{id}` и создание
-`POST /admin/questions`. Список содержит только id, title, type и status.
+`GET /admin/questions`, создание `POST /admin/questions`, чтение и обновление
+`GET` и `PUT /admin/questions/{id}`. Список содержит только id, title, type и status.
 Поиск использует разрешённые поля `questionSearchDocument` из `api/search.go`.
-При создании `lms.actor_login` задаётся в транзакции без кадрового `adminLock`.
+При создании и обновлении `lms.actor_login` задаётся в транзакции без кадрового `adminLock`.
 Лимит тела запроса для записи вопросов составляет 1 МиБ, для остальных
 изменяющих запросов сохраняется ограничение 8192 байта.
+
+PUT принимает все редактируемые поля и ожидаемую `revision`. После блокировки
+вопроса `FOR UPDATE` сервер проверяет редакцию, сохранённый документ и входные данные.
+При переходе из `active` в `draft` или `archive` он блокирует размещения `FOR SHARE`
+в порядке `test_id`. При ненулевом количестве требуется `confirmation.tests_count`.
+При его отсутствии или расхождении сервер завершает транзакцию и возвращает
+HTTP 409 `question_status_confirmation_required` с актуальным `tests_count`.
+При устаревшей редакции возвращается HTTP 409 `question_revision_conflict`.
+`GET /admin/questions/{id}/tests` в `api/question_usage.go` показывает связанные
+тесты всех статусов, фактические баллы и их источник (`question` или `test`).
 
 Для входных и сохранённых `questions.data` версии 1 используй
 `parseQuestionData(kind, raw)` из `api/question_data.go`. При ошибке разбора
