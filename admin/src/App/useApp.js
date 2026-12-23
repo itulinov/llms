@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react'
 import { createAuth } from '../auth'
-import { useQuestionSession } from '../Questions/useQuestionSession'
+import { useCardSession } from './useCardSession'
 
 export function useApp() {
     const [auth, setAuth] = useState({ busy: true, user: null })
@@ -8,7 +8,7 @@ export function useApp() {
     const [login, setLogin] = useState('')
     const [locked, setLocked] = useState(false)
     const lockedUntil = useRef(0)
-    const { questionSession, onAuthChange } = useQuestionSession(auth.user)
+    const { cardSession, onAuthChange } = useCardSession(auth.user)
     useEffect(() => {
         const c = createAuth(next => {
             onAuthChange(next)
@@ -29,5 +29,5 @@ export function useApp() {
         return () => clearInterval(t)
     }, [])
 
-    return { auth, client, login, setLogin, locked, questionSession }
+    return { auth, client, login, setLogin, locked, cardSession }
 }

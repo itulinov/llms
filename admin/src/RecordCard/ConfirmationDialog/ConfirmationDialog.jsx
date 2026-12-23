@@ -1,8 +1,8 @@
 import React from "react"
-import Button from '../Button'
-import styles from './QuestionDialog.module.css'
+import Button from '../../Button'
+import styles from './ConfirmationDialog.module.css'
 
-export default function QuestionDialog({ prompt }) {
+export default function ConfirmationDialog({ prompt }) {
     const dialog = React.useRef(null)
     const titleId = React.useId()
     const messageId = React.useId()

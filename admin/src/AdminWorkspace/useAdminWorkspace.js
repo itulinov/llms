@@ -1,8 +1,12 @@
 import { useInfiniteList } from '../useInfiniteList'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { QuestionSession } from '../Questions/useQuestionSession'
+import { CardSession } from '../App/useCardSession'
 import { structureApi } from '../structure-api'
-import { getSectionEntities, getStatesAfterSave } from './helpers'
+import {
+    focusAfterRemoval,
+    getSectionEntities,
+    getStatesAfterSave
+} from './helpers'
 
 const entities = {
     collaborators: 'Сотрудники',
@@ -11,7 +15,8 @@ const entities = {
     position_commons: 'Типовые должности',
     subdivisions: 'Подразделения',
     orgs: 'Организации',
-    questions: 'База вопросов'
+    questions: 'База вопросов',
+    tests: 'Тесты'
 }
 const sections = [
     ['structure', null, 'Персонал'],
@@ -20,6 +25,16 @@ const sections = [
     ['surveys', '☷', 'Опросы']
 ]
 const columns = {
+    tests: [
+        ['name', 'Название'],
+        ['code', 'Код'],
+        ['status', 'Статус'],
+        ['sections_count', 'Разделов'],
+        ['questions_count', 'Вопросов'],
+        ['selected_questions_count', 'К выдаче'],
+        ['passing_percent', 'Проходной балл (%)'],
+        ['published_version', 'Последняя публикация']
+    ],
     questions: [
         ['title', 'Заголовок'],
         ['type', 'Тип вопроса']
@@ -76,13 +91,13 @@ function initialStates() {
 
 export function useAdminWorkspace(props) {
     const { onUnauthorized } = props
-    const { restored } = useContext(QuestionSession)
+    const { restored } = useContext(CardSession)
     const [section, setSection] = useState(restored ? 'tests' : 'structure')
-    const [lastEntity, setLastEntity] = useState({})
+    const [lastEntity, setLastEntity] = useState({ tests: restored?.entity })
     const [states, setStates] = useState(initialStates)
     const [editor, setEditor] = useState(() => {
         // Карточка уже содержит исходную редакцию. Повторный GET не нужен.
-        return restored ? { entity: 'questions', id: null } : null
+        return restored ? { entity: restored.entity, id: null } : null
     })
     const [service, setService] = useState('')
     const scroll = useRef({})
@@ -116,10 +131,9 @@ export function useAdminWorkspace(props) {
             setSelected(null)
         }
         const source = origin.current
-        const lostFocus = !editor && document.activeElement === document.body
-        if (lostFocus && source?.entity === entity && source.id &&
-            !hasRow(source.id)) {
-            fallbackFocus.current?.focus({ preventScroll: true })
+        const sameList = source?.entity === entity
+        if (!editor && sameList && source.id && !hasRow(source.id)) {
+            focusAfterRemoval(source.element, fallbackFocus.current)
         }
     }, [editor, entity, selected, result.items, result.busy, result.error])
 

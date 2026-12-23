@@ -1,5 +1,5 @@
 .root {
-    composes: dialog from '../RecordCard/PasswordActions.module.css';
+    composes: dialog from '../PasswordActions.module.css';
 }
 dialog.root {
     width: min(480px, calc(100vw - 24px));
@@ -9,6 +9,9 @@ dialog.root header {
     font-weight: 600;
 }
 .root p {
+    max-height: 50dvh;
+    overflow: auto;
+    overflow-wrap: anywhere;
     padding: 16px;
     margin: 0;
     line-height: 1.5;

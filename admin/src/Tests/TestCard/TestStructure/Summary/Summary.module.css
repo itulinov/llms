@@ -1,0 +1,42 @@
+.summary {
+    padding: 12px;
+    background: #f5f8fc;
+    border-radius: 4px;
+    margin-bottom: 8px;
+}
+
+.summary h3 {
+    margin: 0 0 12px;
+    font-size: 14px;
+    color: #202b3b;
+}
+
+.fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    margin: 0;
+}
+
+@container (min-width: 700px) and (max-width: 1250px) {
+    .summary h3:not([hidden]) + .fields {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+}
+
+.warning {
+    margin-top: 10px;
+    color: #94500a;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+@container (max-width: 540px) {
+    .fields {
+        display: grid;
+        gap: 10px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}

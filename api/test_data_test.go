@@ -1,0 +1,297 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"reflect"
+	"regexp"
+	"testing"
+)
+
+const minimalTestDocument = `{"schema_version":1}`
+
+func builderJSON(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// Сравниваем JSON без учёта порядка ключей и без округления чисел.
+func checkBuilderJSON(t *testing.T, value any, want string) {
+	t.Helper()
+	decode := func(raw []byte) any {
+		t.Helper()
+		var result any
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.UseNumber()
+		if err := d.Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	got := builderJSON(t, value)
+	if !reflect.DeepEqual(decode(got), decode([]byte(want))) {
+		t.Fatalf("получено %s, ожидалось %s", got, want)
+	}
+}
+
+func TestBuilderREADME(t *testing.T) {
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := regexp.MustCompile("(?ms)^```json test-builder ([a-z-]+)\\r?\\n(.+?)^```\\r?$")
+	examples := make(map[string]json.RawMessage)
+	for _, block := range blocks.FindAllSubmatch(readme, -1) {
+		name, raw := string(block[1]), block[2]
+		if examples[name] != nil || !json.Valid(raw) {
+			t.Fatalf("повторный или некорректный пример %q в README.md", name)
+		}
+		examples[name] = raw
+	}
+	for _, name := range []string{"minimal", "settings", "section-inherited", "section-overrides",
+		"item-inherited", "item-custom", "scale", "card"} {
+		if examples[name] == nil {
+			t.Fatalf("в README.md нет примера %q", name)
+		}
+	}
+
+	checkBuilderJSON(t, examples["minimal"], minimalTestDocument)
+	for _, name := range []string{"minimal", "settings"} {
+		data, problem := parseTestData(examples[name])
+		if problem != nil {
+			t.Fatalf("%s: %v", name, problem)
+		}
+		checkBuilderJSON(t, data, string(examples["settings"]))
+	}
+	var card testCard
+	if err := json.Unmarshal(examples["card"], &card); err != nil {
+		t.Fatal(err)
+	}
+	// Обратная сериализация выявляет лишние и пропущенные поля ответа API.
+	checkBuilderJSON(t, card, string(examples["card"]))
+	if len(card.Sections) != 2 || len(card.Sections[0].Items) != 1 || len(card.Sections[1].Items) != 2 {
+		t.Fatal("в примере нужны два раздела с одним и двумя вопросами")
+	}
+	if !card.CanPublish || len(card.publicationWarnings()) != 0 || !card.HasUnpublishedChanges ||
+		card.PublishedVersion != nil || card.PublishedAt != nil || card.Status != "active" {
+		t.Fatal("ожидался готовый активный тест без публикации")
+	}
+
+	// Проверяем тот же набор полей, который сервер сравнивает при повторе POST.
+	fields := testCreationFields(card.testInput)
+	in := checkBuilderInput(t, builderJSON(t, fields), "")
+	checkBuilderJSON(t, in.Data.GradingScale, string(examples["scale"]))
+	for i, name := range []string{"section-inherited", "section-overrides"} {
+		section := in.Sections[i]
+		section.Items = []testItem{}
+		checkBuilderJSON(t, section, string(examples[name]))
+	}
+	for i, name := range []string{"item-inherited", "item-custom"} {
+		checkBuilderJSON(t, in.Sections[i].Items[0], string(examples[name]))
+	}
+}
+
+func TestBuilderDataDocuments(t *testing.T) {
+	const defaults = `{
+		"schema_version":1, "description":"", "instructions":"", "completion_message":"",
+		"navigation":{"mode":"sequential","allow_back":true,"allow_skip":true},
+		"display":{"show_section_name":true,"show_question_number":true,"show_progress":true,"show_timer":true},
+		"results":{"show_result":true,"show_points":true,"show_percent":true,"show_grade":true,
+			"show_correct_answers":false,"show_feedback":false},
+		"deadline_policy":"hard", "require_all_sections":false,
+		"grading_scale":{"enabled":false,"boundaries":[]}
+	}`
+	const full = `{
+		"schema_version":1, "description":"  Первый\nвторой  ", "instructions":"<текст>", "completion_message":"Готово!",
+		"navigation":{"mode":"free","allow_back":false,"allow_skip":false},
+		"display":{"show_section_name":false,"show_question_number":false,"show_progress":false,"show_timer":false},
+		"results":{"show_result":false,"show_points":false,"show_percent":false,"show_grade":false,
+			"show_correct_answers":true,"show_feedback":true},
+		"deadline_policy":"require_full_time", "require_all_sections":true,
+		"grading_scale":{"enabled":true,"boundaries":[
+			{"percent":0,"grade":"  Плохо  "},{"percent":65.25,"grade":"Хорошо"},{"percent":100,"grade":"Отлично"}
+		]}
+	}`
+	for _, tc := range []struct{ name, raw, want string }{
+		{"минимальный", minimalTestDocument, defaults},
+		{"пустые группы", `{"schema_version":1,"navigation":{},"display":{},"results":{},"grading_scale":{}}`, defaults},
+		{"полный", full, full},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, problem := parseTestData([]byte(tc.raw))
+			if problem != nil {
+				t.Fatal(problem)
+			}
+			checkBuilderJSON(t, data, tc.want)
+			again, problem := parseTestData(builderJSON(t, data))
+			if problem != nil || !reflect.DeepEqual(again, data) {
+				t.Fatalf("изменился документ при повторном разборе: %#v, %v", again, problem)
+			}
+		})
+	}
+	data, problem := parseTestData([]byte(`{"schema_version":1,"navigation":{"allow_back":false},
+		"display":{"show_timer":false},"results":{"show_result":false}}`))
+	if problem != nil || data.Navigation.AllowBack || !data.Navigation.AllowSkip ||
+		data.Display.ShowTimer || !data.Display.ShowProgress || data.Results.ShowResult || !data.Results.ShowPoints {
+		t.Fatalf("частичные настройки: %#v, %v", data, problem)
+	}
+}
+
+func TestBuilderSectionDocuments(t *testing.T) {
+	const inherited = `{"schema_version":1,"instructions":"","navigation":{"mode":null,"allow_back":null,"allow_skip":null}}`
+	const explicit = `{"schema_version":1,"instructions":"  Начало\nстроки  ","navigation":{"mode":"free","allow_back":false,"allow_skip":true}}`
+	const partial = `{"schema_version":1,"navigation":{"mode":"sequential","allow_skip":false}}`
+	for _, tc := range []struct{ raw, want string }{
+		{minimalTestDocument, inherited},
+		{inherited, inherited},
+		{explicit, explicit},
+		{partial, `{"schema_version":1,"instructions":"","navigation":{"mode":"sequential","allow_back":null,"allow_skip":false}}`},
+	} {
+		data, problem := parseTestSectionData([]byte(tc.raw), "data")
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		checkBuilderJSON(t, data, tc.want)
+	}
+}
+
+func TestBuilderSectionNavigationRoundTrip(t *testing.T) {
+	allow, deny := true, false
+	flags := []*bool{nil, &deny, &allow}
+	for _, mode := range []*string{nil, ptr("free"), ptr("sequential")} {
+		for _, back := range flags {
+			for _, skip := range flags {
+				want := testNavigationOverrides{Mode: mode, AllowBack: back, AllowSkip: skip}
+				in := checkBuilderInput(t, []byte(builderInputJSON), "")
+				in.Sections[0].Data.Navigation = want
+				for _, parent := range []testNavigation{
+					defaultTestData().Navigation, {Mode: "free"},
+				} {
+					in.Data.Navigation = parent
+					in = checkBuilderInput(t, builderJSON(t, in), "")
+					got := in.Sections[0].Data.Navigation
+					if !reflect.DeepEqual(got, want) || in.Data.Navigation != parent {
+						t.Fatalf("навигация теста %+v, раздел %s, ожидалось %s", parent, builderJSON(t, got), builderJSON(t, want))
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestBuilderPlacementDocuments(t *testing.T) {
+	for _, raw := range []string{
+		minimalTestDocument,
+		`{"schema_version":1,"label":"\\u0000"}`,
+		`{"schema_version":1,"flag":false,"extra":{"text":"  Текст  ","values":[null,9007199254740993,0.00000000001]}}`,
+	} {
+		buf := []byte(raw)
+		data, problem := parseTestQuestionData(buf, "data")
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		clear(buf)
+		checkBuilderJSON(t, data, raw)
+	}
+	for _, raw := range []string{
+		`{"schema_version":1,"\u0000":true}`,
+		`{"schema_version":1,"extra":[{"key":"a\u0000b"}]}`,
+		`{"schema_version":1,"extra":{"\u0000":42}}`,
+	} {
+		data, problem := parseTestQuestionData([]byte(raw), "data")
+		checkTestProblem(t, problem, "test_validation_failed", "data")
+		if data != nil {
+			t.Fatal("недопустимый для JSONB параметр размещения")
+		}
+	}
+}
+
+func checkTestProblem(t *testing.T, problem *testError, code, field string) {
+	t.Helper()
+	if problem == nil || problem.Code != code || problem.Field != field || problem.Message == "" ||
+		problem.Error() != field+": "+problem.Message {
+		t.Fatalf("ожидалась ошибка %s в %s, получено %#v", code, field, problem)
+	}
+}
+
+func TestBuilderInvalidDocuments(t *testing.T) {
+	const invalid = "test_validation_failed"
+	const version = "test_unsupported_schema_version"
+	for _, tc := range []struct{ raw, code, field string }{
+		{"", invalid, "data"},
+		{"\xff", invalid, "data"},
+		{`{"schema_version":1`, invalid, "data"},
+		{`{"schema_version":1}{}`, invalid, "data"},
+		{`null`, invalid, "data"},
+		{`[]`, invalid, "data"},
+		{`{}`, version, "data.schema_version"},
+		{`{"schema_version":0}`, version, "data.schema_version"},
+		{`{"schema_version":2,"future":true}`, version, "data.schema_version"},
+		{`{"schema_version":"1"}`, invalid, "data.schema_version"},
+		{`{"schema_version":1.0}`, invalid, "data.schema_version"},
+		{`{"schema_version":null}`, invalid, "data.schema_version"},
+		{`{"schema_version":1,"schema_version":1}`, invalid, "data.schema_version"},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			raw := []byte(tc.raw)
+			data, problem := parseTestData(raw)
+			checkTestProblem(t, problem, tc.code, tc.field)
+			section, problem := parseTestSectionData(raw, "sections[1].data")
+			checkTestProblem(t, problem, tc.code, "sections[1]."+tc.field)
+			item, problem := parseTestQuestionData(raw, "sections[1].items[2].data")
+			checkTestProblem(t, problem, tc.code, "sections[1].items[2]."+tc.field)
+			if data != nil || section != nil || item != nil || string(raw) != tc.raw {
+				t.Fatal("повреждённый или неизвестный документ нельзя заменять")
+			}
+		})
+	}
+}
+
+func TestBuilderInvalidSettings(t *testing.T) {
+	for _, tc := range []struct{ fragment, field string }{
+		{`"other":false`, "other"},
+		{`"description":null`, "description"},
+		{`"instructions":"до\u0000после"`, "instructions"},
+		{`"completion_message":1`, "completion_message"},
+		{`"require_all_sections":"true"`, "require_all_sections"},
+		{`"deadline_policy":"later"`, "deadline_policy"},
+		{`"navigation":[]`, "navigation"},
+		{`"navigation":{"mode":"random"}`, "navigation.mode"},
+		{`"navigation":{"allow_skip":null}`, "navigation.allow_skip"},
+		{`"display":{"Show_Timer":false}`, "display.Show_Timer"},
+		{`"results":{"show_grade":true,"show_grade":false}`, "results.show_grade"},
+		{`"grading_scale":{"enabled":1}`, "grading_scale.enabled"},
+		{`"grading_scale":{"boundaries":null}`, "grading_scale.boundaries"},
+		{`"grading_scale":{"boundaries":[null]}`, "grading_scale.boundaries[0]"},
+		{`"grading_scale":{"boundaries":[{"grade":"А"}]}`, "grading_scale.boundaries[0].percent"},
+		{`"grading_scale":{"boundaries":[{"percent":"0","grade":"А"}]}`, "grading_scale.boundaries[0].percent"},
+		{`"grading_scale":{"boundaries":[{"percent":0}]}`, "grading_scale.boundaries[0].grade"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			data, problem := parseTestData([]byte(`{"schema_version":1,` + tc.fragment + `}`))
+			checkTestProblem(t, problem, "test_validation_failed", "data."+tc.field)
+			if data != nil {
+				t.Fatal("ожидался отказ от чтения документа")
+			}
+		})
+	}
+	for _, tc := range []struct{ fragment, field string }{
+		{`"instructions":false`, "instructions"},
+		{`"navigation":null`, "navigation"},
+		{`"navigation":{"mode":"random"}`, "navigation.mode"},
+		{`"navigation":{"allow_back":"false"}`, "navigation.allow_back"},
+		{`"navigation":{"allow_skip":0}`, "navigation.allow_skip"},
+		{`"navigation":{"unknown":true}`, "navigation.unknown"},
+	} {
+		section, problem := parseTestSectionData([]byte(`{"schema_version":1,`+tc.fragment+`}`), "sections[0].data")
+		checkTestProblem(t, problem, "test_validation_failed", "sections[0].data."+tc.field)
+		if section != nil {
+			t.Fatal("ожидался отказ от чтения раздела")
+		}
+	}
+}

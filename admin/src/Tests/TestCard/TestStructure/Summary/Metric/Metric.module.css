@@ -1,0 +1,11 @@
+.metric {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.metric dd {
+    margin: 3px 0 0;
+    color: #202b3b;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}

@@ -1,0 +1,52 @@
+.actions {
+    display: grid;
+    gap: 4px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.actions button,
+.actions select {
+    margin: 0;
+    min-width: 0;
+    min-height: 32px;
+    padding: 0;
+    border: 1px solid #d5deef;
+    border-radius: 3px;
+    color: #294dce;
+    background: #fff;
+    font: inherit;
+}
+
+.actions button:hover:enabled {
+    background: #eff3ff;
+}
+
+.actions button:disabled {
+    cursor: default;
+}
+
+.actions button[aria-label] {
+    font-size: 17px;
+}
+
+.actions select,
+.actions:has(select[hidden]) button[aria-label],
+.actions button:not([aria-label]) {
+    grid-column: span 2;
+}
+
+.actions button:last-child {
+    color: #ac3434;
+}
+
+@container (max-width: 1030px) {
+    .actions {
+        max-width: 400px;
+        gap: 8px;
+    }
+
+    .actions button,
+    .actions select {
+        min-height: 42px;
+    }
+}

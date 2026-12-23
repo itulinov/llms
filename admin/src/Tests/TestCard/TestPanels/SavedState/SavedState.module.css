@@ -1,0 +1,14 @@
+.state {
+    margin-top: 16px;
+    line-height: 1.5;
+}
+
+.state dl {
+    margin: 0;
+}
+
+.state dd,
+.state p {
+    margin: 4px 0 0;
+    color: #202b3b;
+}

@@ -1,0 +1,39 @@
+.grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    gap: 20px 32px;
+    max-width: 960px;
+}
+
+.grid > fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.grid legend {
+    width: 100%;
+    padding: 0 0 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid #e1e7f0;
+    font-weight: 600;
+    color: #202b3b;
+}
+
+.mode {
+    display: block;
+    margin-bottom: 6px;
+}
+
+.mode select {
+    display: block;
+    margin-top: 4px;
+    min-height: 28px;
+    max-width: 100%;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    background: white;
+    color: #202b3b;
+}

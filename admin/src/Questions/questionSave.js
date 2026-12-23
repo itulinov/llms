@@ -78,7 +78,8 @@ export async function saveQuestion({ saved, card, signal, ask }) {
 
         signal.throwIfAborted()
         try {
-            const record = await structureApi(path, method, body, signal, headers)
+            const options = { headers }
+            const record = await structureApi(path, method, body, signal, options)
             signal.throwIfAborted()
             checkQuestionResponse(record, saved.id)
             return { record, written: true }

@@ -1,30 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
-import { extname, resolve } from 'node:path'
 import { firefox } from '../admin/node_modules/playwright/index.mjs'
-
-const root = resolve(import.meta.dirname, '../admin/dist')
-const types = {
-    '.js': 'application/javascript',
-    '.css': 'text/css',
-    '.html': 'text/html'
-}
-const server = createServer(async (req, res) => {
-    try {
-        const { pathname } = new URL(req.url, 'http://localhost')
-        const path = pathname === '/' ? 'index.html' : '.' + pathname
-        const file = resolve(root, path)
-        if (!file.startsWith(root + '/')) {
-            throw new Error('Путь за пределами admin/dist')
-        }
-        const type = types[extname(file)] || 'application/octet-stream'
-        res.setHeader('Content-Type', type)
-        res.end(await readFile(file))
-    } catch {
-        res.writeHead(404).end()
-    }
-})
+import { newTest } from '../admin/src/Tests/helpers.js'
+import { server } from './admin-browser-server.mjs'
 
 const questionTypes = [
     ['multiple_choice', 'Единственный выбор'],
@@ -277,8 +254,9 @@ async function checkDesktop(browser) {
     const heading = page.getByRole('heading', { name: 'Тестирование' })
     await heading.waitFor()
     const menu = page.getByRole('navigation', { name: 'Меню тестирования' })
-    const bank = menu.getByRole('button')
-    assert.deepEqual(await bank.allTextContents(), ['База вопросов'])
+    const bank = button(menu, 'База вопросов')
+    const entries = await menu.getByRole('button').allTextContents()
+    assert.deepEqual(entries, ['База вопросов', 'Тесты'])
     assert.equal(await bank.getAttribute('aria-current'), 'page')
     await page.getByRole('button', { name: 'Новая запись' }).waitFor()
     const row = name => page.getByRole('row', { name, exact: true })
@@ -1125,6 +1103,115 @@ async function checkUsage(browser) {
     await page.close()
 }
 
+async function checkNestedTest(browser) {
+    const admin = await openAdmin(browser)
+    const { page, rows, records, testing, errors, writes } = admin
+    const row = { ...rows[6], id: crypto.randomUUID() }
+    rows[6] = row
+    const question = { ...getRecord(row), tests_count: 1 }
+    records.set(row.id, question)
+    const { createKey, ...fields } = newTest()
+    const test = {
+        ...fields, id: crypto.randomUUID(), name: 'Инструктаж', revision: 3,
+        sections_count: 1, questions_count: 1, selected_questions_count: 1,
+        published_version: null, published_at: null, created_at: created,
+        updated_at: updated, created_by: null, updated_by: null,
+        has_unpublished_changes: true, has_changed_questions: false,
+        changed_questions_count: 0, has_archived_questions: false,
+        can_publish: false
+    }
+    const [main] = test.sections
+    main.items.push({
+        id: crypto.randomUUID(), sort_order: 1, data: { schema_version: 1 },
+        is_required: false, points: null, question_id: row.id,
+        question_title: row.title, question_type: row.type, question_code: null,
+        question_status: row.status, question_revision: question.revision,
+        default_points: 1, effective_points: 1, points_source: 'question'
+    })
+    let usageReads = 0
+    await page.route('**/api/admin/questions/' + row.id + '/tests?*', route => {
+        usageReads++
+        const [section] = test.sections
+        const items = section.items.map(item => ({
+            id: test.id, name: test.name, code: null, status: test.status,
+            section_name: section.name, points: item.effective_points,
+            points_source: item.points_source
+        }))
+        return route.fulfill({ json: { items, total: items.length } })
+    })
+    const edits = []
+    await page.route('**/api/admin/tests/' + test.id, route => {
+        const request = route.request()
+        if (request.method() === 'PUT') {
+            const body = request.postDataJSON()
+            edits.push(body)
+            const [section] = body.sections
+            const [original] = test.sections[0].items
+            section.items = section.items.map(item => ({
+                ...original, ...item, effective_points: item.points,
+                points_source: 'test'
+            }))
+            Object.assign(test, body, {
+                revision: test.revision + 1,
+                questions_count: section.items.length,
+                selected_questions_count: section.items.length
+            })
+            question.tests_count = section.items.length
+        }
+        return route.fulfill({ json: test })
+    })
+
+    await testing.click()
+    await page.getByRole('row', { name: row.title, exact: true }).dblclick()
+    const parent = page.locator('dialog[open]').first()
+    await textField(parent, 'Заголовок').fill('Локальная правка вопроса')
+    await button(parent, 'Используется в тестах').click()
+    const nested = page.locator('dialog[open]').nth(1)
+    await button(parent, 'Инструктаж').press('Enter')
+    await textField(nested, 'Название').fill('Новый инструктаж')
+    await button(nested, 'Структура теста').click()
+    await button(nested, row.title).click()
+    const child = page.locator('dialog[open]').nth(2)
+    assert.equal(await textField(child, 'Заголовок').inputValue(), row.title)
+    const ids = await page.locator('dialog[open] form').evaluateAll(forms =>
+        forms.map(form => form.id)
+    )
+    assert.equal(new Set(ids).size, 3)
+    await page.keyboard.press('Escape')
+    await nested.locator('button[data-placement]:focus').waitFor()
+    await textField(nested, 'Баллы').fill('4,5')
+    await button(nested, 'Сохранить и закрыть').click()
+    const link = button(parent, 'Новый инструктаж')
+    await link.waitFor()
+    await parent.getByRole('cell', { name: '4.5' }).waitFor()
+    await checkFocus(link)
+    assert.equal(usageReads, 2)
+    assert.equal(writes.length, 0)
+    assert.equal(question.revision, 1)
+    await checkGuard(page, true)
+
+    await link.click()
+    await button(nested, 'Структура теста').click()
+    await button(nested, 'Удалить').click()
+    await button(nested, 'Сохранить и закрыть').click()
+    const empty = parent.getByText('Вопрос не используется в тестах')
+    await empty.waitFor()
+    await checkFocus(empty)
+    assert.equal(usageReads, 3)
+    assert.deepEqual(edits.map(body => body.revision), [3, 4])
+    await button(parent, 'Общие сведения').click()
+    const name = textField(parent, 'Заголовок')
+    assert.equal(await name.inputValue(), 'Локальная правка вопроса')
+    await parent.getByRole('combobox', { name: 'Статус' }).selectOption('draft')
+    await button(parent, 'Сохранить и закрыть').click()
+    await parent.waitFor({ state: 'hidden' })
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].body.revision, 1)
+    assert.equal(writes[0].body.confirmation, undefined)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkStatusChanges(browser) {
     const admin = await openActiveQuestion(browser)
     const { page, card, record, status, records, writes, reads, errors } = admin
@@ -1594,6 +1681,8 @@ async function checkExpiredCreate(browser) {
     await checkGuard(page, true)
     await signInAgain(page)
     await checkGuard(page, true)
+    const current = page.locator('aside [aria-current="page"]')
+    assert.equal(await current.textContent(), 'База вопросов')
     assert.equal(await comment.inputValue(), adminComment)
     await button(card, 'Общие сведения').click()
     assert.equal(await title.inputValue(), 'Несохранённый вопрос')
@@ -1834,6 +1923,7 @@ try {
     await checkNetworkRetry(browser)
     console.log('PASS Firefox: повторная отправка после обрыва связи')
     await checkUsage(browser)
+    await checkNestedTest(browser)
     console.log('PASS Firefox: связанные тесты и актуальные баллы')
     await checkStatusChanges(browser)
     console.log('PASS Firefox: отмена и повторное подтверждение статуса')

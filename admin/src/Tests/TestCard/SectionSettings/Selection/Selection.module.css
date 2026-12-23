@@ -1,0 +1,23 @@
+.group {
+    composes: group from '../SectionSettings.module.css';
+}
+
+.count label {
+    width: min(100%, 256px);
+}
+
+.summary {
+    flex-basis: 100%;
+    line-height: 1.5;
+}
+
+.warning {
+    color: #91520c;
+    white-space: pre-line;
+}
+
+@media (max-width: 700px) {
+    .count label {
+        width: 100%;
+    }
+}

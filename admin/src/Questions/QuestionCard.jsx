@@ -4,7 +4,7 @@ import CardHeader from '../RecordCard/CardHeader'
 import CardMessage from '../RecordCard/CardMessage'
 import GeneralFields from './GeneralFields'
 import QuestionAnswers from './QuestionAnswers'
-import QuestionDialog from './QuestionDialog'
+import ConfirmationDialog from '../RecordCard/ConfirmationDialog'
 import QuestionSettings from './QuestionSettings'
 import QuestionUsage from './QuestionUsage'
 import { useQuestion } from './useQuestion'
@@ -30,6 +30,11 @@ export default function QuestionCard(props) {
     }
     const hideGeneral = page !== 'general'
     const hideAdditional = page !== 'additional'
+    const usage = page === 'usage' && (
+        <QuestionUsage record={saved} onOpenRelated={onOpenRelated}
+            onCount={model.updateTestsCount}
+            onUnauthorized={props.onUnauthorized} />
+    )
 
     return (
         <RecordCard title={title} record={saved} onClose={onClose}
@@ -48,10 +53,8 @@ export default function QuestionCard(props) {
                     <QuestionSettings card={card} updateData={model.updateData} />
                 </div>
             </form>
-            {page === 'usage' && (
-                <QuestionUsage record={saved} onUnauthorized={props.onUnauthorized} />
-            )}
-            <QuestionDialog prompt={model.prompt} />
+            {usage}
+            <ConfirmationDialog prompt={model.prompt} />
         </RecordCard>
     )
 }

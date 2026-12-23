@@ -24,13 +24,16 @@ export function useRecordDialog({ editor, close: onClose, refreshLists }) {
 
     async function close() {
         dialog.current.close()
+        // После обновления связей пользователь уже может вводить данные.
+        editor.origin?.focus({ preventScroll: true })
         onClose()
         if (changed.current && editor.refresh) {
             await editor.refresh()
-        }
-        if (editor.origin) {
+            // На время загрузки inert может сбросить фокус на body.
             requestAnimationFrame(() => {
-                editor.origin.focus({ preventScroll: true })
+                if (document.activeElement === document.body) {
+                    editor.origin?.focus({ preventScroll: true })
+                }
             })
         }
     }

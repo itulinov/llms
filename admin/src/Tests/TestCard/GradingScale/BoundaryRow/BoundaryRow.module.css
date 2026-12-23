@@ -1,0 +1,47 @@
+.row td {
+    padding: 6px 8px;
+    border-bottom: 1px solid #e1e7f0;
+}
+
+.row input,
+.row button {
+    margin: 0;
+    padding: 4px 6px;
+    min-width: 0;
+    min-height: 32px;
+    border: 1px solid #bac8db;
+    border-radius: 3px;
+    font: inherit;
+    color: #202b3b;
+}
+
+.row input:focus-visible {
+    border-color: #315cff;
+    background: #eef0f2;
+}
+
+.row button {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    color: #ac3434;
+    background: white;
+    border-color: #d5deef;
+}
+
+.row button:hover {
+    background: #fff3f3;
+}
+
+@media (max-width: 700px) {
+    .row input,
+    .row button {
+        min-height: 42px;
+    }
+}
+
+@media (max-width: 440px) {
+    .row td {
+        padding: 6px 4px;
+    }
+}

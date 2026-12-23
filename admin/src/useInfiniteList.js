@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { structureApi } from './structure-api'
+import { structureApi } from './structure-api.js'
 
 const limit = 50
 const empty = { items: [], total: 0, offset: 0 }

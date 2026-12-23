@@ -1,0 +1,76 @@
+.row td {
+    border-bottom: 1px solid #e1e7f0;
+    padding: 8px;
+    color: #202b3b;
+    overflow-wrap: anywhere;
+}
+
+.row td > button {
+    margin: 0;
+    min-height: 32px;
+    padding: 0;
+    background: transparent;
+    color: #294dce;
+    font: inherit;
+    text-align: left;
+    overflow-wrap: anywhere;
+    scroll-margin-top: 160px;
+}
+
+.row td > button:hover {
+    text-decoration: underline;
+}
+
+.row input {
+    margin: 0;
+    min-height: 32px;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 3px;
+    color: inherit;
+    font: inherit;
+    min-width: 0;
+}
+
+.row input:focus-visible {
+    outline: 2px solid #315cff;
+}
+
+.row input[type='checkbox'] {
+    width: 20px;
+    cursor: pointer;
+    accent-color: #295cb5;
+}
+
+@container (max-width: 1030px) {
+    .row {
+        display: grid;
+        gap: 6px;
+        padding: 12px 0;
+        border-top: 1px solid #d5deef;
+    }
+
+    .row td {
+        min-width: 0;
+        border: 0;
+        padding: 0;
+    }
+
+    .row td[data-label] {
+        display: grid;
+        grid-template-columns: min(42%, 160px) minmax(0, 1fr);
+        column-gap: 10px;
+        align-items: center;
+    }
+
+    .row td[data-label]::before {
+        content: attr(data-label);
+        color: #536884;
+    }
+
+    .row td > button,
+    .row input {
+        grid-column: 2;
+        min-height: 42px;
+    }
+}

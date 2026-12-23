@@ -1,5 +1,9 @@
 import { statusLabels } from '../../../Structure/helpers'
 import {
+    formatTestPublication,
+    getTestStatusLabels
+} from '../../../Tests/helpers'
+import {
     getQuestionStatusLabels,
     getQuestionTypeLabels
 } from '../../../Questions/helpers'
@@ -17,7 +21,17 @@ export function getRowStateByEntity(entity, row) {
     return {}
 }
 
-export function getCellValue(entity, field, value) {
+export function getCellValue(entity, field, row) {
+    const value = row[field]
+    if (entity === 'tests' && field === 'published_version') {
+        return formatTestPublication(row)
+    }
+
+    if (entity === 'tests' && field === 'status') {
+        const labels = getTestStatusLabels()
+        return labels[value] ?? value
+    }
+
     if (entity === 'questions' && field === 'type') {
         const labels = getQuestionTypeLabels()
         return labels[value] || value || '—'
@@ -47,5 +61,5 @@ export function getCellValue(entity, field, value) {
         return value || 'Вакантна'
     }
 
-    return value || '—'
+    return value === 0 ? 0 : value || '—'
 }

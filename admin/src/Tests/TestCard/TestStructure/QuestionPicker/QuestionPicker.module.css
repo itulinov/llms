@@ -1,0 +1,49 @@
+.picker {
+    composes: picker from '../../../../EntityLookup/ObjectPicker.module.css';
+}
+
+.search {
+    composes: search from '../../../../EntityLookup/ObjectPicker.module.css';
+}
+
+.results {
+    overflow: auto;
+    overscroll-behavior: contain;
+    color: #202b3b;
+}
+
+.results p,
+.results [role='alert'],
+.results [role='status'] {
+    padding: 8px 14px;
+}
+
+.picker footer span {
+    flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.picker footer button:last-child {
+    background: #295cb5;
+    color: white;
+}
+
+.picker footer button:last-child:hover:enabled {
+    background: #194a9d;
+}
+
+@media (max-width: 520px) {
+    .picker footer {
+        flex-wrap: wrap;
+    }
+
+    .picker footer span {
+        flex-basis: 100%;
+    }
+
+    .picker footer button {
+        min-height: 42px;
+    }
+}

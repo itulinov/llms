@@ -21,10 +21,23 @@ func structureSearchDocument(table string) string {
 	return base
 }
 
-// Передаём в cardSearch только отображаемые поля. Проверки типов не дают
-// вложенному объекту из несовместимой версии документа попасть в поиск.
-const questionSearchDocument = `jsonb_build_array(
-	v.code, v.title, q.content, v.created_by, v.updated_by,
+// В конструкторе ищем только по полям списков. Эталоны и настройки
+// проверки из questions.data остаются доступны только в банке вопросов.
+const testSearchDocument = `jsonb_build_array(
+	v.code, v.name,
+	CASE v.status
+		WHEN 'draft' THEN 'Черновик'
+		WHEN 'active' THEN 'Активный'
+		WHEN 'closed' THEN 'Закрытый'
+		WHEN 'archive' THEN 'Архивный'
+	END,
+	v.sections_count, v.questions_count, v.selected_questions_count,
+	trim_scale(v.passing_percent)::text, replace(trim_scale(v.passing_percent)::text, '.', ','),
+	v.published_version, v.published_at
+)`
+
+const questionOptionSearchDocument = `jsonb_build_array(
+	v.code, v.title,
 	CASE v.type
 		WHEN 'multiple_choice' THEN 'Единственный выбор'
 		WHEN 'multiple_response' THEN 'Множественный выбор'
@@ -38,7 +51,14 @@ const questionSearchDocument = `jsonb_build_array(
 		WHEN 'active' THEN 'Активный'
 		WHEN 'archive' THEN 'Архивный'
 	END,
-	trim_scale(v.default_points)::text, replace(trim_scale(v.default_points)::text, '.', ','),
+	trim_scale(v.default_points)::text, replace(trim_scale(v.default_points)::text, '.', ',')
+)`
+
+// Проверки типов не дают вложенному объекту из несовместимой версии
+// документа попасть в поиск.
+const questionSearchDocument = `jsonb_build_array(
+	` + questionOptionSearchDocument + `,
+	q.content, v.created_by, v.updated_by,
 	jsonb_path_query_array(q.data, '$.feedback.correct ? (@.type() == "string")'),
 	jsonb_path_query_array(q.data, '$.feedback.incorrect ? (@.type() == "string")'),
 	jsonb_path_query_array(q.data, '$.comment ? (@.type() == "string")'),

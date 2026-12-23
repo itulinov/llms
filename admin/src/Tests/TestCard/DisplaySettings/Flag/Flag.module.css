@@ -1,0 +1,25 @@
+.flag {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    width: fit-content;
+    min-height: 32px;
+    padding: 6px 0;
+    line-height: 20px;
+    color: #202b3b;
+    cursor: pointer;
+}
+
+.flag input {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin: 2px 0;
+    accent-color: #315cff;
+    cursor: inherit;
+}
+
+.flag:has(:disabled) {
+    color: #65768c;
+    cursor: default;
+}

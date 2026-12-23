@@ -1,13 +1,13 @@
 import React from "react"
 import AdminWorkspace from '../AdminWorkspace'
-import { QuestionSession } from '../Questions/useQuestionSession'
+import { CardSession } from './useCardSession'
 import SignIn from './SignIn'
 import { useApp } from './useApp'
 import styles from './App.module.css'
 
 export default function App() {
     const model = useApp()
-    const { auth, client, login, setLogin, locked, questionSession } = model
+    const { auth, client, login, setLogin, locked, cardSession } = model
     const { user, error } = auth
     const hasAdminAccess = user?.role === 'admin'
 
@@ -20,7 +20,7 @@ export default function App() {
     }
 
     const screen = hasAdminAccess ? (
-        <QuestionSession.Provider value={questionSession}>
+        <CardSession.Provider value={cardSession}>
             <AdminWorkspace
                 key={user.id}
                 user={user}
@@ -28,7 +28,7 @@ export default function App() {
                 onUnauthorized={checkSession}
                 authError={error}
             />
-        </QuestionSession.Provider>
+        </CardSession.Provider>
     ) : (
         <SignIn
             auth={auth}

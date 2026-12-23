@@ -1,27 +1,27 @@
 import React from "react"
 import ListEnd from '../ListEnd'
-import { useInfiniteList } from '../useInfiniteList'
-import { getQuestionStatusLabels, getUsageMessage } from './helpers'
+import { useQuestionUsage } from './useQuestionUsage'
+import { getTestStatusLabels } from '../Tests/helpers'
+import { getUsageMessage } from './helpers'
 import UsageRow from './UsageRow'
 import styles from './QuestionUsage.module.css'
 
-export default function QuestionUsage({ record, onUnauthorized }) {
-    const { id, revision } = record
-    const path = id ? 'questions/' + id + '/tests' : null
-    const list = useInfiniteList(path, { revision, onUnauthorized })
+export default function QuestionUsage(props) {
+    const { id } = props.record
+    const { list, open, summary } = useQuestionUsage(props)
     const message = getUsageMessage(id, list)
     if (!id) {
         return <p className={styles.message}>{message}</p>
     }
 
-    const labels = getQuestionStatusLabels()
-    const statuses = { ...labels, closed: 'Закрытый' }
+    const statuses = getTestStatusLabels()
     const empty = list.items.length === 0
     const hideMessage = !message
 
     return (
         <>
-            <p className={styles.message} hidden={hideMessage}>{message}</p>
+            <p className={styles.message} ref={summary} tabIndex={-1}
+                hidden={hideMessage}>{message}</p>
             <div className={styles.scroll} data-list-scroll>
                 <table aria-label="Используется в тестах" hidden={empty}>
                     <thead>
@@ -37,7 +37,7 @@ export default function QuestionUsage({ record, onUnauthorized }) {
                     <tbody>
                         {list.items.map(item => (
                             <UsageRow key={item.id} item={item}
-                                statuses={statuses} />
+                                statuses={statuses} open={open} />
                         ))}
                     </tbody>
                 </table>

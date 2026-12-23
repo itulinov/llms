@@ -1,0 +1,18 @@
+.group {
+    composes: group from '../SectionSettings.module.css';
+    margin-inline: 0;
+    min-width: 0;
+    border: 0;
+    border-bottom: 1px solid #e1e7f0;
+}
+
+.group legend {
+    padding: 0 0 12px;
+    font-weight: 600;
+    color: #202b3b;
+}
+
+.summary {
+    flex-basis: 100%;
+    line-height: 1.5;
+}

@@ -8,7 +8,7 @@ export function getSaveActions(props) {
         if (busy) {
             return
         }
-        if (record.id && !dirty) {
+        if (record.id && !dirty && !props.saveUnchanged) {
             onClose()
             return
         }

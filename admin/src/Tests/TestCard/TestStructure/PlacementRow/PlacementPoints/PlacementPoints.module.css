@@ -1,0 +1,8 @@
+.points input {
+    font-variant-numeric: tabular-nums;
+}
+
+.points input::placeholder {
+    color: #536884;
+    opacity: 1;
+}
