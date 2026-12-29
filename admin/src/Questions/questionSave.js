@@ -82,6 +82,10 @@ export async function saveQuestion({ saved, card, signal, ask }) {
             const record = await structureApi(path, method, body, signal, options)
             signal.throwIfAborted()
             checkQuestionResponse(record, saved.id)
+            if (record.type !== body.type ||
+                record.data.schema_version !== body.data.schema_version) {
+                throw new Error('Сервер вернул другой тип или версию вопроса.')
+            }
             return { record, written: true }
         } catch (problem) {
             signal.throwIfAborted()

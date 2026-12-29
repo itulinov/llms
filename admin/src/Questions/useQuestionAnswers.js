@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
 import { addAnswer, changeAnswer, moveAnswer, removeAnswer } from './answers'
+import { getOperatorPrompt } from './conditions'
 
 export function useQuestionAnswers(card, updateData) {
     const { type, data } = card
@@ -41,8 +42,11 @@ export function useQuestionAnswers(card, updateData) {
     function change(index, event) {
         const { name, checked, value } = event.target
         const input = name === 'is_correct' ? checked : value
+        const prompt = name === 'operator'
+            ? getOperatorPrompt(answers[index], input)
+            : null
         const next = changeAnswer(type, answers, index, name, input)
-        updateData({ answers: next })
+        updateData({ answers: next }, prompt)
     }
 
     return { list, addButton, add, remove, move, change }

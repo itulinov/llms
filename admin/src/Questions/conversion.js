@@ -44,7 +44,8 @@ function getConversionByType(card, type) {
     const choice = card.type === types.single || card.type === types.multiple
     const toChoice = type === types.single || type === types.multiple
     if (card.type === types.single && type === types.multiple) {
-        const settings = { ...data.settings, max_choices: null }
+        const { shuffle_answers } = data.settings
+        const settings = { shuffle_answers, max_choices: null }
         return { answers: data.answers, settings, loss: null }
     }
 
@@ -79,7 +80,10 @@ export function getTypeChange(card, type) {
 
     const options = getQuestionOptionsByType(type)
     const { loss, ...changes } = getConversionByType(card, type)
-    const data = { ...card.data, ...options, ...changes }
+    const { max_attempts, time_limit_seconds } = card.data.settings
+    const specific = changes.settings ?? options.settings
+    const settings = { ...specific, max_attempts, time_limit_seconds }
+    const data = { ...card.data, ...options, ...changes, settings }
     return { card: { ...card, type, data }, loss }
 }
 
