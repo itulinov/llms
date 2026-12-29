@@ -704,8 +704,17 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 `buildTestVariant` выполняет выборку и перемешивание после транзакции.
 `gradeTestAnswer` проверяет UUID текущего размещения и ответ одного из шести
 типов. `calculateTestResult` сравнивает пороги до округления. Для выдачи
-используй `stateForPlayer` и `resultForPlayer`. Эталоны и обратную связь
-разрешай только в результате по настройкам показа.
+используй `stateForPlayer` и `resultForPlayer`. Непустую подсказку передавай
+только в `state.question.hint` текущего вопроса. В ошибках запуска для
+повреждённых данных вопроса указывай размещение и UUID вопроса.
+
+При выключенном `show_result` в результате остаётся только `completion_message`.
+В открытом результате `show_correct_answers` разрешает ответ, правильность
+и решения. Для `gap_fill` и `numerical_fill_in_blank` версии 2 используй
+`correct_conditions` с оператором и его операндами без UUID эталонов.
+Для остальных вопросов, включая версию 1 в смешанном снимке, сохраняй
+`correct_answers`. Поле `feedback` зависит от `show_feedback`, а `explanation`
+доступно только при одновременном разрешении решений и обратной связи.
 
 При `max_attempts > 1` отправляй ответ через `attempt` с текущим `item_id`.
 Для `move` и `finish` передавай тот же `item_id` и `answer: null`.

@@ -5,8 +5,8 @@ import (
 	"strings"
 )
 
-// До завершения выдаём только формулировку, подготовленные элементы
-// варианта и ограничение ввода. У textAnswer есть только id и text.
+// У textAnswer есть только id и text. Подсказку и лимит попыток
+// добавляем только при выдаче текущего вопроса, вне разбора.
 type playerQuestion struct {
 	ItemID      string       `json:"item_id"`
 	Type        questionType `json:"type"`
@@ -16,6 +16,16 @@ type playerQuestion struct {
 	Right       []textAnswer `json:"right,omitempty"`
 	MaxChoices  *int         `json:"max_choices,omitempty"`
 	MaxAttempts int          `json:"max_attempts,omitempty"`
+	Hint        string       `json:"hint,omitempty"`
+}
+
+// Пустой текст не требует отдельной кнопки или блока в проигрывателе.
+// В непустом сохраняем исходные пробелы и переносы строк.
+func playerText(value *string) string {
+	if value == nil || strings.TrimSpace(*value) == "" {
+		return ""
+	}
+	return *value
 }
 
 func questionForPlayer(item *variantItem) playerQuestion {
@@ -89,6 +99,7 @@ func stateForPlayer(v *testVariant, answers testAnswers, sectionIndex, itemIndex
 		Question:            questionForPlayer(item),
 		Answer:              grade.answer,
 	}
+	state.Question.Hint = playerText(item.source.Question.Data.Hint)
 	if limit := item.maxAttempts(); limit > 1 {
 		remaining := limit - grade.attemptsUsed
 		state.Question.MaxAttempts = limit
@@ -146,9 +157,21 @@ type playerReview struct {
 }
 
 type playerSolution struct {
-	Answer         *testAnswer  `json:"answer"`
-	IsCorrect      *bool        `json:"is_correct"`
-	CorrectAnswers []testAnswer `json:"correct_answers"`
+	Answer            *testAnswer       `json:"answer"`
+	IsCorrect         *bool             `json:"is_correct"`
+	CorrectAnswers    []testAnswer      `json:"correct_answers,omitempty"`
+	CorrectConditions []playerCondition `json:"correct_conditions,omitempty"`
+	Explanation       string            `json:"explanation,omitempty"`
+}
+
+// В разбор попадают только оператор и его операнды, без UUID эталона
+// и внутренних настроек проверки. Указатели сохраняют явный ноль.
+type playerCondition struct {
+	Operator   string           `json:"operator"`
+	Text       string           `json:"text,omitempty"`
+	Value      *questionDecimal `json:"value,omitempty"`
+	UpperBound *questionDecimal `json:"upper_bound,omitempty"`
+	Tolerance  *questionDecimal `json:"tolerance,omitempty"`
 }
 
 func pointsForPlayer(points int64) testNumber {
@@ -201,8 +224,14 @@ func reviewForPlayer(item *variantItem, grade gradedAnswer, settings testResults
 	q := &item.source.Question
 	review := playerReview{playerQuestion: questionForPlayer(item)}
 	if settings.ShowCorrectAnswers {
-		review.playerSolution = &playerSolution{
-			Answer: grade.answer, IsCorrect: grade.correct, CorrectAnswers: correctTestAnswers(q),
+		review.playerSolution = &playerSolution{Answer: grade.answer, IsCorrect: grade.correct}
+		if q.Data.SchemaVersion == 2 && (q.Type == questionGapFill || q.Type == questionNumerical) {
+			review.CorrectConditions = conditionsForPlayer(q.Data.Answers)
+		} else {
+			review.CorrectAnswers = correctTestAnswers(q)
+		}
+		if settings.ShowFeedback {
+			review.Explanation = playerText(q.Data.Feedback.Explanation)
 		}
 	}
 	if settings.ShowFeedback {
@@ -218,8 +247,28 @@ func reviewForPlayer(item *variantItem, grade gradedAnswer, settings testResults
 	return review
 }
 
+// Граница строгого неравенства сама по себе не является верным ответом.
+func conditionsForPlayer(answers []questionAnswer) []playerCondition {
+	conditions := make([]playerCondition, len(answers))
+	for i, answer := range answers {
+		switch a := answer.(type) {
+		case *textCondition:
+			conditions[i] = playerCondition{Operator: string(a.Operator), Text: a.Text}
+		case *numericalAnswer:
+			conditions[i] = playerCondition{Operator: string(a.Operator), Value: a.Value}
+			switch a.Operator {
+			case numberRange:
+				conditions[i].UpperBound = a.UpperBound
+			case numberTolerance:
+				conditions[i].Tolerance = a.Tolerance
+			}
+		}
+	}
+	return conditions
+}
+
 // Каждый элемент — полный допустимый ответ в формате ввода. Для текста
-// и числа возвращаем все эталоны без правил сравнения и допусков.
+// и числа версии 1 возвращаем все эталоны без правил сравнения и допусков.
 func correctTestAnswers(q *snapshotQuestion) []testAnswer {
 	answers := q.Data.Answers
 	var solution testAnswer

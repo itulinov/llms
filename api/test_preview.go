@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -107,6 +109,19 @@ var (
 	}}
 )
 
+// В пути ошибки сохранённого документа могут быть индекс эталона,
+// оператор или произвольный ключ JSONB. Для перехода к вопросу в
+// конструкторе достаточно ссылки на размещение и UUID вопроса.
+func previewStartError(err error) error {
+	var problem *testError
+	if errors.As(err, &problem) && problem.QuestionID != "" {
+		if path, _, ok := strings.Cut(problem.Field, ".question.data"); ok {
+			return invalidTestField(path+".question_id", "Проверьте данные вопроса в банке вопросов").forQuestion(problem.QuestionID)
+		}
+	}
+	return err
+}
+
 func registerTestPreview(mux *http.ServeMux, a *authService, store testPreviewSource, sessions *previewSessions) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := testPathID(w, r)
@@ -124,6 +139,9 @@ func registerTestPreview(mux *http.ServeMux, a *authService, store testPreviewSo
 		var err error
 		if in.action == "start" {
 			out, err = sessions.start(ctx, store, owner, in.revisions)
+			if err != nil {
+				err = previewStartError(err)
+			}
 		} else {
 			out, err = sessions.apply(owner, in)
 		}

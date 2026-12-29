@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -106,7 +108,16 @@ func (f *previewFixture) expectAnswer(t *testing.T, body, want string) previewOu
 		checkBuilderJSON(t, state["answer"], want)
 		delete(state, "answer")
 		response["state"] = builderJSON(t, state)
-		checkPlayerSecrets(t, builderJSON(t, response), false, false)
+		raw := builderJSON(t, response)
+		checkPlayerSecrets(t, raw, false, false)
+		for _, secret := range []string{
+			`"score":`, `"max_score":`, `"score_percent":`, `"grade":`, `"is_passed":`, `"answers":`, `"review":`,
+			"для чтения", "Учебник", "-24.560001", "999999999.999999", "0.000007",
+		} {
+			if bytes.Contains(raw, []byte(secret)) {
+				t.Fatalf("в состоянии обнаружено запрещённое значение %q", secret)
+			}
+		}
 	} else if want != "null" {
 		t.Fatal("вместо возврата к вопросу получен результат")
 	}
@@ -320,6 +331,83 @@ func TestPreviewPermissions(t *testing.T) {
 		t.Fatal("ошибка закрытия предпросмотра", w.Code)
 	}
 	denied(f.post(state))
+}
+
+func TestPreviewDisclosure(t *testing.T) {
+	f := newAttemptFixture(t, 3)
+	first, second := &f.snapshot.Sections[0], &f.snapshot.Sections[1]
+	first.Items, second.Items = first.Items[2:], second.Items[:1]
+	seconds := 10
+	first.Items[0].Question.Data.Settings.TimeLimitSeconds = &seconds
+	second.Items[0].Question.Data.Hint = ptr(" \t\n ")
+	f.snapshot.Test.Data.Results.ShowCorrectAnswers = false
+	var logs bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
+	checkPrivate := func(source, raw string, extra ...string) {
+		t.Helper()
+		secrets := []string{"Сверьтесь", "Учебник", "Личный ответ", "для чтения", "Ответ приведён", "Литература", "0.000007"}
+		for _, secret := range append(secrets, extra...) {
+			if strings.Contains(raw, secret) {
+				t.Fatalf("%s содержит запрещённое значение %q", source, secret)
+			}
+		}
+	}
+
+	out := f.ok(t, previewStart)
+	end := f.now.Add(10 * time.Second)
+	const hint = " Сверьтесь\nс оглавлением "
+	if out.State.Question.Hint != hint {
+		t.Fatal("потеряны исходные пробелы или переносы в подсказке")
+	}
+	checkAttempts(t, out, 3, 0, false)
+	checkQuestionTimer(t, out, end, false, false)
+	state := previewState(out.PreviewID)
+	if !reflect.DeepEqual(f.ok(t, state), out) {
+		t.Fatal("чтение подсказки изменило состояние")
+	}
+	denied := func(body string, status int, code, field string) {
+		t.Helper()
+		w := f.post(body)
+		checkQuestionHTTPError(t, w, status, code, field)
+		checkPlayerSecrets(t, w.Body.Bytes(), false, false)
+		checkPrivate("Сообщение об ошибке", w.Body.String())
+	}
+	const wrong = `{"text":"Личный ответ"}`
+	denied(previewSubmit(out, "next", wrong), 400, "test_validation_failed", "answer")
+	command := previewSubmit(out, "attempt", wrong)
+	out = f.expectAnswer(t, command, wrong)
+	checkAttempts(t, out, 3, 1, false)
+	denied(command, 409, "test_preview_state_conflict", "state_version")
+	// Принятый ответ совпадает с одним из эталонов. Его можно вернуть
+	// только как собственный ввод, без других решений и признака правильности.
+	const right = `{"text":"Учебник"}`
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", right), right)
+	checkAttempts(t, out, 3, 2, true)
+	checkQuestionTimer(t, out, end, false, true)
+	if out.State.Question.Hint != hint || !reflect.DeepEqual(f.expectAnswer(t, state, right), out) {
+		t.Fatal("при повторном чтении изменились подсказка или принятый ответ")
+	}
+	denied(previewSubmit(out, "attempt", right), 400, "test_validation_failed", "answer")
+	out = f.ok(t, previewSubmit(out, "next", "null"))
+	if out.State.Question.Hint != "" || out.QuestionDeadline != nil {
+		t.Fatal("подсказка или срок предыдущего вопроса перешли на следующий")
+	}
+	denied(previewSubmit(out, "finish", right), 400, "test_validation_failed", "answer")
+	finish := previewSubmit(out, "finish", "null")
+	for _, body := range []string{finish, state} {
+		w := f.post(body)
+		done := questionResult[previewOutput](t, w, 200)
+		checkPlayerSecrets(t, w.Body.Bytes(), false, true)
+		if done.Result == nil || done.Result.Sections[0].Review[0].Feedback != "Да" ||
+			done.Result.Sections[1].Review[0].Feedback != "Пропущено" {
+			t.Fatal("не выдана разрешённая обратная связь")
+		}
+		checkPrivate("Разбор с одной обратной связью", w.Body.String(), `"answer":`, `"hint":`)
+	}
+	f.err = errors.New("внутренние данные: Учебник")
+	checkQuestionResponse(t, f.post(previewStart), 500, `{"error":"Internal Server Error"}`)
+	checkPrivate("Журнал предпросмотра", logs.String(), out.PreviewID)
 }
 
 func TestPreviewAllQuestions(t *testing.T) {

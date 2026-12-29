@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -40,7 +41,7 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 	}
 	read := func(t *testing.T, w *httptest.ResponseRecorder) previewOutput {
 		t.Helper()
-		// В этой карточке разбор и обратная связь выключены.
+		// Для состояния прохождения и результатов без разбора.
 		checkPlayerSecrets(t, w.Body.Bytes(), false, false)
 		return questionResult[previewOutput](t, w, 200)
 	}
@@ -224,6 +225,75 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		if done.Result.Score != "0.0000" || before != previewDatabaseState(t, ctx, pool) {
 			t.Fatal("пропуск по времени изменил баллы или данные в PostgreSQL")
 		}
+	})
+
+	t.Run("Review", func(t *testing.T) {
+		current, q := singleSnapshotTest(t, ctx, store, author)
+		q.Data = json.RawMessage(gapDocumentV2)
+		author.save(t, ctx, q)
+		card := getBuilderCard(t, ctx, author, current.ID)
+		card.Data.Display.ShowSectionName = false
+		card.Data.CompletionMessage = "Готово"
+		post := requests(card.ID)
+		const hidden = `{"completion_message":"Готово"}`
+		const totals = `{"completion_message":"Готово","is_passed":false,"sections":[{}]}`
+		const solution = `,"answer":{"text":"Мой ответ"},"is_correct":false,"correct_conditions":[
+			{"operator":"contains","text":"  Книг\nдля чтения  "},{"operator":"eq","text":"Учебник"}]`
+		const feedback = `,"feedback":"Нет"`
+		const explanation = `,"explanation":" Ответ приведён\nв предисловии "`
+		review := func(fields string) string {
+			return `{"completion_message":"Готово","is_passed":false,"sections":[{"review":[{
+				"item_id":"` + card.Sections[0].Items[0].ID + `","type":"gap_fill",
+				"content":"  Формулировка\nвопроса  "` + fields + `}]}]}`
+		}
+		for _, tc := range []struct {
+			result, solutions, feedback bool
+			want                        string
+		}{
+			{false, false, false, hidden},
+			{false, false, true, hidden},
+			{false, true, false, hidden},
+			{false, true, true, hidden},
+			{true, false, false, totals},
+			{true, false, true, review(feedback)},
+			{true, true, false, review(solution)},
+			{true, true, true, review(solution + feedback + explanation)},
+		} {
+			card.Data.Results = testResults{ShowResult: tc.result, ShowCorrectAnswers: tc.solutions, ShowFeedback: tc.feedback}
+			card = putBuilderCard(t, ctx, author, card)
+			before := previewDatabaseState(t, ctx, pool)
+			out := read(t, start(t, &card))
+			checkQuestionTimer(t, out, now.Add(481*time.Second), false, false)
+			checkAttempts(t, out, 73, 0, false)
+			if out.State.Question.Hint != " Сверьтесь\nс оглавлением " {
+				t.Fatal("подсказка из банка не дошла до проигрывателя")
+			}
+			out = read(t, post(author, previewSubmit(out, "attempt", `{"text":"Мой ответ"}`)))
+			checkAttempts(t, out, 73, 1, false)
+			// Сверяем весь результат, включая отсутствие недоступных полей.
+			for _, body := range []string{previewSubmit(out, "finish", "null"), previewState(out.PreviewID)} {
+				w := post(author, body)
+				checkBuilderJSON(t, questionResult[map[string]json.RawMessage](t, w, 200), `{
+					"preview_id":"`+out.PreviewID+`","state_version":3,"server_time":"`+now.Format(time.RFC3339Nano)+`",
+					"result":`+tc.want+`}`)
+			}
+			if before != previewDatabaseState(t, ctx, pool) {
+				t.Fatal("чтение разбора изменило данные PostgreSQL")
+			}
+		}
+	})
+
+	t.Run("InvalidQuestion", func(t *testing.T) {
+		current, q := singleSnapshotTest(t, ctx, store, author)
+		if _, err := pool.Exec(ctx, `UPDATE questions SET data = jsonb_set($1::jsonb,
+			'{answers,0,Скрытый ключ}', '"Скрытое значение"') WHERE id=$2`, gapDocumentV2, q.ID); err != nil {
+			t.Fatal(err)
+		}
+		card := getBuilderCard(t, ctx, author, current.ID)
+		checkQuestionResponse(t, start(t, &card), 400, `{
+			"error":"test_validation_failed","field":"sections[0].items[0].question_id",
+			"question_id":"`+q.ID+`","message":"Проверьте данные вопроса в банке вопросов"
+		}`)
 	})
 
 	t.Run("AdminSession", func(t *testing.T) {
