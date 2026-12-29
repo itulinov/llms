@@ -237,6 +237,19 @@ export async function runRestore(params, signal) {
     }
 }
 
+// Прокси может убрать Server-Timing или добавить собственные метрики.
+function parsePreviewStart(text, headers) {
+    const data = JSON.parse(text)
+    const timing = headers.get('Server-Timing') ?? ''
+    const metric = /(?:^|,)\s*preview;dur=(\d+)\s*(?:,|$)/.exec(timing)
+    const preparationMs = Number(metric?.[1])
+    if (!Number.isSafeInteger(preparationMs)) {
+        return data
+    }
+
+    return { ...data, preparationMs }
+}
+
 function openPreview(params, record, revisions, signal) {
     const { questions } = params
     const path = 'tests/' + record.id + '/preview'
@@ -247,7 +260,8 @@ function openPreview(params, record, revisions, signal) {
     }
     // Время начинает идти только после чтения инструкции и нажатия «Начать».
     async function start() {
-        const result = await structureApi(path, 'POST', body, signal)
+        const options = { parse: parsePreviewStart }
+        const result = await structureApi(path, 'POST', body, signal, options)
         signal.throwIfAborted()
         checkPreviewStart(result, record, questions)
         return result

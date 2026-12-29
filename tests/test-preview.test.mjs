@@ -551,7 +551,23 @@ test('Сроки других позиций действуют только в 
     assert.deepEqual(getOtherDeadlines(third, { result: {} }), [])
 })
 
-test('Задержка запуска учитывается до первой сверки с сервером', () => {
+test('Задержка запуска короче лимита учитывается до первой сверки', () => {
+    const deadline = '2026-12-29T10:00:05Z'
+    const keys = ['question_deadline', 'section_deadline', 'test_deadline']
+    for (const key of keys) {
+        const first = { ...preview(savedTest()), [key]: deadline }
+        for (const previous of [null, { result: {} }]) {
+            const origin = getTimerOrigin(previous, first, 1000, 5900)
+            assert.equal(getRemaining(first, 5999 - origin).expired, false)
+            assert.equal(getRemaining(first, 6000 - origin).expired, true)
+            const prepared = { ...first, preparationMs: 3000 }
+            assert.equal(getTimerOrigin(previous, prepared, 1000, 5900), 4000)
+            assert.equal(getTimerOrigin(previous, prepared, 1000, 3999), 3999)
+        }
+    }
+})
+
+test('После долгой подготовки снимка state уточняет момент запуска', () => {
     const first = preview(savedTest())
     first.question_deadline = '2026-12-29T10:00:02Z'
     for (const previous of [null, { result: {} }]) {
@@ -560,8 +576,8 @@ test('Задержка запуска учитывается до первой �
         // Если запуск задержала подготовка снимка, сервер ещё разрешает ввод.
         const actual = { ...first, server_time: '2026-12-29T10:00:00.500Z' }
         const origin = getTimerOrigin(first, actual, 4000, 4100)
-        assert.equal(getRemaining(actual, 5599 - origin).expired, false)
-        assert.equal(getRemaining(actual, 5600 - origin).expired, true)
+        assert.equal(getRemaining(actual, 5499 - origin).expired, false)
+        assert.equal(getRemaining(actual, 5500 - origin).expired, true)
     }
 })
 
@@ -573,13 +589,13 @@ test('Запоздавший ответ не продлевает индивид
         ...first, state_version: 2, server_time: '2026-12-29T10:00:01Z'
     }
     const origin = getTimerOrigin(first, accepted, 2000, 4200)
-    assert.equal(origin, 2200)
+    assert.equal(origin, 2000)
     assert.ok(getRemaining(accepted, 4200 - origin).expired)
-    assert.equal(getTimerOrigin(first, accepted, 2000, 2100), 2100)
+    assert.equal(getTimerOrigin(first, accepted, 1800, 1900), 1900)
     const unchanged = { ...accepted, state_version: first.state_version }
-    assert.equal(getTimerOrigin(first, unchanged, 2000, 4200), 2200)
-    // Сверяем отсчёт, только если запрос ушёл уже на границе срока.
-    assert.equal(getTimerOrigin(first, unchanged, 4200, 4300), 4300)
+    assert.equal(getTimerOrigin(first, unchanged, 2000, 4200), 2000)
+    // Поздняя сверка исключает время подготовки снимка из отсчёта.
+    assert.equal(getTimerOrigin(first, unchanged, 4200, 4300), 4200)
     assert.equal(getTimerOrigin(first, { result: {} }, 4200, 4500), 4500)
 })
 

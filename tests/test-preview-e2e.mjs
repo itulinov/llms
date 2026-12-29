@@ -147,9 +147,37 @@ function waitForAction(page, action) {
 async function readAction(pending) {
     const response = await pending
     assert.equal(response.status(), 200, await response.text())
+    if (response.request().postDataJSON().action === 'start') {
+        const timing = await response.headerValue('server-timing')
+        assert.match(timing, /^preview;dur=\d+$/)
+    }
     const data = await response.json()
     checkPlayer(data)
     return data
+}
+
+// Первая сверка может прийти до срока, если часть времени запроса
+// ушла на подготовку снимка. До границы меняется только server_time.
+async function waitForExpiry(page, current, deadline) {
+    const end = Date.parse(deadline)
+    const response = await page.waitForResponse(async reply => {
+        if (!reply.url().endsWith('/preview') ||
+            reply.request().postDataJSON().action !== 'state') {
+            return false
+        }
+        const data = await readAction(reply)
+        const now = Date.parse(data.server_time)
+        assert.equal(data.preview_id, current.preview_id)
+        if (data.state_version !== current.state_version) {
+            assert.ok(now >= end)
+            return true
+        }
+        // Date.parse отбрасывает доли миллисекунды серверного времени.
+        assert.ok(now <= end)
+        assert.deepEqual(data, { ...current, server_time: data.server_time })
+        return false
+    })
+    return response.json()
 }
 
 async function click(view, label, action = 'move') {
@@ -261,12 +289,11 @@ async function exhaustNumber(view, number) {
 }
 
 async function questionTimeout(view, multiple) {
-    const pending = waitForAction(view.page(), 'state')
     const timed = await click(view, 'Далее')
     checkAttempts(timed, multiple, 0, false)
     assert.equal(timed.state.time_expired, false)
     assert.equal(Date.parse(timed.question_deadline) - Date.parse(timed.server_time), 2000)
-    const expired = await readAction(pending)
+    const expired = await waitForExpiry(view.page(), timed, timed.question_deadline)
     checkAttempts(expired, multiple, 0, true)
     assert.equal(expired.state_version, timed.state_version + 1)
     assert.ok(Date.parse(expired.server_time) >= Date.parse(timed.question_deadline))
@@ -278,12 +305,12 @@ async function questionTimeout(view, multiple) {
 
 async function otherQuestionTimeout(view, gap) {
     await click(view, 'Пройти ещё раз', 'start')
-    await click(view, 'Позиция 3, без ответа')
-    const pending = waitForAction(view.page(), 'state')
+    const timed = await click(view, 'Позиция 3, без ответа')
     const back = await click(view, 'Позиция 1, без ответа')
+    const pending = waitForExpiry(view.page(), back, timed.question_deadline)
     const input = view.getByRole('textbox')
     await input.fill('метр')
-    const refreshed = await readAction(pending)
+    const refreshed = await pending
     assert.equal(refreshed.state_version, back.state_version + 1)
     assert.equal(refreshed.question_deadline, back.question_deadline)
     assert.deepEqual(refreshed.state.section_expired, [false, false, true, false])
@@ -628,20 +655,19 @@ async function deadlines(page, bank) {
     await button(page, 'Тесты').click()
     const view = await open(page, card)
     // Реальные часы сервера. Проигрыватель сам запрашивает state на обеих границах.
-    const transition = waitForAction(page, 'state')
     const first = await click(view, 'Начать', 'start')
-    const next = await readAction(transition)
-    const end = waitForAction(page, 'state')
+    const next = await waitForExpiry(page, first, first.section_deadline)
     assert.ok(Date.parse(next.server_time) >= Date.parse(first.section_deadline))
     assert.equal(next.state.section_number, 2)
     assert.equal(next.state.answered_count, 0)
     assert.equal(next.state_version, first.state_version + 1)
     assert.equal(next.test_deadline, first.test_deadline)
+    const end = waitForExpiry(page, next, next.test_deadline)
     const late = await send(page, card, first, {
         option_id: bank[0].data.answers[0].id
     }, { next_section: true }, 409)
     assert.equal(late.error, 'test_preview_state_conflict')
-    const done = await readAction(end)
+    const done = await end
     assert.ok(Date.parse(done.server_time) >= Date.parse(first.test_deadline))
     assert.equal(done.result.score, 0)
     assert.equal(done.result.is_passed, false)

@@ -683,11 +683,12 @@ async function pauseClock(page) {
     await page.clock.pauseAt(new Date(Date.now() + 10000))
 }
 
-async function delayedStart(browser) {
+async function delayedStart(browser, delay, limit) {
     const context = await open(browser)
     const { view, page, calls, replies } = context
     await pauseClock(page)
     for (const id of ['first', 'second']) {
+        const show_timer = id === 'first'
         const label = id === 'first' ? 'Начать' : 'Пройти ещё раз'
         const start = Promise.withResolvers()
         const state = Promise.withResolvers()
@@ -698,18 +699,31 @@ async function delayedStart(browser) {
         )
         await button(view, label).click()
         await sent
-        await page.clock.fastForward(3000)
-        const initial = withClock(attemptStep(context, 1, 0, []), 2)
+        await page.clock.fastForward(delay)
+        const initial = withClock(attemptStep(context, 1, 0, []), limit)
         initial.preview_id = id
-        initial.test_deadline = '2026-12-29T10:00:04Z'
+        initial.state.display = { ...initial.state.display, show_timer }
+        const elapsed = Math.max(delay / 1000, limit)
+        const end = Date.parse(initial.server_time) + (elapsed + 1) * 1000
+        initial.test_deadline = new Date(end).toISOString()
         const reading = page.waitForRequest('**/preview')
         start.resolve(initial)
+        if (delay < limit * 1000) {
+            const radio = view.getByRole('radio').first()
+            await radio.check()
+            await page.clock.fastForward(limit * 1000 - delay - 1)
+            assert.ok(await button(view, 'Ответить').isEnabled())
+            const timers = await view.getByRole('timer').count()
+            assert.equal(timers, Number(show_timer))
+            await page.clock.fastForward(1)
+        }
         const request = await reading
         const body = request.postDataJSON()
         assert.deepEqual(body, { action: 'state', preview_id: id })
         assert.equal(await view.locator('fieldset input:enabled').count(), 0)
-        const expired = withClock(attemptStep(context, 2, 0, []), 2, 3)
+        const expired = withClock(attemptStep(context, 2, 0, []), limit, elapsed)
         expired.preview_id = id
+        expired.state.display = initial.state.display
         expired.test_deadline = initial.test_deadline
         state.resolve(expired)
         await view.getByText('Время ответа истекло').waitFor()
@@ -723,6 +737,49 @@ async function delayedStart(browser) {
         'start', 'state', 'state', 'close', 'start', 'state', 'state'
     ])
     await button(view, 'Закрыть').click()
+    await close(context)
+}
+
+async function delayedSnapshot(browser, withTiming) {
+    const context = await open(browser)
+    const { view, page, calls, replies } = context
+    await pauseClock(page)
+    const start = Promise.withResolvers()
+    const initial = withClock(attemptStep(context, 1, 2, []), 5)
+    replies.push(start.promise)
+    if (!withTiming) {
+        replies.push(withClock(attemptStep(context, 1, 2, []), 5, 1))
+    }
+    const sent = page.waitForRequest('**/preview')
+    await button(view, 'Начать').click()
+    await sent
+    await page.clock.fastForward(4000)
+    const headers = withTiming ? { 'Server-Timing': 'preview;dur=4000' } : {}
+    start.resolve({ status: 200, json: initial, headers })
+    const input = view.getByRole('textbox')
+    await input.fill('Сохранить ввод')
+    const timer = view.getByRole('timer')
+    if (withTiming) {
+        await timer.getByText('Вопрос 00:05').waitFor()
+    }
+
+    // Из первых пяти секунд четыре заняла подготовка снимка на сервере.
+    await page.clock.fastForward(1000)
+    await timer.getByText('Вопрос 00:04').waitFor()
+    assert.ok(await input.isEditable())
+    assert.equal(await input.inputValue(), 'Сохранить ввод')
+    assert.ok(await button(view, 'Ответить').isEnabled())
+    assert.equal(await view.getByRole('alert').count(), 0)
+    await page.clock.fastForward(3999)
+    assert.equal(calls.length, withTiming ? 1 : 2)
+    replies.push(withClock(attemptStep(context, 2, 2, []), 5, 5))
+    await page.clock.fastForward(1)
+    await view.getByText('Время ответа истекло').waitFor()
+    assert.ok(await input.isDisabled())
+    const actions = withTiming ? ['start', 'state'] : ['start', 'state', 'state']
+    assert.deepEqual(calls.map(call => call.action), actions)
+    await page.keyboard.press('Escape')
+    await button(dialog(page, 'Закрыть предпросмотр?'), 'Закрыть').click()
     await close(context)
 }
 
@@ -1240,8 +1297,12 @@ try {
     console.log('PASS Firefox: подсказка, возврат к вопросу и три таймера')
     await hiddenQuestionClock(browser)
     console.log('PASS Firefox: скрытый таймер при возврате на вкладку')
-    await delayedStart(browser)
+    await delayedStart(browser, 3000, 2)
+    await delayedStart(browser, 4000, 5)
     console.log('PASS Firefox: задержка запуска и повторного прохождения')
+    await delayedSnapshot(browser, true)
+    await delayedSnapshot(browser, false)
+    console.log('PASS Firefox: сохранение ввода после долгой подготовки снимка')
     await overlappingClocks(browser)
     console.log('PASS Firefox: истечение срока другой позиции без потери ввода')
     await expireDuringRefresh(browser)

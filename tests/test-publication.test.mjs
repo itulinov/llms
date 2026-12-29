@@ -278,6 +278,20 @@ test('Предпросмотр использует UUID и редакции п�
     assert.deepEqual(previews, [started])
 })
 
+test('Для отсчёта берётся только время подготовки варианта', async t => {
+    const { saved, replies, run, previews } = setup(t)
+    const start = preview(saved)
+    for (const timing of ['proxy;dur=200, preview;dur=4000, db;dur=100',
+        'preview;dur=-20', 'proxy;dur=500', 'preview;dur=1000ms']) {
+        const headers = { 'Server-Timing': timing }
+        replies.push(Response.json(start, { headers }))
+        assert.equal(await run('preview'), true)
+    }
+    assert.deepEqual(previews, [
+        { ...start, preparationMs: 4000 }, start, start, start
+    ])
+})
+
 test('Перед запуском проверяются попытки и срок вопроса', async t => {
     const { saved, replies, run, errors, previews, calls } = setup(t)
     const start = preview(saved)

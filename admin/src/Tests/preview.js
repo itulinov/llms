@@ -189,31 +189,26 @@ export function getOtherDeadlines(previous, response) {
     return active.sort((a, b) => Date.parse(a.deadline) - Date.parse(b.deadline))
 }
 
-// Запоздалый state после обрыва не продлевает срок даже при прежней версии.
-// Сверяем часы заново, если сервер не подтвердил уже наступивший при
-// отправке запроса тайм-аут. Иначе тот же срок запустит ещё один запрос.
+// server_time получен между отправкой запроса и чтением ответа. До
+// первой сверки берём самое раннее возможное начало, чтобы задержка
+// доставки start не продлила время ввода даже на часть лимита.
 export function getTimerOrigin(previous, response, sentAt, receivedAt) {
     if (!response.state) {
         return receivedAt
     }
 
-    // Время подготовки снимка не входит в лимит. Используем самый ранний
-    // возможный старт только для немедленной сверки state, если за время
-    // запроса уже мог истечь срок вопроса, раздела или теста.
     if (!previous?.state) {
-        const earliest = getRemaining(response, receivedAt - sentAt)
-        return earliest.expired ? sentAt : receivedAt
+        const prepared = sentAt + (response.preparationMs ?? 0)
+        return Math.min(receivedAt, prepared)
     }
 
-    const sameVersion = previous.state_version === response.state_version
-    const beforeRequest = getRemaining(previous, sentAt - previous.timerOrigin)
-    if (beforeRequest.expired && sameVersion) {
-        return receivedAt
-    }
-
+    // Уточняем начало по каждому ответу, включая state той же версии.
+    // Если подготовка снимка заняла часть интервала, новый server_time
+    // не мог наступить раньше отправки текущего запроса.
     const before = Date.parse(previous.server_time)
     const elapsed = Date.parse(response.server_time) - before
-    return Math.min(receivedAt, previous.timerOrigin + elapsed)
+    const earliest = Math.max(sentAt, previous.timerOrigin + elapsed)
+    return Math.min(receivedAt, earliest)
 }
 
 export function getRemaining(response, elapsed) {

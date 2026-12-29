@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -138,9 +139,14 @@ func registerTestPreview(mux *http.ServeMux, a *authService, store testPreviewSo
 		var out *previewResponse
 		var err error
 		if in.action == "start" {
+			started := sessions.now()
 			out, err = sessions.start(ctx, store, owner, in.revisions)
 			if err != nil {
 				err = previewStartError(err)
+			} else {
+				// Подготовка варианта до запуска таймеров не расходует время ответа.
+				preparation := out.ServerTime.Sub(started).Milliseconds()
+				w.Header().Set("Server-Timing", "preview;dur="+strconv.FormatInt(preparation, 10))
 			}
 		} else {
 			out, err = sessions.apply(owner, in)

@@ -364,6 +364,27 @@ func TestPreviewHTTP(t *testing.T) {
 	}
 }
 
+func TestPreviewPreparationTime(t *testing.T) {
+	f := newPreviewFixture(t)
+	started := f.now
+	f.sessions.now = func() time.Time {
+		now := f.now
+		f.now = started.Add(4 * time.Second)
+		return now
+	}
+	w := f.post(previewStart)
+	out := questionResult[previewOutput](t, w, 200)
+	if timing := w.Header().Get("Server-Timing"); timing != "preview;dur=4000" || out.ServerTime != f.now {
+		t.Fatalf("время подготовки %q, время выдачи %v", timing, out.ServerTime)
+	}
+	if !out.SectionDeadline.Equal(f.now.Add(30 * time.Second)) {
+		t.Fatal("время подготовки сократило срок раздела")
+	}
+	if timing := f.post(previewState(out.PreviewID)).Header().Get("Server-Timing"); timing != "" {
+		t.Fatalf("при повторном чтении вернулось время подготовки %q", timing)
+	}
+}
+
 func TestPreviewPermissions(t *testing.T) {
 	f := newPreviewFixture(t)
 	for _, cookie := range []string{"", "lms_portal_session"} {
