@@ -25,6 +25,7 @@ export default function ConfirmationDialog({ prompt }) {
     }
 
     const { title, message, cancel = 'Отмена', confirm, answer } = prompt
+    const hideCancel = cancel === null
     const accept = () => answer(true)
 
     function dismiss(event) {
@@ -39,7 +40,9 @@ export default function ConfirmationDialog({ prompt }) {
             <header id={titleId}>{title}</header>
             <p id={messageId}>{message}</p>
             <div className={styles.actions}>
-                <Button type="button" onClick={dismiss}>{cancel}</Button>
+                <Button type="button" onClick={dismiss} hidden={hideCancel}>
+                    {cancel}
+                </Button>
                 <Button type="button" onClick={accept}>{confirm}</Button>
             </div>
         </dialog>

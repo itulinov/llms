@@ -203,3 +203,30 @@ export function checkTestWrite(record, id, body) {
         throw new Error('В ответе сервера отсутствуют отправленные изменения.')
     }
 }
+
+export function checkPublication(response, record) {
+    const version = (record.published_version ?? 0) + 1
+    const valid = isTestUUID(response?.id) && response.test_id === record.id &&
+        response.version === version &&
+        response.source_revision === record.revision &&
+        response.restored_from_version_id === null &&
+        isTimestamp(response.published_at) && isTestUUID(response.published_by) &&
+        isText(response.published_by_login) && response.published_by_login.trim()
+    if (!valid) {
+        throw new Error('Не удалось подтвердить публикацию теста.')
+    }
+}
+
+export function checkPreviewStart(response, record) {
+    const state = response?.state
+    const question = state?.question
+    const valid = isText(response?.preview_id) && response.preview_id.trim() &&
+        isRevision(response.state_version) && isTimestamp(response.server_time) &&
+        state?.name === record.name && isText(question?.content) &&
+        record.sections.some(section => {
+            return section.items.some(item => item.id === question.item_id)
+        })
+    if (!valid) {
+        throw new Error('Не удалось прочитать данные предпросмотра.')
+    }
+}

@@ -1,10 +1,10 @@
 import React from "react"
-import Button from '../../Button'
 import RecordCard from '../../RecordCard'
 import CardHeader from '../../RecordCard/CardHeader'
 import CardMessage from '../../RecordCard/CardMessage'
 import ConfirmationDialog from '../../RecordCard/ConfirmationDialog'
 import { useTest } from '../useTest'
+import TestActions from './TestActions'
 import TestPanels from './TestPanels'
 import QuestionPicker from './TestStructure/QuestionPicker'
 import { getTestPages } from './helpers'
@@ -32,11 +32,7 @@ export default function TestCard(props) {
     const picker = model.picker && (
         <QuestionPicker {...model.picker} sections={card.sections} />
     )
-    const actions = (
-        <Button type="button" disabled={busy} onClick={model.addSection}>
-            + Новый раздел
-        </Button>
-    )
+    const actions = <TestActions model={model} />
 
     return (
         <RecordCard title={title} record={saved} onClose={onClose}

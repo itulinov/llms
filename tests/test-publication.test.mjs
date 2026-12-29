@@ -1,0 +1,393 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { getTestState, newTest } from '../admin/src/Tests/helpers.js'
+import {
+    closePreview,
+    createPublisher,
+    runTestAction
+} from '../admin/src/Tests/publication.js'
+import {
+    checkPreviewStart,
+    checkPublication
+} from '../admin/src/Tests/testResponse.js'
+import { createTestRequests } from '../admin/src/Tests/testSave.js'
+import {
+    preview,
+    publication,
+    publishedTest,
+    savedTest
+} from './test-publication-fixtures.mjs'
+
+function setup(t, saved = savedTest()) {
+    const requests = createTestRequests()
+    const { original, questions } = getTestState({ record: saved })
+    const calls = []
+    const errors = []
+    const prompts = []
+    const replies = []
+    const writes = []
+    const updates = []
+    const previews = []
+    const busy = []
+    const params = {
+        saved, card: original, questions, dirty: false,
+        publish: createPublisher(),
+        ask(prompt) {
+            prompts.push(prompt)
+            return true
+        },
+        onSaved: (result, changed) => writes.push({ ...result, changed }),
+        onRefresh: (record, message) => updates.push({ record, message }),
+        onPreview: result => previews.push(result),
+        onBusy: value => busy.push(value),
+        onError: problem => errors.push(problem)
+    }
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        const { method, signal, headers } = options
+        const key = headers['Idempotency-Key']
+        const body = options.body && JSON.parse(options.body)
+        calls.push({ url, method, key, body, signal })
+        const reply = replies.shift()
+        if (reply instanceof Error) {
+            throw reply
+        }
+        assert.ok(reply, 'Лишний запрос ' + url)
+        return reply
+    })
+    t.after(requests.abort)
+    const run = action => requests.run({ ...params, action }, runTestAction)
+    return {
+        saved, params, calls, prompts, replies, writes, updates, previews,
+        busy, errors, requests, run
+    }
+}
+
+function conflict(error, details = {}) {
+    return Response.json({ error, ...details }, { status: 409 })
+}
+
+test('Публикация передаёт редакции всего сохранённого состава', async t => {
+    const context = setup(t)
+    const { saved, params, calls, prompts, replies, updates, run } = context
+    const [main, practice] = saved.sections
+    const first = main.items[0].question_id
+    params.questions[first].revision = 7
+    params.questions.deleted = { revision: 1 }
+    const version = publication(saved)
+    const latest = publishedTest(savedTest())
+    latest.sections[0].items[0].question_revision = 7
+    replies.push(Response.json(version), Response.json(latest))
+    assert.equal(await run('publish'), true)
+    assert.equal(prompts.length, 1)
+    assert.match(prompts[0].title, /версию 1/)
+    assert.match(prompts[0].message, /Устный счёт.*редакция 6/)
+    assert.doesNotMatch(prompts[0].message, /Изменений/)
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].url, '/api/admin/tests/' + saved.id + '/publish')
+    assert.match(calls[0].key, /^[\da-f-]{36}$/)
+    assert.equal(calls[0].method, 'POST')
+    assert.deepEqual(calls[0].body, {
+        revision: 6, expected_published_version: null,
+        question_revisions: [
+            { question_id: first, revision: 7 },
+            { question_id: practice.items[0].question_id, revision: 1 },
+            { question_id: practice.items[1].question_id, revision: 2 }
+        ]
+    })
+    assert.equal(calls[1].method, 'GET')
+    const message = 'Опубликована версия 1'
+    assert.deepEqual(updates, [{ record: latest, message }])
+    assert.deepEqual(context.errors, [])
+})
+
+test('Отмена до записи и после неё останавливает выбранное действие', async t => {
+    const { params, saved, calls, replies, writes, run } = setup(t)
+    params.dirty = true
+    params.card.name = 'Новая редакция'
+    params.ask = () => false
+    assert.equal(await run('preview'), false)
+    assert.equal(await run('publish'), false)
+    assert.equal(calls.length, 0)
+    assert.equal(params.card.name, 'Новая редакция')
+    const record = { ...saved, revision: 7, name: params.card.name }
+    replies.push(Response.json(record))
+    params.ask = prompt => prompt.confirm === 'Сохранить и продолжить'
+    assert.equal(await run('publish'), false)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].method, 'PUT')
+    assert.deepEqual(writes, [{ record, written: true, changed: [] }])
+})
+
+test('Предпросмотр использует UUID и редакции проверенного POST', async t => {
+    const fresh = newTest()
+    const { params, calls, prompts, replies, previews, run } = setup(t, fresh)
+    const record = savedTest()
+    const { original, questions } = getTestState({ record })
+    Object.assign(params, { card: original, questions, dirty: true })
+    const started = preview(record)
+    replies.push(Response.json(record, { status: 201 }), Response.json(started))
+    assert.equal(await run('preview'), true)
+    assert.match(prompts[0].title, /перед предпросмотром/)
+    assert.equal(calls[0].key, fresh.createKey)
+    assert.equal(calls[0].url, '/api/admin/tests')
+    assert.equal(calls[1].url, '/api/admin/tests/' + record.id + '/preview')
+    assert.equal(calls[1].key, undefined)
+    const expected = Object.values(questions).map(({ id, revision }) => ({
+        question_id: id, revision
+    }))
+    assert.deepEqual(calls[1].body, {
+        action: 'start', revision: record.revision, question_revisions: expected
+    })
+    assert.deepEqual(previews, [started])
+})
+
+test('После PUT подтверждение и запрос используют новую редакцию', async t => {
+    const { params, saved, prompts, calls, replies, run } = setup(t)
+    params.dirty = true
+    params.card.name = 'Новый заголовок'
+    const updated = { ...saved, name: params.card.name, revision: 12 }
+    const record = publishedTest(updated)
+    record.has_unpublished_changes = true
+    const next = publication(record, 2)
+    replies.push(Response.json(record), Response.json(next), new TypeError())
+    assert.equal(await run('publish'), true)
+    assert.equal(calls[0].body.revision, 6)
+    assert.equal(calls[1].body.revision, 12)
+    assert.equal(calls[1].body.expected_published_version, 1)
+    assert.match(prompts[0].title, /перед публикацией/)
+    assert.match(prompts[1].title, /версию 2/)
+    assert.match(prompts[1].message, /Новый заголовок.*редакция 12/)
+})
+
+test('Ошибки записи и изменение вопросов исключают продолжение', async t => {
+    const context = setup(t)
+    const { params, saved, calls, replies, writes, errors, run } = context
+    params.dirty = true
+    params.card.name = ' '
+    assert.equal(await run('publish'), false)
+    assert.equal(calls.length, 0)
+    params.card.name = 'Правки'
+    const changed = savedTest()
+    changed.name = params.card.name
+    changed.revision++
+    changed.sections[0].items[0].question_revision++
+    replies.push(new TypeError(), Response.json(saved), Response.json(changed))
+    assert.equal(await run('publish'), false)
+    assert.equal(await run('preview'), false)
+    assert.equal(await run('publish'), false)
+    assert.equal(errors.length, 3)
+    assert.equal(writes.length, 1)
+    assert.deepEqual(writes[0].changed, ['01 «Сложение»'])
+    assert.deepEqual(calls.map(call => call.method), ['PUT', 'PUT', 'PUT'])
+})
+
+test('Восстановление потерянного POST не выпускает версию', async t => {
+    const { params, calls, replies, writes, run } = setup(t, newTest())
+    const record = savedTest()
+    params.dirty = true
+    params.card.name = 'Местные изменения'
+    replies.push(conflict('test_creation_conflict', { id: record.id }))
+    replies.push(Response.json(record))
+    assert.equal(await run('publish'), false)
+    assert.equal(calls.length, 2)
+    assert.equal(writes[0].keepDraft, true)
+    assert.equal(writes[0].written, false)
+})
+
+test('Конфликт редакции до и после записи требует нового действия', async t => {
+    const { params, saved, calls, replies, writes, run } = setup(t)
+    const latest = { ...saved, revision: 10 }
+    params.dirty = true
+    params.ask = prompt => prompt.confirm === 'Сохранить и продолжить'
+    replies.push(conflict('test_revision_conflict'))
+    assert.equal(await run('publish'), false)
+    assert.equal(writes.length, 0)
+    params.ask = () => true
+    replies.push(conflict('test_revision_conflict'), Response.json(latest))
+    assert.equal(await run('preview'), false)
+    assert.equal(writes[0].written, false)
+    params.dirty = false
+    replies.push(conflict('test_revision_conflict'), Response.json(latest))
+    assert.equal(await run('publish'), false)
+    assert.equal(writes[1].record.revision, 10)
+    assert.deepEqual(calls.map(call => call.method), [
+        'PUT', 'PUT', 'GET', 'POST', 'GET'
+    ])
+})
+
+test('Обрыв и неполный ответ сохраняют ключ до подтверждения', async t => {
+    const context = setup(t, publishedTest(savedTest()))
+    const { saved, calls, replies, prompts, updates, run } = context
+    const version = publication(saved, 2)
+    const latest = publishedTest(saved, 3)
+    replies.push(new TypeError(), Response.json({ ...version, version: 3 }))
+    replies.push(Response.json(version), Response.json(latest))
+    assert.equal(await run('publish'), false)
+    assert.equal(await run('publish'), false)
+    assert.equal(await run('publish'), true)
+    assert.equal(calls[0].key, calls[1].key)
+    assert.equal(calls[1].key, calls[2].key)
+    assert.match(prompts[0].message, /Изменений с последней публикации нет/)
+    assert.deepEqual(updates[0].record, latest)
+    assert.equal(updates[0].message, 'Опубликована версия 2')
+    replies.push(new TypeError())
+    assert.equal(await run('publish'), false)
+    assert.notEqual(calls[4].key, calls[0].key)
+    context.params.questions[saved.sections[0].items[0].question_id].revision++
+    replies.push(new TypeError())
+    assert.equal(await run('publish'), false)
+    assert.notEqual(calls[5].key, calls[4].key)
+})
+
+test('Конкурирующая публикация и занятый ключ обновляют карточку', async t => {
+    const { saved, calls, replies, updates, run } = setup(t)
+    for (const code of [
+        'test_published_version_conflict', 'test_publication_conflict'
+    ]) {
+        replies.push(conflict(code), Response.json(publishedTest(saved)))
+        assert.equal(await run('publish'), false)
+    }
+    assert.equal(updates.length, 2)
+    assert.equal(updates[0].record.published_version, 1)
+    assert.notEqual(calls[0].key, calls[2].key)
+    const methods = calls.map(call => call.method)
+    assert.deepEqual(methods, ['POST', 'GET', 'POST', 'GET'])
+})
+
+test('Конфликт вопросов показывает заголовки и первое размещение', async t => {
+    const { saved, replies, updates, writes, errors, run } = setup(t)
+    const changes = saved.sections[1].items.map(item => ({
+        question_id: item.question_id, title: item.question_title, revision: 4
+    }))
+    const details = { field: 'question_revisions', changed_questions: changes }
+    const latest = savedTest()
+    latest.sections[1].items[0].question_revision = 4
+    replies.push(conflict('test_question_revision_conflict', details))
+    replies.push(Response.json(latest))
+    assert.equal(await run('preview'), false)
+    assert.deepEqual(updates[0].record, latest)
+    assert.match(errors[0].message, /Умножение, Порядок действий/)
+    assert.equal(errors[0].field, 'sections[1].items[0].question_id')
+    replies.push(conflict('test_question_revision_conflict', details))
+    replies.push(Response.json({ ...latest, revision: 10 }))
+    assert.equal(await run('publish'), false)
+    assert.equal(updates.length, 1)
+    assert.equal(writes[0].record.revision, 10)
+    assert.equal(writes[0].written, false)
+})
+
+test('Ошибка готовности с UUID указывает нужный вопрос', async t => {
+    const { saved, replies, errors, run } = setup(t)
+    const item = saved.sections[1].items[1]
+    const problem = {
+        question_id: item.question_id, field: 'question.data',
+        message: 'Некорректный эталон'
+    }
+    replies.push(Response.json(problem, { status: 400 }))
+    assert.equal(await run('publish'), false)
+    assert.equal(errors[0].message, problem.message)
+    assert.equal(errors[0].field, 'sections[1].items[1].question_id')
+    const field = 'passing_percent'
+    replies.push(Response.json({ field }, { status: 400 }))
+    assert.equal(await run('preview'), false)
+    assert.equal(errors[1].field, field)
+})
+
+test('После публикации не заменяем конструктор чужой редакцией', async t => {
+    const { saved, replies, updates, run } = setup(t)
+    const latest = publishedTest({ ...saved, name: 'Чужой тест', revision: 20 })
+    replies.push(Response.json(publication(saved)), Response.json(latest))
+    assert.equal(await run('publish'), true)
+    assert.deepEqual(updates[0].record, publishedTest(saved))
+    assert.match(updates[0].message, /Опубликована версия 1.*Обновите/)
+})
+
+test('Запоздалый ответ и повторный ввод игнорируются', async t => {
+    const context = setup(t)
+    const { saved, params, requests, calls, replies, updates, run } = context
+    const delayed = Promise.withResolvers()
+    const sent = Promise.withResolvers()
+    replies.push(delayed.promise)
+    params.ask = () => {
+        sent.resolve()
+        return true
+    }
+    const pending = run('publish')
+    await sent.promise
+    assert.equal(await run('preview'), false)
+    assert.equal(await requests.save(params), false)
+    requests.abort()
+    delayed.resolve(Response.json(publication(saved)))
+    assert.equal(await pending, false)
+    assert.equal(calls.length, 1)
+    assert.ok(calls[0].signal.aborted)
+    assert.deepEqual(updates, [])
+    assert.deepEqual(context.errors, [])
+})
+
+test('Чужую или повреждённую выдачу сервера отклоняем', () => {
+    const saved = savedTest()
+    const version = publication(saved)
+    checkPublication(version, saved)
+    for (const patch of [
+        { id: null }, { test_id: crypto.randomUUID() }, { source_revision: 10 },
+        { published_by: 'admin' }, { published_by_login: null },
+        { restored_from_version_id: version.id }, { published_at: 'вчера' }
+    ]) {
+        assert.throws(() => checkPublication({ ...version, ...patch }, saved))
+    }
+    const start = preview(saved)
+    checkPreviewStart(start, saved)
+    for (const patch of [
+        { state: null }, { state_version: 0 }, { preview_id: '' },
+        { state: { ...start.state, question: { content: 'Чужой вопрос' } } }
+    ]) {
+        assert.throws(() => checkPreviewStart({ ...start, ...patch }, saved))
+    }
+})
+
+test('Закрытие после таймера сверяет состояние предпросмотра', async t => {
+    const { saved, requests, calls, replies } = setup(t)
+    const { signal } = requests
+    const path = 'tests/' + saved.id + '/preview'
+    const result = preview(saved)
+    const { preview_id } = result
+    const code = 'test_preview_state_conflict'
+    replies.push(conflict(code), Response.json({ preview_id, state_version: 3 }))
+    replies.push(new Response(null, { status: 204 }))
+    await closePreview(result, path, signal)
+    assert.deepEqual(calls.map(call => call.body), [
+        { action: 'close', preview_id, state_version: 1 },
+        { action: 'state', preview_id },
+        { action: 'close', preview_id, state_version: 3 }
+    ])
+    replies.push(conflict(code), Response.json({ preview_id: 'чужой' }))
+    await assert.rejects(closePreview(result, path, signal), { code })
+    replies.push(Response.json({}, { status: 410 }))
+    await closePreview(result, path, signal)
+    assert.equal(calls.length, 6)
+})
+
+test('Старый ответ и отказ от загрузки не меняют тест', async t => {
+    const { params, saved, replies, writes, updates, errors, run } = setup(t)
+    const code = 'test_published_version_conflict'
+    const older = { ...saved, revision: 1 }
+    replies.push(conflict(code), Response.json(older))
+    assert.equal(await run('publish'), false)
+    assert.match(errors[0].message, /устаревшая редакция/)
+    const newer = { ...saved, revision: 13 }
+    params.ask = prompt => prompt.confirm === 'Опубликовать'
+    replies.push(conflict(code), Response.json(newer))
+    assert.equal(await run('publish'), false)
+    assert.deepEqual(writes, [])
+    assert.deepEqual(updates, [])
+})
+
+test('Потеря сессии после выпуска сохраняет подтверждение версии', async t => {
+    const { saved, replies, errors, updates, run } = setup(t)
+    const result = publication(saved)
+    replies.push(Response.json(result), Response.json({}, { status: 401 }))
+    assert.equal(await run('publish'), false)
+    assert.equal(errors[0].status, 401)
+    assert.equal(updates[0].record.published_version, 1)
+})

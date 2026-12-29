@@ -4,6 +4,7 @@ import { useCardError } from '../RecordCard/useCardError.js'
 import {
     getSectionDraft,
     getTestDraft,
+    getTestQuestions,
     getTestState,
     isTestChanged,
     newTest,
@@ -26,6 +27,7 @@ import {
     getTestPages
 } from './TestCard/helpers.js'
 import { createTestRequests, readRelatedQuestions, readTest } from './testSave.js'
+import { usePublication } from './usePublication.js'
 
 function initialState(id, restored) {
     if (restored) {
@@ -56,6 +58,7 @@ export function useTest(props) {
     const locate = (form, field) => findTestField(form, field, card)
     const validation = useCardError(setPage, onUnauthorized, locate)
     const { reportError: onError, clearError, form, error, errorId } = validation
+    const actions = usePublication({ requests, getSaveParams, busy, prompt })
     useCardSnapshot({ entity: 'tests', saved, draft, page, questions })
 
     useEffect(() => {
@@ -181,22 +184,25 @@ export function useTest(props) {
         return Boolean(issue)
     }
 
-    function save(event) {
-        event?.preventDefault()
-        if (showInvalidField()) {
-            return false
-        }
-        const origin = document.activeElement
+    function getSaveParams(origin) {
         function ask(options) {
             return new Promise(resolve => {
                 function answer(confirmed) {
-                    setBusy(confirmed)
+                    setBusy(confirmed || options.cancel === null)
                     setPrompt(null)
                     resolve(confirmed)
                 }
                 setBusy(false)
                 setPrompt({ ...options, origin, answer })
             })
+        }
+
+        function onRefresh(record, message) {
+            const questions = getTestQuestions(record)
+            const incoming = { record, questions }
+            setState(previous => refreshTestQuestions(previous, incoming))
+            setNotice(message)
+            onSaved()
         }
 
         function apply(result, changed) {
@@ -225,14 +231,24 @@ export function useTest(props) {
                 setNotice('')
             }
         }
+        return {
+            saved, card, questions, dirty, ask,
+            onBusy: changeBusy, onSaved: apply, onError, onRefresh
+        }
+    }
+
+    function save(event) {
+        event?.preventDefault()
+        if (showInvalidField()) {
+            return false
+        }
+        const params = getSaveParams(document.activeElement)
         const closing = !event
-        return requests.current.save({
-            saved, card, questions, closing, ask,
-            onBusy: changeBusy, onSaved: apply, onError
-        })
+        return requests.current.save({ ...params, closing })
     }
 
     return {
+        ...actions,
         saved, card, draft, questions, update, save, busy, dirty,
         picker, openPicker, openQuestion,
         prompt, error, errorId, form, notice, showInvalidField,

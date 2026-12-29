@@ -137,6 +137,31 @@ export function getChangedQuestions(record, questions) {
     return changed
 }
 
+// В отдельном справочнике могут оставаться удалённые из черновика вопросы.
+// Отправляем только сохранённый состав с последними известными редакциями.
+export function getQuestionRevisions(record, questions) {
+    const revisions = []
+    for (const section of record.sections) {
+        for (const item of section.items) {
+            const { question_id, question_revision } = item
+            const known = questions?.[question_id]?.revision ?? 0
+            const revision = Math.max(known, question_revision)
+            revisions.push({ question_id, revision })
+        }
+    }
+    return revisions
+}
+
+export function getPlacementField(record, id) {
+    for (const [index, section] of record.sections.entries()) {
+        const row = section.items.findIndex(item => item.question_id === id)
+        if (row >= 0) {
+            return 'sections[' + index + '].items[' + row + '].question_id'
+        }
+    }
+    return null
+}
+
 export function mergeTestQuestions(previous, incoming) {
     const questions = { ...previous }
     for (const question of incoming) {
@@ -154,8 +179,10 @@ export function refreshTestQuestions(state, update) {
     const questions = mergeTestQuestions(state.questions, incoming)
     // Редакция теста не меняется при правках в банке. Поздний ответ
     // с прежней редакцией вопроса содержит и устаревшие показатели.
-    const current = update.record &&
+    const current = update.record && update.record.id === state.saved.id &&
         update.record.revision === state.saved.revision &&
+        (update.record.published_version ?? 0) >=
+            (state.saved.published_version ?? 0) &&
         incoming.every(row => row.revision === questions[row.id].revision)
     const saved = current ? update.record : state.saved
     return { ...state, saved, questions }
