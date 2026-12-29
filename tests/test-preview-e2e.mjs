@@ -276,6 +276,23 @@ async function questionTimeout(view, multiple) {
     assert.ok(await view.getByRole('checkbox').first().isDisabled())
 }
 
+async function otherQuestionTimeout(view, gap) {
+    await click(view, 'Пройти ещё раз', 'start')
+    await click(view, 'Позиция 3, без ответа')
+    const pending = waitForAction(view.page(), 'state')
+    const back = await click(view, 'Позиция 1, без ответа')
+    const input = view.getByRole('textbox')
+    await input.fill('метр')
+    const refreshed = await readAction(pending)
+    assert.equal(refreshed.state_version, back.state_version + 1)
+    assert.equal(refreshed.question_deadline, back.question_deadline)
+    assert.deepEqual(refreshed.state.section_expired, [false, false, true, false])
+    await button(view, 'Позиция 3, без ответа, время истекло').waitFor()
+    assert.equal(await input.inputValue(), 'метр')
+    const accepted = await click(view, 'Ответить', 'attempt')
+    checkAttempts(accepted, gap, 1, true, { text: 'метр' })
+}
+
 async function mixedWalkthrough(page, { card, bank }) {
     const [gap, number, multiple, choice] = bank
     await page.reload()
@@ -319,7 +336,10 @@ async function mixedWalkthrough(page, { card, bank }) {
     await view.getByText('Содержит «метр»').waitFor()
     await view.getByText('От -2,000001 до -1 включительно').waitFor()
     await view.getByText(number.data.feedback.explanation).waitFor()
+    await otherQuestionTimeout(view, gap)
     await page.keyboard.press('Escape')
+    const prompt = page.getByRole('dialog', { name: 'Закрыть предпросмотр?' })
+    await button(prompt, 'Закрыть').click()
     await view.waitFor({ state: 'hidden' })
     await closeCard(page)
 }

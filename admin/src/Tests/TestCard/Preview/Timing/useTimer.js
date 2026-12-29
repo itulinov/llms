@@ -12,6 +12,8 @@ export function useTimer(response, refresh, disabled) {
         const active = deadlines.filter(Boolean)
         const start = Date.parse(response.server_time)
         const limits = active.map(end => Date.parse(end) - start)
+        const other = response.otherDeadlines?.[0]?.deadline
+        const refreshAt = other ? Date.parse(other) - start : Infinity
         let timer
 
         function stop() {
@@ -24,7 +26,7 @@ export function useTimer(response, refresh, disabled) {
             const elapsed = performance.now() - response.timerOrigin
             const next = getRemaining(response, elapsed)
             setRemaining(next)
-            if (next.expired || !limits.length) {
+            if (next.expired || (!limits.length && !other)) {
                 stop()
                 // Пока идёт запрос, поля уже заблокированы. После ответа
                 // проверим сроки снова, не запуская параллельный state.
@@ -36,9 +38,12 @@ export function useTimer(response, refresh, disabled) {
 
             // У трёх таймеров могут различаться доли секунды.
             const delays = limits.map(end => (end - elapsed) % 1000 || 1000)
-            const nearest = Math.min(...delays)
+            const nearest = Math.min(refreshAt - elapsed, ...delays)
             const delay = Math.ceil(nearest)
-            timer = setTimeout(tick, delay)
+            // Срок другого вопроса может превышать предел setTimeout
+            // в миллисекундах, когда на экране нет секундного отсчёта.
+            const timeout = Math.min(delay, 2147483647)
+            timer = setTimeout(tick, timeout)
         }
 
         document.addEventListener('visibilitychange', tick)

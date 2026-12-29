@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { closePreview } from '../../publication.js'
 import {
     getAttempt,
+    getOtherDeadlines,
     getTimerOrigin,
     getTransition,
     readPreview,
@@ -74,7 +75,8 @@ export function usePreview(session) {
             }
             const now = performance.now()
             const timerOrigin = getTimerOrigin(response, data, sentAt, now)
-            setResponse({ ...data, timerOrigin })
+            const otherDeadlines = getOtherDeadlines(response, data)
+            setResponse({ ...data, timerOrigin, otherDeadlines })
         } catch (problem) {
             if (signal.aborted) {
                 return

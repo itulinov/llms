@@ -683,6 +683,43 @@ async function pauseClock(page) {
     await page.clock.pauseAt(new Date(Date.now() + 10000))
 }
 
+async function overlappingClocks(browser) {
+    const context = await open(browser)
+    const { view, page, calls, replies, record } = context
+    const display = { ...record.data.display, show_timer: false }
+    const first = withClock(step(context, 1, 0, [], { display }), 5)
+    function current(version, now, answers = []) {
+        const used = answers.length ? 1 : 0
+        const data = attemptStep(context, version, 2, answers, used)
+        const response = withClock(data, 8, now)
+        response.state.display = display
+        response.state.section_expired[0] = now >= 5
+        return response
+    }
+
+    await pauseClock(page)
+    await go(context, 'Начать', first)
+    await page.clock.fastForward(3000)
+    await go(context, 'Позиция 3, без ответа', current(2, 3))
+    assert.equal(await view.getByRole('timer').count(), 0)
+    const input = view.getByRole('textbox')
+    await input.fill(gap.text)
+    replies.push(current(3, 5))
+    await page.clock.fastForward(1999)
+    assert.equal(calls.length, 2)
+    await page.clock.fastForward(1)
+    await button(view, 'Позиция 1, без ответа, время истекло').waitFor()
+    assert.deepEqual(calls.slice(2), [{ action: 'state', preview_id: 'first' }])
+    assert.equal(await input.inputValue(), gap.text)
+    assert.ok(await input.evaluate(node => node === document.activeElement))
+    assert.equal(await view.getByRole('alert').count(), 0)
+    await page.clock.fastForward(2900)
+    await submitAttempt(context, current(4, 7.9, [null, null, gap]))
+    await page.keyboard.press('Escape')
+    await button(dialog(page, 'Закрыть предпросмотр?'), 'Закрыть').click()
+    await close(context)
+}
+
 async function hintsAndTimers(browser) {
     const context = await open(browser)
     const { view, page, calls, replies } = context
@@ -1118,6 +1155,8 @@ try {
     console.log('PASS Firefox: подсказка, возврат к вопросу и три таймера')
     await hiddenQuestionClock(browser)
     console.log('PASS Firefox: скрытый таймер при возврате на вкладку')
+    await overlappingClocks(browser)
+    console.log('PASS Firefox: истечение срока другой позиции без потери ввода')
     await delayedAttempt(browser)
     console.log('PASS Firefox: истечение времени во время отправки попытки')
     await delayedRecovery(browser)

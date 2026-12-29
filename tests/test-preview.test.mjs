@@ -6,6 +6,7 @@ import {
     formatTime,
     getAttempt,
     getNavigation,
+    getOtherDeadlines,
     getRemaining,
     getTimerOrigin,
     getTransition,
@@ -516,6 +517,38 @@ test('Истёкший вопрос не перезапускает запрос
     assert.deepEqual(getRemaining(data, 0), {
         test: 0, section: 0, question: 0, expired: true
     })
+})
+
+test('Сроки других позиций действуют только в текущем разделе', () => {
+    const first = preview(savedTest())
+    first.question_deadline = '2026-12-29T10:00:06Z'
+    const second = {
+        ...first, state: { ...first.state, position: 2 },
+        question_deadline: '2026-12-29T10:00:03.125Z'
+    }
+    second.otherDeadlines = getOtherDeadlines(first, second)
+    const third = preview(savedTest())
+    third.state.position = 3
+    third.state.section_expired = [false, false, false]
+    third.otherDeadlines = getOtherDeadlines(second, third)
+    assert.equal(getRemaining(third, 3124).expired, false)
+    assert.deepEqual(getRemaining(third, 3125), {
+        test: null, section: null, question: null, expired: true
+    })
+    const back = getOtherDeadlines(third, second)
+    assert.deepEqual(back, second.otherDeadlines)
+    const refreshed = {
+        ...third, state_version: 4, server_time: second.question_deadline,
+        state: { ...third.state, section_expired: [false, true, false] }
+    }
+    refreshed.otherDeadlines = getOtherDeadlines(third, refreshed)
+    assert.equal(getRemaining(refreshed, 2874).expired, false)
+    assert.equal(getRemaining(refreshed, 2875).expired, true)
+    const next = { ...third, state: { ...third.state, section_number: 2 } }
+    assert.deepEqual(getOtherDeadlines(refreshed, next), [])
+    const restarted = { ...first, preview_id: 'new' }
+    assert.deepEqual(getOtherDeadlines(third, restarted), [])
+    assert.deepEqual(getOtherDeadlines(third, { result: {} }), [])
 })
 
 test('Запоздавший ответ не продлевает индивидуальный срок', () => {

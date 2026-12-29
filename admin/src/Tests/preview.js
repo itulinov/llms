@@ -168,6 +168,27 @@ export function getNavigation(state, input) {
     }
 }
 
+// API выдаёт срок только текущей позиции, но истечение любого срока
+// в разделе меняет state_version. Первым держим ближайший из остальных.
+export function getOtherDeadlines(previous, response) {
+    const { state } = response
+    if (!previous?.state || !state ||
+        previous.preview_id !== response.preview_id ||
+        previous.state.section_number !== state.section_number) {
+        return []
+    }
+
+    const { position, time_expired } = previous.state
+    const deadline = previous.question_deadline
+    const known = previous.otherDeadlines ?? []
+    const timers = deadline && !time_expired
+        ? [...known, { position, deadline }]
+        : known
+    const active = timers.filter(timer => timer.position !== state.position &&
+        !state.section_expired?.[timer.position - 1])
+    return active.sort((a, b) => Date.parse(a.deadline) - Date.parse(b.deadline))
+}
+
 // Запоздалый state после обрыва не продлевает срок даже при прежней версии.
 // Сверяем часы заново, если сервер не подтвердил уже наступивший при
 // отправке запроса тайм-аут. Иначе тот же срок запустит ещё один запрос.
@@ -202,7 +223,8 @@ export function getRemaining(response, elapsed) {
     const question = remaining(response.question_deadline)
     // Сервер возвращает прежний срок и после блокировки вопроса.
     const due = question === 0 && !response.state?.time_expired
-    const expired = test === 0 || section === 0 || due
+    const other = remaining(response.otherDeadlines?.[0]?.deadline)
+    const expired = test === 0 || section === 0 || due || other === 0
     return { test, section, question, expired }
 }
 
