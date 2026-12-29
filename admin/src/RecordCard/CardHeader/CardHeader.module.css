@@ -40,6 +40,7 @@
 }
 .actions {
     display: flex;
+    flex-wrap: wrap;
     min-height: 44px;
     border-bottom: 1px solid #d5deef;
 }
@@ -65,15 +66,15 @@
     overflow-wrap: anywhere;
 }
 .messages:not(:empty) {
+    flex-basis: min(220px, 100%);
     padding: 6px 16px;
 }
 .messages [role='alert'] {
     color: #ac3434;
+    max-height: 20dvh;
+    overflow: auto;
 }
 @media (max-width: 520px) {
-    .actions {
-        flex-wrap: wrap;
-    }
     .actions > button {
         min-height: 43px;
     }

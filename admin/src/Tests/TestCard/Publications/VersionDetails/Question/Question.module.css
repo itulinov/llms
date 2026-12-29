@@ -1,0 +1,12 @@
+.question {
+    padding-top: 12px;
+    border-top: 1px solid #d5deef;
+}
+
+.question p {
+    margin-block: 6px;
+}
+
+.question dl {
+    grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr));
+}

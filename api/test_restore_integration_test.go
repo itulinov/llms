@@ -1,0 +1,252 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func testPostgresRestore(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	store := pgTestStore{pool}
+	author, editor := versionAdmins(t, ctx, store)
+	t.Run("History", func(t *testing.T) { testRestoreHistory(t, ctx, store, author, editor) })
+	t.Run("Conflicts", func(t *testing.T) { testRestoreConflicts(t, ctx, store, author) })
+	t.Run("Damaged", func(t *testing.T) { testRestoreDamaged(t, ctx, store, author) })
+	t.Run("Concurrent", func(t *testing.T) { testConcurrentRestore(t, ctx, store, author, editor) })
+	t.Run("SharedKey", func(t *testing.T) { testConcurrentRestoreKey(t, ctx, store, author) })
+}
+
+func restoreRequest(admin questionAdmin, id string, version, expected int, key string) func(context.Context) *httptest.ResponseRecorder {
+	path := fmt.Sprintf("%s/%s/versions/%d/restore", testsPath, id, version)
+	body := fmt.Appendf(nil, `{"expected_published_version":%d}`, expected)
+	return func(ctx context.Context) *httptest.ResponseRecorder {
+		return admin.requestWithKey(ctx, "POST", path, body, key)
+	}
+}
+
+func publishForRestore(t *testing.T, ctx context.Context, admin questionAdmin, card *testCard, key string) testPublication {
+	t.Helper()
+	in := testPublishInput{snapshotRevisions: expectedSnapshot(card), ExpectedPublishedVersion: card.PublishedVersion}
+	return questionResult[testPublication](t, publicationRequest(t, admin, card.ID, key, in)(ctx), 201)
+}
+
+// Завершённое назначение относится к первой версии, ожидающее — к третьей.
+// В ответе сохраняем исходную редакцию вопроса и баллы первой публикации.
+func seedRestoreAssignments(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id string) {
+	t.Helper()
+	_, err := pool.Exec(ctx, `
+		WITH person AS (INSERT INTO collaborators(lastname) VALUES ('Петров') RETURNING id)
+		INSERT INTO test_assignments(test_id, test_version_id, collaborator_id, source_type, creation_method, assignment_key)
+			SELECT v.test_id, v.id, p.id, 'manual', 'manual', CASE v.version WHEN 1 THEN 'done' ELSE 'pending' END
+			FROM test_versions v CROSS JOIN person p WHERE v.test_id=$1 AND v.version IN (1,3);
+		UPDATE test_assignments SET status='in_progress', started_at=now() WHERE assignment_key='done';
+		INSERT INTO test_assignment_answers(assignment_id, question_id, question_revision, section_id, item_id,
+			position, max_score, score, is_correct, started_at, answered_at, answer)
+			SELECT a.id, (item->>'question_id')::uuid, (item->>'question_revision')::bigint,
+				(v.data #>> '{sections,0,id}')::uuid, (item->>'id')::uuid, 1,
+				(item->>'effective_points')::numeric, (item->>'effective_points')::numeric, true, now(), now(),
+				jsonb_build_object('schema_version', 1, 'text', item #>> '{question,data,answers,0,text}')
+			FROM test_assignments a JOIN test_versions v ON v.id=a.test_version_id
+			CROSS JOIN LATERAL (SELECT v.data #> '{sections,0,items,0}' AS item) issued
+			WHERE a.assignment_key='done';
+		UPDATE test_assignments a SET status='completed', finished_at=now(), finish_reason='submitted',
+			score=r.score, max_score=r.max_score, score_percent=100, is_passed=true, grade='Отлично'
+			FROM test_assignment_answers r WHERE a.id=r.assignment_id AND a.assignment_key='done';`,
+		pgx.QueryExecModeSimpleProtocol, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func restoreState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id string) string {
+	t.Helper()
+	var state string
+	err := pool.QueryRow(ctx, `SELECT jsonb_build_array(
+		(SELECT jsonb_agg(v ORDER BY version) FROM test_versions v WHERE test_id=$1 AND version<=3),
+		(SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a WHERE test_id=$1),
+		(SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
+		(SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s WHERE test_id=$1),
+		(SELECT jsonb_agg(q ORDER BY question_id, question_revision) FROM v_test_question_statistics q)
+	)::text WHERE EXISTS (SELECT FROM v_test_results WHERE test_id=$1 AND version=1 AND is_passed AND score=9.8765)
+		AND EXISTS (SELECT FROM v_test_assignments WHERE test_id=$1 AND version=3 AND status='assigned')
+		AND EXISTS (SELECT FROM v_test_question_statistics WHERE correct_count=1)`, id).Scan(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func testRestoreHistory(t *testing.T, ctx context.Context, store pgTestStore, author, editor questionAdmin) {
+	card, q := singleSnapshotTest(t, ctx, store, author)
+	first := publishForRestore(t, ctx, author, card, card.ID)
+	current := getBuilderCard(t, ctx, author, card.ID)
+	current.Name = "Новая редакция теста"
+	current = putBuilderCard(t, ctx, author, current)
+	second := publishForRestore(t, ctx, author, &current, first.ID)
+	q.Content, q.DefaultPoints = ptr("Другая формулировка"), "18.1250"
+	q.Data = validationInput(questionGapFill, textElement(answerID1, "Новый ответ"), "").Data
+	q = editor.save(t, ctx, q)
+	current = getBuilderCard(t, ctx, editor, card.ID)
+	third := publishForRestore(t, ctx, author, &current, second.ID)
+	seedRestoreAssignments(t, ctx, store.pool, card.ID)
+	q.Status, q.Confirmation = questionArchive, &questionConfirmation{TestsCount: 1}
+	q = editor.save(t, ctx, q)
+	current = getBuilderCard(t, ctx, editor, card.ID)
+	before := restoreState(t, ctx, store.pool, card.ID)
+
+	var editorID string
+	if err := store.pool.QueryRow(ctx, "SELECT id::text FROM accounts WHERE login=$1", editor.login).Scan(&editorID); err != nil {
+		t.Fatal(err)
+	}
+	call := restoreRequest(editor, card.ID, 1, 3, answerID1)
+	w := call(ctx)
+	fourth := questionResult[testPublication](t, w, 201)
+	checkBuilderJSON(t, fourth, w.Body.String())
+	if fourth.Version != 4 || fourth.TestID != card.ID || fourth.SourceRevision != first.SourceRevision ||
+		fourth.SourceRevision == current.Revision || fourth.RestoredFromVersionID == nil || *fourth.RestoredFromVersionID != first.ID ||
+		fourth.ID != creationID("test_versions", editorID, answerID1).String() ||
+		fourth.PublishedBy != editorID || fourth.PublishedByLogin != editor.login ||
+		!fourth.PublishedAt.After(third.PublishedAt) {
+		t.Fatalf("неверные метаданные восстановления: %s", w.Body)
+	}
+	current.PublishedVersion, current.PublishedAt = &fourth.Version, &fourth.PublishedAt
+	current.HasUnpublishedChanges = true
+	if !reflect.DeepEqual(current, getBuilderCard(t, ctx, editor, card.ID)) || !reflect.DeepEqual(q, author.read(t, ctx, q.ID)) {
+		t.Fatal("восстановление изменило конструктор, банк вопросов или признаки изменений")
+	}
+
+	// Восстанавливаем саму копию после выхода ещё одной версии.
+	questionResult[testPublication](t, restoreRequest(author, card.ID, 2, 4, answerID1)(ctx), 201)
+	sixth := questionResult[testPublication](t, restoreRequest(author, card.ID, 4, 5, answerID2)(ctx), 201)
+	if sixth.Version != 6 || sixth.RestoredFromVersionID == nil || *sixth.RestoredFromVersionID != fourth.ID {
+		t.Fatalf("потерян непосредственный источник восстановления: %+v", sixth)
+	}
+	if retry := questionResult[testPublication](t, call(ctx), 201); !reflect.DeepEqual(retry, fourth) {
+		t.Fatal("повтор после последующих восстановлений вернул другую публикацию")
+	}
+	checkPublicationCount(t, ctx, store.pool, card.ID, 6)
+	var copies []int32
+	err := store.pool.QueryRow(ctx, `SELECT array_agg(v.version ORDER BY v.version)
+		FROM test_versions v JOIN test_versions src ON src.id=$1 AND v.test_id=src.test_id
+		WHERE v.data=src.data AND v.source_revision=src.source_revision`, first.ID).Scan(&copies)
+	if err != nil || !slices.Equal(copies, []int32{1, 4, 6}) {
+		t.Fatalf("первоначальный снимок с эталоном и баллами ожидался в версиях 1, 4 и 6, получены %v: %v", copies, err)
+	}
+	if before != restoreState(t, ctx, store.pool, card.ID) {
+		t.Fatal("изменились прежние публикации, назначения, ответы, результаты или статистика")
+	}
+}
+
+func testRestoreConflicts(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) {
+	card, _ := singleSnapshotTest(t, ctx, store, author)
+	first := publishForRestore(t, ctx, author, card, card.ID)
+	card.PublishedVersion = &first.Version
+	second := publishForRestore(t, ctx, author, card, first.ID)
+	other, _ := singleSnapshotTest(t, ctx, store, author)
+	latest := publishForRestore(t, ctx, author, other, other.ID)
+
+	post := func(id string, source, expected int, key string) *httptest.ResponseRecorder {
+		return restoreRequest(author, id, source, expected, key)(ctx)
+	}
+	checkQuestionHTTPError(t, post(snapshotTestID, 1, 2, second.ID), 404, "test_not_found", "id")
+	// У другого теста существует только первая версия.
+	checkQuestionHTTPError(t, post(other.ID, 2, 1, second.ID), 404, "test_version_not_found", "version")
+	checkQuestionHTTPError(t, post(card.ID, 1, 1, second.ID), 409, "test_published_version_conflict", "expected_published_version")
+	checkPublicationCount(t, ctx, store.pool, card.ID, 2)
+	questionResult[testPublication](t, post(card.ID, 1, 2, second.ID), 201)
+	for _, w := range []*httptest.ResponseRecorder{
+		post(card.ID, 2, 2, second.ID),
+		post(card.ID, 1, 3, second.ID),
+		post(other.ID, 1, 2, second.ID),
+		post(card.ID, 1, 1, first.ID),
+		publicationRequest(t, author, card.ID, second.ID, testPublishInput{
+			snapshotRevisions: expectedSnapshot(card), ExpectedPublishedVersion: &second.Version,
+		})(ctx),
+	} {
+		checkQuestionHTTPError(t, w, 409, "test_publication_conflict", "Idempotency-Key")
+	}
+	checkPublicationCount(t, ctx, store.pool, card.ID, 3)
+	checkPublicationCount(t, ctx, store.pool, other.ID, 1)
+	// Прямой запрос API допускает в качестве источника и последнюю версию.
+	restored := questionResult[testPublication](t, post(other.ID, 1, 1, latest.ID), 201)
+	if restored.Version != 2 || restored.RestoredFromVersionID == nil || *restored.RestoredFromVersionID != latest.ID {
+		t.Fatal("не удалось скопировать последнюю версию")
+	}
+}
+
+func testRestoreDamaged(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) {
+	card, _ := singleSnapshotTest(t, ctx, store, author)
+	first := publishForRestore(t, ctx, author, card, card.ID)
+	codes := insertDamagedVersions(t, ctx, store.pool, first)
+	latest := len(codes) + 1
+	for i, code := range codes {
+		w := restoreRequest(author, card.ID, i+2, latest, first.ID)(ctx)
+		checkQuestionHTTPError(t, w, 400, code, "version")
+		if strings.Contains(w.Body.String(), "Секрет") || strings.Contains(w.Body.String(), "Эталон") {
+			t.Fatalf("ошибка восстановления раскрывает содержимое снимка: %s", w.Body)
+		}
+	}
+	checkPublicationCount(t, ctx, store.pool, card.ID, latest)
+	// Ошибки не занимают ключ и не мешают восстановлению целой версии.
+	got := questionResult[testPublication](t, restoreRequest(author, card.ID, 1, latest, first.ID)(ctx), 201)
+	if got.Version != latest+1 || got.RestoredFromVersionID == nil || *got.RestoredFromVersionID != first.ID {
+		t.Fatalf("не удалось восстановить исправную версию: %+v", got)
+	}
+}
+
+func testConcurrentRestore(t *testing.T, ctx context.Context, store pgTestStore, author, editor questionAdmin) {
+	card, _ := singleSnapshotTest(t, ctx, store, author)
+	first := publishForRestore(t, ctx, author, card, card.ID)
+	card.PublishedVersion = &first.Version
+	second := publishForRestore(t, ctx, author, card, first.ID)
+
+	const lock = "SELECT id FROM tests WHERE id=$1 FOR UPDATE"
+	call := restoreRequest(editor, card.ID, 1, 2, second.ID)
+	results := blockedRequests(t, ctx, store.pool, lock, []any{card.ID}, call, call)
+	third := questionResult[testPublication](t, results[0], 201)
+	if got := questionResult[testPublication](t, results[1], 201); third.Version != 3 || !reflect.DeepEqual(got, third) {
+		t.Fatal("одновременный повтор восстановления вернул разные публикации")
+	}
+	checkPublicationCount(t, ctx, store.pool, card.ID, 3)
+
+	in := testPublishInput{snapshotRevisions: expectedSnapshot(card), ExpectedPublishedVersion: &third.Version}
+	results = blockedRequests(t, ctx, store.pool, lock, []any{card.ID},
+		publicationRequest(t, author, card.ID, third.ID, in), restoreRequest(editor, card.ID, 2, 3, third.ID))
+	if results[0].Code != 201 {
+		slices.Reverse(results)
+	}
+	winner := questionResult[testPublication](t, results[0], 201)
+	if winner.Version != 4 || winner.TestID != card.ID {
+		t.Fatalf("неверная публикация после конкурентной записи: %+v", winner)
+	}
+	checkQuestionHTTPError(t, results[1], 409, "test_published_version_conflict", "expected_published_version")
+	checkPublicationCount(t, ctx, store.pool, card.ID, 4)
+}
+
+func testConcurrentRestoreKey(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) {
+	card, _ := singleSnapshotTest(t, ctx, store, author)
+	first := publishForRestore(t, ctx, author, card, card.ID)
+	card.PublishedVersion = &first.Version
+	second := publishForRestore(t, ctx, author, card, first.ID)
+	other, _ := singleSnapshotTest(t, ctx, store, author)
+	source := publishForRestore(t, ctx, author, other, other.ID)
+
+	// Незавершённая публикация другого теста ещё не видна при проверке
+	// повтора. Восстановление ждёт её фиксации на уникальном индексе id.
+	operation := creationID("test_versions", first.PublishedBy, second.ID)
+	results := blockedRequests(t, ctx, store.pool, `INSERT INTO test_versions
+		(id, test_id, version, source_revision, published_by, published_by_login, data)
+		SELECT $1, test_id, 2, source_revision, published_by, published_by_login, data
+		FROM test_versions WHERE id=$2`, []any{operation, source.ID},
+		restoreRequest(author, card.ID, 1, 2, second.ID))
+	checkQuestionHTTPError(t, results[0], 409, "test_publication_conflict", "Idempotency-Key")
+	checkPublicationCount(t, ctx, store.pool, card.ID, 2)
+	checkPublicationCount(t, ctx, store.pool, other.ID, 2)
+}

@@ -1,0 +1,39 @@
+.row[aria-current] {
+    background: #edf3ff;
+}
+
+.row[aria-current] td:first-child {
+    color: #294dce;
+    font-weight: 600;
+}
+
+.row button {
+    margin: 0;
+    padding: 7px 8px;
+    border: 1px solid #bac8db;
+    border-radius: 3px;
+    background: white;
+    color: #295cb5;
+    font: inherit;
+}
+
+.row button:hover {
+    background: #e6eeff;
+}
+
+@container (min-width: 761px) {
+    .row td:last-child {
+        width: 1%;
+        white-space: nowrap;
+    }
+
+    .row button + button {
+        margin-left: 8px;
+    }
+}
+
+@container (max-width: 760px) {
+    .row button {
+        min-height: 40px;
+    }
+}

@@ -17,7 +17,7 @@ const publishedLabel = 'Версия 4 от 22.12.2026'
 const title = 'Охрана труда'
 const pages = [
     'Общие сведения', 'Отображение', 'Разделы', 'Основной',
-    'Структура теста', 'Шкалы', 'Описание'
+    'Структура теста', 'Шкалы', 'Описание', 'Публикации'
 ]
 
 function fixture() {
@@ -223,6 +223,14 @@ async function checkCreate(browser) {
     const save = button(card, 'Сохранить')
     const finish = button(card, 'Сохранить и закрыть')
     const add = button(card, '+ Новый раздел')
+    const preview = button(card, 'Предпросмотр')
+    const publish = button(card, 'Опубликовать')
+    const controls = [save, finish, add, preview, publish]
+    const actions = card.locator('header button:not([aria-label])')
+    assert.deepEqual(await actions.allTextContents(), [
+        'Сохранить', 'Сохранить и закрыть', '+ Новый раздел',
+        'Предпросмотр', 'Опубликовать'
+    ])
     const status = card.getByRole('combobox', { name: 'Статус' })
     const access = card.getByRole('checkbox', {
         name: 'Открытый тест (самостоятельное назначение)'
@@ -239,11 +247,13 @@ async function checkCreate(browser) {
         await tab.click()
         assert.equal(await tab.getAttribute('aria-current'), 'page')
         assert.equal(await save.getAttribute('form'), id)
-        for (const control of [save, finish, add]) {
+        for (const control of controls) {
             assert.ok(await control.isVisible())
             assert.ok(await control.isEnabled())
         }
     }
+    const hint = 'Сохраните тест, чтобы увидеть историю публикаций.'
+    await card.getByText(hint).waitFor()
     await checkGuard(page, false)
     await finish.click()
     await checkError(card, 'Название', /Заполните название/)
@@ -282,7 +292,7 @@ async function checkCreate(browser) {
     await save.click()
     await sent
     try {
-        for (const control of [save, finish, add]) {
+        for (const control of controls) {
             assert.ok(await control.isDisabled())
         }
         await page.keyboard.press('Escape')

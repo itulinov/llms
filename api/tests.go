@@ -21,6 +21,25 @@ func isTestWrite(r *http.Request) bool {
 	return r.Method == http.MethodPut && ok && questionUUID.MatchString(id)
 }
 
+// До ServeMux проверяем границы сегментов, включая экранированные слеши.
+func isTestAction(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	path, ok := strings.CutPrefix(r.URL.EscapedPath(), testsPath+"/")
+	id, action, found := strings.Cut(path, "/")
+	return ok && found && questionUUID.MatchString(id) && (action == "publish" || action == "preview")
+}
+
+func testPathID(w http.ResponseWriter, r *http.Request) string {
+	id := r.PathValue("id")
+	if !questionUUID.MatchString(id) {
+		writeTestError(w, invalidTestField("id", "Требуется полный UUID теста"))
+		return ""
+	}
+	return strings.ToLower(id)
+}
+
 type testListItem struct {
 	ID                     string      `json:"id"`
 	Code                   *string     `json:"code"`
@@ -90,9 +109,8 @@ func registerTests(mux *http.ServeMux, a *authService, store testStore) {
 	})
 	handleCard := func(method string, action func(*http.Request, string) (*testCard, error)) {
 		handle(method+" "+testsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
-			id := r.PathValue("id")
-			if !questionUUID.MatchString(id) {
-				writeTestError(w, invalidTestField("id", "Требуется полный UUID теста"))
+			id := testPathID(w, r)
+			if id == "" {
 				return
 			}
 			card, err := action(r, id)
@@ -141,8 +159,8 @@ func testListHandler[T any](list func(context.Context, string, int, int) (testPa
 
 type testConflict struct {
 	testError
-	ID         string `json:"id,omitempty"`
-	QuestionID string `json:"question_id,omitempty"`
+	ID               string                `json:"id,omitempty"`
+	ChangedQuestions []changedTestQuestion `json:"changed_questions,omitempty"`
 }
 
 func writeTestError(w http.ResponseWriter, err error) {

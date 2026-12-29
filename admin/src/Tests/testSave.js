@@ -44,14 +44,19 @@ export async function readRelatedQuestions(saved, item, signal) {
     return { questions: { [id]: question } }
 }
 
-async function resolveConflict(id, minimum, ask, signal) {
-    const reload = await ask({
+export function getReloadPrompt() {
+    return {
         title: 'Тест был изменён другим пользователем',
-        message: 'Ваши изменения не сохранены. Загрузка актуальной версии ' +
-            'заменит их данными с сервера.',
+        message: 'Загрузка актуальной версии заменит содержимое карточки ' +
+            'данными с сервера.',
         cancel: 'Вернуться к редактированию',
         confirm: 'Загрузить актуальную версию'
-    })
+    }
+}
+
+export async function resolveConflict(id, minimum, ask, signal) {
+    const prompt = getReloadPrompt()
+    const reload = await ask(prompt)
     if (!reload) {
         return {}
     }
@@ -105,52 +110,69 @@ async function writeTest({ saved, card, ask }, signal) {
     }
 }
 
-// У каждого экземпляра карточки свой сигнал. Блокируем повторный submit
-// синхронно, в том числе пока пользователь принимает решение о перезагрузке.
+// Только подтверждённая запись даёт редакцию для следующего действия.
+// Восстановление после POST и перезагрузка обновляют лишь саму карточку.
+export async function saveTest(params, signal) {
+    const result = await writeTest(params, signal)
+    if (signal.aborted || !result.record) {
+        return null
+    }
+    const changed = result.written
+        ? getChangedQuestions(result.record, params.questions)
+        : []
+    params.onSaved(result, changed)
+    if (!result.written) {
+        return null
+    }
+    return { record: result.record, changed }
+}
+
+async function saveCard(params, signal) {
+    const result = await saveTest(params, signal)
+    if (!result || signal.aborted) {
+        return false
+    }
+    if (params.closing && result.changed.length) {
+        const names = result.changed.join('\n')
+        const close = await params.ask({
+            title: 'Изменились связанные вопросы',
+            message: 'Тест сохранён. Проверьте обновлённые вопросы.\n\n' + names,
+            cancel: 'Остаться в карточке',
+            confirm: 'Закрыть карточку'
+        })
+        return close && !signal.aborted
+    }
+    return true
+}
+
+// Один сигнал и одна блокировка на всю цепочку действий карточки,
+// включая диалоги между записью и отправкой следующего запроса.
 export function createTestRequests() {
     const controller = new AbortController()
     const { signal } = controller
-    let saving = false
+    let running = false
 
-    async function save(params) {
-        if (saving || signal.aborted || !params.saved) {
+    async function run(params, operation) {
+        if (running || signal.aborted || !params.saved) {
             return false
         }
-        saving = true
+        running = true
         params.onBusy(true)
         try {
-            const result = await writeTest(params, signal)
-            if (signal.aborted || !result.record) {
-                return false
-            }
-            const changed = result.written
-                ? getChangedQuestions(result.record, params.questions)
-                : []
-            params.onSaved(result, changed)
-            if (params.closing && changed.length) {
-                const names = changed.join('\n')
-                const close = await params.ask({
-                    title: 'Изменились связанные вопросы',
-                    message: 'Тест сохранён. Проверьте обновлённые вопросы.\n\n' +
-                        names,
-                    cancel: 'Остаться в карточке',
-                    confirm: 'Закрыть карточку'
-                })
-                return close && !signal.aborted
-            }
-            return result.written
+            return await operation(params, signal)
         } catch (problem) {
             if (!signal.aborted) {
                 params.onError(problem)
             }
             return false
         } finally {
-            saving = false
+            running = false
             if (!signal.aborted) {
                 params.onBusy(false)
             }
         }
     }
 
-    return { signal, save, abort: () => controller.abort() }
+    const save = params => run(params, saveCard)
+    return { signal, run, save, abort: () => controller.abort() }
 }

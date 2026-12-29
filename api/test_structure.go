@@ -142,8 +142,7 @@ func (c *testStructureChanges) lock(ctx context.Context, tx pgx.Tx) error {
 		if questions[item.QuestionID].Status != questionActive {
 			return &testConflict{
 				testError: testError{Code: "test_question_unavailable", Message: "Вопрос не найден или неактивен",
-					Field: item.questionField},
-				QuestionID: item.QuestionID,
+					Field: item.questionField, QuestionID: item.QuestionID},
 			}
 		}
 	}

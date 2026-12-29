@@ -1,0 +1,25 @@
+.intro {
+    composes: panel from '../Preview.module.css';
+    justify-items: start;
+}
+.details {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 24px;
+    color: #295cb5;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+.instructions {
+    background: #f4f7fc;
+    padding: 16px;
+    border-left: 3px solid #7096cf;
+    width: 100%;
+}
+.note {
+    font-size: 14px;
+    color: #536884;
+}
+.intro button {
+    min-width: 144px;
+}

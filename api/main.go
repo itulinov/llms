@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -45,7 +48,12 @@ func main() {
 	registerEmployees(mux, auth, pool)
 	registerStructure(mux, auth, pool)
 	registerQuestions(mux, auth, pgQuestionStore{pool})
-	registerTests(mux, auth, pgTestStore{pool})
+	tests := pgTestStore{pool}
+	registerTests(mux, auth, tests)
+	registerTestPublish(mux, auth, tests)
+	registerTestVersions(mux, auth, tests)
+	previews := newPreviewSessions(time.Now)
+	registerTestPreview(mux, auth, tests, previews)
 
 	// Проверка API и PostgreSQL
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +89,30 @@ func main() {
 		})
 	})
 
+	requests, cancelRequests := context.WithCancel(ctx)
+	defer cancelRequests()
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	server := &http.Server{
+		Addr: ":8080", Handler: auth.csrf(mux),
+		BaseContext: func(net.Listener) context.Context { return requests },
+	}
 	log.Println("Go API listening on :8080")
-	log.Fatal(http.ListenAndServe(":8080", auth.csrf(mux)))
+	go func() {
+		if err := server.ListenAndServe(); err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
+	previews.run(ctx)
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdown); err != nil {
+		log.Print(err)
+		// После срока штатного завершения прерываем в том числе ожидание
+		// блокировок PostgreSQL, иначе pool.Close будет ждать обработчики.
+		cancelRequests()
+		if err := server.Close(); err != nil {
+			log.Print(err)
+		}
+	}
 }

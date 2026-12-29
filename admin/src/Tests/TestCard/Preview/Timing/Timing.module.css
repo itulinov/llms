@@ -1,0 +1,8 @@
+.timers {
+    display: flex;
+    gap: 16px;
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+    color: #214587;
+    font-weight: 600;
+}

@@ -3,6 +3,7 @@ import GeneralFields from '../GeneralFields'
 import DisplaySettings from '../DisplaySettings'
 import GradingScale from '../GradingScale'
 import Description from '../Description'
+import Publications from '../Publications'
 import Sections from '../Sections'
 import SectionSettings from '../SectionSettings'
 import TestStructure from '../TestStructure'
@@ -12,9 +13,9 @@ import styles from './TestPanels.module.css'
 export default function TestPanels({ model, sections }) {
     const { card, saved, update, page, editSection } = model
     const hideGeneral = page !== 'general'
-    const publication = <SavedState saved={saved} />
-    const generalState = hideGeneral ? null : publication
-    const structureState = page === 'structure' ? publication : null
+    const state = <SavedState saved={saved} />
+    const generalState = hideGeneral ? null : state
+    const structureState = page === 'structure' ? state : null
 
     function updateData(changes) {
         update('data', { ...card.data, ...changes })
@@ -24,11 +25,10 @@ export default function TestPanels({ model, sections }) {
     const content = {
         display: <DisplaySettings {...settings} />,
         sections: <Sections model={model} />,
-        structure: (
-            <TestStructure model={model}>{structureState}</TestStructure>
-        ),
+        structure: <TestStructure model={model}>{structureState}</TestStructure>,
         scale: <GradingScale {...settings} />,
-        description: <Description {...settings} />
+        description: <Description {...settings} />,
+        publications: page === 'publications' && <Publications model={model} />
     }
     const parent = card.data.navigation
     for (const section of card.sections) {

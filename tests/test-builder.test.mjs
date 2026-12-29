@@ -11,6 +11,18 @@ import {
     getSummaryFields
 } from '../admin/src/Tests/TestCard/TestStructure/Summary/helpers.js'
 import { useTest } from '../admin/src/Tests/useTest.js'
+import { usePublication } from '../admin/src/Tests/usePublication.js'
+import { closePreview, runTestAction } from '../admin/src/Tests/publication.js'
+import {
+    useVersions
+} from '../admin/src/Tests/TestCard/Publications/useVersions.js'
+import {
+    history,
+    preview,
+    publication,
+    publishedTest,
+    restoredVersion
+} from './test-publication-fixtures.mjs'
 import {
     useStructure
 } from '../admin/src/Tests/TestCard/TestStructure/useStructure.js'
@@ -252,7 +264,7 @@ test('Меню и переход к ошибке учитывают текущи
     const pages = getTestPages(card)
     assert.deepEqual(Object.keys(pages), [
         'display', 'sections', extra.id, main.id,
-        'structure', 'scale', 'description'
+        'structure', 'scale', 'description', 'publications'
     ])
     assert.equal(pages[main.id].nested, true)
     assert.equal(pages[extra.id].label, extra.name)
@@ -283,9 +295,10 @@ test('Ошибка указывает точное размещение и пе�
     const [main] = card.sections
     const first = { name: 'sections[0].items[0].points', dataset: {} }
     const second = { name: 'sections[0].items[1].points', dataset: {} }
+    const link = { name: 'sections[0].items[1].question_id', dataset: {} }
     const minutes = { name: 'time_limit_minutes', dataset: {} }
     const pages = new Map([
-        ['structure', [first, second]],
+        ['structure', [first, second, link]],
         [main.id, [minutes]]
     ])
     const form = {
@@ -298,6 +311,8 @@ test('Ошибка указывает точное размещение и пе�
         }
     }
     assert.equal(findTestField(form, second.name, card), second)
+    const question = 'sections[0].items[1].question.data.answers[0].text'
+    assert.equal(findTestField(form, question, card), link)
     assert.equal(findTestField(form, 'sections[0].time_limit_seconds', card), minutes)
     assert.equal(findTestField(form, 'sections[0].items[3].points', card), null)
     assert.equal(findTestField(form, 'name', card), null)
@@ -1923,4 +1938,113 @@ test('Новые размещения читают из банка только 
     assert.deepEqual(data.questions[id], option)
     replies.push(Response.json({ ...record, id: crypto.randomUUID() }))
     await assert.rejects(readRelatedQuestions(saved, item, signal), /вопроса/)
+})
+
+test('Запоздалый GET вопроса не откатывает публикацию той же редакции', () => {
+    const record = savedTest()
+    const { questions } = getTestState({ record })
+    const published = {
+        ...record, published_version: 2, published_at: record.updated_at,
+        has_unpublished_changes: false
+    }
+    const state = getTestState({ record: published })
+    state.draft = { ...state.original, name: 'Локальные правки' }
+    const next = refreshTestQuestions(state, { record, questions })
+    assert.equal(next.saved, published)
+    assert.equal(next.draft, state.draft)
+    assert.equal(next.saved.has_unpublished_changes, false)
+    const previous = { ...published, published_version: 1 }
+    const late = refreshTestQuestions(next, { record: previous, questions })
+    assert.equal(late.saved, published)
+})
+
+test('Действия конструктора используют общую запись и один состав', async t => {
+    const context = setup(t)
+    const { card, saved, params, requests, calls, replies, busy } = context
+    const updated = { ...saved, name: card.name, revision: 5 }
+    const published = publishedTest(updated)
+    params.dirty = true
+    params.onRefresh = record => {
+        params.saved = record
+        params.dirty = false
+    }
+
+    let actions
+    function Toolbar() {
+        actions = usePublication({
+            requests: { current: requests },
+            getSaveParams: () => params
+        })
+        return null
+    }
+    const toolbar = createElement(Toolbar)
+    renderToStaticMarkup(toolbar)
+    const version = publication(updated)
+    const started = preview(published)
+    replies.push(Response.json(updated), Response.json(version))
+    replies.push(Response.json(published), Response.json(started))
+    replies.push(new Response(null, { status: 204 }))
+    const event = { currentTarget: {} }
+    assert.equal(await actions.onPublish(event), true)
+    assert.equal(params.saved.published_version, 1)
+    async function onPreview({ start, signal, path }) {
+        assert.equal(calls.length, 3)
+        const data = await start()
+        await closePreview(data, path, signal)
+    }
+    const options = { ...params, action: 'preview', onPreview }
+    assert.equal(await requests.run(options, runTestAction), true)
+    assert.deepEqual(busy, [true, false, true, false])
+    assert.deepEqual(context.errors, [])
+    const path = '/api/admin/tests/' + saved.id
+    const paths = calls.map(call => call.method + ' ' + call.url)
+    assert.deepEqual(paths, [
+        'PUT ' + path, 'POST ' + path + '/publish', 'GET ' + path,
+        'POST ' + path + '/preview', 'POST ' + path + '/preview'
+    ])
+    const publishedQuestions = calls[1].body.question_revisions
+    assert.equal(publishedQuestions.length, 2)
+    assert.deepEqual(calls[3].body.question_revisions, publishedQuestions)
+    assert.equal(calls[3].body.revision, 5)
+    assert.equal(calls[4].body.action, 'close')
+    assert.equal(calls[4].body.preview_id, started.preview_id)
+})
+
+test('История восстанавливает версию без записи конструктора', async t => {
+    const saved = publishedTest(savedTest(), 3)
+    const context = setup(t, saved)
+    const { card, calls, params, requests, replies, busy, results } = context
+    params.dirty = true
+    params.onRefresh = record => {
+        params.saved = record
+    }
+
+    let panel
+    function Publications() {
+        const actions = usePublication({
+            requests: { current: requests },
+            getSaveParams: () => params
+        })
+        panel = useVersions({ ...actions, saved, historyRevision: 0 })
+        return null
+    }
+    const view = createElement(Publications)
+    renderToStaticMarkup(view)
+    assert.ok(panel.list.busy)
+    assert.equal(panel.selection, null)
+    const [, , source] = history(saved)
+    const restored = restoredVersion(saved, source)
+    const latest = publishedTest(saved, 4)
+    latest.revision++
+    latest.name = 'Изменено в соседней карточке'
+    replies.push(Response.json(restored), Response.json(latest))
+    assert.ok(await panel.actions.onRestore(source, {}))
+    assert.deepEqual(busy, [true, false])
+    assert.deepEqual(results, [])
+    assert.equal(params.card, card)
+    assert.equal(params.saved.name, saved.name)
+    assert.equal(params.saved.published_version, 4)
+    assert.equal(getTestBody(card, params.saved).revision, saved.revision)
+    assert.deepEqual(calls.map(call => call.method), ['POST', 'GET'])
+    assert.deepEqual(calls[0].body, { expected_published_version: 3 })
 })

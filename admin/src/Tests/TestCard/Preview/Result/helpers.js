@@ -1,0 +1,94 @@
+function decimal(value) {
+    const text = JSON.isRawJSON(value) ? value.rawJSON : String(value)
+    return text.replace('.', ',')
+}
+
+export function getScoreFields(result) {
+    const { score, max_score, score_percent, grade } = result
+    const fields = []
+    if (score != null && max_score != null) {
+        const points = decimal(score) + ' из ' + decimal(max_score)
+        fields.push(['Баллы', points])
+    }
+    if (score_percent != null) {
+        const rounded = score_percent.toFixed(2)
+        const percent = decimal(rounded) + ' %'
+        fields.push(['Выполнение', percent])
+    }
+    if (grade) {
+        fields.push(['Оценка', grade])
+    }
+    return fields
+}
+
+export function getOutcomeByStatus(passed, section) {
+    if (passed == null) {
+        return ''
+    }
+    const subject = section ? 'Раздел' : 'Тест'
+    return subject + (passed ? ' пройден' : ' не пройден')
+}
+
+function indexOptions(rows) {
+    if (!rows) {
+        return null
+    }
+    const texts = new Map()
+    for (const row of rows) {
+        texts.set(row.id, row.text)
+    }
+    return texts
+}
+
+function indexQuestion(row) {
+    const options = indexOptions(row.options)
+    const left = indexOptions(row.left)
+    const right = indexOptions(row.right)
+    return { options, left, right }
+}
+
+export function getAnswerTextByType(row, answer, index = indexQuestion(row)) {
+    if (!answer) {
+        return 'Пропущено'
+    }
+
+    if (answer.option_id) {
+        return index.options.get(answer.option_id) ?? '—'
+    }
+
+    if (answer.pairs) {
+        const pairs = answer.pairs.map(pair => {
+            const left = index.left.get(pair.left_id) ?? '—'
+            const right = index.right.get(pair.right_id) ?? '—'
+            return left + ' → ' + right
+        })
+        return pairs.join('\n')
+    }
+
+    if (answer.option_ids || answer.ordered_ids) {
+        const ids = answer.option_ids ?? answer.ordered_ids
+        const options = ids.map(id => index.options.get(id) ?? '—')
+        const separator = answer.ordered_ids ? ' → ' : ', '
+        return options.join(separator)
+    }
+
+    if (answer.value != null) {
+        return decimal(answer.value)
+    }
+
+    return answer.text
+}
+
+export function getReview(row) {
+    if (!row.correct_answers) {
+        return {}
+    }
+    const index = indexQuestion(row)
+    const format = answer => getAnswerTextByType(row, answer, index)
+    const actual = format(row.answer)
+    const solutions = row.correct_answers.map(format)
+    const correct = solutions.join('\n')
+    const status = row.is_correct ? 'Верно' : 'Неверно'
+    const outcome = row.is_correct == null ? '' : status
+    return { actual, correct, outcome }
+}

@@ -137,6 +137,38 @@ export function getChangedQuestions(record, questions) {
     return changed
 }
 
+// После обратной замены состав уже прежний, но в банке могли измениться
+// и редакция, и тип вопроса. Для запроса и проверки выдачи выбираем их вместе.
+export function getNewerQuestion(item, questions) {
+    const known = questions?.[item.question_id]
+    return known?.revision > item.question_revision ? known : null
+}
+
+// В отдельном справочнике могут оставаться удалённые из черновика вопросы.
+// Отправляем только сохранённый состав с последними известными редакциями.
+export function getQuestionRevisions(record, questions) {
+    const revisions = []
+    for (const section of record.sections) {
+        for (const item of section.items) {
+            const { question_id, question_revision } = item
+            const newer = getNewerQuestion(item, questions)
+            const revision = newer?.revision ?? question_revision
+            revisions.push({ question_id, revision })
+        }
+    }
+    return revisions
+}
+
+export function getPlacementField(record, id) {
+    for (const [index, section] of record.sections.entries()) {
+        const row = section.items.findIndex(item => item.question_id === id)
+        if (row >= 0) {
+            return 'sections[' + index + '].items[' + row + '].question_id'
+        }
+    }
+    return null
+}
+
 export function mergeTestQuestions(previous, incoming) {
     const questions = { ...previous }
     for (const question of incoming) {
@@ -154,8 +186,10 @@ export function refreshTestQuestions(state, update) {
     const questions = mergeTestQuestions(state.questions, incoming)
     // Редакция теста не меняется при правках в банке. Поздний ответ
     // с прежней редакцией вопроса содержит и устаревшие показатели.
-    const current = update.record &&
+    const current = update.record && update.record.id === state.saved.id &&
         update.record.revision === state.saved.revision &&
+        (update.record.published_version ?? 0) >=
+            (state.saved.published_version ?? 0) &&
         incoming.every(row => row.revision === questions[row.id].revision)
     const saved = current ? update.record : state.saved
     return { ...state, saved, questions }

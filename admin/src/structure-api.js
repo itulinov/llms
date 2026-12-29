@@ -47,6 +47,9 @@ export async function structureApi(path, method = 'GET', body, signal, options) 
             headers,
             body: body ? JSON.stringify(body) : undefined
         })
+        if (response.status === 204) {
+            return null
+        }
         let data = null
         try {
             if (response.ok && options?.parse) {

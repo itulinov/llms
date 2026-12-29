@@ -1,0 +1,485 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createElement } from '../admin/node_modules/react/index.js'
+import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
+import {
+    formatTime,
+    getNavigation,
+    getRemaining,
+    getTransition,
+    readPreview,
+    submitPreview
+} from '../admin/src/Tests/preview.js'
+import { checkPreviewStart } from '../admin/src/Tests/testResponse.js'
+import {
+    changePair,
+    getAnswerByType,
+    getDraftByType,
+    getEditorByType,
+    hasInput,
+    moveOption,
+    toggleOption
+} from '../admin/src/Tests/TestCard/Preview/Question/helpers.js'
+import {
+    getAnswerTextByType,
+    getOutcomeByStatus,
+    getReview,
+    getScoreFields
+} from '../admin/src/Tests/TestCard/Preview/Result/helpers.js'
+import { usePreview } from '../admin/src/Tests/TestCard/Preview/usePreview.js'
+import { useTimer } from '../admin/src/Tests/TestCard/Preview/Timing/useTimer.js'
+import {
+    preview,
+    readmeExamples,
+    readmeTest,
+    savedTest
+} from './test-publication-fixtures.mjs'
+
+const options = [{ id: 'a', text: 'А' }, { id: 'b', text: 'Б' }]
+const left = [{ id: 'x', text: 'X' }, { id: 'y', text: 'Y' }]
+const right = [{ id: 'a', text: 'Да' }, { id: 'b', text: 'Да' }]
+
+test('README согласует выдачу, переходы и разбор с проигрывателем', () => {
+    const { publication, preview: examples } = readmeExamples()
+    const record = readmeTest(publication)
+    const { state: initial, answers, move, finish, result, hidden } = examples
+    const { revision, question_revisions } = publication.publish
+    assert.deepEqual(examples.start, {
+        action: 'start', revision, question_revisions
+    })
+    checkPreviewStart(initial, record)
+    const { state } = initial
+    const { question } = state
+    const [first, second] = publication.version.sections[0].items
+    assert.equal(question.item_id, first.id)
+    assert.equal(question.content, first.question_content)
+    for (const option of question.options) {
+        const { id, text } = option
+        assert.deepEqual(option, { id, text })
+    }
+    const next = getTransition(initial, answers.multiple_choice, 2)
+    assert.deepEqual(next.body, move)
+    const current = {
+        ...state, position: 2, section_answered: [true, false],
+        answered_count: 1, question: { item_id: second.id }
+    }
+    const moved = { ...initial, state_version: 2, state: current }
+    const last = getTransition(moved, answers.gap_fill, null)
+    assert.deepEqual(last.body, finish)
+    const scores = getScoreFields(result.result)
+    assert.deepEqual(scores, [
+        ['Баллы', '3 из 3'], ['Выполнение', '100,00 %'], ['Оценка', 'Зачёт']
+    ])
+    const [choice, text] = result.result.sections[0].review
+    const choiceReview = getReview(choice)
+    const textReview = getReview(text)
+    assert.equal(choiceReview.actual, 'Москва')
+    assert.equal(textReview.correct, 'метр\nм')
+    assert.deepEqual(hidden.result, {
+        completion_message: record.data.completion_message
+    })
+})
+
+test('README сохраняет ответы всех шести редакторов при возврате', () => {
+    const { preview: examples } = readmeExamples()
+    const answers = Object.entries(examples.answers)
+    assert.equal(answers.length, 6)
+    for (const [type, answer] of answers) {
+        const question = { type }
+        if (answer.pairs) {
+            question.left = answer.pairs.map(pair => ({ id: pair.left_id }))
+        }
+        const draft = getDraftByType({ question, answer })
+        const sent = getAnswerByType(question, draft)
+        assert.deepEqual(sent, answer, type)
+    }
+})
+
+test('Редакторы получают выданные варианты и прежние ответы', () => {
+    const single = { type: 'multiple_choice', options }
+    const multi = { type: 'multiple_response', options, max_choices: 1 }
+    const choice = { option_id: 'a' }
+    const initial = getDraftByType({ question: single, answer: null })
+    assert.deepEqual(initial, {})
+    assert.equal(hasInput(initial), false)
+    assert.equal(getAnswerByType(single, initial), null)
+    assert.equal(getAnswerByType(single, choice), choice)
+    const first = toggleOption([], 'b')
+    assert.deepEqual(first, { option_ids: ['b'] })
+    assert.equal(getAnswerByType(multi, first), first)
+    const restored = getDraftByType({ question: multi, answer: first })
+    assert.deepEqual(restored, first)
+    const empty = toggleOption(restored.option_ids, 'b')
+    assert.equal(getAnswerByType(multi, empty), null)
+    assert.equal(getEditorByType(single, {}, {}).rows, options)
+    assert.match(getEditorByType(multi, first, {}).hint, /не более 1/)
+    delete multi.max_choices
+    assert.match(getEditorByType(multi, empty, {}).hint, /подходящие/)
+})
+
+test('Текст сохраняет пробелы, числовой ввод отличает ноль от пропуска', () => {
+    const gap = { type: 'gap_fill' }
+    const numeric = { type: 'numerical_fill_in_blank' }
+    const text = { text: '  Пример  ' }
+    assert.equal(getAnswerByType(gap, text), text)
+    assert.equal(getAnswerByType(gap, { text: '  ' }), null)
+    assert.match(getEditorByType(gap, text, {}).hint, /ответ/)
+    assert.match(getEditorByType(numeric, {}, {}).hint, /число/)
+    const draft = getDraftByType({ question: numeric })
+    assert.equal(draft.value, '')
+    assert.equal(getAnswerByType(numeric, draft), null)
+    for (const value of ['0', '0,0', '0.000000']) {
+        assert.ok(hasInput({ value }))
+        assert.deepEqual(getAnswerByType(numeric, { value }), { value: 0 })
+    }
+    const zero = getDraftByType({ question: numeric, answer: { value: 0 } })
+    assert.equal(zero.value, '0')
+    const answer = getAnswerByType(numeric, { value: '-999999999,999999' })
+    assert.deepEqual(answer, { value: -999999999.999999 })
+    assert.throws(() => getAnswerByType(numeric, { value: '1.0000001' }))
+    assert.throws(() => getAnswerByType(numeric, { value: '-' }))
+})
+
+test('Повторяющийся текст соответствий не заменяет идентификаторы', () => {
+    const match = { type: 'match_item', left, right }
+    assert.equal(getEditorByType(match, {}, {}).rows, left)
+    assert.equal(getAnswerByType(match, {}), null)
+    const first = changePair([], 'x', 'a')
+    assert.throws(() => getAnswerByType(match, first), /все пары/)
+    const both = changePair(first.pairs, 'y', 'b')
+    assert.equal(getAnswerByType(match, both), both)
+    const editor = getEditorByType(match, both, {})
+    assert.equal(editor.match.selected.get('x'), right[0])
+    assert.equal(editor.match.selected.get('y'), right[1])
+    assert.deepEqual(editor.match.used, new Set(['a', 'b']))
+    assert.deepEqual(changePair(both.pairs, 'y', ''), first)
+    assert.equal(getAnswerTextByType(match, both), 'X → Да\nY → Да')
+})
+
+test('Ранжирование сохраняет выданный порядок и перестановки', () => {
+    const question = { type: 'order', options }
+    const draft = getDraftByType({ question })
+    const answer = moveOption(draft.ordered_ids, 0, 1)
+    assert.deepEqual(draft.ordered_ids, ['a', 'b'])
+    assert.deepEqual(answer.ordered_ids, ['b', 'a'])
+    const restored = getDraftByType({ question, answer })
+    assert.deepEqual(getAnswerByType(question, restored), answer)
+    assert.deepEqual(moveOption(answer.ordered_ids, 1, -1), draft)
+    const editor = getEditorByType(question, restored, {})
+    assert.deepEqual(editor.rows, [options[1], options[0]])
+    assert.equal(getAnswerTextByType(question, answer), 'Б → А')
+})
+
+test('Свободное перемещение не обходит запрет пропуска и возврата', () => {
+    const flags = [true, false, false, false]
+    const navigation = { mode: 'free', allow_back: false, allow_skip: false }
+    const state = {
+        section_number: 1, sections_count: 2, position: 2,
+        section_answered: flags, navigation
+    }
+    const locked = getNavigation(state, false)
+    assert.ok(locked.blocked)
+    assert.ok(locked.positions.every(row => row.disabled))
+    assert.equal(locked.canFinish, false)
+    assert.equal(locked.back, null)
+    assert.equal(locked.next, 3)
+    const available = getNavigation(state, true)
+    assert.deepEqual(available.positions.map(row => row.disabled),
+        [true, true, false, true])
+    navigation.allow_back = true
+    navigation.allow_skip = true
+    const free = getNavigation(state, false)
+    assert.deepEqual(free.positions.map(row => row.disabled),
+        [false, true, false, false])
+    assert.equal(free.canFinish, true)
+    assert.equal(free.back, 1)
+    assert.equal(free.label, 'Завершить раздел')
+    navigation.mode = 'sequential'
+    state.position = 4
+    state.section_number++
+    const last = getNavigation(state, true)
+    assert.deepEqual(last.positions, [])
+    assert.equal(last.label, 'Завершить тест')
+    assert.equal(last.next, null)
+    assert.equal(last.back, 3)
+})
+
+test('Подтверждение учитывает замену ответа и пропуски прошлых разделов', () => {
+    const data = preview(savedTest())
+    const { state, preview_id, state_version } = data
+    const item_id = state.question.item_id
+    const answer = { option_id: 'one' }
+    const current = { preview_id, state_version, item_id }
+    const skip = getTransition(data, null, null)
+    assert.match(skip.prompt.message, /— 1\./)
+    assert.deepEqual(skip.body, {
+        ...current, answer: null, action: 'move', next_section: true
+    })
+    const complete = getTransition(data, answer, null)
+    assert.equal(complete.prompt, undefined)
+    Object.assign(state, {
+        section_number: 2, section_answered: [true, false],
+        questions_count: 3, answered_count: 1
+    })
+    assert.deepEqual(getTransition(data, answer, 2), {
+        body: { ...current, answer, action: 'move', position: 2 }
+    })
+    const finish = getTransition(data, answer, null)
+    assert.deepEqual(finish.body, { ...current, action: 'finish', answer })
+    assert.match(finish.prompt.message, /— 2\./)
+    assert.match(getTransition(data, null, null).prompt.message, /— 3\./)
+})
+
+test('Таймеры отсчитывают серверный интервал, включая доли секунды', () => {
+    const data = preview(savedTest())
+    const unlimited = getRemaining(data, 5000)
+    assert.deepEqual(unlimited, { test: null, section: null, expired: false })
+    data.test_deadline = '2026-12-29T13:02:00+03:00'
+    data.section_deadline = '2026-12-29T10:00:01.345Z'
+    const before = getRemaining(data, 1344)
+    assert.deepEqual(before, { test: 119, section: 1, expired: false })
+    assert.ok(getRemaining(data, 1345).expired)
+    delete data.section_deadline
+    assert.ok(getRemaining(data, 120000).expired)
+    assert.equal(formatTime(null), '')
+    assert.equal(formatTime(0), '00:00')
+    assert.equal(formatTime(80), '01:20')
+    assert.equal(formatTime(3723), '1:02:03')
+})
+
+test('Разбор различает скрытые данные, нулевые баллы и пропуск', () => {
+    assert.deepEqual(getScoreFields({}), [])
+    assert.deepEqual(getScoreFields({ score: 0, max_score: 1.0001,
+        score_percent: 0, grade: 'Базовый' }), [
+        ['Баллы', '0 из 1,0001'], ['Выполнение', '0,00 %'], ['Оценка', 'Базовый']
+    ])
+    assert.equal(getOutcomeByStatus(null, false), '')
+    assert.equal(getOutcomeByStatus(true, true), 'Раздел пройден')
+    assert.equal(getOutcomeByStatus(false, false), 'Тест не пройден')
+    assert.deepEqual(getReview({ feedback: 'Подсказка' }), {})
+    const row = {
+        options, answer: { option_id: 'b' },
+        correct_answers: [{ option_id: 'a' }], is_correct: false
+    }
+    assert.deepEqual(getReview(row), {
+        outcome: 'Неверно', correct: 'А', actual: 'Б'
+    })
+    assert.deepEqual(getReview({
+        is_correct: null, answer: null,
+        correct_answers: [{ value: 0 }, { value: 0.000001 }]
+    }), { outcome: '', actual: 'Пропущено', correct: '0\n0,000001' })
+    assert.equal(getReview({ ...row, is_correct: true }).outcome, 'Верно')
+    const multi = { option_ids: ['a', 'b'] }
+    assert.equal(getAnswerTextByType(row, multi), 'А, Б')
+    assert.equal(getAnswerTextByType(row, { text: '  Я ' }), '  Я ')
+})
+
+test('Разбор читает UUID каждого варианта один раз для ответа и эталона', () => {
+    let reads = 0
+    const ids = Array.from({ length: 64 }, () => crypto.randomUUID())
+    const makeRows = values => values.map((id, i) => ({
+        get id() {
+            reads++
+            return id
+        },
+        text: String(i)
+    }))
+    const rows = makeRows(ids)
+    const reversed = ids.toReversed()
+    for (const field of ['ordered_ids', 'option_ids']) {
+        reads = 0
+        const review = getReview({
+            options: rows, answer: { [field]: reversed },
+            correct_answers: [{ [field]: ids }]
+        })
+        const separator = field === 'ordered_ids' ? ' → ' : ', '
+        const values = rows.map(row => row.text)
+        assert.equal(review.actual, values.toReversed().join(separator))
+        assert.equal(review.correct, values.join(separator))
+        assert.equal(reads, ids.length)
+    }
+
+    reads = 0
+    const other = ids.map(() => crypto.randomUUID())
+    const pairs = reversed.map((left_id, i) => ({ left_id, right_id: other[i] }))
+    const right = makeRows(other)
+    const review = getReview({
+        left: rows, right, answer: { pairs },
+        correct_answers: [{ pairs: pairs.toReversed() }]
+    })
+    assert.ok(review.actual.startsWith('63 → 0\n'))
+    assert.ok(review.correct.startsWith('0 → 63\n'))
+    assert.equal(reads, 2 * ids.length)
+})
+
+function setup(t) {
+    const record = savedTest()
+    const previous = preview(record)
+    const { preview_id, state_version } = previous
+    const replies = []
+    const calls = []
+    const controller = new AbortController()
+    const path = 'tests/' + record.id + '/preview'
+    const session = { path, record, signal: controller.signal }
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        assert.equal(url, '/api/admin/' + path)
+        assert.equal(options.method, 'POST')
+        calls.push(JSON.parse(options.body))
+        const next = replies.shift()
+        if (next instanceof Error) {
+            throw next
+        }
+        return next
+    })
+    const result = {
+        preview_id, state_version: state_version + 1,
+        server_time: previous.server_time,
+        result: { completion_message: 'Готово' }
+    }
+    t.after(() => controller.abort())
+    return { previous, session, calls, replies, result, controller }
+}
+
+test('Итог сохраняет точные баллы и серверное решение до округления', async t => {
+    const { previous, session, replies, result } = setup(t)
+    const score = '12345678901234.0001'
+    const max = '16461124683241.0069'
+    const raw = JSON.stringify({
+        ...result,
+        result: {
+            completion_message: '', score: JSON.rawJSON(score),
+            max_score: JSON.rawJSON(max), score_percent: 75, is_passed: false
+        }
+    })
+    replies.push(new Response(raw))
+    const data = await readPreview(session, previous)
+    assert.deepEqual(getScoreFields(data.result), [
+        ['Баллы', '12345678901234,0001 из 16461124683241,0069'],
+        ['Выполнение', '75,00 %']
+    ])
+    assert.equal(getOutcomeByStatus(data.result.is_passed), 'Тест не пройден')
+})
+
+test('Обрыв, конфликт и неверный ответ приводят к state без повтора', async t => {
+    const { previous, session, calls, replies, result } = setup(t)
+    const { body } = getTransition(previous, null, null)
+    for (const response of [
+        new TypeError(), Response.json({}, { status: 409 }),
+        Response.json({}, { status: 502 }), Response.json(previous),
+        Response.json({ ...result, preview_id: 'другой' }), new Response('{')
+    ]) {
+        replies.push(response, Response.json(result))
+        assert.deepEqual(await submitPreview(session, previous, body), result)
+        assert.deepEqual(calls.splice(0), [
+            body, { action: 'state', preview_id: previous.preview_id }
+        ])
+    }
+    replies.push(Response.json(result))
+    assert.deepEqual(await submitPreview(session, previous, body), result)
+    assert.deepEqual(calls, [body])
+})
+
+test('Истечение сессии, отказ и ошибки ввода не повторяют запрос', async t => {
+    const { previous, session, calls, replies, controller } = setup(t)
+    const { body } = getTransition(previous, null, null)
+    for (const status of [400, 401, 403, 410, 413]) {
+        replies.push(Response.json({}, { status }))
+        await assert.rejects(submitPreview(session, previous, body), { status })
+        assert.deepEqual(calls.splice(0), [body])
+    }
+    replies.push(Response.json(previous))
+    assert.deepEqual(await readPreview(session, previous), previous)
+    controller.abort()
+    replies.push(Response.json(previous))
+    await assert.rejects(readPreview(session, previous), { name: 'AbortError' })
+})
+
+test('Повреждённые состояния не заменяют текущую позицию', async t => {
+    const { previous, session, result, replies } = setup(t)
+    const question = { ...previous.state.question, options: [] }
+    const state = { ...previous.state, question }
+    for (const patch of [
+        { state }, { state_version: 0 }, { preview_id: 'другая сессия' },
+        { server_time: '' }, { result: {} }
+    ]) {
+        replies.push(Response.json({ ...result, ...patch }))
+        await assert.rejects(readPreview(session, previous))
+    }
+    const record = session.record
+    const item = record.sections[0].items[0]
+    for (const type of ['match_item', 'gap_fill', 'numerical_fill_in_blank']) {
+        item.question_type = type
+        Object.assign(previous.state.question, { type, left, right })
+        checkPreviewStart(previous, record)
+    }
+})
+
+test('Повреждённый разбор отклоняется до рендера, переход сверяется через state',
+    async t => {
+        const { previous, session, result, replies, calls } = setup(t)
+        const { body } = getTransition(previous, null, null)
+        const row = {
+            ...previous.state.question, answer: null, is_correct: null,
+            correct_answers: [{ option_id: 'one' }]
+        }
+        const invalid = [
+            { score_percent: '75' }, { grade: {} }, { sections: {} },
+            { sections: [null] }, { sections: [{ review: {} }] },
+            { sections: [{ review: [null] }] },
+            { sections: [{ review: [{ ...row, correct_answers: {} }] }] },
+            { sections: [{ review: [{ ...row, correct_answers: [null] }] }] }
+        ]
+        const responses = invalid.map(patch => ({
+            ...result, result: { ...result.result, ...patch }
+        }))
+        responses.push({ ...result, state: previous.state })
+        for (const response of responses) {
+            replies.push(Response.json(response), Response.json(response),
+                Response.json(result))
+            await assert.rejects(readPreview(session, previous))
+            assert.deepEqual(await submitPreview(session, previous, body), result)
+            assert.deepEqual(calls.at(-1), {
+                action: 'state', preview_id: previous.preview_id
+            })
+        }
+    })
+
+test('Вводный экран не запускает таймер, двойной запуск блокируется', async t => {
+    const { previous, session, controller } = setup(t)
+    const starts = []
+    const errors = []
+    let closed = 0
+    session.done = () => closed++
+    session.fail = problem => errors.push(problem)
+    session.start = async () => {
+        starts.push(true)
+        return previous
+    }
+    let player
+    function Screen() {
+        player = usePreview(session)
+        const times = useTimer(previous, player.refresh, false)
+        assert.equal(times.expired, false)
+        return null
+    }
+    renderToStaticMarkup(createElement(Screen))
+    assert.equal(player.state, undefined)
+    assert.equal(starts.length, 0)
+    const event = { preventDefault() {}, stopPropagation() {} }
+    const first = player.begin()
+    await player.begin()
+    player.dismiss(event)
+    await first
+    assert.equal(starts.length, 1)
+    assert.equal(closed, 0)
+    session.start = () => Promise.reject(new Error('Ошибка запуска'))
+    renderToStaticMarkup(createElement(Screen))
+    await player.begin()
+    assert.equal(errors[0].message, 'Ошибка запуска')
+    player.dismiss(event)
+    await Promise.resolve()
+    assert.equal(closed, 1)
+    controller.abort()
+    await player.begin()
+    assert.equal(starts.length, 1)
+})

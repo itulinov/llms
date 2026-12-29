@@ -5,6 +5,8 @@ import {
 import { getDeadlinePolicies, getTestStatusLabels } from './helpers.js'
 import { getScaleError } from './gradingScale.js'
 import { isTestInteger } from './numbers.js'
+import { getNewerQuestion } from './structure.js'
+import { getQuestionTypes } from '../Questions/answers.js'
 
 export function isTestUUID(value) {
     const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
@@ -44,25 +46,30 @@ function isPoints(value) {
     return isDecimal(value, 4) && value >= 0.0001 && value <= 99999999.9999
 }
 
-function hasMetadata(record) {
-    const { published_version, published_at, warnings } = record
+function hasPublicationState(record) {
+    const { published_version, published_at } = record
     const publication = published_version === null && published_at === null ||
         isTestInteger(published_version) && isTimestamp(published_at)
-    const messages = warnings === undefined || Array.isArray(warnings) &&
-        warnings.every(row => isText(row?.field) && isText(row.message))
-    return publication && messages && isRevision(record.revision) &&
-        isTimestamp(record.created_at) && isTimestamp(record.updated_at) &&
-        (record.created_by === null || isText(record.created_by)) &&
-        (record.updated_by === null || isText(record.updated_by)) &&
-        isFlag(record.has_unpublished_changes) && isFlag(record.can_publish) &&
-        isFlag(record.has_changed_questions) &&
+    return publication && isFlag(record.has_unpublished_changes) &&
+        isFlag(record.can_publish) && isFlag(record.has_changed_questions) &&
         isFlag(record.has_archived_questions) &&
         Number.isSafeInteger(record.changed_questions_count) &&
         record.changed_questions_count >= 0
 }
 
-function hasFields(row) {
-    const { name, code, passing_percent, time_limit_seconds, data } = row
+function hasMetadata(record) {
+    const { warnings } = record
+    const messages = warnings === undefined || Array.isArray(warnings) &&
+        warnings.every(row => isText(row?.field) && isText(row.message))
+    return hasPublicationState(record) && messages &&
+        isRevision(record.revision) &&
+        isTimestamp(record.created_at) && isTimestamp(record.updated_at) &&
+        (record.created_by === null || isText(record.created_by)) &&
+        (record.updated_by === null || isText(record.updated_by))
+}
+
+function hasFields(row, data) {
+    const { name, code, passing_percent, time_limit_seconds } = row
     return isText(name) && name.trim() && (code === null || isText(code)) &&
         (passing_percent === null || isPercent(passing_percent)) &&
         (time_limit_seconds === null || isTestInteger(time_limit_seconds)) &&
@@ -76,6 +83,12 @@ function hasNavigation(nav, inherit) {
         && (isFlag(nav.allow_skip) || inherit && nav.allow_skip === null)
 }
 
+function hasDisplay(display) {
+    return isFlag(display?.show_section_name) &&
+        isFlag(display.show_question_number) &&
+        isFlag(display.show_progress) && isFlag(display.show_timer)
+}
+
 function hasSettings(data) {
     const { deadline_policy, display, results, grading_scale } = data
     const policies = getDeadlinePolicies()
@@ -83,9 +96,7 @@ function hasSettings(data) {
         Object.hasOwn(policies, deadline_policy)
     const texts = isText(data.description) && isText(data.completion_message)
     return policy && texts && hasNavigation(data.navigation, false) &&
-        isFlag(display?.show_section_name) &&
-        isFlag(display.show_question_number) &&
-        isFlag(display.show_progress) && isFlag(display.show_timer) &&
+        hasDisplay(display) &&
         isFlag(results?.show_result) && isFlag(results.show_points) &&
         isFlag(results.show_percent) && isFlag(results.show_grade) &&
         isFlag(results.show_correct_answers) && isFlag(results.show_feedback) &&
@@ -114,7 +125,7 @@ function hasOrderedRows(rows, ids) {
 
 function hasQuestion(item, types, statuses) {
     const source = item.points === null ? 'question' : 'test'
-    return isTestUUID(item.question_id) && item.data?.schema_version === 1 &&
+    return isTestUUID(item.question_id) &&
         isFlag(item.is_required) &&
         (item.question_code === null || isText(item.question_code)) &&
         isText(item.question_title) && isRevision(item.question_revision) &&
@@ -127,14 +138,13 @@ function hasQuestion(item, types, statuses) {
         item.effective_points === (item.points ?? item.default_points)
 }
 
-function hasStructure(record) {
+function hasStructure(record, historical) {
     const ids = new Set()
     const questions = new Set()
     const types = getQuestionTypeLabels()
     const statuses = getQuestionStatusLabels()
     let selected = 0
-    if (!hasOrderedRows(record.sections, ids) ||
-        record.sections_count !== record.sections.length) {
+    if (!hasOrderedRows(record.sections, ids)) {
         return false
     }
     for (const section of record.sections) {
@@ -142,36 +152,49 @@ function hasStructure(record) {
         const selection = selection_mode === 'all' && selection_count === null ||
             selection_mode === 'random' && isTestInteger(selection_count)
         const order = order_mode === 'sequential' || order_mode === 'random'
-        if (!selection || !order || !hasFields(section) ||
-            !hasNavigation(section.data.navigation, true) ||
+        const data = historical ? section.settings : section.data
+        if (!selection || !order || !hasFields(section, data) ||
+            !hasNavigation(data.navigation, true) ||
             !hasOrderedRows(section.items, ids)) {
             return false
         }
         selected += selection_count ?? section.items.length
         for (const item of section.items) {
-            if (questions.has(item.question_id) ||
+            const content = historical
+                ? isText(item.question_content) || item.question_content === null
+                : item.data?.schema_version === 1
+            if (!content || questions.has(item.question_id) ||
                 !hasQuestion(item, types, statuses)) {
                 return false
             }
             questions.add(item.question_id)
         }
     }
-    return questions.size === record.questions_count &&
+    if (historical) {
+        return questions.size > 0
+    }
+
+    return record.sections_count === record.sections.length &&
+        questions.size === record.questions_count &&
         selected === record.selected_questions_count
 }
 
-export function checkTestResponse(record, expectedId) {
+function hasTestFields(record, data) {
     const statuses = getTestStatusLabels()
-    const period = record?.completion_period_days
-    const validity = record?.result_validity_days
-    const valid = isTestUUID(record?.id) &&
-        (!expectedId || record.id === expectedId) &&
-        isText(record.status) && Object.hasOwn(statuses, record.status) &&
+    const period = record.completion_period_days
+    const validity = record.result_validity_days
+    return isText(record.status) && Object.hasOwn(statuses, record.status) &&
         (record.access_mode === 'assigned' || record.access_mode === 'open') &&
         (period === null || isTestInteger(period)) &&
         (validity === null || isTestInteger(validity)) &&
-        hasMetadata(record) && hasFields(record) &&
-        hasSettings(record.data) && hasStructure(record)
+        hasFields(record, data) && hasSettings(data)
+}
+
+export function checkTestResponse(record, expectedId) {
+    const valid = isTestUUID(record?.id) &&
+        (!expectedId || record.id === expectedId) &&
+        hasMetadata(record) && hasTestFields(record, record.data) &&
+        hasStructure(record, false)
     if (!valid) {
         throw new Error('Не удалось прочитать карточку теста.')
     }
@@ -201,5 +224,202 @@ export function checkTestWrite(record, id, body) {
     const { revision, ...input } = body
     if (record.revision < (revision ?? 1) || !hasInput(record, input)) {
         throw new Error('В ответе сервера отсутствуют отправленные изменения.')
+    }
+}
+
+function hasPublication(row) {
+    return isTestUUID(row?.id) && isTestUUID(row.test_id) &&
+        isTestInteger(row.version) && isRevision(row.source_revision) &&
+        isTimestamp(row.published_at) && isTestUUID(row.published_by) &&
+        isText(row.published_by_login) && row.published_by_login.trim()
+}
+
+export function checkPublication(response, record, source = null) {
+    const version = (record.published_version ?? 0) + 1
+    const revision = source?.source_revision ?? record.revision
+    const valid = hasPublication(response) && response.test_id === record.id &&
+        response.version === version && response.source_revision === revision &&
+        response.restored_from_version_id === (source?.id ?? null) &&
+        response.id !== source?.id
+    if (!valid) {
+        throw new Error('Не удалось подтвердить публикацию теста.')
+    }
+}
+
+function hasVersion(row) {
+    if (!hasPublication(row) || !isFlag(row.is_latest)) {
+        return false
+    }
+    const number = row.restored_from_version
+    const id = row.restored_from_version_id
+    return number === null && id === null ||
+        isTestInteger(number) && number < row.version && isTestUUID(id)
+}
+
+export function checkVersionPage(page, path, offset) {
+    const valid = Array.isArray(page?.items) && hasPublicationState(page) &&
+        Number.isSafeInteger(page.total) && page.total >= 0 &&
+        page.total >= offset + page.items.length &&
+        (page.total === offset || page.items.length > 0) &&
+        (page.published_version === null) === (page.total === 0)
+    if (!valid) {
+        throw new Error('Не удалось прочитать историю публикаций.')
+    }
+    let previous = page.published_version + 1
+    for (const [index, row] of page.items.entries()) {
+        const first = offset + index === 0
+        if (!hasVersion(row) || 'tests/' + row.test_id + '/versions' !== path ||
+            row.version >= previous || row.is_latest !== first ||
+            first !== (row.version === page.published_version)) {
+            throw new Error('Некорректная версия в истории публикаций.')
+        }
+        previous = row.version
+    }
+}
+
+export function checkVersionDetails(record, row) {
+    if (!hasVersion(record) || record.id !== row.id ||
+        record.test_id !== row.test_id || record.version !== row.version ||
+        record.source_revision !== row.source_revision ||
+        !hasTestFields(record, record.settings) || !hasStructure(record, true)) {
+        throw new Error('Не удалось прочитать версию теста.')
+    }
+}
+
+function hasOptions(options) {
+    return Array.isArray(options) && options.length > 0 &&
+        options.every(row => isText(row?.id) && isText(row.text))
+}
+
+function getValidOptionsByType(question) {
+    const types = getQuestionTypes()
+    if (question.type === types.match) {
+        return hasOptions(question.left) && hasOptions(question.right)
+    }
+
+    if (question.type === types.gap || question.type === types.numerical) {
+        return true
+    }
+
+    const choice = question.type === types.single ||
+        question.type === types.multiple
+    return (choice || question.type === types.order) &&
+        hasOptions(question.options)
+}
+
+function getValidAnswerByType(question, answer) {
+    if (!answer || typeof answer !== 'object') {
+        return false
+    }
+    const keys = Object.keys(answer)
+    if (keys.length !== 1) {
+        return false
+    }
+    const types = getQuestionTypes()
+    const { type } = question
+    if (type === types.gap) {
+        return isText(answer.text)
+    }
+
+    if (type === types.numerical) {
+        return Number.isFinite(answer.value)
+    }
+
+    if (type === types.match) {
+        return Array.isArray(answer.pairs) &&
+            answer.pairs.length === question.left.length &&
+            answer.pairs.every(pair =>
+                isText(pair?.left_id) && isText(pair.right_id))
+    }
+
+    const options = question.options.map(option => option.id)
+    const issued = new Set(options)
+    if (type === types.single) {
+        return issued.has(answer.option_id)
+    }
+
+    const order = type === types.order
+    const ids = order ? answer.ordered_ids : answer.option_ids
+    return Array.isArray(ids) && ids.length > 0 &&
+        (!order || ids.length === options.length) &&
+        ids.every(id => issued.delete(id))
+}
+
+export function checkPreviewStart(response, record, questions) {
+    const state = response?.state
+    const question = state?.question
+    const flags = state?.section_answered
+    const section = record.sections[state?.section_number - 1]
+    const item = section?.items.find(row => row.id === question?.item_id)
+    const newer = item && getNewerQuestion(item, questions)
+    const type = newer?.type ?? item?.question_type
+    const valid = isText(response?.preview_id) && response.preview_id.trim() &&
+        !('result' in response) &&
+        isRevision(response.state_version) && isTimestamp(response.server_time) &&
+        (!response.test_deadline || isTimestamp(response.test_deadline)) &&
+        (!response.section_deadline || isTimestamp(response.section_deadline)) &&
+        state?.name === record.name && isText(question?.content) &&
+        (state.section_name === undefined || isText(state.section_name)) &&
+        isText(state.section_instructions) &&
+        hasDisplay(state.display) && hasNavigation(state.navigation, false) &&
+        Array.isArray(flags) && flags.every(isFlag) &&
+        isTestInteger(state.position) && state.position <= flags.length &&
+        state.sections_count === record.sections.length &&
+        state.questions_count === record.selected_questions_count &&
+        isTestInteger(state.question_number) &&
+        Number.isSafeInteger(state.answered_count) &&
+        item && type === question.type && getValidOptionsByType(question) &&
+        (state.answer === null || getValidAnswerByType(question, state.answer))
+    if (!valid) {
+        throw new Error('Не удалось прочитать данные предпросмотра.')
+    }
+}
+
+function hasReview(row) {
+    if (!isText(row?.item_id) || !isText(row.content) ||
+        !getValidOptionsByType(row) ||
+        (row.feedback !== undefined && !isText(row.feedback))) {
+        return false
+    }
+    const { answer, is_correct, correct_answers } = row
+    if (correct_answers === undefined) {
+        return answer === undefined && is_correct === undefined
+    }
+    const valid = answer === null
+        ? is_correct === null
+        : isFlag(is_correct) && getValidAnswerByType(row, answer)
+    return valid && Array.isArray(correct_answers) &&
+        correct_answers.length > 0 &&
+        correct_answers.every(value => getValidAnswerByType(row, value))
+}
+
+function hasScore(row) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        return false
+    }
+    const { score, max_score, score_percent, grade, is_passed } = row
+    // У больших сумм parseTestJSON сохраняет исходную десятичную запись.
+    const amount = value => Number.isFinite(value) || JSON.isRawJSON(value)
+    const points = score === undefined && max_score === undefined ||
+        amount(score) && amount(max_score)
+    return points && (is_passed === undefined || isFlag(is_passed)) &&
+        (score_percent === undefined || isPercent(score_percent)) &&
+        (grade === undefined || isText(grade))
+}
+
+function hasSectionResult(section) {
+    return hasScore(section) &&
+        (section.name === undefined || isText(section.name)) &&
+        (section.review === undefined ||
+            Array.isArray(section.review) && section.review.every(hasReview))
+}
+
+export function checkPreviewResult(result) {
+    const valid = isText(result?.completion_message) && hasScore(result) &&
+        (result.sections === undefined ||
+            Array.isArray(result.sections) &&
+            result.sections.every(hasSectionResult))
+    if (!valid) {
+        throw new Error('Не удалось прочитать результат предпросмотра.')
     }
 }

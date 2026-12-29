@@ -1,6 +1,6 @@
 # Карта репозитория LMS
 
-Описание проверено по исходникам 22 декабря 2026 года. При изменении архитектуры,
+Описание проверено по исходникам 29 декабря 2026 года. При изменении архитектуры,
 команд или модели данных обновляй этот файл. Фактическое поведение определяют
 исходники и конфигурация; это стартовый контекст для новой сессии агента.
 
@@ -14,9 +14,10 @@ Corporate LMS — разрабатываемая корпоративная си
 кадровые справочники, оргструктура, управление доступом, банк вопросов
 и конструктор тестов. В Admin доступны «Персонал» и «Тестирование»
 со справочниками «База вопросов» и «Тесты». «Курсы» и «Опросы» пока
-показывают заглушки. Для публикаций, назначений и результатов подготовлена
-схема PostgreSQL. Их API, интерфейсы, предпросмотр тестов и импорт WebSoft HCM
-ещё не реализованы.
+показывают заглушки. В карточке теста доступны публикация сохранённой редакции,
+история, восстановление версий и полноэкранный предпросмотр с расчётом результата.
+Для назначений и результатов подготовлена схема PostgreSQL. Их API и интерфейсы,
+прохождение в Portal и импорт WebSoft HCM ещё не реализованы.
 
 ## Структура
 
@@ -28,6 +29,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `admin/src/AdminWorkspace/` | Разделы, списки справочников и открытие карточек |
 | `admin/src/Questions/` | Карточка вопроса, шесть редакторов, смена типа и просмотр размещений |
 | `admin/src/Tests/` | Карточка теста, настройки, разделы, структура, шкала, сводка и запись |
+| `admin/src/Tests/TestCard/Publications/` | История, просмотр и восстановление версий |
+| `admin/src/Tests/TestCard/Preview/` | Инструкции, проигрыватель, таймеры, результат и разбор |
 | `admin/src/App/useCardSession.js` | Снимки черновиков вопросов и тестов при истечении сессии |
 | `admin/src/main.jsx` | Точка входа React, StrictMode, подключение CSS |
 | `admin/src/**/*.module.css` | Стили и адаптивность компонентов админки |
@@ -40,6 +43,10 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/tests.go`, `api/test_read.go` | Маршруты конструктора, списки и согласованное чтение карточки |
 | `api/test_data.go`, `api/test_validation.go` | Контракт JSONB, проверка полей, состава и готовности |
 | `api/test_write.go`, `api/test_structure.go` | Транзакции, повтор POST и синхронизация разделов и размещений |
+| `api/test_snapshot.go`, `api/test_snapshot_read.go`, `api/test_snapshot_validation.go` | Формат снимка, блокировки, редакции и проверка готовности |
+| `api/test_publish.go`, `api/test_versions.go`, `api/test_restore.go` | Выпуск, история, чтение и восстановление версий |
+| `api/test_variant.go`, `api/test_grading.go`, `api/test_result.go` | Формирование варианта, проверка ответов и расчёт результата |
+| `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и временные состояния предпросмотра |
 | `api/go.mod`, `api/go.sum` | Go-модуль `corporate-lms/api`, зависимости pgx v5 |
 | `api/Dockerfile` | Сборка Go в `golang:1.24-alpine`, запуск бинарника непривилегированным пользователем в Alpine |
 | `postgres/schema.sql` | Полная актуальная схема для пустой БД; комментарии и примеры SQL-запросов |
@@ -47,7 +54,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/migrate.sh` | Применение ещё не выполненных миграций в Compose-сервисе `db` |
 | `scripts/check-schema.sh` | Сравнение полной схемы и результата всех миграций |
 | `scripts/check-test-builder-coverage.sh` | Контроль покрытия конструктора отдельно для Go и JavaScript |
-| `tests/admin-e2e.mjs` | Общий стенд Firefox, Nginx, Go API и PostgreSQL для банка вопросов и конструктора |
+| `scripts/check-test-publication-coverage.sh` | Контроль покрытия публикаций и предпросмотра для Go и JavaScript |
+| `tests/admin-e2e.mjs` | Общий стенд Firefox, Nginx, Go API и PostgreSQL для четырёх сквозных сценариев |
 | `README.md`, `LICENSE`, `NOTICE` | Краткое описание и условия лицензии |
 
 ## Связь компонентов
@@ -62,8 +70,10 @@ Corporate LMS — разрабатываемая корпоративная си
 - БД: `postgres:17-alpine`, сервис `db`, база и пользователь `lms`.
   Compose публикует `5432:5432`. Данные хранятся в именованном томе `pgdata`.
   Compose-проект называется `corporate-lms`.
-- API запускается после успешного healthcheck PostgreSQL. Админка зависит от
-  запуска API, но отдельной проверки его готовности в Compose нет.
+- API запускается после успешного healthcheck PostgreSQL. Проверяй готовность
+  через TCP на `127.0.0.1` внутри `db`, поскольку временный сервер инициализации
+  уже принимает подключения через Unix-сокет. Админка зависит от запуска API,
+  но отдельной проверки его готовности в Compose нет.
 
 API читает `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE`.
 Compose передаёт их сам, пароль берёт из обязательной переменной `DB_PASSWORD`.
@@ -213,7 +223,7 @@ npm run build
 Эта проверка сравнивает структуру, но не проверяет поведение кадровых операций.
 
 В Go API есть unit-, HTTP- и интеграционные тесты авторизации, кадровых
-операций, банка вопросов и конструктора тестов. CI-конфигурации пока нет.
+операций, банка вопросов, конструктора, публикаций и предпросмотра. CI-конфигурации пока нет.
 В `admin/package.json` доступны `dev`, `build`, `preview`, но нет `test` и `lint`.
 Зависимости админки: React 19, Vite 7, React-плагин Vite 5; lock-файла нет,
 Dockerfile использует `npm install`. Go-модуль указывает `go 1.23.0` и
@@ -464,7 +474,7 @@ touch-команда доступна после выбора. Hover/active/focu
 ## Этапы 09–10. Хранение тестирований
 
 В миграциях 010–011 и полной схеме реализованы семь таблиц и пять представлений.
-Административные API банка вопросов и конструктора описаны в этапах 11 и 12.
+Административные API вопросов, конструктора и публикаций описаны в этапах 11–13.
 См. [контракт хранения и примеры запросов](README.md#тестирование).
 
 - Банк `questions` связан с `tests` через `test_questions` и `test_sections`.
@@ -506,8 +516,8 @@ touch-команда доступна после выбора. Hover/active/focu
 Список содержит только `id`, `title`, `type` и `status`.
 Поиск использует разрешённые поля `questionSearchDocument` из `api/search.go`.
 При создании и обновлении `lms.actor_login` задаётся в транзакции без кадрового `adminLock`.
-Лимит тела запроса для записи вопросов и тестов составляет 1 МиБ, для остальных
-изменяющих запросов сохраняется ограничение 8192 байта.
+Лимит тела запроса для записи вопросов и тестов, публикации и предпросмотра —
+1 МиБ. Для остальных изменений, включая восстановление, лимит составляет 8192 байта.
 
 При повторе POST после обрыва сохраняй `createKey` из `newQuestion()` в
 заголовке `Idempotency-Key`. API вычисляет UUIDv8 вопроса из UUID аккаунта
@@ -647,12 +657,79 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 и автоматической записи. При явном выходе, смене пользователя, отказе от
 правок или успешной записи снимок удаляется. Сохраняй защиту `beforeunload`.
 
-## Проверки и обновление банка вопросов и конструктора
+## Этап 13. Публикации и предпросмотр тестов
+
+[Пять маршрутов и примеры JSON](README.md#маршруты-публикаций-и-предпросмотра)
+зарегистрированы в `api/main.go`. Все требуют `RequireAuth` и `RequireRole("admin")`.
+В Go пути начинаются с `/admin/tests/{id}`, в браузере добавь `/api`.
+
+- `registerTestPublish` обслуживает `POST /publish`. Передай `revision`,
+  `question_revisions` для всего состава и `expected_published_version`
+  (`null` до первого выпуска).
+- `registerTestVersions` обслуживает `GET /versions` с `limit` и `offset`,
+  `GET /versions/{version}` и `POST /versions/{version}/restore`. В теле
+  восстановления передай только номер `expected_published_version`.
+  Страница содержит показатели `v_tests`. `testVersionInfo.details` берёт
+  из снимка исторические настройки и формулировки без эталонов.
+- `registerTestPreview` обслуживает `POST /preview`. В `start` передай
+  редакции теста и вопросов. Для `state` нужен `preview_id`, для `move`,
+  `finish` и `close` ещё и `state_version`. См. [пробное прохождение](README.md#пробное-прохождение).
+
+Для выпуска и восстановления нужен `Idempotency-Key`. `withLockedTest` задаёт
+локальный `lms.actor_login` и берёт `tests FOR UPDATE`. Проверь повтор по
+`creationID("test_versions", actor.ID, key)` до проверки последней версии.
+Совпадение возвращает прежние метаданные с HTTP 201. При несовпадении операции
+верни 409 `test_publication_conflict`, при устаревшем номере новой операции —
+409 `test_published_version_conflict`. Под блокировкой выдели следующий номер.
+Восстановление сверяет исходную строку через `readSnapshot` и копирует её
+`data` и `source_revision`, записывая `restored_from_version_id`. Текущий банк,
+конструктор, назначения и результаты сохраняются.
+
+`previewSnapshot` берёт `tests FOR SHARE`. При запуске и выпуске
+`lockedTest.snapshot` сверяет `revision`, блокирует разделы, размещения и
+вопросы через `FOR SHARE` по UUID внутри каждой группы. `checkSnapshotRevisions`
+возвращает `test_question_revision_conflict` с `changed_questions` при отличии
+состава или редакций. `validateSnapshotSource` проверяет полный состав, включая
+`validateActiveQuestion` для исходного JSONB каждого вопроса. Проверка обязательна
+при любом статусе теста. `parseTestSnapshot` строго читает `schema_version: 1`
+и `grading_engine_version: 1`. Сохраняй [формат снимка](README.md#снимок-и-порядок-блокировок)
+отдельно от административной выдачи и проигрывателя.
+Для публикации и предпросмотра действует общий предел снимка в 8 МиБ.
+`lockSnapshotQuestions` проверяет суммарный размер вопросов при чтении,
+`marshalWithLimit` проверяет полный JSON перед записью или формированием варианта.
+
+`buildTestVariant` выполняет выборку и перемешивание после транзакции.
+`gradeTestAnswer` проверяет UUID текущего размещения и ответ одного из шести
+типов. `calculateTestResult` сравнивает пороги до округления. Для выдачи
+используй `stateForPlayer` и `resultForPlayer`. Эталоны и обратную связь
+разрешай только в результате по настройкам показа.
+
+`previewSessions` хранит до 32 прохождений в одном процессе. Привязка —
+UUID теста и администратора, хеш сессии. Для каждого `gap_fill` предусмотрено
+место под самый длинный эталон. Сумма превышений этих размеров ограничена
+4 МиБ на прохождение. Срок — до 24 часов, без таймеров действует 30 минут
+бездействия, результат хранится 15 минут. `advanceAndCheckExpiry` проверяет
+время до приёма ответа и при ежеминутной очистке. При 409
+`test_preview_state_conflict` запроси `state`. При 410 нужен новый запуск.
+Не записывай ответы и эталоны в журналы. Предпросмотр не создаёт записей
+в таблицах тестирования и не входит в `useCardSession`.
+
+В `admin/src/Tests/` используй `usePublication.js` и `publication.js` для
+подтверждений, сохранения перед действием и повтора POST с прежним ключом.
+При восстановлении сохрани черновик и исходную редакцию конструктора.
+`testResponse.js` проверяет состояние и результат до показа в проигрывателе.
+После обратной замены вопроса тип и редакцию выбирай согласованно через
+`getNewerQuestion` в `structure.js` для запуска и следующих переходов.
+`preview.js` формирует переходы и
+перечитывает состояние после обрыва. `TestCard/Preview/usePreview.js`
+запускает таймеры по кнопке «Начать» и закрывает прохождение через `close`.
+
+## Проверки и обновление модулей тестирования
 
 Выполни [команды приёмки](README.md#проверки-банка-вопросов-и-конструктора)
 напрямую. Используй отдельный PostgreSQL 17 с уникальным `COMPOSE_PROJECT_NAME`,
 отдельным `COMPOSE_FILE`, тестовым `DB_PASSWORD` и `AUTH_TEST_DATABASE_URL` на БД
-`postgres` через `127.0.0.1`. Проверь метки проекта и тома, версию сервера и
+`postgres` через `127.0.0.1`. Проверь метки проекта и тома, версию, право `CREATE DATABASE` и
 единственную публикацию порта. Замени список портов через `!override`.
 Запусти по очереди `check-schema.sh`, `check-auth-schema.sh` и
 `check-testing-schema.sh` из `scripts/`. Удали ресурсы тестового стенда после
@@ -660,21 +737,29 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 
 Из `api/` выполни `go test -race ./...`, `go build ./...`, `go vet ./...` и
 `go test -race -count=1 -v -run '^TestPostgresSessions$' .`. Требуется явный
-PASS для `TestPostgresSessions`, `TestPostgresSessions/Questions` и
-`TestPostgresSessions/Tests`. Для проверок `Questions/Search` и `Tests`
-используются отдельные временные БД с очисткой через `t.Cleanup`.
+PASS для `TestPostgresSessions` и его подгрупп `Questions`, `Tests`,
+`Publications` и `Preview`. Для `Questions/Search`, `Tests`, `Publications` и
+`Preview` используй отдельные БД через `newTestDatabase` с очисткой через `t.Cleanup`.
 
 Сохраняй разметку примеров README. `api/question_data_test.go` и
 `tests/questions.test.mjs` читают по одному блоку `json question` каждого типа.
 `api/test_data_test.go` и `tests/test-builder.test.mjs` проверяют восемь блоков
-`json test-builder`. После сборки Admin запусти три набора `node --test`,
-`./scripts/check-test-builder-coverage.sh` (не менее 80% отдельно для Go и
-JavaScript), шесть наборов `*-browser.mjs` и оба сквозных сценария
-`node tests/questions-e2e.mjs` и `node tests/test-builder-e2e.mjs` с Firefox,
+`json test-builder`. Примеры `json test-publication` и `json test-preview`
+проверяются в `api/test_snapshot_test.go`, `api/test_publish_test.go`,
+`api/test_preview_test.go`, `tests/test-publication.test.mjs` и `tests/test-preview.test.mjs`.
+
+После `npm run build` в `admin/` запусти из корня пять наборов `node --test`
+для `auth`, `questions`, `test-builder`, `test-publication` и `test-preview`.
+Выполни `./scripts/check-test-builder-coverage.sh` и
+`./scripts/check-test-publication-coverage.sh` с порогом 80% отдельно для
+Go и JavaScript. Запусти восемь наборов `*-browser.mjs` и четыре сценария
+`*-e2e.mjs` для вопросов, конструктора, публикаций и предпросмотра с Firefox,
 Nginx, Go API и временными БД без подмены запросов. Выполни `git diff --check`.
 Пропущенные проверки в приёмку не засчитывай.
 
-Для [обновления сервера](README.md#обновление-сервера-до-этапа-12)
+Для [обновления сервера](README.md#обновление-сервера-до-этапа-13)
 после проверки резервной копии и восстановления при применённых миграциях
 010 и 011 достаточно `git pull` и `docker compose up -d --build api admin`.
 Дополнительная миграция не нужна. Рабочий том `pgdata` сохраняй.
+Перезапуск API очищает предпросмотры. Проверь вход в Admin, пробное
+прохождение, выпуск новой версии, историю и восстановление предыдущей версии.

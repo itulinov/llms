@@ -211,6 +211,21 @@ func TestPostgresSessions(t *testing.T) {
 	t.Run("Tests", func(t *testing.T) {
 		testPostgresTests(t, ctx, newTestDatabase(t, ctx, raw))
 	})
+	t.Run("Snapshots", func(t *testing.T) {
+		testPostgresSnapshots(t, ctx, newTestDatabase(t, ctx, raw))
+	})
+	t.Run("Publications", func(t *testing.T) {
+		testPostgresPublications(t, ctx, newTestDatabase(t, ctx, raw))
+	})
+	t.Run("Versions", func(t *testing.T) {
+		testPostgresVersions(t, ctx, newTestDatabase(t, ctx, raw))
+	})
+	t.Run("Restore", func(t *testing.T) {
+		testPostgresRestore(t, ctx, newTestDatabase(t, ctx, raw))
+	})
+	t.Run("Preview", func(t *testing.T) {
+		testPostgresPreview(t, ctx, newTestDatabase(t, ctx, raw))
+	})
 }
 
 // Выполняется только как дочерний процесс интеграционного теста.

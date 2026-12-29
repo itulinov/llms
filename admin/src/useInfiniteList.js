@@ -5,7 +5,7 @@ const limit = 50
 const empty = { items: [], total: 0, offset: 0 }
 
 export function useInfiniteList(path, {
-    slot = 'list', revision = 0, delay = 0, onUnauthorized
+    slot = 'list', revision = 0, delay = 0, onUnauthorized, getPageInfo
 } = {}) {
     const cache = useRef(new Map())
     const [marker, setMarker] = useState(null)
@@ -39,21 +39,51 @@ export function useInfiniteList(path, {
                 // Обновляем видимые строки вместе, чтобы сохранить фокус.
                 const refresh = current.revision !== revision
                 let offset = refresh ? 0 : current.offset
-                const rows = new Map((refresh ? [] : current.items).map(row => [row.id, row]))
-                let total, received
+                const items = refresh ? [] : current.items
+                const entries = items.map(row => [row.id, row])
+                const rows = new Map(entries)
+                let info = current.info
+                let total = current.total
+                let target = current.offset
+                let received
+                let restarted = false
                 do {
                     const url = path + (path.includes('?') ? '&' : '?') +
                         new URLSearchParams({ limit, offset })
                     const page = await structureApi(url, 'GET', undefined, signal)
-                    if (signal.aborted) return
+                    if (signal.aborted) {
+                        return
+                    }
+                    if (getPageInfo) {
+                        info = getPageInfo(page, path, offset)
+                        // Сохраняем в DOM и последнюю загруженную строку,
+                        // даже если новая версия вытеснила её на другую страницу.
+                        if (current.offset && page.total > current.total) {
+                            target = current.offset + page.total - current.total
+                        }
+                        // Новая запись в начале истории сдвигает все страницы.
+                        // Перечитываем их вместе со сводкой с первого элемента.
+                        if (offset && page.total !== total) {
+                            if (restarted) {
+                                const message = 'Список изменился. Обновите его.'
+                                throw new Error(message)
+                            }
+                            restarted = true
+                            rows.clear()
+                            offset = 0
+                            received = 0
+                            total = page.total
+                            continue
+                        }
+                    }
                     total = page.total
                     for (const row of page.items) rows.set(row.id, row)
                     received = page.items.length
                     offset += received
                     if (!received) break
-                } while (offset < current.offset && offset < total)
+                } while (offset < target && offset < total)
                 current = {
-                    path, revision, offset, total,
+                    path, revision, offset, total, info,
                     more: received > 0 && offset < total,
                     items: [...rows.values()]
                 }
@@ -77,7 +107,7 @@ export function useInfiniteList(path, {
             clearTimeout(timer)
             controller.abort()
         }
-    }, [key, path, slot, revision, delay, marker])
+    }, [key, path, slot, revision, delay, marker, getPageInfo])
 
     // Проверяем положение конца списка только после вывода новых строк в DOM.
     useEffect(() => {

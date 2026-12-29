@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { button, runAdminE2E } from './admin-e2e.mjs'
+import { create, prepareBank, secondAdmin, seedAssignments } from './test-e2e-helpers.mjs'
 
 const title = 'Итоговая проверка'
 const threshold = 'Проходной балл (%)'
@@ -27,40 +28,6 @@ function section(card, name) {
 
 function placement(card, question) {
     return card.getByRole('row').filter({ has: button(card.page(), question.title) })
-}
-
-// Запросы подготовки идут из авторизованного Firefox через штатный Nginx.
-async function create(page, path, body, key, discard = false) {
-    return page.evaluate(async ({ path, body, key, discard }) => {
-        const headers = { 'Content-Type': 'application/json' }
-        if (key) {
-            headers['Idempotency-Key'] = key
-        }
-        const response = await fetch('/api/admin/' + path, {
-            method: 'POST', headers, body: JSON.stringify(body)
-        })
-        if (discard) {
-            await response.body.cancel()
-            return
-        }
-        if (response.status !== 201) {
-            throw new Error(path + ' HTTP ' + response.status + ' ' + await response.text())
-        }
-        return response.json()
-    }, { path, body, key, discard })
-}
-
-async function prepareBank(page) {
-    const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
-    const examples = readme.matchAll(/^```json question\r?\n(.+?)^```\r?$/gms)
-    const bank = []
-    for (const [, json] of examples) {
-        const question = await create(page, 'questions', JSON.parse(json))
-        assert.equal(question.status, 'active')
-        bank.push(question)
-    }
-    assert.equal(new Set(bank.map(q => q.type)).size, 6)
-    return bank
 }
 
 async function checkSimpleRetry(page, sql) {
@@ -502,6 +469,7 @@ async function checkPlacementData(page, sql) {
 
 async function checkPublished(page, editor, sql, bank, current) {
     sql(readFileSync(new URL('./test-builder-publication.sql', import.meta.url)))
+    seedAssignments(sql)
     const before = history(sql)
     const groups = JSON.parse(before)
     assert.deepEqual(groups.map(group => group.length), [1, 2, 5, 1])
@@ -575,9 +543,7 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     const moved = await checkStructure(card, sql, created, bank)
     console.log('Проверены вкладки, UUID, обмены и перенос с удалением раздела')
     const updated = await checkNestedCards(card, sql, bank, moved)
-    const password = randomUUID()
-    await create(page, 'accounts', { login: 'editor', password })
-    const editor = await signIn('editor', password)
+    const editor = await secondAdmin(page, signIn)
     const current = await checkEditors(page, editor, sql, updated)
     console.log('Проверены вложенные карточки и конфликт двух администраторов')
     await checkPublished(page, editor, sql, bank, current)

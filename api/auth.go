@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,7 @@ type authService struct {
 	dummy   string
 }
 type userKey struct{}
+type sessionHashKey struct{}
 
 func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -79,7 +81,9 @@ func (a *authService) RequireAuth(next http.Handler) http.Handler {
 			fail(w, 503)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, u)))
+		ctx := context.WithValue(r.Context(), userKey{}, u)
+		ctx = context.WithValue(ctx, sessionHashKey{}, sha256.Sum256(t))
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 func RequireRole(role string, next http.Handler) http.Handler {
@@ -110,7 +114,7 @@ func (a *authService) csrf(next http.Handler) http.Handler {
 				return
 			}
 			limit := int64(8192)
-			if isQuestionWrite(r) || isTestWrite(r) {
+			if isQuestionWrite(r) || isTestWrite(r) || isTestAction(r) {
 				limit = 1 << 20
 			}
 			body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))

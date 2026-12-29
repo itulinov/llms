@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { parseTestJSON } from '../admin/src/Tests/numbers.js'
+
+const path = new URL('../README.md', import.meta.url)
+const readme = readFileSync(path, 'utf8')
+const card = /^```json test-builder card\r?\n(.+?)^```\r?$/ms.exec(readme)
+const now = '2026-12-29T10:00:00Z'
+
+export function savedTest() {
+    return JSON.parse(card[1])
+}
+
+export function readmeExamples() {
+    const blocks =
+        /^```json test-(publication|preview) ([a-z-]+)\r?\n(.+?)^```\r?$/gms
+    const examples = { publication: {}, preview: {} }
+    for (const [, group, name, raw] of readme.matchAll(blocks)) {
+        const duplicate = Object.hasOwn(examples[group], name)
+        assert.equal(duplicate, false, 'Повтор примера ' + name)
+        examples[group][name] = parseTestJSON(raw)
+    }
+    return examples
+}
+
+// Восстанавливаем поля карточки до выпуска первой версии из примеров README.
+export function readmeTest({ snapshot, version }) {
+    const sections = version.sections.map(({ settings, items, ...row }) => {
+        const placements = items.map(item => ({
+            ...item, data: { schema_version: 1 }
+        }))
+        return { ...row, data: settings, items: placements }
+    })
+    const base = savedTest()
+    return {
+        ...base, ...snapshot.test, sections, sections_count: 1,
+        questions_count: 2, selected_questions_count: 2
+    }
+}
+
+export function publication(record, version = 1) {
+    return {
+        id: crypto.randomUUID(),
+        test_id: record.id,
+        version,
+        source_revision: record.revision,
+        published_at: now,
+        published_by: crypto.randomUUID(),
+        published_by_login: 'admin',
+        restored_from_version_id: null
+    }
+}
+
+export function publishedTest(record, version = 1) {
+    return {
+        ...record, published_version: version, published_at: now,
+        has_unpublished_changes: false, has_changed_questions: false,
+        changed_questions_count: 0
+    }
+}
+
+export function preview(record) {
+    const item = record.sections[0].items[0]
+    return {
+        preview_id: 'temporary-preview',
+        state_version: 1,
+        server_time: now,
+        state: {
+            name: record.name,
+            display: record.data.display,
+            navigation: record.data.navigation,
+            section_name: record.sections[0].name,
+            section_instructions: record.sections[0].data.instructions,
+            section_number: 1,
+            sections_count: record.sections.length,
+            position: 1,
+            section_answered: [false],
+            question_number: 1,
+            questions_count: record.selected_questions_count,
+            answered_count: 0,
+            answer: null,
+            question: {
+                item_id: item.id, type: item.question_type,
+                options: [
+                    { id: 'one', text: 'Четыре' }, { id: 'two', text: 'Два' }
+                ],
+                content: 'Сколько будет два плюс два?'
+            }
+        }
+    }
+}
+
+export function history(record, count = 3) {
+    return Array.from({ length: count }, (_, index) => {
+        const version = count - index
+        return {
+            ...publication(record, version),
+            source_revision: version + 1,
+            restored_from_version: null,
+            is_latest: index === 0
+        }
+    })
+}
+
+export function versionPage(record, rows, offset = 0, limit = 50) {
+    const latest = rows[0]
+    return {
+        items: rows.slice(offset, offset + limit),
+        total: rows.length,
+        published_version: latest?.version ?? null,
+        published_at: latest?.published_at ?? null,
+        has_unpublished_changes: record.has_unpublished_changes,
+        has_changed_questions: record.has_changed_questions,
+        changed_questions_count: record.changed_questions_count,
+        has_archived_questions: record.has_archived_questions,
+        can_publish: record.can_publish
+    }
+}
+
+export function versionDetails(record, row) {
+    const { data, sections, name, status, code, access_mode } = record
+    return {
+        ...row, name, status, code, access_mode,
+        completion_period_days: record.completion_period_days,
+        result_validity_days: record.result_validity_days,
+        time_limit_seconds: record.time_limit_seconds,
+        passing_percent: record.passing_percent,
+        settings: data,
+        sections: sections.map(({ data, items, ...section }) => ({
+            ...section, settings: data,
+            items: items.map(({ data, ...item }) => ({
+                ...item, question_content: 'Задание — ' + item.question_title
+            }))
+        }))
+    }
+}
+
+export function restoredVersion(record, source, number = 4) {
+    return {
+        ...publication(record, number),
+        source_revision: source.source_revision,
+        restored_from_version_id: source.id
+    }
+}

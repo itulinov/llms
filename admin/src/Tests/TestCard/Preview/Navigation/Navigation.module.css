@@ -1,0 +1,43 @@
+.nav {
+    border-top: 1px solid #d5deef;
+    margin-top: 12px;
+    padding-top: 20px;
+}
+.buttons,
+.positions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+.positions:not(:empty) {
+    margin-bottom: 20px;
+}
+.nav .secondary {
+    background: white;
+    color: #29508c;
+    border: 1px solid #b6c8e3;
+}
+.nav .secondary:enabled:hover {
+    background: #edf3ff;
+}
+.buttons .primary {
+    margin-left: auto;
+    min-width: 108px;
+}
+.nav button:disabled {
+    cursor: default;
+}
+@media (max-height: 780px) {
+    .nav {
+        margin-top: 6px;
+        padding-top: 14px;
+    }
+    .positions:not(:empty) {
+        margin-bottom: 14px;
+    }
+}
+@media (max-width: 560px) {
+    .buttons button {
+        flex: 1 0 auto;
+    }
+}

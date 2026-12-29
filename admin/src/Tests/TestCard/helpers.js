@@ -17,7 +17,8 @@ export function getTestPages(card) {
         ...pages,
         structure: { label: 'Структура теста' },
         scale: { label: 'Шкалы' },
-        description: { label: 'Описание' }
+        description: { label: 'Описание' },
+        publications: { label: 'Публикации' }
     }
 }
 
@@ -60,7 +61,15 @@ export function findTestField(form, field, card) {
     if (!page) {
         return null
     }
-    const parts = field.split('.')
+    const empty = /^sections\[(\d+)\]\.items$/.exec(field)
+    if (empty) {
+        const section = card.sections[empty[1]]
+        const add = page.querySelector('[data-add="' + section?.id + '"]')
+        return add ?? page
+    }
+    const question = /^(sections\[\d+\]\.items\[\d+\])\.question\./.exec(field)
+    const path = question ? question[1] + '.question_id' : field
+    const parts = path.split('.')
     const key = parts.at(-1)
     const name = key === 'time_limit_seconds' ? 'time_limit_minutes' : key
     const controls = page.querySelectorAll('[name], [data-field]')
@@ -68,7 +77,7 @@ export function findTestField(form, field, card) {
         if (control.type === 'radio' && !control.checked) {
             continue
         }
-        if (control.name === field || control.name === name ||
+        if (control.name === path || control.name === name ||
             control.dataset.field === name) {
             return control
         }

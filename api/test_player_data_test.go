@@ -1,0 +1,213 @@
+package main
+
+import (
+	"bytes"
+	"math"
+	"slices"
+	"testing"
+)
+
+func playerVariant(t *testing.T) *testVariant {
+	t.Helper()
+	s := variantSnapshot(t)
+	first := &s.Sections[0]
+	first.SelectionMode, first.SelectionCount, first.OrderMode = "all", nil, "sequential"
+	for _, section := range s.Sections {
+		for _, item := range section.Items {
+			item.Question.Data.Feedback = questionFeedback{Correct: "Верно!", Incorrect: "Ошибка!"}
+		}
+	}
+	return resultVariant(t, s)
+}
+
+func checkPlayerSecrets(t *testing.T, raw []byte, solutions, feedback bool) {
+	t.Helper()
+	forbidden := []string{
+		`"data":`, `"comment":`, `"grading":`, `"tolerance":`, `"correct_order":`, `"shuffle_answers":`,
+		`"settings":`, `"extra":`, `"question_id":`, `"default_points":`, `"effective_points":`,
+		`"grading_scale":`, `"passing_percent":`, "Заметка", "Заголовок",
+	}
+	if !solutions {
+		forbidden = append(forbidden, `"is_correct":`, `"correct_answers":`, "Эталон", "-999999999.999999", `"pairs":`, `"ordered_ids":`)
+	}
+	if !feedback {
+		forbidden = append(forbidden, `"feedback":`, "Верно!", "Ошибка!", "Пропущено")
+	}
+	for _, secret := range forbidden {
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Fatalf("в выдаче обнаружено %s: %s", secret, raw)
+		}
+	}
+}
+
+func TestPlayerState(t *testing.T) {
+	v := playerVariant(t)
+	first, second := v.sections[0].items, v.sections[1].items
+	answers := testAnswers{
+		first[0].source.ID:  *checkTestGrade(t, &first[0], `{"option_id":"`+answerID2+`"}`, false),
+		first[1].source.ID:  {},
+		second[0].source.ID: *checkTestGrade(t, &second[0], `{"value":0}`, true),
+	}
+	checkBuilderJSON(t, stateForPlayer(v, answers, 1, 0), `{
+		"name":" Основы ",
+		"display":{"show_section_name":true,"show_progress":true,"show_question_number":true,"show_timer":false},
+		"navigation":{"mode":"free","allow_back":true,"allow_skip":true},
+		"section_number":2,"sections_count":2,"section_name":"Ещё раздел","section_instructions":"",
+		"position":1,"section_answered":[true,false,false],
+		"question_number":4,"questions_count":6,"answered_count":2,
+		"question":{"item_id":"`+second[0].source.ID+`","type":"numerical_fill_in_blank","content":"  Формулировка\nвопроса  "},
+		"answer":{"value":0}
+	}`)
+	v.snapshot.Test.Data.Display.ShowSectionName = false
+	for i, section := range v.sections {
+		for j := range section.items {
+			item := &section.items[j]
+			state := stateForPlayer(v, answers, i, j)
+			raw := builderJSON(t, state)
+			checkPlayerSecrets(t, raw, false, false)
+			for _, key := range []string{"score", "max_score", "score_percent", "grade", "is_passed", "section_name", "completion_message"} {
+				if bytes.Contains(raw, []byte(`"`+key+`":`)) {
+					t.Fatalf("лишнее поле %s в состоянии: %s", key, raw)
+				}
+			}
+			if state.SectionInstructions != section.source.Data.Instructions || state.Navigation != section.navigation ||
+				state.Answer != answers[item.source.ID].answer || state.Position != j+1 || state.QuestionNumber != i*3+j+1 {
+				t.Fatalf("изменилось состояние вопроса: %s", raw)
+			}
+			q := state.Question
+			if q.ItemID != item.source.ID || q.Type != item.source.Question.Type ||
+				!slices.Equal(q.Options, item.options) || !slices.Equal(q.Left, item.left) || !slices.Equal(q.Right, item.right) {
+				t.Fatalf("потерян UUID или порядок выданных элементов: %s", raw)
+			}
+			if q.Type == questionMultipleResponse {
+				if q.MaxChoices == nil || *q.MaxChoices != 2 {
+					t.Fatal("не выдано ограничение выбора")
+				}
+			} else if q.MaxChoices != nil {
+				t.Fatalf("ограничение выбора у %s", q.Type)
+			}
+		}
+	}
+}
+
+func TestPlayerResultSettings(t *testing.T) {
+	v := playerVariant(t)
+	first := v.sections[0].items
+	answers := testAnswers{
+		first[0].source.ID: *checkTestGrade(t, &first[0], `{"option_id":"`+answerID1+`"}`, true),
+		first[2].source.ID: *checkTestGrade(t, &first[2], `{"text":"Другой ответ"}`, false),
+	}
+	result := calculateTestResult(v, answers)
+	for mask := range 64 {
+		settings := testResults{
+			ShowResult: mask&1 != 0, ShowPoints: mask&2 != 0, ShowPercent: mask&4 != 0,
+			ShowGrade: mask&8 != 0, ShowCorrectAnswers: mask&16 != 0, ShowFeedback: mask&32 != 0,
+		}
+		v.snapshot.Test.Data.Results = settings
+		out := resultForPlayer(v, answers, result)
+		if !settings.ShowResult {
+			checkBuilderJSON(t, out, `{"completion_message":"Готово"}`)
+			continue
+		}
+		raw := builderJSON(t, out)
+		checkPlayerSecrets(t, raw, settings.ShowCorrectAnswers, settings.ShowFeedback)
+		count := func(key string, enabled bool, n int) {
+			t.Helper()
+			if !enabled {
+				n = 0
+			}
+			if got := bytes.Count(raw, []byte(`"`+key+`":`)); got != n {
+				t.Fatalf("настройки %+v: %s встречается %d раз вместо %d: %s", settings, key, got, n, raw)
+			}
+		}
+		count("score", settings.ShowPoints, 3)
+		count("max_score", settings.ShowPoints, 3)
+		count("score_percent", settings.ShowPercent, 3)
+		count("grade", settings.ShowGrade, 1)
+		count("is_passed", true, 2)
+		count("review", settings.ShowCorrectAnswers || settings.ShowFeedback, 2)
+		count("correct_answers", settings.ShowCorrectAnswers, 6)
+		count("answer", settings.ShowCorrectAnswers, 6)
+		count("is_correct", settings.ShowCorrectAnswers, 6)
+		count("feedback", settings.ShowFeedback, 6)
+		if out.CompletionMessage != "Готово" || !*out.IsPassed || settings.ShowGrade && out.Grade != "Зачёт" {
+			t.Fatalf("неверный итог при настройках %+v: %s", settings, raw)
+		}
+		if settings.ShowFeedback {
+			review := out.Sections[0].Review
+			if review[0].Feedback != "Верно!" || review[1].Feedback != "Пропущено" || review[2].Feedback != "Ошибка!" {
+				t.Fatalf("обратная связь: %s", raw)
+			}
+		}
+	}
+}
+
+func TestPlayerHiddenResultMessage(t *testing.T) {
+	v := playerVariant(t)
+	data := &v.snapshot.Test.Data
+	data.Results.ShowResult = false
+	result := calculateTestResult(v, nil)
+	for _, message := range []string{"", " \n\t "} {
+		data.CompletionMessage = message
+		checkBuilderJSON(t, resultForPlayer(v, nil, result), `{"completion_message":"Тест завершён."}`)
+	}
+	data.CompletionMessage = " Спасибо! "
+	checkBuilderJSON(t, resultForPlayer(v, nil, result), `{"completion_message":" Спасибо! "}`)
+}
+
+func TestPlayerResultNumbers(t *testing.T) {
+	v := playerVariant(t)
+	data := &v.snapshot.Test.Data
+	data.GradingScale.Enabled = false
+	data.Display.ShowSectionName = false
+	data.Results = defaultTestData().Results
+	checkBuilderJSON(t, resultForPlayer(v, nil, calculateTestResult(v, nil)), `{
+		"completion_message":"Готово","is_passed":false,"score":0.0000,
+		"max_score":100000049.3824,"score_percent":0.00,
+		"sections":[
+			{"is_passed":false,"score":0.0000,"max_score":100000019.7529,"score_percent":0.00},
+			{"score":0.0000,"max_score":29.6295,"score_percent":0.00}
+		]
+	}`)
+	threshold := testNumber("75")
+	score := calculateTestScore(74999, 100000, &threshold, testGradingScale{})
+	checkBuilderJSON(t, scoreForPlayer(score, data.Results),
+		`{"is_passed":false,"score":7.4999,"max_score":10.0000,"score_percent":75.00}`)
+	score = calculateTestScore(math.MaxInt64-1, math.MaxInt64, nil, testGradingScale{})
+	checkBuilderJSON(t, scoreForPlayer(score, data.Results),
+		`{"score":922337203685477.5806,"max_score":922337203685477.5807,"score_percent":100.00}`)
+}
+
+func TestPlayerCorrectAnswers(t *testing.T) {
+	v := playerVariant(t)
+	// Порядок хранения не должен подменять correct_order.
+	slices.Reverse(v.sections[1].items[2].source.Question.Data.Answers)
+	text := v.sections[0].items[2].source.Question.Data
+	text.Answers = append(text.Answers, &textAnswer{questionElement: questionElement{ID: answerID2}, Text: "Второй"})
+	before := builderJSON(t, v.snapshot)
+	out := resultForPlayer(v, nil, calculateTestResult(v, nil))
+	for i, section := range v.sections {
+		for j := range section.items {
+			item := &section.items[j]
+			review := out.Sections[i].Review[j]
+			if review.ItemID != item.source.ID || review.Answer != nil || review.IsCorrect != nil {
+				t.Fatalf("при пропуске неверный разбор: %s", builderJSON(t, review))
+			}
+			n := 1
+			if review.Type == questionGapFill || review.Type == questionNumerical {
+				n = 2
+			}
+			if len(review.CorrectAnswers) != n {
+				t.Fatalf("%s: ожидалось %d эталонов", review.Type, n)
+			}
+			for _, answer := range review.CorrectAnswers {
+				checkTestGrade(t, item, string(builderJSON(t, answer)), true)
+			}
+		}
+	}
+	checkBuilderJSON(t, out.Sections[1].Review[0].CorrectAnswers, `[{"value":-999999999.999999},{"value":0}]`)
+	checkBuilderJSON(t, out.Sections[0].Review[2].CorrectAnswers, `[{"text":"  Эталон  с пробелами "},{"text":"Второй"}]`)
+	if !bytes.Equal(before, builderJSON(t, v.snapshot)) {
+		t.Fatal("разбор изменил исходный снимок")
+	}
+}
