@@ -27,7 +27,7 @@ const questions = [
 const nav = { mode: 'free', allow_back: true, allow_skip: true }
 const single = { option_id: 'a' }
 const multiple = { option_ids: ['a', 'c'] }
-const gap = { text: ' Четыре ' }
+const gap = { text: ' Четыре\nстрокой ниже ' }
 const number = { value: 0.5 }
 const match = {
     pairs: [
@@ -309,6 +309,9 @@ async function walkthrough(browser) {
         await view.getByText(name, { exact: true }).waitFor()
     }
     assert.equal(await view.getByText('Правильный ответ').count(), 6)
+    const textReview = view.getByRole('article').nth(2)
+    assert.deepEqual(await textReview.locator('dd').allTextContents(),
+        [gap.text, gap.text])
     await fit(view)
     const again = { ...step(context, 1, 1), preview_id: 'second' }
     await go(context, 'Пройти ещё раз', again)
@@ -428,6 +431,13 @@ async function recovery(browser) {
     const { view, calls, replies } = context
     await go(context, 'Начать', step(context, 1, 2))
     const input = view.getByRole('textbox')
+    await input.fill('Слишком длинный ответ')
+    replies.push({ status: 413, body: '' })
+    await button(view, 'Назад').click()
+    await view.getByRole('alert').filter({ hasText: /Размер запроса/ }).waitFor()
+    assert.equal(await input.inputValue(), 'Слишком длинный ответ')
+    assert.ok(await input.isEditable())
+    assert.ok(!await button(view, 'Обновить состояние').isVisible())
     await input.fill('Не потерять')
     replies.push('offline', 'offline')
     await button(view, 'Назад').click()
@@ -441,7 +451,7 @@ async function recovery(browser) {
     await button(view, 'Назад').click()
     await view.getByText('Чётные числа').waitFor()
     assert.deepEqual(calls.map(call => call.action),
-        ['start', 'move', 'state', 'state', 'move', 'state'])
+        ['start', 'move', 'move', 'state', 'state', 'move', 'state'])
     replies.push({ status: 410, json: { error: 'test_preview_expired' } })
     await button(view, 'Пропустить').click()
     await view.getByRole('alert').filter({ hasText: /истёк/ }).waitFor()

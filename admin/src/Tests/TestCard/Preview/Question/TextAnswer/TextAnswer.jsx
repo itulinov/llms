@@ -7,14 +7,18 @@ export default function TextAnswer({ question, draft, change }) {
     const types = getQuestionTypes()
     const numeric = question.type === types.numerical
     const field = numeric ? 'value' : 'text'
-    const mode = numeric ? 'decimal' : 'text'
-    const label = numeric ? 'Числовой ответ' : 'Текстовый ответ'
     const value = draft[field] ?? ''
     const input = event => change({ [field]: event.target.value })
+    if (!numeric) {
+        return (
+            <textarea className={styles.answer} rows={3} autoComplete="off"
+                aria-label="Текстовый ответ" value={value} onChange={input} />
+        )
+    }
 
     return (
-        <Input className={styles.answer} type="text" inputMode={mode}
-            autoComplete="off" aria-label={label} value={value}
+        <Input className={styles.answer} type="text" inputMode="decimal"
+            autoComplete="off" aria-label="Числовой ответ" value={value}
             onChange={input} />
     )
 }

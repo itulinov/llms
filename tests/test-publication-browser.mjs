@@ -527,6 +527,20 @@ async function checkHistoryChange(browser) {
     await close(context)
 }
 
+async function checkRestorePageBoundary(browser) {
+    const context = await open(browser, false, 50)
+    const { card, page, reads } = context
+    await button(card, 'Публикации').click()
+    const restore = button(versionRow(card, 1), 'Восстановить')
+    await restore.click()
+    const prompt = dialog(page, 'Восстановить версию 1?')
+    await button(prompt, 'Восстановить').click()
+    await versionRow(card, 51).waitFor()
+    await focused(restore)
+    assert.deepEqual(reads, [[0, 50], [0, 50], [50, 50]])
+    await close(context)
+}
+
 async function checkRestore(browser) {
     const context = await open(browser, false, 3)
     const { page, card, calls, record, reads } = context
@@ -682,6 +696,8 @@ try {
     console.log('PASS Firefox: пагинация и историческая версия только для чтения')
     await checkHistoryChange(browser)
     console.log('PASS Firefox: конкурирующая публикация между страницами истории')
+    await checkRestorePageBoundary(browser)
+    console.log('PASS Firefox: фокус после восстановления на границе страницы')
     await checkRestore(browser)
     console.log('PASS Firefox: восстановление, смена редакции и локальные правки')
     await checkRestoreConflict(browser)

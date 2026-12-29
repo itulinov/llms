@@ -70,7 +70,7 @@ export function usePreview(session) {
                 setError('Предпросмотр истёк. Начните прохождение заново.')
                 return
             }
-            if (problem.status === 400) {
+            if (problem.status === 400 || problem.status === 413) {
                 setError(problem.message)
                 return
             }

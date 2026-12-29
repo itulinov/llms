@@ -77,18 +77,6 @@ func snapshotPoints(points *testNumber, q snapshotQuestion) (questionPoints, str
 
 // Источник сведений о вопросах — полные проверенные документы. Краткие
 // сведения из карточки могут устареть, когда редакция теста не менялась.
-// Сериализация отделяет снимок от всех указателей, срезов и JSON исходника.
-func buildTestSnapshot(card *testCard, questions map[string]snapshotQuestion) (json.RawMessage, error) {
-	// Порядок блокировки по UUID может отличаться от порядка конструктора.
-	ordered := *card
-	ordered.testInput = testCreationFields(card.testInput)
-	s, problem := assembleTestSnapshot(&ordered, questions)
-	if problem != nil {
-		return nil, problem
-	}
-	return json.Marshal(s)
-}
-
 func assembleTestSnapshot(card *testCard, questions map[string]snapshotQuestion) (*testSnapshot, *testError) {
 	s := testSnapshot{
 		SchemaVersion:        testSnapshotSchemaVersion,

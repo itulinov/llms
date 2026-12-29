@@ -238,6 +238,7 @@ export async function runRestore(params, signal) {
 }
 
 function openPreview(params, record, revisions, signal) {
+    const { questions } = params
     const path = 'tests/' + record.id + '/preview'
     const body = {
         action: 'start',
@@ -248,11 +249,11 @@ function openPreview(params, record, revisions, signal) {
     async function start() {
         const result = await structureApi(path, 'POST', body, signal)
         signal.throwIfAborted()
-        checkPreviewStart(result, record)
+        checkPreviewStart(result, record, questions)
         return result
     }
 
-    return params.onPreview({ record, path, signal, start })
+    return params.onPreview({ record, questions, path, signal, start })
 }
 
 function getConflicts() {

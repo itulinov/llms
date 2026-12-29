@@ -80,6 +80,11 @@ func (f *previewFixture) post(body string) *httptest.ResponseRecorder {
 
 func (f *previewFixture) ok(t *testing.T, body string) previewOutput {
 	t.Helper()
+	return f.expectAnswer(t, body, "null")
+}
+
+func (f *previewFixture) expectAnswer(t *testing.T, body, want string) previewOutput {
+	t.Helper()
 	w := f.post(body)
 	out := questionResult[previewOutput](t, w, 200)
 	if w.Header().Get("Cache-Control") != "no-store" || out.ServerTime != f.now ||
@@ -87,7 +92,22 @@ func (f *previewFixture) ok(t *testing.T, body string) previewOutput {
 		t.Fatalf("неверное состояние проигрывателя: %s", w.Body)
 	}
 	if out.State != nil {
-		checkPlayerSecrets(t, w.Body.Bytes(), false, false)
+		// В ответе пользователя допустимы даже совпадения с эталоном.
+		// Исключаем его из поиска утечек только после точного сравнения.
+		var response map[string]json.RawMessage
+		var state map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(response["state"], &state); err != nil {
+			t.Fatal(err)
+		}
+		checkBuilderJSON(t, state["answer"], want)
+		delete(state, "answer")
+		response["state"] = builderJSON(t, state)
+		checkPlayerSecrets(t, builderJSON(t, response), false, false)
+	} else if want != "null" {
+		t.Fatal("вместо возврата к вопросу получен результат")
 	}
 	return out
 }
@@ -374,7 +394,7 @@ func TestPreviewNavigation(t *testing.T) {
 	deny(previewSubmit(out, "0", "null"), "position")
 	deny(previewSubmit(out, "2", `{"text":"чужой тип"}`), "answer.value")
 	out = f.ok(t, previewSubmit(out, "3", `{"value":0}`))
-	out = f.ok(t, previewSubmit(out, "1", "null"))
+	out = f.expectAnswer(t, previewSubmit(out, "1", "null"), `{"value":0}`)
 	if out.State.SectionNumber != 2 || out.State.Answer == nil || out.State.Answer.Value == nil ||
 		*out.State.Answer.Value != 0 || out.State.AnsweredCount != 4 ||
 		!reflect.DeepEqual(out.State.SectionAnswered, []bool{true, false, false}) {
@@ -397,9 +417,38 @@ func TestPreviewSequential(t *testing.T) {
 		checkQuestionHTTPError(t, f.post(previewSubmit(out, target, choice)), 400, "test_validation_failed", "position")
 	}
 	out = f.ok(t, previewSubmit(out, "2", choice))
-	out = f.ok(t, previewSubmit(out, "1", answerIDs("option_ids", answerID1)))
+	out = f.expectAnswer(t, previewSubmit(out, "1", answerIDs("option_ids", answerID1)), choice)
 	if out.State.Answer.OptionID != answerID2 {
 		t.Fatal("потерян ответ при возврате")
+	}
+}
+
+func TestPreviewRestoresSubmittedAnswers(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.snapshot.Sections[0].Data.Navigation.AllowBack = nil
+	items := f.snapshot.Sections[1].Items
+	// Делаем правые части различимыми, чтобы обмен был ошибкой.
+	items[1].Question.Data.Answers[1].(*matchAnswer).Right.Text = "Италия"
+	pairs := correctTestAnswers(&items[1].Question)[0]
+	a, b := &pairs.Pairs[0], &pairs.Pairs[1]
+	a.RightID, b.RightID = b.RightID, a.RightID
+	match := string(builderJSON(t, pairs))
+	order := answerIDs("ordered_ids", answerID2, answerID1)
+	text := `{"text":"Эталон с другим текстом"}`
+	out := f.ok(t, previewStart)
+	out = f.ok(t, previewSubmit(out, "3", "null"))
+	out = f.ok(t, previewSubmit(out, "1", text))
+	out = f.expectAnswer(t, previewSubmit(out, "3", "null"), text)
+	out = f.ok(t, previewSubmit(out, "next", text))
+	out = f.ok(t, previewSubmit(out, "2", "null"))
+	out = f.ok(t, previewSubmit(out, "3", match))
+	out = f.expectAnswer(t, previewSubmit(out, "2", order), match)
+	out = f.expectAnswer(t, previewSubmit(out, "3", match), order)
+	out = f.ok(t, previewSubmit(out, "finish", order))
+	for _, row := range out.Result.Sections[1].Review[1:] {
+		if row.IsCorrect == nil || *row.IsCorrect {
+			t.Fatal("ошибочный ответ был заменён правильным")
+		}
 	}
 }
 
@@ -508,8 +557,14 @@ func TestPreviewCleanup(t *testing.T) {
 	}
 	f.now = f.now.Add(previewIdle - time.Second)
 	checkQuestionHTTPError(t, f.post(state), 410, "test_preview_expired", "preview_id")
+	limit := 25 * 60 * 60
+	f.snapshot.Test.TimeLimitSeconds = &limit
 	out = f.ok(t, previewStart)
-	f.now = f.now.Add(previewLifetime)
+	f.now = f.now.Add(24*time.Hour - time.Nanosecond)
+	if got := f.ok(t, previewState(out.PreviewID)); got.State == nil {
+		t.Fatal("преждевременное завершение прохождения")
+	}
+	f.now = f.now.Add(time.Nanosecond)
 	checkQuestionHTTPError(t, f.post(previewState(out.PreviewID)), 410, "test_preview_expired", "preview_id")
 	f.ok(t, previewStart)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -517,6 +572,25 @@ func TestPreviewCleanup(t *testing.T) {
 	f.sessions.run(ctx)
 	if len(f.sessions.entries) != 0 {
 		t.Fatal("состояние осталось после остановки API")
+	}
+}
+
+func TestPreviewCancelledDuringStart(t *testing.T) {
+	f := newPreviewFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Часы читаются при запуске таймеров уже сформированного варианта.
+	f.sessions.now = func() time.Time {
+		cancel()
+		return f.now
+	}
+	in, problem := readPreviewRequest(publishRequest(previewPath, previewStart))
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	out, err := f.sessions.start(ctx, f, previewOwner{testID: snapshotTestID}, in.revisions)
+	if !errors.Is(err, context.Canceled) || out != nil || len(f.sessions.entries) != 0 || f.sessions.starting != 0 {
+		t.Fatalf("отменённый запуск занял место: %v, %v", out, err)
 	}
 }
 

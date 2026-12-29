@@ -137,6 +137,13 @@ export function getChangedQuestions(record, questions) {
     return changed
 }
 
+// После обратной замены состав уже прежний, но в банке могли измениться
+// и редакция, и тип вопроса. Для запроса и проверки выдачи выбираем их вместе.
+export function getNewerQuestion(item, questions) {
+    const known = questions?.[item.question_id]
+    return known?.revision > item.question_revision ? known : null
+}
+
 // В отдельном справочнике могут оставаться удалённые из черновика вопросы.
 // Отправляем только сохранённый состав с последними известными редакциями.
 export function getQuestionRevisions(record, questions) {
@@ -144,8 +151,8 @@ export function getQuestionRevisions(record, questions) {
     for (const section of record.sections) {
         for (const item of section.items) {
             const { question_id, question_revision } = item
-            const known = questions?.[question_id]?.revision ?? 0
-            const revision = Math.max(known, question_revision)
+            const newer = getNewerQuestion(item, questions)
+            const revision = newer?.revision ?? question_revision
             revisions.push({ question_id, revision })
         }
     }

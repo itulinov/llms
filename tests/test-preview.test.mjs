@@ -340,7 +340,7 @@ test('Обрыв, конфликт и неверный ответ приводя
 test('Истечение сессии, отказ и ошибки ввода не повторяют запрос', async t => {
     const { previous, session, calls, replies, controller } = setup(t)
     const { body } = getTransition(previous, null, null)
-    for (const status of [400, 401, 403, 410]) {
+    for (const status of [400, 401, 403, 410, 413]) {
         replies.push(Response.json({}, { status }))
         await assert.rejects(submitPreview(session, previous, body), { status })
         assert.deepEqual(calls.splice(0), [body])
@@ -371,6 +371,36 @@ test('Повреждённые состояния не заменяют теку
         checkPreviewStart(previous, record)
     }
 })
+
+test('Повреждённый разбор отклоняется до рендера, переход сверяется через state',
+    async t => {
+        const { previous, session, result, replies, calls } = setup(t)
+        const { body } = getTransition(previous, null, null)
+        const row = {
+            ...previous.state.question, answer: null, is_correct: null,
+            correct_answers: [{ option_id: 'one' }]
+        }
+        const invalid = [
+            { score_percent: '75' }, { grade: {} }, { sections: {} },
+            { sections: [null] }, { sections: [{ review: {} }] },
+            { sections: [{ review: [null] }] },
+            { sections: [{ review: [{ ...row, correct_answers: {} }] }] },
+            { sections: [{ review: [{ ...row, correct_answers: [null] }] }] }
+        ]
+        const responses = invalid.map(patch => ({
+            ...result, result: { ...result.result, ...patch }
+        }))
+        responses.push({ ...result, state: previous.state })
+        for (const response of responses) {
+            replies.push(Response.json(response), Response.json(response),
+                Response.json(result))
+            await assert.rejects(readPreview(session, previous))
+            assert.deepEqual(await submitPreview(session, previous, body), result)
+            assert.deepEqual(calls.at(-1), {
+                action: 'state', preview_id: previous.preview_id
+            })
+        }
+    })
 
 test('Вводный экран не запускает таймер, двойной запуск блокируется', async t => {
     const { previous, session, controller } = setup(t)

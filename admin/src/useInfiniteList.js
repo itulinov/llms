@@ -44,6 +44,7 @@ export function useInfiniteList(path, {
                 const rows = new Map(entries)
                 let info = current.info
                 let total = current.total
+                let target = current.offset
                 let received
                 let restarted = false
                 do {
@@ -55,6 +56,11 @@ export function useInfiniteList(path, {
                     }
                     if (getPageInfo) {
                         info = getPageInfo(page, path, offset)
+                        // Сохраняем в DOM и последнюю загруженную строку,
+                        // даже если новая версия вытеснила её на другую страницу.
+                        if (current.offset && page.total > current.total) {
+                            target = current.offset + page.total - current.total
+                        }
                         // Новая запись в начале истории сдвигает все страницы.
                         // Перечитываем их вместе со сводкой с первого элемента.
                         if (offset && page.total !== total) {
@@ -75,7 +81,7 @@ export function useInfiniteList(path, {
                     received = page.items.length
                     offset += received
                     if (!received) break
-                } while (offset < current.offset && offset < total)
+                } while (offset < target && offset < total)
                 current = {
                     path, revision, offset, total, info,
                     more: received > 0 && offset < total,

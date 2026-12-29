@@ -150,7 +150,8 @@ async function walkthrough(page, card, bank) {
     checkIssued(state, bank[0])
     await view.getByRole('radio', { name: 'Москва' }).check()
     await click(view, 'Позиция 3, без ответа')
-    await view.getByRole('textbox').fill('  МЕТР  ')
+    const text = '  МЕТР\n(М)  '
+    await view.getByRole('textbox').fill(text)
     const multiple = await click(view, 'Назад')
     checkIssued(multiple.state, bank[1])
     for (const name of ['2', '4']) {
@@ -159,8 +160,8 @@ async function walkthrough(page, card, bank) {
     assert.ok(await view.getByRole('checkbox', { name: '3' }).isDisabled())
     const gap = await click(view, 'Далее')
     checkIssued(gap.state, bank[2])
-    assert.deepEqual(gap.state.answer, { text: '  МЕТР  ' })
-    assert.equal(await view.getByRole('textbox').inputValue(), '  МЕТР  ')
+    assert.deepEqual(gap.state.answer, { text })
+    assert.equal(await view.getByRole('textbox').inputValue(), text)
 
     const number = await click(view, 'Завершить раздел')
     checkIssued(number.state, bank[3])
@@ -480,7 +481,10 @@ async function expireSession(page, editor, signIn, sql, card) {
     await unavailable(signedIn, card, fresh)
 }
 
-function addThirdPair(question) {
+function preparePreviewQuestion(question) {
+    if (question.type === 'gap_fill') {
+        question.data.answers.push({ id: randomUUID(), text: 'метр\n(м)' })
+    }
     // Две одинаковые страны и одна отличающаяся дают также неверный вариант.
     if (question.type === 'match_item') {
         question.data.answers.push({
@@ -492,7 +496,7 @@ function addThirdPair(question) {
 }
 
 await runAdminE2E(async ({ page, signIn, sql }) => {
-    const bank = await prepareBank(page, addThirdPair)
+    const bank = await prepareBank(page, preparePreviewQuestion)
     const editor = await secondAdmin(page, signIn)
     const navigation = { mode: 'sequential', allow_back: false, allow_skip: false }
     const card = await create(page, 'tests', {

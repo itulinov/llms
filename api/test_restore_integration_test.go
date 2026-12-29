@@ -150,7 +150,7 @@ func testRestoreConflicts(t *testing.T, ctx context.Context, store pgTestStore, 
 	card.PublishedVersion = &first.Version
 	second := publishForRestore(t, ctx, author, card, first.ID)
 	other, _ := singleSnapshotTest(t, ctx, store, author)
-	publishForRestore(t, ctx, author, other, other.ID)
+	latest := publishForRestore(t, ctx, author, other, other.ID)
 
 	post := func(id string, source, expected int, key string) *httptest.ResponseRecorder {
 		return restoreRequest(author, id, source, expected, key)(ctx)
@@ -174,6 +174,11 @@ func testRestoreConflicts(t *testing.T, ctx context.Context, store pgTestStore, 
 	}
 	checkPublicationCount(t, ctx, store.pool, card.ID, 3)
 	checkPublicationCount(t, ctx, store.pool, other.ID, 1)
+	// Прямой запрос API допускает в качестве источника и последнюю версию.
+	restored := questionResult[testPublication](t, post(other.ID, 1, 1, latest.ID), 201)
+	if restored.Version != 2 || restored.RestoredFromVersionID == nil || *restored.RestoredFromVersionID != latest.ID {
+		t.Fatal("не удалось скопировать последнюю версию")
+	}
 }
 
 func testRestoreDamaged(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) {

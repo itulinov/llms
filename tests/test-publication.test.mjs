@@ -2,7 +2,20 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createElement } from '../admin/node_modules/react/index.js'
 import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
-import { getTestState, newTest } from '../admin/src/Tests/helpers.js'
+import {
+    getTestState,
+    isTestChanged,
+    newTest
+} from '../admin/src/Tests/helpers.js'
+import {
+    getTransition,
+    readPreview,
+    submitPreview
+} from '../admin/src/Tests/preview.js'
+import {
+    mergeTestQuestions,
+    placeQuestions
+} from '../admin/src/Tests/structure.js'
 import {
     closePreview,
     createPublisher,
@@ -241,6 +254,58 @@ test('Предпросмотр использует UUID и редакции п�
     })
     assert.deepEqual(previews, [started])
 })
+
+test('После обратного обмена тип и редакция берутся из обновлённого банка',
+    async t => {
+        const { saved, params, calls, replies, run, errors } = setup(t)
+        const [first, previous] = Object.values(params.questions)
+        const second = {
+            ...previous, revision: previous.revision + 1, type: 'multiple_choice'
+        }
+        const revision = first.revision + 1
+        const updated = { ...first, revision, type: 'gap_fill' }
+        const { card } = params
+        const sectionId = card.sections[0].id
+        const swap = { sectionId, current: first }
+        const changed = placeQuestions(card.sections, swap, [second])
+        assert.notDeepEqual(changed, card.sections)
+        const back = { sectionId, current: second }
+        const sections = placeQuestions(changed, back, [updated])
+        params.card = { ...card, sections }
+        params.dirty = isTestChanged(card, params.card)
+        assert.equal(params.dirty, false)
+        params.questions = mergeTestQuestions(params.questions, [updated, second])
+        const start = preview(saved)
+        start.state.question.type = updated.type
+        delete start.state.question.options
+        const next = preview(saved)
+        const section = saved.sections[1]
+        next.state_version = 2
+        Object.assign(next.state, {
+            section_number: 2, section_name: section.name, question_number: 2,
+            section_instructions: section.data.instructions,
+            navigation: section.data.navigation, answered_count: 1
+        })
+        next.state.question.item_id = section.items[0].id
+        const responses = [start, next, next].map(data => Response.json(data))
+        replies.push(...responses)
+        params.onPreview = async session => {
+            const initial = await session.start()
+            const { body } = getTransition(initial, { text: 'Четыре' }, null)
+            const moved = await submitPreview(session, initial, body)
+            const reread = await readPreview(session, moved)
+            assert.deepEqual(reread, next)
+        }
+        assert.ok(await run('preview'))
+        assert.deepEqual(errors, [])
+        assert.equal(calls[0].body.question_revisions[0].revision, revision)
+        const sent = calls[0].body.question_revisions[1]
+        const expected = { question_id: second.id, revision: second.revision }
+        assert.deepEqual(sent, expected)
+        const actions = calls.map(call => call.body.action)
+        assert.deepEqual(actions, ['start', 'move', 'state'])
+        assert.equal(saved.sections[0].items[0].question_type, first.type)
+    })
 
 test('После PUT подтверждение и запрос используют новую редакцию', async t => {
     const { params, saved, prompts, calls, replies, run } = setup(t)

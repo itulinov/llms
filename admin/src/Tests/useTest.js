@@ -199,7 +199,7 @@ export function useTest(props) {
         function ask(options) {
             return new Promise(resolve => {
                 function answer(confirmed) {
-                    setBusy(confirmed || options.cancel === null)
+                    setBusy(confirmed)
                     setPrompt(null)
                     resolve(confirmed)
                 }

@@ -5,6 +5,7 @@ import {
 import { getDeadlinePolicies, getTestStatusLabels } from './helpers.js'
 import { getScaleError } from './gradingScale.js'
 import { isTestInteger } from './numbers.js'
+import { getNewerQuestion } from './structure.js'
 import { getQuestionTypes } from '../Questions/answers.js'
 
 export function isTestUUID(value) {
@@ -300,19 +301,66 @@ function getValidOptionsByType(question) {
         return true
     }
 
-    return hasOptions(question.options)
+    const choice = question.type === types.single ||
+        question.type === types.multiple
+    return (choice || question.type === types.order) &&
+        hasOptions(question.options)
 }
 
-export function checkPreviewStart(response, record) {
+function getValidAnswerByType(question, answer) {
+    if (!answer || typeof answer !== 'object') {
+        return false
+    }
+    const keys = Object.keys(answer)
+    if (keys.length !== 1) {
+        return false
+    }
+    const types = getQuestionTypes()
+    const { type } = question
+    if (type === types.gap) {
+        return isText(answer.text)
+    }
+
+    if (type === types.numerical) {
+        return Number.isFinite(answer.value)
+    }
+
+    if (type === types.match) {
+        return Array.isArray(answer.pairs) &&
+            answer.pairs.length === question.left.length &&
+            answer.pairs.every(pair =>
+                isText(pair?.left_id) && isText(pair.right_id))
+    }
+
+    const options = question.options.map(option => option.id)
+    const issued = new Set(options)
+    if (type === types.single) {
+        return issued.has(answer.option_id)
+    }
+
+    const order = type === types.order
+    const ids = order ? answer.ordered_ids : answer.option_ids
+    return Array.isArray(ids) && ids.length > 0 &&
+        (!order || ids.length === options.length) &&
+        ids.every(id => issued.delete(id))
+}
+
+export function checkPreviewStart(response, record, questions) {
     const state = response?.state
     const question = state?.question
     const flags = state?.section_answered
     const section = record.sections[state?.section_number - 1]
+    const item = section?.items.find(row => row.id === question?.item_id)
+    const newer = item && getNewerQuestion(item, questions)
+    const type = newer?.type ?? item?.question_type
     const valid = isText(response?.preview_id) && response.preview_id.trim() &&
+        !('result' in response) &&
         isRevision(response.state_version) && isTimestamp(response.server_time) &&
         (!response.test_deadline || isTimestamp(response.test_deadline)) &&
         (!response.section_deadline || isTimestamp(response.section_deadline)) &&
         state?.name === record.name && isText(question?.content) &&
+        (state.section_name === undefined || isText(state.section_name)) &&
+        isText(state.section_instructions) &&
         hasDisplay(state.display) && hasNavigation(state.navigation, false) &&
         Array.isArray(flags) && flags.every(isFlag) &&
         isTestInteger(state.position) && state.position <= flags.length &&
@@ -320,10 +368,58 @@ export function checkPreviewStart(response, record) {
         state.questions_count === record.selected_questions_count &&
         isTestInteger(state.question_number) &&
         Number.isSafeInteger(state.answered_count) &&
-        getValidOptionsByType(question) &&
-        section?.items.some(item => item.id === question.item_id &&
-            item.question_type === question.type)
+        item && type === question.type && getValidOptionsByType(question) &&
+        (state.answer === null || getValidAnswerByType(question, state.answer))
     if (!valid) {
         throw new Error('Не удалось прочитать данные предпросмотра.')
+    }
+}
+
+function hasReview(row) {
+    if (!isText(row?.item_id) || !isText(row.content) ||
+        !getValidOptionsByType(row) ||
+        (row.feedback !== undefined && !isText(row.feedback))) {
+        return false
+    }
+    const { answer, is_correct, correct_answers } = row
+    if (correct_answers === undefined) {
+        return answer === undefined && is_correct === undefined
+    }
+    const valid = answer === null
+        ? is_correct === null
+        : isFlag(is_correct) && getValidAnswerByType(row, answer)
+    return valid && Array.isArray(correct_answers) &&
+        correct_answers.length > 0 &&
+        correct_answers.every(value => getValidAnswerByType(row, value))
+}
+
+function hasScore(row) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        return false
+    }
+    const { score, max_score, score_percent, grade, is_passed } = row
+    // У больших сумм parseTestJSON сохраняет исходную десятичную запись.
+    const amount = value => Number.isFinite(value) || JSON.isRawJSON(value)
+    const points = score === undefined && max_score === undefined ||
+        amount(score) && amount(max_score)
+    return points && (is_passed === undefined || isFlag(is_passed)) &&
+        (score_percent === undefined || isPercent(score_percent)) &&
+        (grade === undefined || isText(grade))
+}
+
+function hasSectionResult(section) {
+    return hasScore(section) &&
+        (section.name === undefined || isText(section.name)) &&
+        (section.review === undefined ||
+            Array.isArray(section.review) && section.review.every(hasReview))
+}
+
+export function checkPreviewResult(result) {
+    const valid = isText(result?.completion_message) && hasScore(result) &&
+        (result.sections === undefined ||
+            Array.isArray(result.sections) &&
+            result.sections.every(hasSectionResult))
+    if (!valid) {
+        throw new Error('Не удалось прочитать результат предпросмотра.')
     }
 }

@@ -1,6 +1,6 @@
 import { structureApi } from '../structure-api.js'
 import { parseTestJSON } from './numbers.js'
-import { checkPreviewStart } from './testResponse.js'
+import { checkPreviewResult, checkPreviewStart } from './testResponse.js'
 
 export function getPreviewActions() {
     return { move: 'move', finish: 'finish', state: 'state' }
@@ -8,7 +8,7 @@ export function getPreviewActions() {
 
 // Проверяем состояние до замены локального ответа. После истечения времени
 // сервер может вернуть другой раздел или сразу результат.
-function checkResponse(data, previous, record) {
+function checkResponse(data, previous, session) {
     const version = data?.state_version
     const time = Date.parse(data?.server_time)
     if (data?.preview_id !== previous.preview_id ||
@@ -16,33 +16,31 @@ function checkResponse(data, previous, record) {
         !Number.isFinite(time)) {
         throw new Error('Получено неверное состояние предпросмотра.')
     }
-    if (data.state) {
-        checkPreviewStart(data, record)
+    if ('state' in data) {
+        checkPreviewStart(data, session.record, session.questions)
         return
     }
-    if (typeof data.result?.completion_message !== 'string') {
-        throw new Error('Не удалось прочитать результат предпросмотра.')
-    }
+    checkPreviewResult(data.result)
 }
 
 export async function readPreview(session, previous) {
-    const { path, signal, record } = session
+    const { path, signal } = session
     const actions = getPreviewActions()
     const body = { action: actions.state, preview_id: previous.preview_id }
     const options = { parse: parseTestJSON }
     const data = await structureApi(path, 'POST', body, signal, options)
     signal.throwIfAborted()
-    checkResponse(data, previous, record)
+    checkResponse(data, previous, session)
     return data
 }
 
 export async function submitPreview(session, previous, body) {
-    const { path, signal, record } = session
+    const { path, signal } = session
     try {
         const options = { parse: parseTestJSON }
         const data = await structureApi(path, 'POST', body, signal, options)
         signal.throwIfAborted()
-        checkResponse(data, previous, record)
+        checkResponse(data, previous, session)
         if (data.state_version > previous.state_version) {
             return data
         }

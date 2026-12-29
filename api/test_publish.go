@@ -153,7 +153,7 @@ func (s pgTestStore) publish(ctx context.Context, id string, in testPublishInput
 		if err != nil {
 			return err
 		}
-		snapshot, err := current.snapshot(ctx, in.snapshotRevisions)
+		snapshot, err := current.snapshot(ctx, in.snapshotRevisions, 0)
 		if err != nil {
 			return err
 		}

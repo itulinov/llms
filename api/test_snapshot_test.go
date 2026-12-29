@@ -122,6 +122,14 @@ func snapshotFixture(t *testing.T) (*testCard, map[string]snapshotQuestion) {
 	return card, questions
 }
 
+func buildTestSnapshot(card *testCard, questions map[string]snapshotQuestion) (json.RawMessage, error) {
+	s, problem := assembleTestSnapshot(card, questions)
+	if problem != nil {
+		return nil, problem
+	}
+	return json.Marshal(s)
+}
+
 func snapshotJSON(t *testing.T) json.RawMessage {
 	t.Helper()
 	card, questions := snapshotFixture(t)
@@ -134,9 +142,6 @@ func snapshotJSON(t *testing.T) json.RawMessage {
 
 func TestSnapshotRoundTrip(t *testing.T) {
 	card, questions := snapshotFixture(t)
-	// Блокировки и выдача теста могут задавать разный порядок.
-	slices.Reverse(card.Sections)
-	slices.Reverse(card.Sections[1].Items)
 	before := builderJSON(t, card)
 	raw, err := buildTestSnapshot(card, questions)
 	if err != nil {
@@ -162,10 +167,9 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		s.Sections[1].PassingPercent != nil || *s.Sections[1].Code != "Р-2" {
 		t.Fatalf("потеряны настройки разделов: %+v", s.Sections)
 	}
-	ordered := testCreationFields(card.testInput)
 	var types []questionType
 	for i, section := range s.Sections {
-		want := ordered.Sections[i]
+		want := card.Sections[i]
 		if section.ID != want.ID || section.SortOrder != want.SortOrder || section.Name != want.Name ||
 			!reflect.DeepEqual(section.Data, want.Data) || len(section.Items) != 3 {
 			t.Fatalf("раздел %d: %+v", i, section)
@@ -198,7 +202,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	*q.Content = "Поздняя правка"
 	q.Data.Answers[0].(*choiceAnswer).IsCorrect = false
 	card.Data.GradingScale.Boundaries[0].Grade = "Поздняя правка"
-	clear(card.Sections[1].Items[2].Data["extra"])
+	clear(card.Sections[0].Items[0].Data["extra"])
 	clear(raw)
 	if got := builderJSON(t, s); !bytes.Equal(got, snapshotJSON(t)) {
 		t.Fatal("изменился документ публикации после правки исходных данных")

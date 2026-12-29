@@ -68,12 +68,15 @@ func (s *previewSessions) prepare(ctx context.Context, store testPreviewSource, 
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	raw, err := json.Marshal(snapshot)
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) > maxPreviewSnapshotBytes {
-		return nil, invalidTestField("sections", "Размер снимка для предпросмотра превышает 8 МиБ")
+		return nil, errPreviewSize
 	}
 	v, problem := buildTestVariant(snapshot, randv2.Shuffle)
 	if problem != nil {
@@ -111,6 +114,9 @@ func (s *previewSessions) start(ctx context.Context, store testPreviewSource, ow
 	defer s.mu.Unlock()
 	s.starting--
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if s.entries == nil {

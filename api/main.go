@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -88,9 +89,14 @@ func main() {
 		})
 	})
 
+	requests, cancelRequests := context.WithCancel(ctx)
+	defer cancelRequests()
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	server := &http.Server{Addr: ":8080", Handler: auth.csrf(mux)}
+	server := &http.Server{
+		Addr: ":8080", Handler: auth.csrf(mux),
+		BaseContext: func(net.Listener) context.Context { return requests },
+	}
 	log.Println("Go API listening on :8080")
 	go func() {
 		if err := server.ListenAndServe(); err != http.ErrServerClosed {
@@ -102,5 +108,11 @@ func main() {
 	defer cancel()
 	if err := server.Shutdown(shutdown); err != nil {
 		log.Print(err)
+		// После срока штатного завершения прерываем в том числе ожидание
+		// блокировок PostgreSQL, иначе pool.Close будет ждать обработчики.
+		cancelRequests()
+		if err := server.Close(); err != nil {
+			log.Print(err)
+		}
 	}
 }
