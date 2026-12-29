@@ -1,0 +1,232 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+// До завершения выдаём только формулировку, подготовленные элементы
+// варианта и ограничение ввода. У textAnswer есть только id и text.
+type playerQuestion struct {
+	ItemID     string       `json:"item_id"`
+	Type       questionType `json:"type"`
+	Content    string       `json:"content"`
+	Options    []textAnswer `json:"options,omitempty"`
+	Left       []textAnswer `json:"left,omitempty"`
+	Right      []textAnswer `json:"right,omitempty"`
+	MaxChoices *int         `json:"max_choices,omitempty"`
+}
+
+func questionForPlayer(item *variantItem) playerQuestion {
+	q := &item.source.Question
+	out := playerQuestion{
+		ItemID: item.source.ID, Type: q.Type, Content: *q.Content,
+		Options: item.options, Left: item.left, Right: item.right,
+	}
+	if q.Type == questionMultipleResponse {
+		out.MaxChoices = q.Data.Settings.MaxChoices
+	}
+	return out
+}
+
+// Позиции для навигации относятся к текущему разделу, номер вопроса —
+// ко всему тесту. В JSON нумерация начинается с единицы.
+type playerState struct {
+	Name                string         `json:"name"`
+	Display             testDisplay    `json:"display"`
+	Navigation          testNavigation `json:"navigation"`
+	SectionNumber       int            `json:"section_number"`
+	SectionsCount       int            `json:"sections_count"`
+	SectionName         string         `json:"section_name,omitempty"`
+	SectionInstructions string         `json:"section_instructions"`
+	Position            int            `json:"position"`
+	SectionAnswered     []bool         `json:"section_answered"`
+	QuestionNumber      int            `json:"question_number"`
+	QuestionsCount      int            `json:"questions_count"`
+	AnsweredCount       int            `json:"answered_count"`
+	Question            playerQuestion `json:"question"`
+	Answer              *testAnswer    `json:"answer"`
+}
+
+func stateForPlayer(v *testVariant, answers testAnswers, sectionIndex, itemIndex int) playerState {
+	test := &v.snapshot.Test
+	section := &v.sections[sectionIndex]
+	item := &section.items[itemIndex]
+	state := playerState{
+		Name:                test.Name,
+		Display:             test.Data.Display,
+		Navigation:          section.navigation,
+		SectionNumber:       sectionIndex + 1,
+		SectionsCount:       len(v.sections),
+		SectionInstructions: section.source.Data.Instructions,
+		Position:            itemIndex + 1,
+		SectionAnswered:     make([]bool, len(section.items)),
+		QuestionNumber:      itemIndex + 1,
+		Question:            questionForPlayer(item),
+		Answer:              answers[item.source.ID].answer,
+	}
+	if state.Display.ShowSectionName {
+		state.SectionName = section.source.Name
+	}
+	for i, part := range v.sections {
+		state.QuestionsCount += len(part.items)
+		if i < sectionIndex {
+			state.QuestionNumber += len(part.items)
+		}
+		for j, issued := range part.items {
+			if answers[issued.source.ID].answer == nil {
+				continue
+			}
+			state.AnsweredCount++
+			if i == sectionIndex {
+				state.SectionAnswered[j] = true
+			}
+		}
+	}
+	return state
+}
+
+// testNumber сохраняет точную десятичную запись. Пустое значение
+// скрывает поле, а явный ноль остаётся в JSON.
+type playerScore struct {
+	Score        testNumber `json:"score,omitempty"`
+	MaxScore     testNumber `json:"max_score,omitempty"`
+	ScorePercent testNumber `json:"score_percent,omitempty"`
+	IsPassed     *bool      `json:"is_passed,omitempty"`
+}
+
+type playerResult struct {
+	CompletionMessage string `json:"completion_message"`
+	playerScore
+	Grade    string                `json:"grade,omitempty"`
+	Sections []playerSectionResult `json:"sections,omitempty"`
+}
+
+type playerSectionResult struct {
+	Name string `json:"name,omitempty"`
+	playerScore
+	Review []playerReview `json:"review,omitempty"`
+}
+
+type playerReview struct {
+	playerQuestion
+	*playerSolution
+	Feedback string `json:"feedback,omitempty"`
+}
+
+type playerSolution struct {
+	Answer         *testAnswer  `json:"answer"`
+	IsCorrect      *bool        `json:"is_correct"`
+	CorrectAnswers []testAnswer `json:"correct_answers"`
+}
+
+func pointsForPlayer(points int64) testNumber {
+	return testNumber(fmt.Sprintf("%d.%04d", points/10000, points%10000))
+}
+
+func scoreForPlayer(score testScore, settings testResults) playerScore {
+	out := playerScore{IsPassed: score.passed}
+	if settings.ShowPoints {
+		out.Score = pointsForPlayer(score.score)
+		out.MaxScore = pointsForPlayer(score.maxScore)
+	}
+	if settings.ShowPercent {
+		out.ScorePercent = testNumber(fmt.Sprintf("%d.%02d", score.percent/100, score.percent%100))
+	}
+	return out
+}
+
+func resultForPlayer(v *testVariant, answers testAnswers, result testResult) playerResult {
+	data := &v.snapshot.Test.Data
+	out := playerResult{CompletionMessage: data.CompletionMessage}
+	settings := data.Results
+	if !settings.ShowResult {
+		if strings.TrimSpace(out.CompletionMessage) == "" {
+			out.CompletionMessage = "Тест завершён."
+		}
+		return out
+	}
+	out.playerScore = scoreForPlayer(result.testScore, settings)
+	if settings.ShowGrade {
+		out.Grade = result.grade
+	}
+	for i, section := range v.sections {
+		part := playerSectionResult{playerScore: scoreForPlayer(result.sections[i], settings)}
+		if data.Display.ShowSectionName {
+			part.Name = section.source.Name
+		}
+		if settings.ShowCorrectAnswers || settings.ShowFeedback {
+			for j := range section.items {
+				item := &section.items[j]
+				part.Review = append(part.Review, reviewForPlayer(item, answers[item.source.ID], settings))
+			}
+		}
+		out.Sections = append(out.Sections, part)
+	}
+	return out
+}
+
+func reviewForPlayer(item *variantItem, grade gradedAnswer, settings testResults) playerReview {
+	q := &item.source.Question
+	review := playerReview{playerQuestion: questionForPlayer(item)}
+	if settings.ShowCorrectAnswers {
+		review.playerSolution = &playerSolution{
+			Answer: grade.answer, IsCorrect: grade.correct, CorrectAnswers: correctTestAnswers(q),
+		}
+	}
+	if settings.ShowFeedback {
+		switch {
+		case grade.correct == nil:
+			review.Feedback = "Пропущено"
+		case *grade.correct:
+			review.Feedback = q.Data.Feedback.Correct
+		default:
+			review.Feedback = q.Data.Feedback.Incorrect
+		}
+	}
+	return review
+}
+
+// Каждый элемент — полный допустимый ответ в формате ввода. Для текста
+// и числа возвращаем все эталоны без правил сравнения и допусков.
+func correctTestAnswers(q *snapshotQuestion) []testAnswer {
+	answers := q.Data.Answers
+	var solution testAnswer
+	var alternatives []testAnswer
+	switch q.Type {
+	case questionMultipleChoice, questionMultipleResponse:
+		for _, answer := range answers {
+			option := answer.(*choiceAnswer)
+			if !option.IsCorrect {
+				continue
+			}
+			if q.Type == questionMultipleChoice {
+				solution.OptionID = option.ID
+			} else {
+				solution.OptionIDs = append(solution.OptionIDs, option.ID)
+			}
+		}
+	case questionGapFill:
+		for _, answer := range answers {
+			alternatives = append(alternatives, testAnswer{Text: answer.(*textAnswer).Text})
+		}
+		return alternatives
+	case questionNumerical:
+		for _, answer := range answers {
+			alternatives = append(alternatives, testAnswer{Value: answer.(*numericalAnswer).Value})
+		}
+		return alternatives
+	case questionMatchItem:
+		for _, answer := range answers {
+			pair := answer.(*matchAnswer)
+			solution.Pairs = append(solution.Pairs, testAnswerPair{LeftID: pair.Left.ID, RightID: pair.Right.ID})
+		}
+	case questionOrder:
+		solution.OrderedIDs = make([]string, len(answers))
+		for _, answer := range answers {
+			element := answer.(*orderAnswer)
+			solution.OrderedIDs[element.CorrectOrder-1] = element.ID
+		}
+	}
+	return []testAnswer{solution}
+}
