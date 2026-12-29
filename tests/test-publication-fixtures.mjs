@@ -1,4 +1,6 @@
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { parseTestJSON } from '../admin/src/Tests/numbers.js'
 
 const path = new URL('../README.md', import.meta.url)
 const readme = readFileSync(path, 'utf8')
@@ -7,6 +9,33 @@ const now = '2026-12-29T10:00:00Z'
 
 export function savedTest() {
     return JSON.parse(card[1])
+}
+
+export function readmeExamples() {
+    const blocks =
+        /^```json test-(publication|preview) ([a-z-]+)\r?\n(.+?)^```\r?$/gms
+    const examples = { publication: {}, preview: {} }
+    for (const [, group, name, raw] of readme.matchAll(blocks)) {
+        const duplicate = Object.hasOwn(examples[group], name)
+        assert.equal(duplicate, false, 'Повтор примера ' + name)
+        examples[group][name] = parseTestJSON(raw)
+    }
+    return examples
+}
+
+// Восстанавливаем поля карточки до выпуска первой версии из примеров README.
+export function readmeTest({ snapshot, version }) {
+    const sections = version.sections.map(({ settings, items, ...row }) => {
+        const placements = items.map(item => ({
+            ...item, data: { schema_version: 1 }
+        }))
+        return { ...row, data: settings, items: placements }
+    })
+    const base = savedTest()
+    return {
+        ...base, ...snapshot.test, sections, sections_count: 1,
+        questions_count: 2, selected_questions_count: 2
+    }
 }
 
 export function publication(record, version = 1) {

@@ -28,11 +28,72 @@ import {
 } from '../admin/src/Tests/TestCard/Preview/Result/helpers.js'
 import { usePreview } from '../admin/src/Tests/TestCard/Preview/usePreview.js'
 import { useTimer } from '../admin/src/Tests/TestCard/Preview/Timing/useTimer.js'
-import { preview, savedTest } from './test-publication-fixtures.mjs'
+import {
+    preview,
+    readmeExamples,
+    readmeTest,
+    savedTest
+} from './test-publication-fixtures.mjs'
 
 const options = [{ id: 'a', text: 'А' }, { id: 'b', text: 'Б' }]
 const left = [{ id: 'x', text: 'X' }, { id: 'y', text: 'Y' }]
 const right = [{ id: 'a', text: 'Да' }, { id: 'b', text: 'Да' }]
+
+test('README согласует выдачу, переходы и разбор с проигрывателем', () => {
+    const { publication, preview: examples } = readmeExamples()
+    const record = readmeTest(publication)
+    const { state: initial, answers, move, finish, result, hidden } = examples
+    const { revision, question_revisions } = publication.publish
+    assert.deepEqual(examples.start, {
+        action: 'start', revision, question_revisions
+    })
+    checkPreviewStart(initial, record)
+    const { state } = initial
+    const { question } = state
+    const [first, second] = publication.version.sections[0].items
+    assert.equal(question.item_id, first.id)
+    assert.equal(question.content, first.question_content)
+    for (const option of question.options) {
+        const { id, text } = option
+        assert.deepEqual(option, { id, text })
+    }
+    const next = getTransition(initial, answers.multiple_choice, 2)
+    assert.deepEqual(next.body, move)
+    const current = {
+        ...state, position: 2, section_answered: [true, false],
+        answered_count: 1, question: { item_id: second.id }
+    }
+    const moved = { ...initial, state_version: 2, state: current }
+    const last = getTransition(moved, answers.gap_fill, null)
+    assert.deepEqual(last.body, finish)
+    const scores = getScoreFields(result.result)
+    assert.deepEqual(scores, [
+        ['Баллы', '3 из 3'], ['Выполнение', '100,00 %'], ['Оценка', 'Зачёт']
+    ])
+    const [choice, text] = result.result.sections[0].review
+    const choiceReview = getReview(choice)
+    const textReview = getReview(text)
+    assert.equal(choiceReview.actual, 'Москва')
+    assert.equal(textReview.correct, 'метр\nм')
+    assert.deepEqual(hidden.result, {
+        completion_message: record.data.completion_message
+    })
+})
+
+test('README сохраняет ответы всех шести редакторов при возврате', () => {
+    const { preview: examples } = readmeExamples()
+    const answers = Object.entries(examples.answers)
+    assert.equal(answers.length, 6)
+    for (const [type, answer] of answers) {
+        const question = { type }
+        if (answer.pairs) {
+            question.left = answer.pairs.map(pair => ({ id: pair.left_id }))
+        }
+        const draft = getDraftByType({ question, answer })
+        const sent = getAnswerByType(question, draft)
+        assert.deepEqual(sent, answer, type)
+    }
+})
 
 test('Редакторы получают выданные варианты и прежние ответы', () => {
     const single = { type: 'multiple_choice', options }

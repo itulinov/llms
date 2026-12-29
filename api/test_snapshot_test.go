@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"testing"
 )
@@ -13,6 +15,56 @@ const (
 	snapshotTestID = "09000000-0000-4000-8000-000000000001"
 	snapshotExtra  = `{"values":[null,9007199254740993,0.000000000000000000123456789],"flag":false}`
 )
+
+func readmeTestExamples(t *testing.T, group string, names ...string) map[string]json.RawMessage {
+	t.Helper()
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := regexp.MustCompile("(?ms)^```json " + group + " ([a-z-]+)\\r?\\n(.+?)^```\\r?$")
+	examples := make(map[string]json.RawMessage)
+	for _, block := range blocks.FindAllSubmatch(readme, -1) {
+		name, raw := string(block[1]), block[2]
+		if examples[name] != nil || !json.Valid(raw) {
+			t.Fatalf("повторный или некорректный пример %s %s в README.md", group, name)
+		}
+		examples[name] = raw
+	}
+	for _, name := range names {
+		if examples[name] == nil {
+			t.Fatalf("в README.md нет примера %s %s", group, name)
+		}
+	}
+	return examples
+}
+
+func publicationExamples(t *testing.T) map[string]json.RawMessage {
+	t.Helper()
+	return readmeTestExamples(t, "test-publication", "publish", "published", "versions",
+		"version", "snapshot", "restore", "questions-conflict", "version-conflict")
+}
+
+func TestSnapshotREADME(t *testing.T) {
+	examples := publicationExamples(t)
+	var published testPublication
+	if err := json.Unmarshal(examples["published"], &published); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, problem := published.readSnapshot(examples["snapshot"])
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	checkBuilderJSON(t, snapshot, string(examples["snapshot"]))
+	// Сверяем всю выдачу, включая отсутствие эталонов и параметров размещений.
+	first := testVersionInfo{testPublication: published, IsLatest: true}
+	checkBuilderJSON(t, first.details(snapshot), string(examples["version"]))
+	page := testVersionPage{
+		testPage:         testPage[testVersionInfo]{Items: []testVersionInfo{first}, Total: 1},
+		PublishedVersion: &first.Version, PublishedAt: &first.PublishedAt, CanPublish: true,
+	}
+	checkBuilderJSON(t, page, string(examples["versions"]))
+}
 
 func snapshotFixture(t *testing.T) (*testCard, map[string]snapshotQuestion) {
 	t.Helper()

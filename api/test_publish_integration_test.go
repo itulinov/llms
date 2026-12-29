@@ -166,6 +166,7 @@ func testPublishConflicts(t *testing.T, ctx context.Context, store pgTestStore, 
 	// Одновременно устарели и номер публикации, и редакция вопроса.
 	w := publicationRequest(t, editor, card.ID, answerID1, previous)(ctx)
 	checkQuestionHTTPError(t, w, 409, "test_published_version_conflict", "expected_published_version")
+	checkQuestionResponse(t, w, 409, string(publicationExamples(t)["version-conflict"]))
 	in.ExpectedPublishedVersion = &second.Version
 	in.QuestionRevisions[0].Revision = q.Revision
 	w = publicationRequest(t, editor, card.ID, answerID1, in)(ctx)

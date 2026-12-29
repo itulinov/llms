@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -47,6 +48,54 @@ func publishRequest(path, body string, keys ...string) *http.Request {
 		r.Header.Add("Idempotency-Key", key)
 	}
 	return r
+}
+
+func TestPublishREADME(t *testing.T) {
+	examples := publicationExamples(t)
+	var published testPublication
+	if err := json.Unmarshal(examples["published"], &published); err != nil {
+		t.Fatal(err)
+	}
+	checkBuilderJSON(t, published, string(examples["published"]))
+	auth := &fakeStore{u: user{ID: published.PublishedBy, Login: published.PublishedByLogin, Role: "admin"}}
+	path := testsPath + "/" + published.TestID
+	post := func(handler http.Handler, suffix, name, key string) {
+		t.Helper()
+		r := publishRequest(path+suffix, string(examples[name]), key)
+		r.AddCookie(&http.Cookie{Name: "lms_session", Value: strings.Repeat("A", 43)})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		questionResult[testPublication](t, w, http.StatusCreated)
+	}
+	store := &fakePublisher{}
+	post(publishHandler(store, auth), "/publish", "publish", "50000000-0000-4000-8000-000000000001")
+	checkBuilderJSON(t, store.in, string(examples["publish"]))
+	if published.ID != creationID("test_versions", auth.u.ID, store.key).String() ||
+		!published.matchesPublish(store.id, auth.u.ID, store.in, examples["snapshot"]) {
+		t.Fatal("пример запроса не соответствует первой публикации и её снимку")
+	}
+
+	var current []snapshotSourceQuestion
+	snapshot, problem := parseTestSnapshot(examples["snapshot"])
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	for _, section := range snapshot.Sections {
+		for _, item := range section.Items {
+			q := item.Question
+			current = append(current, snapshotSourceQuestion{ID: q.ID, Revision: q.Revision,
+				questionInput: questionInput{questionFields: q.questionFields}})
+		}
+	}
+	current[0].Revision++
+	conflict := checkSnapshotRevisions(store.in.QuestionRevisions, current)
+	checkBuilderJSON(t, conflict, string(examples["questions-conflict"]))
+
+	versions := &fakeVersionStore{}
+	post(versionHandler(versions, auth), "/versions/1/restore", "restore", answerID2)
+	if versions.id != published.TestID || versions.number != published.Version || versions.expected != 3 {
+		t.Fatal("ожидалось восстановление первой версии после третьей")
+	}
 }
 
 func TestPublishPermissions(t *testing.T) {

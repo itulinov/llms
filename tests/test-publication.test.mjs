@@ -32,6 +32,8 @@ import {
     preview,
     publication,
     publishedTest,
+    readmeExamples,
+    readmeTest,
     restoredVersion,
     savedTest,
     versionDetails,
@@ -90,6 +92,80 @@ function setup(t, saved = savedTest()) {
 function conflict(error, details = {}) {
     return Response.json({ error, ...details }, { status: 409 })
 }
+
+test('README согласует выпуск, историю и восстановление с Admin', async t => {
+    const { publication: examples, preview: player } = readmeExamples()
+    const { snapshot, publish, published, versions, version, restore } = examples
+    const saved = readmeTest(examples)
+    const context = setup(t, saved)
+    const { replies, calls, run } = context
+    const path = 'tests/' + saved.id + '/versions'
+    const info = getVersionPageInfo(versions, path, 0)
+    const latest = { ...saved, ...info }
+    const issued = Response.json(published, { status: 201 })
+    const refreshed = Response.json(latest)
+    replies.push(issued, refreshed)
+    const ok = await run('publish')
+    assert.equal(ok, true)
+    assert.deepEqual(calls[0].body, publish)
+    assert.equal(info.published_at, published.published_at)
+    const [row] = versions.items
+    assert.deepEqual(row, {
+        ...published, is_latest: true, restored_from_version: null
+    })
+    const controller = new AbortController()
+    const historyRow = Response.json(version)
+    replies.push(historyRow)
+    const details = await readVersion(row, controller.signal)
+    assert.deepEqual(details.settings, snapshot.test.data)
+    const [section] = details.sections
+    assert.deepEqual(section.settings, snapshot.sections[0].data)
+    for (const [i, item] of section.items.entries()) {
+        const source = snapshot.sections[0].items[i]
+        assert.equal(item.question_content, source.question.content)
+        assert.equal(item.question_revision, source.question.revision)
+        assert.equal(item.effective_points, source.effective_points)
+        assert.equal(item.data, undefined)
+        assert.equal(item.question, undefined)
+    }
+    const third = publishedTest(saved, 3)
+    const fourth = restoredVersion(third, row)
+    const restored = Response.json(fourth, { status: 201 })
+    replies.push(restored)
+    await context.params.restore(third, row, controller.signal)
+    assert.equal(calls[3].url, '/api/admin/' + path + '/1/restore')
+    assert.deepEqual(calls[3].body, restore)
+    const initial = Response.json(player.state)
+    replies.push(initial)
+    const started = await run('preview')
+    assert.equal(started, true)
+    assert.deepEqual(calls[4].body, player.start)
+})
+
+test('README описывает конфликты редакций и последней версии', async t => {
+    const { publication: examples } = readmeExamples()
+    const saved = readmeTest(examples)
+    const { replies, errors, run, updates } = setup(t, saved)
+    const questions = examples['questions-conflict']
+    const latest = examples['version-conflict']
+    const updated = structuredClone(saved)
+    updated.sections[0].items[0].question_revision = 3
+    const changed = Response.json(questions, { status: 409 })
+    const refreshed = Response.json(updated)
+    replies.push(changed, refreshed)
+    const started = await run('preview')
+    assert.equal(started, false)
+    assert.match(errors[0].message, /Столица России/)
+    assert.equal(errors[0].field, 'sections[0].items[0].question_id')
+    const published = publishedTest(updated)
+    const outdated = Response.json(latest, { status: 409 })
+    const current = Response.json(published)
+    replies.push(outdated, current)
+    const issued = await run('publish')
+    assert.equal(issued, false)
+    assert.equal(errors[1].message, latest.message)
+    assert.deepEqual(updates[1].record, published)
+})
 
 test('Публикация передаёт редакции всего сохранённого состава', async t => {
     const context = setup(t)

@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -108,6 +111,111 @@ func previewSubmit(out previewOutput, target, answer string) string {
 	}
 	return fmt.Sprintf(`{"action":%q,"preview_id":%q,"state_version":%d,"item_id":%q,"answer":%s%s}`,
 		action, out.PreviewID, out.StateVersion, out.State.Question.ItemID, answer, field)
+}
+
+type readmePreviewSource struct {
+	snapshot *testSnapshot
+	expected snapshotRevisions
+}
+
+func (s readmePreviewSource) previewSnapshot(_ context.Context, id string, in snapshotRevisions) (*testSnapshot, error) {
+	if id != s.snapshot.Test.ID || !reflect.DeepEqual(in, s.expected) {
+		return nil, errors.New("в примерах публикации и запуска расходятся редакции")
+	}
+	return s.snapshot, nil
+}
+
+func TestPreviewREADME(t *testing.T) {
+	examples := readmeTestExamples(t, "test-preview", "start", "state", "move", "finish", "result", "hidden")
+	request := func(action string) previewRequest {
+		t.Helper()
+		r := publishRequest(previewPath, string(examples[action]))
+		in, problem := readPreviewRequest(r)
+		if problem != nil || in.action != action {
+			t.Fatalf("запрос %s: %v", action, problem)
+		}
+		return in
+	}
+	publication := publicationExamples(t)
+	var expected testPublishInput
+	if err := json.Unmarshal(publication["publish"], &expected); err != nil {
+		t.Fatal(err)
+	}
+	var initial previewOutput
+	if err := json.Unmarshal(examples["state"], &initial); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := base64.RawURLEncoding.DecodeString(initial.PreviewID); err != nil || len(token) != 32 {
+		t.Fatal("некорректный preview_id")
+	}
+	start, move, finish := request("start"), request("move"), request("finish")
+	for _, name := range []string{"result", "hidden"} {
+		t.Run(name, func(t *testing.T) {
+			snapshot, problem := parseTestSnapshot(publication["snapshot"])
+			if problem != nil {
+				t.Fatal(problem)
+			}
+			if name == "hidden" {
+				snapshot.Test.Data.Results.ShowResult = false
+			}
+			source := readmePreviewSource{snapshot, expected.snapshotRevisions}
+			owner := previewOwner{testID: snapshot.Test.ID, adminID: answerID1}
+			now := initial.ServerTime
+			sessions := newPreviewSessions(func() time.Time { return now })
+			p, err := sessions.prepare(context.Background(), source, owner, start.revisions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Фиксируем только случайный идентификатор и часы для воспроизведения примера.
+			sessions.entries[initial.PreviewID] = p
+			checkBuilderJSON(t, p.response(initial.PreviewID, now), string(examples["state"]))
+			checkPlayerSecrets(t, examples["state"], false, false)
+			now = now.Add(10 * time.Second)
+			moved, err := sessions.apply(owner, move)
+			if err != nil || moved == nil || moved.State == nil || moved.State.Position != 2 || moved.State.AnsweredCount != 1 {
+				t.Fatalf("не удалось перейти ко второму вопросу: %v", err)
+			}
+			now = now.Add(10 * time.Second)
+			result, err := sessions.apply(owner, finish)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkBuilderJSON(t, result, string(examples[name]))
+		})
+	}
+}
+
+func TestPreviewAnswersREADME(t *testing.T) {
+	examples := readmeTestExamples(t, "test-preview", "answers")
+	var answers map[questionType]json.RawMessage
+	if err := json.Unmarshal(examples["answers"], &answers); err != nil {
+		t.Fatal(err)
+	}
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := regexp.MustCompile("(?ms)^```json question\\r?\\n(.+?)^```\\r?$")
+	questions := blocks.FindAllSubmatch(readme, -1)
+	if len(questions) != 6 || len(answers) != len(questions) {
+		t.Fatal("ожидались вопросы и ответы всех шести типов")
+	}
+	for _, block := range questions {
+		var in questionInput
+		if err := json.Unmarshal(block[1], &in); err != nil {
+			t.Fatal(err)
+		}
+		data, problem := validateActiveQuestion(in)
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		q := snapshotQuestion{questionFields: in.questionFields, Data: data}
+		item := variantItem{source: &snapshotItem{ID: snapshotTestID, Question: q}, maxPoints: 10000}
+		item.prepareAnswers(rotateVariant)
+		raw := string(answers[in.Type])
+		grade := checkTestGrade(t, &item, raw, true)
+		checkBuilderJSON(t, grade.answer, raw)
+	}
 }
 
 func TestPreviewHTTP(t *testing.T) {
