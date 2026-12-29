@@ -327,7 +327,7 @@ function parseField(item, index, field) {
         return parseAnswerNumber(item[field], field)
     } catch (error) {
         error.field = 'data.answers[' + index + '].' + field
-        const label = getOperandLabelByField(field)
+        const label = getOperandLabelByField(field, item.operator)
         error.message = 'Ответ ' + (index + 1) + ', «' + label + '». ' +
             error.message
         throw error

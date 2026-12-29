@@ -48,7 +48,8 @@
     gap: 12px;
     margin-top: 8px;
 }
-.root input[inputmode] {
+.root input[inputmode],
+.root select {
     min-height: 28px;
     margin-top: 4px;
     padding: 4px 6px;
@@ -58,6 +59,7 @@
     background: white;
 }
 .root input[inputmode]:focus-visible,
+.root select:focus-visible,
 .root textarea:focus-visible {
     border-color: #5273a6;
     background: #eef0f2;

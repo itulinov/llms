@@ -103,8 +103,8 @@ export function useQuestion(props) {
         applyDraft({ ...card, [name]: value })
     }
 
-    async function updateData(changes, confirmation) {
-        if (confirmation && !await ask(confirmation)) {
+    async function updateData(changes, confirmation, origin) {
+        if (confirmation && !await ask(confirmation, origin)) {
             return
         }
         update('data', { ...card.data, ...changes })

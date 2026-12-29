@@ -46,7 +46,7 @@ export function useQuestionAnswers(card, updateData) {
             ? getOperatorPrompt(answers[index], input)
             : null
         const next = changeAnswer(type, answers, index, name, input)
-        updateData({ answers: next }, prompt)
+        updateData({ answers: next }, prompt, event.currentTarget)
     }
 
     return { list, addButton, add, remove, move, change }

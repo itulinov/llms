@@ -795,6 +795,30 @@ test('Числовые условия передают только операн
     assert.equal(answers[5].value, null)
 })
 
+test('Ошибки чисел указывают путь и видимую подпись поля условия', () => {
+    const type = 'numerical_fill_in_blank'
+    const first = { id: newAnswerId(), operator: 'eq', value: 1 }
+    const id = newAnswerId()
+    const range = { id, operator: 'range', value: 0, upper_bound: 1 }
+    const tolerance = { id, operator: 'tolerance', value: 0, tolerance: 0 }
+    for (const [condition, field, label] of [
+        [range, 'value', 'От'],
+        [range, 'upper_bound', 'До'],
+        [tolerance, 'value', 'Значение'],
+        [tolerance, 'tolerance', 'Допустимое отклонение'],
+        [{ id, operator: 'gt', value: 0 }, 'value', 'Значение']
+    ]) {
+        const saved = extendedQuestion(type, [first, condition])
+        const draft = getQuestionDraft(saved)
+        draft.data.answers[1][field] = '-'
+        assert.throws(() => getQuestionBody(draft, saved), {
+            field: 'data.answers[1].' + field,
+            message: 'Ответ 2, «' + label + '». Введите число'
+        })
+        assert.equal(draft.data.answers[1][field], '-')
+    }
+})
+
 test('Удаление второго операнда требует подтверждения даже для нуля', () => {
     const type = 'numerical_fill_in_blank'
     const initial = addAnswer(type, [])

@@ -1,0 +1,11 @@
+.root {
+    composes: condition from '../AnswerFields.module.css';
+}
+.operands {
+    composes: pair from '../AnswerFields.module.css';
+}
+@container (min-width: 684px) {
+    .root {
+        grid-template-columns: 240px minmax(0, 1fr);
+    }
+}

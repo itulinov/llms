@@ -45,7 +45,12 @@ export function getExtraFieldByOperator(operator) {
     return null
 }
 
-export function getOperandLabelByField(field) {
+export function getOperandLabelByField(field, operator) {
+    const operators = getConditionOperators()
+    if (field === 'value' && operator === operators.range) {
+        return 'От'
+    }
+
     if (field === 'upper_bound') {
         return 'До'
     }
@@ -65,7 +70,7 @@ export function getOperatorPrompt(answer, operator) {
         return null
     }
 
-    const label = getOperandLabelByField(field)
+    const label = getOperandLabelByField(field, answer.operator)
     return {
         title: 'Изменение условия проверки',
         message: 'Значение поля «' + label + '» будет удалено. Продолжить?',
