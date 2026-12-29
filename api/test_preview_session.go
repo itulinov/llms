@@ -265,7 +265,7 @@ func previewExtraTextBytes(item *variantItem, answer *testAnswer) int {
 	}
 	reserved := 0
 	for _, option := range item.source.Question.Data.Answers {
-		reserved = max(reserved, len(option.(*textAnswer).Text))
+		reserved = max(reserved, len(option.(*textCondition).Text))
 	}
 	return max(0, len(answer.Text)-reserved)
 }

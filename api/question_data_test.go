@@ -100,8 +100,28 @@ func TestQuestionDataRoundTrip(t *testing.T) {
 				"feedback":{"correct":"Да!","incorrect":"Нет.\nЕщё раз"},"comment":" <p>Текст</p> "}`,
 				tc.answer, tc.settings, tc.grading)
 			roundTripQuestionData(t, tc.kind, raw, raw)
+
+			answer := tc.answer
+			switch tc.kind {
+			case questionGapFill:
+				answer = strings.TrimSuffix(answer, "}") + `,"operator":"contains"}`
+			case questionNumerical:
+				answer = strings.TrimSuffix(answer, "}") + `,"operator":"tolerance"}`
+			}
+			settings := withAttemptSettings(tc.settings, `"max_attempts":3,"time_limit_seconds":60`)
+			v2 := fmt.Sprintf(`{"schema_version":2,"answers":[%s],"settings":%s,"grading":%s,
+				"hint":" Первая строка\nВторая ","feedback":{"correct":"Да!","incorrect":"Нет.\nЕщё раз",
+				"explanation":" Решение\nпо шагам "},"comment":" <p>Текст</p> "}`, answer, settings, tc.grading)
+			roundTripQuestionData(t, tc.kind, v2, v2)
 		})
 	}
+}
+
+func withAttemptSettings(settings, fields string) string {
+	if settings == "{}" {
+		return "{" + fields + "}"
+	}
+	return strings.TrimSuffix(settings, "}") + "," + fields + "}"
 }
 
 func TestQuestionDataDefaults(t *testing.T) {
@@ -120,12 +140,50 @@ func TestQuestionDataDefaults(t *testing.T) {
 			expected := fmt.Sprintf(`{"schema_version":1,"answers":[],"settings":%s,"grading":%s,
 				"feedback":{"correct":"","incorrect":""},"comment":""}`, tc.settings, tc.grading)
 			roundTripQuestionData(t, tc.kind, `{"schema_version":1}`, expected)
+
+			settings := withAttemptSettings(tc.settings, `"max_attempts":1,"time_limit_seconds":null`)
+			expected = fmt.Sprintf(`{"schema_version":2,"answers":[],"settings":%s,"grading":%s,
+				"hint":"","feedback":{"correct":"","incorrect":"","explanation":""},"comment":""}`, settings, tc.grading)
+			roundTripQuestionData(t, tc.kind, `{"schema_version":2}`, expected)
 		})
 	}
 	roundTripQuestionData(t, questionNumerical,
 		`{"schema_version":1,"answers":[{"id":"`+answerID1+`"}],"feedback":{"correct":"Да"}}`,
 		`{"schema_version":1,"answers":[{"id":"`+answerID1+`","value":null,"tolerance":0}],
 			"settings":{},"grading":{},"feedback":{"correct":"Да","incorrect":""},"comment":""}`)
+}
+
+func TestQuestionDataVersionFields(t *testing.T) {
+	for _, tc := range []struct {
+		version      int
+		fields, path string
+	}{
+		{1, `"hint":""`, "hint"},
+		{1, `"feedback":{"explanation":""}`, "feedback.explanation"},
+		{1, `"settings":{"max_attempts":1}`, "settings.max_attempts"},
+		{1, `"settings":{"time_limit_seconds":null}`, "settings.time_limit_seconds"},
+		{2, `"schema_version":1`, "schema_version"},
+		{2, `"hint":"А","hint":"Б"`, "hint"},
+		{2, `"hint":null`, "hint"},
+		{2, `"hint":"\u0000"`, "hint"},
+		{2, `"Hint":"текст"`, "Hint"},
+		{2, `"feedback":{"explanation":null}`, "feedback.explanation"},
+		{2, `"feedback":{"explanation":{}}`, "feedback.explanation"},
+		{2, `"feedback":{"explanation":"А","explanation":"Б"}`, "feedback.explanation"},
+		{2, `"feedback":{"hint":""}`, "feedback.hint"},
+		{2, `"settings":{"max_attempts":null}`, "settings.max_attempts"},
+		{2, `"settings":{"max_attempts":1.5}`, "settings.max_attempts"},
+		{2, `"settings":{"max_attempts":1,"max_\u0061ttempts":2}`, "settings.max_attempts"},
+		{2, `"settings":{"time_limit_seconds":"3"}`, "settings.time_limit_seconds"},
+		{2, `"settings":{"time_limit_seconds":false}`, "settings.time_limit_seconds"},
+		{2, `"settings":{"time_limit_seconds":null,"time_limit_seconds":1}`, "settings.time_limit_seconds"},
+		{2, `"settings":{"max_choices":1}`, "settings.max_choices"},
+		{2, `"grading":{"operator":"eq"}`, "grading.operator"},
+	} {
+		raw := fmt.Sprintf(`{"schema_version":%d,%s}`, tc.version, tc.fields)
+		rejectQuestionData(t, questionGapFill, raw, "question_validation_failed", "data."+tc.path)
+	}
+	rejectQuestionData(t, "unknown", `{"schema_version":2}`, "question_invalid_type", "type")
 }
 
 func TestQuestionDataNumbers(t *testing.T) {
@@ -181,7 +239,7 @@ func TestQuestionDataInvalidNumbers(t *testing.T) {
 }
 
 func TestQuestionDataRejectsIncompatibleDocuments(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"schema_version":0}`, `{"schema_version":2,"future":true}`} {
+	for _, raw := range []string{`{}`, `{"schema_version":0}`, `{"schema_version":3,"future":true}`} {
 		rejectQuestionData(t, questionGapFill, raw, "question_unsupported_schema_version", "data.schema_version")
 	}
 	rejectQuestionData(t, "unknown", `{"schema_version":1}`, "question_invalid_type", "type")

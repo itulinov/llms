@@ -288,7 +288,7 @@ func testStoredQuestion(t *testing.T, ctx context.Context, pool *pgxpool.Pool, e
 	if q.Code != nil {
 		t.Fatal("пустой код не преобразован в NULL")
 	}
-	const future = `{"schema_version":2,"future":"сохранить"}`
+	const future = `{"schema_version":3,"future":"сохранить"}`
 	if err := pool.QueryRow(ctx, `UPDATE questions SET data=$2 WHERE id=$1 AND code IS NULL RETURNING revision`,
 		q.ID, future).Scan(&q.Revision); err != nil {
 		t.Fatal(err)

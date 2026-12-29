@@ -55,8 +55,8 @@ func TestQuestionValidationBase(t *testing.T) {
 		{"type", func(q *questionInput) { q.Type = "other" }, "type", "Неизвестный тип вопроса"},
 		{"status", func(q *questionInput) { q.Status = "closed" }, "status", "Неизвестный статус вопроса"},
 		{"no data", func(q *questionInput) { q.Data = nil }, "data", "Некорректный JSON вопроса"},
-		{"version", func(q *questionInput) { q.Data = json.RawMessage(`{"schema_version":2}`) },
-			"data.schema_version", "Поддерживается только версия 1 документа вопроса"},
+		{"version", func(q *questionInput) { q.Data = json.RawMessage(`{"schema_version":3}`) },
+			"data.schema_version", "Поддерживаются только версии 1 и 2 документа вопроса"},
 		{"structure", func(q *questionInput) {
 			q.Data = json.RawMessage(`{"schema_version":1,"grading":{"trim_spaces":true}}`)
 		},
@@ -270,7 +270,7 @@ func TestQuestionValidationGapFill(t *testing.T) {
 		in := validationInput(questionGapFill, answers, `,"grading":`+tc.grading)
 		if tc.message == "" {
 			data := checkQuestionValidation(t, in, "", "")
-			if data.Answers[1].(*textAnswer).Text != tc.text {
+			if data.Answers[1].(*textCondition).Text != tc.text {
 				t.Fatal("изменён текст эталона")
 			}
 		} else {
@@ -345,6 +345,35 @@ func TestQuestionValidationMissingNumbers(t *testing.T) {
 			a := data.Answers[0].(*numericalAnswer)
 			if a.Tolerance == nil || *a.Tolerance != 0 {
 				t.Fatal("пропущенный допуск должен получить начальное значение 0")
+			}
+		}
+	}
+}
+
+func TestQuestionValidationConditionFields(t *testing.T) {
+	for _, tc := range []struct {
+		kind                  questionType
+		fields, path, message string
+	}{
+		{questionGapFill, `"operator":"eq","text":"А"`, "", ""},
+		{questionGapFill, `"operator":"contains"`, "text", "Заполните текст ответа"},
+		{questionNumerical, `"operator":"gte","value":0`, "", ""},
+		{questionNumerical, `"operator":"eq"`, "value", "Заполните числовое значение"},
+		{questionNumerical, `"operator":"range","value":0,"upper_bound":1`, "", ""},
+		{questionNumerical, `"operator":"range","value":0`, "upper_bound", "Заполните верхнюю границу"},
+		{questionNumerical, `"operator":"tolerance","value":0`, "tolerance", "Заполните допуск"},
+	} {
+		in := validationInput(tc.kind, "", "")
+		in.Data = json.RawMessage(`{"schema_version":2,"answers":[{"id":"` + answerID1 + `",` + tc.fields + `}]}`)
+		for _, status := range []questionStatus{questionDraft, questionArchive, questionActive} {
+			in.Status = status
+			if status == questionActive && tc.path != "" {
+				checkQuestionValidation(t, in, "data.answers[0]."+tc.path, tc.message)
+				continue
+			}
+			data := checkQuestionValidation(t, in, "", "")
+			if data.SchemaVersion != 2 || data.Answers[0].answerID() != answerID1 {
+				t.Fatal("изменились версия документа или UUID эталона")
 			}
 		}
 	}

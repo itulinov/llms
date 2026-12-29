@@ -183,7 +183,7 @@ func TestPlayerCorrectAnswers(t *testing.T) {
 	// Порядок хранения не должен подменять correct_order.
 	slices.Reverse(v.sections[1].items[2].source.Question.Data.Answers)
 	text := v.sections[0].items[2].source.Question.Data
-	text.Answers = append(text.Answers, &textAnswer{questionElement: questionElement{ID: answerID2}, Text: "Второй"})
+	text.Answers = append(text.Answers, &textCondition{questionElement: questionElement{ID: answerID2}, Text: "Второй"})
 	before := builderJSON(t, v.snapshot)
 	out := resultForPlayer(v, nil, calculateTestResult(v, nil))
 	for i, section := range v.sections {

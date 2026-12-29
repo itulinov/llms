@@ -197,7 +197,7 @@ func TestQuestionHTTPCreateValidation(t *testing.T) {
 		{replace("multiple_choice", "unknown"), "question_invalid_type", "type"},
 		{replace("draft", "closed"), "question_invalid_status", "status"},
 		{replace("draft", "active"), invalid, "content"},
-		{replace(`"schema_version":1`, `"schema_version":2`), "question_unsupported_schema_version", "data.schema_version"},
+		{replace(`"schema_version":1`, `"schema_version":3`), "question_unsupported_schema_version", "data.schema_version"},
 		{replace(`"schema_version":1`, `"schema_version":1,"answers":[{}]`), invalid, "data.answers[0].id"},
 		{replace(`"schema_version":1`, `"schema_version":1,"comment":"\u0000"`), invalid, "data.comment"},
 		{replace(`"schema_version":1`, `"schema_version":1,"extra":false`), invalid, "data.extra"},
@@ -280,7 +280,7 @@ func TestQuestionHTTPStoreErrors(t *testing.T) {
 	w = questionRequest(handler, "PUT", questionURL, updateRequest)
 	checkQuestionHTTPError(t, w, 404, "question_not_found", "id")
 
-	_, problem := parseQuestionData(questionGapFill, []byte(`{"schema_version":2}`))
+	_, problem := parseQuestionData(questionGapFill, []byte(`{"schema_version":3}`))
 	store.err = problem
 	w = questionRequest(handler, "GET", questionURL, "")
 	checkQuestionHTTPError(t, w, 400, "question_unsupported_schema_version", "data.schema_version")
@@ -379,7 +379,7 @@ func TestQuestionHTTPUpdateValidationOrder(t *testing.T) {
 	handler := questionTestHandler(store, nil)
 	body := strings.Replace(updateRequest, "active", "archive", 1)
 	body = strings.Replace(body, "Столица", " ", 1)
-	store.card.Data.SchemaVersion = 2
+	store.card.Data.SchemaVersion = 3
 	w := questionRequest(handler, "PUT", questionURL, strings.Replace(body, `"revision":7`, `"revision":6`, 1))
 	checkQuestionResponse(t, w, 409, `{"error":"question_revision_conflict"}`)
 	w = questionRequest(handler, "PUT", questionURL, body)

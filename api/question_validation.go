@@ -125,20 +125,26 @@ func validateGapAnswers(data *questionData) *questionError {
 	if len(data.Answers) == 0 {
 		return invalidQuestionField("data.answers", "Добавьте хотя бы один допустимый ответ")
 	}
-	seen := make(map[string]bool)
+	type textKey struct {
+		operator textOperator
+		text     string
+	}
+	seen := make(map[textKey]bool)
 	for i, answer := range data.Answers {
-		key := answer.(*textAnswer).Text
+		a := answer.(*textCondition)
+		text := a.Text
 		path := fmt.Sprintf("data.answers[%d].text", i)
-		trimmed := strings.TrimSpace(key)
+		trimmed := strings.TrimSpace(text)
 		if trimmed == "" {
 			return invalidQuestionField(path, "Заполните текст ответа")
 		}
 		if *data.Grading.TrimSpaces {
-			key = trimmed
+			text = trimmed
 		}
 		if !*data.Grading.CaseSensitive {
-			key = questionCaseFold.String(key)
+			text = questionCaseFold.String(text)
 		}
+		key := textKey{a.Operator, text}
 		if seen[key] {
 			return invalidQuestionField(path, "Допустимый ответ повторяется")
 		}
@@ -151,7 +157,10 @@ func validateNumericalAnswers(answers []questionAnswer) *questionError {
 	if len(answers) == 0 {
 		return invalidQuestionField("data.answers", "Добавьте хотя бы одно числовое значение")
 	}
-	type numericKey struct{ value, tolerance questionDecimal }
+	type numericKey struct {
+		operator      numericalOperator
+		value, second questionDecimal
+	}
 	seen := make(map[numericKey]bool)
 	for i, answer := range answers {
 		a := answer.(*numericalAnswer)
@@ -159,12 +168,24 @@ func validateNumericalAnswers(answers []questionAnswer) *questionError {
 		if a.Value == nil {
 			return invalidQuestionField(path+".value", "Заполните числовое значение")
 		}
-		if a.Tolerance == nil {
-			return invalidQuestionField(path+".tolerance", "Заполните допуск")
+		key := numericKey{operator: a.Operator, value: *a.Value}
+		switch {
+		case a.toleranceOperand != nil:
+			if a.Tolerance == nil {
+				return invalidQuestionField(path+".tolerance", "Заполните допуск")
+			}
+			key.second = *a.Tolerance
+		case a.rangeOperand != nil:
+			if a.UpperBound == nil {
+				return invalidQuestionField(path+".upper_bound", "Заполните верхнюю границу")
+			}
+			key.second = *a.UpperBound
 		}
-		key := numericKey{*a.Value, *a.Tolerance}
 		if seen[key] {
-			return invalidQuestionField(path+".value", "Числовое значение с таким допуском уже есть")
+			if a.toleranceOperand != nil {
+				return invalidQuestionField(path+".value", "Числовое значение с таким допуском уже есть")
+			}
+			return invalidQuestionField(path+".value", "Числовое условие повторяется")
 		}
 		seen[key] = true
 	}

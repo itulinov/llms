@@ -208,7 +208,7 @@ func correctTestAnswers(q *snapshotQuestion) []testAnswer {
 		}
 	case questionGapFill:
 		for _, answer := range answers {
-			alternatives = append(alternatives, testAnswer{Text: answer.(*textAnswer).Text})
+			alternatives = append(alternatives, testAnswer{Text: answer.(*textCondition).Text})
 		}
 		return alternatives
 	case questionNumerical:

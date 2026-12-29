@@ -125,7 +125,7 @@ func TestGradingSkipAndPlacement(t *testing.T) {
 func TestGradingText(t *testing.T) {
 	item := gradingItems(t)[questionGapFill]
 	data := item.source.Question.Data
-	data.Answers = append(data.Answers, &textAnswer{questionElement: questionElement{ID: answerID2}, Text: " Straße  Ёж "})
+	data.Answers = append(data.Answers, &textCondition{questionElement: questionElement{ID: answerID2}, Text: " Straße  Ёж "})
 	for _, tc := range []struct {
 		sensitive, trim bool
 		text            string

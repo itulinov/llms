@@ -161,7 +161,7 @@ func testSnapshotInvalid(t *testing.T, ctx context.Context, store pgTestStore, a
 		{"Active", `WITH invalid AS (
 			INSERT INTO questions(title, type, status, content) VALUES ('Без эталона', 'gap_fill', 'active', 'Вопрос') RETURNING id
 		) UPDATE test_questions SET question_id=invalid.id FROM invalid WHERE test_id=$1`, builderFirstItem + "question.data.answers", true},
-		{"Question", `UPDATE questions SET data='{"schema_version":2}'
+		{"Question", `UPDATE questions SET data='{"schema_version":3}'
 			WHERE id=(SELECT question_id FROM test_questions WHERE test_id=$1)`, builderFirstItem + "question.data.schema_version", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -152,7 +152,7 @@ func (a *testAnswer) check(item *variantItem) (bool, *testError) {
 		}
 		actual := key(a.Text)
 		for _, answer := range data.Answers {
-			if actual == key(answer.(*textAnswer).Text) {
+			if actual == key(answer.(*textCondition).Text) {
 				return true, nil
 			}
 		}

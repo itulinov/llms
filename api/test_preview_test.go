@@ -601,7 +601,7 @@ func TestPreviewSizeLimits(t *testing.T) {
 	f.snapshot.Test.Data.Description = ""
 	first := &f.snapshot.Sections[0]
 	first.Data.Navigation.AllowBack = nil
-	first.Items[2].Question.Data.Answers[0].(*textAnswer).Text = "я"
+	first.Items[2].Question.Data.Answers[0].(*textCondition).Text = "я"
 	out := f.ok(t, previewStart)
 	out = f.ok(t, previewSubmit(out, "3", "null"))
 	p := f.sessions.entries[out.PreviewID]

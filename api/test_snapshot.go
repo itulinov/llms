@@ -118,6 +118,10 @@ func assembleTestSnapshot(card *testCard, questions map[string]snapshotQuestion)
 				return nil, invalidTestField(fmt.Sprintf("sections[%d].items[%d].question_id", i, j),
 					"Нет проверенной редакции вопроса")
 			}
+			if q.Data.SchemaVersion != 1 {
+				field := fmt.Sprintf("sections[%d].items[%d].question.data.schema_version", i, j)
+				return nil, invalidTestField(field, "Снимок версии 1 поддерживает только вопросы версии 1").forQuestion(q.ID)
+			}
 			points, source := snapshotPoints(item.Points, q)
 			dst.Items[j] = snapshotItem{
 				ID: item.ID, QuestionID: q.ID, QuestionRevision: q.Revision, SortOrder: item.SortOrder,
