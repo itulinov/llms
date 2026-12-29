@@ -26,31 +26,37 @@ func testPostgresSnapshots(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	t.Run("ConcurrentPlacements", func(t *testing.T) { testSnapshotPlacements(t, ctx, store, author) })
 	t.Run("ConcurrentBank", func(t *testing.T) { testSnapshotBank(t, ctx, store, author, editor) })
 	t.Run("PreviewSize", func(t *testing.T) {
-		card, q := singleSnapshotTest(t, ctx, store, author)
-		// Каждый вопрос помещается в отдельный запрос записи, но вместе
-		// документы превышают лимит ещё до сборки варианта и его сериализации.
-		_, err := pool.Exec(ctx, `WITH added AS (
-			INSERT INTO questions(title, type, status, content, data)
-			SELECT title, type, status, repeat('x', 450 * 1024),
-				data || jsonb_build_object('comment', repeat('y', 450 * 1024))
-			FROM questions CROSS JOIN generate_series(1, 10) WHERE id = $1
-			RETURNING id
-		)
-		INSERT INTO test_questions(test_id,section_id,question_id,sort_order)
-		SELECT $2, $3, id, row_number() OVER (ORDER BY id) + 1 FROM added`,
-			q.ID, card.ID, card.Sections[0].ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		card, err = store.read(ctx, card.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		card := largeSnapshotTest(t, ctx, store, author)
 		got, err := store.previewSnapshot(ctx, card.ID, expectedSnapshot(card))
-		if got != nil || !errors.Is(err, errPreviewSize) {
+		if got != nil || !errors.Is(err, errSnapshotSize) {
 			t.Fatalf("ожидался отказ при чтении вопросов, получено %v", err)
 		}
 	})
+}
+
+func largeSnapshotTest(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) *testCard {
+	t.Helper()
+	card, q := singleSnapshotTest(t, ctx, store, author)
+	// Каждый вопрос помещается в отдельный запрос записи, но вместе
+	// документы превышают лимит ещё до сборки варианта и его сериализации.
+	_, err := store.pool.Exec(ctx, `WITH added AS (
+		INSERT INTO questions(title, type, status, content, data)
+		SELECT title, type, status, repeat('x', 450 * 1024),
+			data || jsonb_build_object('comment', repeat('y', 450 * 1024))
+		FROM questions CROSS JOIN generate_series(1, 10) WHERE id = $1
+		RETURNING id
+	)
+	INSERT INTO test_questions(test_id,section_id,question_id,sort_order)
+	SELECT $2, $3, id, row_number() OVER (ORDER BY id) + 1 FROM added`,
+		q.ID, card.ID, card.Sections[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err = store.read(ctx, card.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return card
 }
 
 func expectedSnapshot(card *testCard) snapshotRevisions {
@@ -117,7 +123,7 @@ func testSnapshotReady(t *testing.T, ctx context.Context, store pgTestStore, aut
 		t.Fatal(problem)
 	}
 	err = store.withLockedTest(ctx, card.ID, testForUpdate, func(current *lockedTest) error {
-		publish, err := current.snapshot(ctx, expected, 0)
+		publish, err := current.snapshot(ctx, expected)
 		if err != nil {
 			return err
 		}
@@ -231,7 +237,7 @@ func testSnapshotLocks(t *testing.T, ctx context.Context, store pgTestStore, aut
 	for _, mode := range []testLockMode{testForShare, testForUpdate} {
 		stop := errors.New("прервать операцию после получения снимка")
 		err := store.withLockedTest(ctx, card.ID, mode, func(current *lockedTest) error {
-			if _, err := current.snapshot(ctx, expectedSnapshot(card), 0); err != nil {
+			if _, err := current.snapshot(ctx, expectedSnapshot(card)); err != nil {
 				return err
 			}
 			var login string

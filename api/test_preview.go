@@ -88,7 +88,6 @@ func readPreviewRequest(r *http.Request) (previewRequest, *testError) {
 }
 
 var (
-	errPreviewSize    = invalidTestField("sections", "Размер снимка для предпросмотра превышает 8 МиБ")
 	errPreviewExpired = &testError{
 		Code: "test_preview_expired", Field: "preview_id",
 		Message: "Предпросмотр недоступен или срок его действия истёк. Запустите предпросмотр заново",

@@ -68,6 +68,19 @@ export function changePair(previous, left_id, right_id) {
     return { pairs }
 }
 
+function indexPairs(right, pairs = []) {
+    const entries = right.map(option => [option.id, option])
+    const byId = new Map(entries)
+    const selected = new Map()
+    const used = new Set()
+    for (const { left_id, right_id } of pairs) {
+        const option = byId.get(right_id)
+        selected.set(left_id, option)
+        used.add(right_id)
+    }
+    return { selected, used }
+}
+
 export function moveOption(ids, index, direction) {
     const target = index + direction
     const ordered_ids = [...ids]
@@ -93,7 +106,8 @@ export function getEditorByType(question, draft, editors) {
 
     if (type === types.match) {
         const hint = 'Подберите соответствие для каждой строки'
-        return { Editor: Match, rows: question.left, hint }
+        const match = indexPairs(question.right, draft.pairs)
+        return { Editor: Match, rows: question.left, hint, match }
     }
 
     if (type === types.order) {

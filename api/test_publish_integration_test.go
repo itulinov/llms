@@ -26,8 +26,49 @@ func testPostgresPublications(t *testing.T, ctx context.Context, pool *pgxpool.P
 	t.Run("Publish", func(t *testing.T) { testPublishVersions(t, ctx, store, author, editor) })
 	t.Run("Conflicts", func(t *testing.T) { testPublishConflicts(t, ctx, store, author, editor) })
 	t.Run("VersionLimit", func(t *testing.T) { testPublishVersionLimit(t, ctx, store, author) })
+	t.Run("SnapshotSize", func(t *testing.T) { testPublishSnapshotSize(t, ctx, store, author) })
 	t.Run("Concurrent", func(t *testing.T) { testConcurrentPublish(t, ctx, store, author, editor) })
 	t.Run("SharedKey", func(t *testing.T) { testConcurrentPublishKey(t, ctx, store, author) })
+}
+
+func testPublishSnapshotSize(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) {
+	card := largeSnapshotTest(t, ctx, store, author)
+	key := creationID("publication", t.Name(), "size").String()
+	publish := func() *httptest.ResponseRecorder {
+		t.Helper()
+		current := getBuilderCard(t, ctx, author, card.ID)
+		input := testPublishInput{snapshotRevisions: expectedSnapshot(&current)}
+		return publicationRequest(t, author, card.ID, key, input)(ctx)
+	}
+	reject := func() {
+		t.Helper()
+		w := publish()
+		checkQuestionHTTPError(t, w, 400, "test_validation_failed", "sections")
+		if !strings.Contains(w.Body.String(), "8 МиБ") {
+			t.Fatalf("в ответе не указан предел размера снимка: %s", w.Body)
+		}
+		checkPublicationCount(t, ctx, store.pool, card.ID, 0)
+	}
+	reject()
+
+	// После удаления одного вопроса остаётся 8100 КиБ текста вопросов.
+	// Лимит превышает только полный снимок с описанием теста.
+	for _, query := range []string{
+		"DELETE FROM test_questions WHERE test_id=$1 AND sort_order=11",
+		"UPDATE tests SET data=data || jsonb_build_object('description', repeat('x', 128 * 1024)) WHERE id=$1",
+	} {
+		if _, err := store.pool.Exec(ctx, query, card.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reject()
+	// Откат не занимает ключ операции и номер версии.
+	if _, err := store.pool.Exec(ctx, "DELETE FROM test_questions WHERE test_id=$1 AND sort_order>1", card.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := questionResult[testPublication](t, publish(), 201); got.Version != 1 {
+		t.Fatalf("ожидалась первая публикация, получена версия %d", got.Version)
+	}
 }
 
 func publicationRequest(t *testing.T, admin questionAdmin, id, key string, in testPublishInput) func(context.Context) *httptest.ResponseRecorder {

@@ -153,7 +153,11 @@ func (s pgTestStore) publish(ctx context.Context, id string, in testPublishInput
 		if err != nil {
 			return err
 		}
-		snapshot, err := current.snapshot(ctx, in.snapshotRevisions, 0)
+		snapshot, err := current.snapshot(ctx, in.snapshotRevisions)
+		if err != nil {
+			return err
+		}
+		raw, err = snapshot.marshalWithLimit()
 		if err != nil {
 			return err
 		}
@@ -161,7 +165,7 @@ func (s pgTestStore) publish(ctx context.Context, id string, in testPublishInput
 			(id, test_id, version, source_revision, published_by, published_by_login, data)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			ON CONFLICT (id) DO NOTHING RETURNING `+publicationColumns,
-			operation, current.card.ID, version, snapshot.Test.Revision, actor.ID, actor.Login, snapshot).Scan(publication.targets()...)
+			operation, current.card.ID, version, snapshot.Test.Revision, actor.ID, actor.Login, raw).Scan(publication.targets()...)
 		// В другом тесте тот же ключ мог быть занят параллельно.
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errTestPublicationConflict

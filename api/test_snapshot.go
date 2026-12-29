@@ -9,7 +9,10 @@ import (
 const (
 	testSnapshotSchemaVersion = 1
 	gradingEngineVersion      = 1
+	maxSnapshotBytes          = 8 << 20
 )
+
+var errSnapshotSize = invalidTestField("sections", "Размер снимка теста превышает 8 МиБ")
 
 // Внутренний документ test_versions.data содержит эталоны. В него не входят
 // вычисляемые показатели карточки, авторы правок и сведения о других версиях.
@@ -18,6 +21,18 @@ type testSnapshot struct {
 	GradingEngineVersion int               `json:"grading_engine_version"`
 	Test                 snapshotTest      `json:"test"`
 	Sections             []snapshotSection `json:"sections"`
+}
+
+// В полный размер входят настройки теста, разделы и размещения до выборки.
+func (s *testSnapshot) marshalWithLimit() (json.RawMessage, error) {
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxSnapshotBytes {
+		return nil, errSnapshotSize
+	}
+	return raw, nil
 }
 
 type snapshotTest struct {

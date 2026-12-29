@@ -334,6 +334,45 @@ async function walkthrough(browser) {
     })
 }
 
+async function largeMatch(browser) {
+    const context = await open(browser)
+    const { view, page, record } = context
+    const length = 128
+    const left = Array.from({ length }, (_, i) => ({
+        id: 'left-' + i, text: 'Строка ' + i
+    }))
+    const right = Array.from({ length }, (_, i) => ({
+        id: 'right-' + i, text: 'Группа ' + Math.floor(i / 2)
+    }))
+    const question = { ...issued(record, 4), left, right }
+    await go(context, 'Начать', step(context, 1, 4, [], { question }))
+    const fields = view.locator('fieldset select')
+    const options = fields.locator('option')
+    assert.equal(await fields.count(), length)
+    assert.ok(await options.count() <= 3 * length)
+
+    const first = fields.first()
+    const second = fields.nth(1)
+    await first.click()
+    await first.selectOption('right-0')
+    await page.keyboard.press('Tab')
+    assert.equal(await first.inputValue(), 'right-0')
+    assert.equal(await second.locator('option').count(), length + 1)
+    assert.ok(await second.locator('[value="right-0"]').isDisabled())
+    assert.ok(await second.locator('[value="right-1"]').isEnabled())
+    await second.selectOption('right-1')
+    await first.focus()
+    assert.equal(await second.inputValue(), 'right-1')
+    assert.ok(await options.count() <= 3 * length)
+    await first.selectOption('')
+    await second.focus()
+    await second.selectOption('right-0')
+    assert.equal(await second.inputValue(), 'right-0')
+    await page.keyboard.press('Escape')
+    await button(dialog(page, 'Закрыть предпросмотр?'), 'Закрыть').click()
+    await close(context)
+}
+
 async function skips(browser) {
     const context = await open(browser)
     const { view, page, calls, replies } = context
@@ -464,6 +503,8 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 let browser
 try {
     browser = await firefox.launch()
+    await largeMatch(browser)
+    console.log('PASS Firefox: большой список пар, фокус и повторный выбор')
     await skips(browser)
     console.log('PASS Firefox: запрет пропусков, подтверждение и скрытый итог')
     await timed(browser)

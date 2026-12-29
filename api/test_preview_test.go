@@ -596,7 +596,7 @@ func TestPreviewCancelledDuringStart(t *testing.T) {
 
 func TestPreviewSizeLimits(t *testing.T) {
 	f := newPreviewFixture(t)
-	f.snapshot.Test.Data.Description = strings.Repeat("x", maxPreviewSnapshotBytes)
+	f.snapshot.Test.Data.Description = strings.Repeat("x", maxSnapshotBytes)
 	checkQuestionHTTPError(t, f.post(previewStart), 400, "test_validation_failed", "sections")
 	f.snapshot.Test.Data.Description = ""
 	out := f.ok(t, previewStart)

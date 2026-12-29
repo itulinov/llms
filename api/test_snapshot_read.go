@@ -30,7 +30,7 @@ func (s pgTestStore) previewSnapshot(ctx context.Context, id string, expected sn
 	var snapshot *testSnapshot
 	err := s.withLockedTest(ctx, id, testForShare, func(current *lockedTest) error {
 		var err error
-		snapshot, err = current.snapshot(ctx, expected, maxPreviewSnapshotBytes)
+		snapshot, err = current.snapshot(ctx, expected)
 		return err
 	})
 	if err != nil {
@@ -39,7 +39,7 @@ func (s pgTestStore) previewSnapshot(ctx context.Context, id string, expected sn
 	return snapshot, nil
 }
 
-func (current *lockedTest) snapshot(ctx context.Context, expected snapshotRevisions, maxQuestionBytes int) (*testSnapshot, error) {
+func (current *lockedTest) snapshot(ctx context.Context, expected snapshotRevisions) (*testSnapshot, error) {
 	card := &current.card
 	if card.Revision != expected.Revision {
 		return nil, errTestRevisionConflict
@@ -54,7 +54,7 @@ func (current *lockedTest) snapshot(ctx context.Context, expected snapshotRevisi
 			return nil, err
 		}
 	}
-	questions, err := lockSnapshotQuestions(ctx, current.tx, card.ID, maxQuestionBytes)
+	questions, err := lockSnapshotQuestions(ctx, current.tx, card.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +81,7 @@ type snapshotSourceQuestion struct {
 
 // Состав берём из заблокированных размещений. UUID из запроса не дают
 // доступа к вопросам, которых нет в тесте.
-func lockSnapshotQuestions(ctx context.Context, tx pgx.Tx, id string, maxBytes int) ([]snapshotSourceQuestion, error) {
+func lockSnapshotQuestions(ctx context.Context, tx pgx.Tx, id string) ([]snapshotSourceQuestion, error) {
 	rows, err := tx.Query(ctx, `SELECT q.id::text, q.revision, q.code, q.title, q.type, q.status,
 		q.content, q.default_points::text, q.data
 		FROM questions q JOIN test_questions i ON i.question_id = q.id
@@ -94,18 +94,18 @@ func lockSnapshotQuestions(ctx context.Context, tx pgx.Tx, id string, maxBytes i
 		var q snapshotSourceQuestion
 		err := row.Scan(&q.ID, &q.Revision, &q.Code, &q.Title, &q.Type, &q.Status,
 			&q.Content, &q.DefaultPoints, &q.Data)
-		if err != nil || maxBytes == 0 {
+		if err != nil {
 			return q, err
 		}
 		// Считаем по одной строке без добавленных PostgreSQL пробелов JSONB.
-		// Весь снимок с размещениями проверяем отдельно после транзакции.
+		// Не накапливаем вопросы сверх лимита до сборки полного снимка.
 		raw, err := json.Marshal(q.questionInput)
 		if err != nil {
 			return q, err
 		}
 		size += len(raw)
-		if size > maxBytes {
-			return q, errPreviewSize
+		if size > maxSnapshotBytes {
+			return q, errSnapshotSize
 		}
 		return q, nil
 	})

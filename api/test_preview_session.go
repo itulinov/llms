@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"maps"
 	randv2 "math/rand/v2"
 	"sync"
@@ -12,12 +11,11 @@ import (
 )
 
 const (
-	maxPreviews             = 32
-	maxPreviewSnapshotBytes = 8 << 20
-	maxPreviewTextBytes     = 4 << 20
-	previewLifetime         = 24 * time.Hour
-	previewIdle             = 30 * time.Minute
-	previewResultLifetime   = 15 * time.Minute
+	maxPreviews           = 32
+	maxPreviewTextBytes   = 4 << 20
+	previewLifetime       = 24 * time.Hour
+	previewIdle           = 30 * time.Minute
+	previewResultLifetime = 15 * time.Minute
 )
 
 type previewOwner struct {
@@ -71,12 +69,8 @@ func (s *previewSessions) prepare(ctx context.Context, store testPreviewSource, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(snapshot)
-	if err != nil {
+	if _, err := snapshot.marshalWithLimit(); err != nil {
 		return nil, err
-	}
-	if len(raw) > maxPreviewSnapshotBytes {
-		return nil, errPreviewSize
 	}
 	v, problem := buildTestVariant(snapshot, randv2.Shuffle)
 	if problem != nil {

@@ -24,8 +24,9 @@ export default function Question({ player }) {
         </label>
     )
     const editors = { Choice, Match, Ranking, TextAnswer }
-    const { Editor, rows, hint } = getEditorByType(question, draft, editors)
-    const props = { question, draft, change }
+    const editor = getEditorByType(question, draft, editors)
+    const { Editor, rows, hint, match } = editor
+    const props = { question, draft, change, match }
 
     return (
         <section className={styles.question}>
