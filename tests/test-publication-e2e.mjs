@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { button, runAdminE2E } from './admin-e2e.mjs'
 import {
-    admin, changeQuestion, create, learningHistory, prepareBank, request,
+    admin, changeQuestion, checkMixedSnapshot, create, learningHistory, prepareBank, request,
     revisions, secondAdmin, section, seedAssignments
 } from './test-e2e-helpers.mjs'
+import { extendedQuestionData } from './test-publication-fixtures.mjs'
 
 function publicationBody(card) {
     return { ...revisions(card), expected_published_version: card.published_version }
@@ -70,7 +71,8 @@ async function firstPublication(page, sql, record, bank) {
     return current
 }
 
-async function changeSource(page, editor, card, fields, question) {
+async function changeSource(page, editor, card, fields, bank) {
+    const [question, , gap, number] = bank
     const path = 'tests/' + card.id
     const data = structuredClone(question.data)
     for (const option of data.answers) {
@@ -92,22 +94,26 @@ async function changeSource(page, editor, card, fields, question) {
     assert.equal(refreshed.has_changed_questions, true)
     assert.equal(refreshed.sections[0].items[0].effective_points, changed.default_points)
 
+    const text = await changeQuestion(editor, gap, { data: extendedQuestionData(gap) })
+    await changeQuestion(editor, number, { data: extendedQuestionData(number) })
     const body = { ...fields, name: 'Обновлённый тест', revision: card.revision }
     const current = await admin(editor, path, { method: 'PUT', body })
     assert.ok(current.revision > card.revision)
     assert.equal(current.has_unpublished_changes, true)
     assert.equal(current.has_changed_questions, true)
+    assert.equal(current.changed_questions_count, 3)
     const stale = await admin(page, path + '/publish', publish(refreshed), 409)
     assert.equal(stale.error, 'test_revision_conflict')
-    return { current, changed }
+    return { current, changed, text }
 }
 
-async function retryAndRace(page, editor, sql, card, changed) {
+async function retryAndRace(page, editor, sql, card, changed, text) {
     const path = 'tests/' + card.id + '/publish'
     const operation = publish(card)
     await admin(page, path, { ...operation, discard: true }, 201)
     const before = version(sql, 2)
     const second = JSON.parse(before)
+    checkMixedSnapshot(sql, card, 2)
     assert.equal(second.source_revision, card.revision)
     const item = second.data.sections[0].items[0]
     assert.equal(item.points_source, 'question')
@@ -119,7 +125,17 @@ async function retryAndRace(page, editor, sql, card, changed) {
     assert.equal(version(sql, 2), before)
     assert.equal(sql('SELECT count(*) FROM test_versions'), '2')
 
+    const published = await admin(page, 'tests/' + card.id)
+    assert.equal(published.changed_questions_count, 0)
+    const data = structuredClone(text.data)
+    data.answers[0].operator = 'eq'
+    data.settings.max_attempts = 5
+    data.feedback.explanation = 'Обновлённый разбор'
+    await changeQuestion(editor, text, { data })
     const latest = await admin(page, 'tests/' + card.id)
+    assert.equal(latest.revision, published.revision)
+    assert.equal(latest.changed_questions_count, 1)
+    assert.equal(latest.has_unpublished_changes, false)
     const results = await Promise.all([page, editor].map(actor =>
         request(actor, 'admin/' + path, publish(latest))))
     const winner = results.findIndex(r => r.status === 201)
@@ -128,6 +144,9 @@ async function retryAndRace(page, editor, sql, card, changed) {
     assert.equal(results[winner].data.version, 3)
     assert.equal(results[winner].data.published_by_login, ['bootstrap', 'editor'][winner])
     assert.equal(sql('SELECT count(*) FROM test_versions'), '3')
+    checkMixedSnapshot(sql, latest, 3)
+    assert.equal(version(sql, 2), before)
+    assert.equal((await admin(page, 'tests/' + card.id)).changed_questions_count, 0)
     assert.deepEqual(await admin(page, path, operation, 201), repeated)
 }
 
@@ -182,13 +201,36 @@ async function restoreWithDraft(page, sql, current, first) {
     assert.equal(history.has_archived_questions, true)
 }
 
+async function restoreMixed(page, sql, card) {
+    const before = builder(sql)
+    const path = 'tests/' + card.id + '/versions'
+    const restored = await create(page, path + '/2/restore', {
+        expected_published_version: 4
+    }, randomUUID())
+    assert.equal(restored.version, 5)
+    assert.equal(restored.restored_from_version_id, JSON.parse(version(sql, 2)).id)
+    assert.equal(sql(`SELECT a.data::text = b.data::text AND a.source_revision = b.source_revision
+        FROM test_versions a, test_versions b WHERE a.version = 2 AND b.version = 5`), 't')
+    const history = await admin(page, path)
+    assert.equal(history.items[0].restored_from_version, 2)
+    assert.equal(history.has_unpublished_changes, false)
+    assert.equal(history.changed_questions_count, 2)
+    for (const number of [2, 5]) {
+        const details = await admin(page, path + '/' + number)
+        assert.equal(details.version, number)
+        assert.doesNotMatch(JSON.stringify(details),
+            /"(answers|grading|operator|hint|feedback|explanation|comment|max_attempts)":/)
+    }
+    assert.equal(builder(sql), before)
+}
+
 async function checkAccess(page, card) {
     const visitor = await page.context().browser().newPage()
     await visitor.goto(page.url())
     const root = 'tests/' + card.id
     async function denied() {
         const restore = { method: 'POST', key: randomUUID(),
-            body: { expected_published_version: 4 } }
+            body: { expected_published_version: card.published_version } }
         const start = { method: 'POST', body: { action: 'start', ...revisions(card) } }
         await admin(visitor, root + '/publish', publish(card), 401)
         await admin(visitor, root + '/versions', {}, 401)
@@ -229,9 +271,9 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     assert.ok(groups[0].every(a => a.test_version_id === first.id))
     console.log('Проверены первая публикация, карточка, справочник и снимок шести типов')
 
-    const { current, changed } = await changeSource(page, editor, card, fields, bank[0])
+    const { current, changed, text } = await changeSource(page, editor, card, fields, bank)
     assert.equal(version(sql, 1), original)
-    await retryAndRace(page, editor, sql, current, changed)
+    await retryAndRace(page, editor, sql, current, changed, text)
     assert.equal(learningHistory(sql), history)
     console.log('Проверены конфликты редакций, потеря ответа и одновременная публикация')
 
@@ -245,8 +287,11 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     assert.equal(sql('SELECT count(*) FROM test_versions'), '3')
     const previous = [1, 2, 3].map(n => version(sql, n))
     await restoreWithDraft(page, sql, archived, first)
+    const fourth = version(sql, 4)
+    await restoreMixed(page, sql, archived)
     await checkAccess(page, await admin(page, 'tests/' + card.id))
-    assert.equal(sql('SELECT count(*) FROM test_versions'), '4')
+    assert.equal(sql('SELECT count(*) FROM test_versions'), '5')
+    assert.equal(version(sql, 4), fourth)
     assert.deepEqual([1, 2, 3].map(n => version(sql, n)), previous)
     assert.equal(version(sql, 1), original)
     assert.equal(learningHistory(sql), history)

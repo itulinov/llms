@@ -216,6 +216,26 @@ func testPublishMixed(t *testing.T, ctx context.Context, store pgTestStore, auth
 		t.Fatalf("публикация не сохранила исходный снимок предпросмотра: %v", err)
 	}
 	checkVersionPrivacy(t, ctx, editor, card.ID, "1")
+
+	// Редакция конструктора не менялась. Новый выпуск должен забрать
+	// правку условия даже у вопроса, который не попадёт в выборку.
+	changed := getBuilderCard(t, ctx, editor, card.ID)
+	if changed.Revision != current.Revision || changed.ChangedQuestionsCount != 1 || !changed.HasChangedQuestions {
+		t.Fatal("правка условия после выпуска не отражена в карточке")
+	}
+	second := publishForRestore(t, ctx, author, &changed, first.ID)
+	latest := getBuilderCard(t, ctx, editor, card.ID)
+	if second.Version != 2 || latest.ChangedQuestionsCount != 0 || latest.HasChangedQuestions {
+		t.Fatal("после повторной публикации остались изменения вопросов")
+	}
+	err = store.pool.QueryRow(ctx, `SELECT a.data = $3::jsonb AND a.source_revision = b.source_revision
+		AND b.data #> '{sections,0,items,1,question,data}' = $4::jsonb
+		AND a.data #> '{sections,0,items,0}' = b.data #> '{sections,0,items,0}'
+		FROM test_versions a, test_versions b WHERE a.id=$1 AND b.id=$2`,
+		first.ID, second.ID, preview, q.Data).Scan(&same)
+	if err != nil || !same {
+		t.Fatalf("повторный выпуск изменил историю или потерял новое условие: %v", err)
+	}
 }
 
 func testPublishConflicts(t *testing.T, ctx context.Context, store pgTestStore, author, editor questionAdmin) {

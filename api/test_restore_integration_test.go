@@ -134,6 +134,13 @@ func testRestoreHistory(t *testing.T, ctx context.Context, store pgTestStore, au
 	if err != nil || !same {
 		t.Fatalf("восстановление изменило документ версии 2 или исходную редакцию: %v", err)
 	}
+	restored := getBuilderCard(t, ctx, editor, card.ID)
+	if restored.HasUnpublishedChanges || !restored.HasArchivedQuestions || restored.ChangedQuestionsCount != 1 {
+		t.Fatal("после восстановления не различаются редакция конструктора и архивирование вопроса")
+	}
+	for _, version := range []string{"4", "5"} {
+		checkVersionPrivacy(t, ctx, editor, card.ID, version)
+	}
 
 	// Восстанавливаем саму копию первой публикации.
 	sixth := questionResult[testPublication](t, restoreRequest(author, card.ID, 4, 5, answerID2)(ctx), 201)

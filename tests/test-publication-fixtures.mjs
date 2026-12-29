@@ -7,6 +7,43 @@ const readme = readFileSync(path, 'utf8')
 const card = /^```json test-builder card\r?\n(.+?)^```\r?$/ms.exec(readme)
 const now = '2026-12-29T10:00:00Z'
 
+export function questionExamples() {
+    const examples = readme.matchAll(/^```json question\r?\n(.+?)^```\r?$/gms)
+    return Array.from(examples, ([, json]) => JSON.parse(json))
+}
+
+// Сохраняем UUID прежних эталонов при переводе примеров README на версию 2.
+export function extendedQuestionData({ type, title, data }, seconds = 90) {
+    const settings = {
+        ...data.settings, max_attempts: type === 'gap_fill' ? 3 : 2,
+        time_limit_seconds: seconds
+    }
+    let answers = data.answers
+    if (type === 'gap_fill') {
+        answers = answers.map((a, i) => ({ ...a, operator: i ? 'eq' : 'contains' }))
+    }
+    if (type === 'numerical_fill_in_blank') {
+        answers = [
+            { ...answers[0], operator: 'tolerance' },
+            { id: crypto.randomUUID(), operator: 'range', value: -2.000001, upper_bound: -1 },
+            { id: crypto.randomUUID(), operator: 'eq', value: 0 },
+            { id: crypto.randomUUID(), operator: 'gt', value: 100 },
+            { id: crypto.randomUUID(), operator: 'lt', value: -100 },
+            { id: crypto.randomUUID(), operator: 'gte', value: 20 },
+            { id: crypto.randomUUID(), operator: 'lte', value: -20 }
+        ]
+    }
+    return {
+        ...data, schema_version: 2, settings, answers,
+        hint: 'Вспомните урок\n«' + title + '»',
+        feedback: {
+            correct: 'Верный ответ', incorrect: 'Повторите урок',
+            explanation: 'Разбор решения\n«' + title + '»'
+        },
+        comment: 'Служебное примечание для методиста'
+    }
+}
+
 export function savedTest() {
     return JSON.parse(card[1])
 }

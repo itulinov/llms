@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -182,6 +183,56 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		}
 		if before != previewDatabaseState(t, ctx, pool) {
 			t.Fatal("отправка попыток изменила данные в PostgreSQL")
+		}
+	})
+
+	t.Run("Mixed", func(t *testing.T) {
+		current, _ := singleSnapshotTest(t, ctx, store, author)
+		number := author.create(t, ctx, questionWithData(questionNumerical, numericDocumentV2))
+		part := &current.Sections[0]
+		part.Items = append(part.Items, testItem{
+			ID: answerID3, QuestionID: number.ID, SortOrder: 2, Data: testQuestionData{"schema_version": json.RawMessage("1")},
+		})
+		card := putBuilderCard(t, ctx, author, *current)
+		publishForRestore(t, ctx, author, &card, card.ID)
+		post := requests(card.ID)
+		move := func(c *testCard) previewOutput {
+			t.Helper()
+			out := read(t, start(t, c))
+			if out.State.Question.MaxAttempts != 0 || out.State.AttemptsUsed != nil || out.QuestionDeadline != nil {
+				t.Fatal("у вопроса версии 1 появились ограничения версии 2")
+			}
+			out = read(t, post(author, previewSubmit(out, "2", `{"text":"  Эталон  с пробелами "}`)))
+			checkAttempts(t, out, 3, 0, false)
+			return out
+		}
+		before := previewDatabaseState(t, ctx, pool)
+		out := move(&card)
+		out = read(t, post(author, previewSubmit(out, "attempt", `{"value":-24.560002}`)))
+		checkAttempts(t, out, 3, 1, false)
+		if before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("отправка ответов в смешанном тесте затронула БД")
+		}
+
+		// Пока открыт вопрос, редактор сдвигает нижнюю границу на миллионную.
+		// Уже запущенная попытка должна засчитать прежнюю границу.
+		number.Data = bytes.Replace(number.Data, []byte("-24.560001"), []byte("-24.56"), 1)
+		editor.save(t, ctx, number)
+		before = previewDatabaseState(t, ctx, pool)
+		const boundary = `{"value":-24.560001}`
+		out = read(t, post(author, previewSubmit(out, "attempt", boundary)))
+		checkAttempts(t, out, 3, 2, true)
+		done := read(t, post(author, previewSubmit(out, "finish", "null")))
+		if done.Result.Score != "10.8765" || done.Result.Score != done.Result.MaxScore {
+			t.Fatal("потеряны баллы вопроса версии 1 или верной повторной попытки")
+		}
+		latest := getBuilderCard(t, ctx, author, card.ID)
+		out = move(&latest)
+		out = read(t, post(author, previewSubmit(out, "attempt", boundary)))
+		checkAttempts(t, out, 3, 1, false)
+		done = read(t, post(author, previewSubmit(out, "finish", "null")))
+		if done.Result.Score != "9.8765" || before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("новый запуск не учёл правку диапазона или изменил учебные данные")
 		}
 	})
 

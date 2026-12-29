@@ -1,9 +1,11 @@
 // Из корня с переменными из раздела README «Проверки банка вопросов».
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { button, runAdminE2E } from './admin-e2e.mjs'
-import { create, prepareBank, secondAdmin, seedAssignments } from './test-e2e-helpers.mjs'
+import {
+    admin, checkMixedSnapshot, create, prepareBank, publishTest, secondAdmin, seedAssignments
+} from './test-e2e-helpers.mjs'
+import { extendedQuestionData } from './test-publication-fixtures.mjs'
 
 const title = 'Итоговая проверка'
 const threshold = 'Проходной балл (%)'
@@ -468,7 +470,9 @@ async function checkPlacementData(page, sql) {
 }
 
 async function checkPublished(page, editor, sql, bank, current) {
-    sql(readFileSync(new URL('./test-builder-publication.sql', import.meta.url)))
+    const publication = await publishTest(page, current)
+    assert.equal(publication.version, 1)
+    checkMixedSnapshot(sql, current, publication.version)
     seedAssignments(sql)
     const before = history(sql)
     const groups = JSON.parse(before)
@@ -482,6 +486,9 @@ async function checkPublished(page, editor, sql, bank, current) {
     await button(editor, 'База вопросов').click()
     await editQuestion(editor, a, '8,75', true)
     await editQuestion(editor, c, '9,5', false)
+    const updated = await admin(page, 'questions/' + c.id)
+    assert.deepEqual(updated.data, c.data)
+    assert.equal(updated.revision, c.revision + 1)
     const state = sql(`SELECT revision, published_version, has_unpublished_changes,
         has_changed_questions, changed_questions_count, has_archived_questions, can_publish
         FROM v_tests WHERE code = 'T-12'`)
@@ -536,7 +543,11 @@ async function checkPublished(page, editor, sql, bank, current) {
 
 await runAdminE2E(async ({ page, signIn, sql }) => {
     await checkSimpleRetry(page, sql)
-    const bank = await prepareBank(page)
+    const bank = await prepareBank(page, input => {
+        if (input.type === 'gap_fill' || input.type === 'numerical_fill_in_blank') {
+            input.data = extendedQuestionData(input)
+        }
+    })
     const created = await createBuilder(page, sql, bank)
     console.log('Проверены повтор POST, шесть типов вопросов, длительность и баллы')
     const card = await checkTabs(page, sql, created)
