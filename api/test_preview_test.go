@@ -25,13 +25,14 @@ const previewStart = `{"action":"start","revision":9007199254740993,"question_re
 // Клиент читает разбор как плоские поля JSON. В серверном playerReview
 // они сгруппированы в необязательный внутренний *playerSolution.
 type previewOutput struct {
-	PreviewID       string       `json:"preview_id"`
-	StateVersion    int64        `json:"state_version"`
-	ServerTime      time.Time    `json:"server_time"`
-	TestDeadline    *time.Time   `json:"test_deadline"`
-	SectionDeadline *time.Time   `json:"section_deadline"`
-	State           *playerState `json:"state"`
-	Result          *struct {
+	PreviewID        string       `json:"preview_id"`
+	StateVersion     int64        `json:"state_version"`
+	ServerTime       time.Time    `json:"server_time"`
+	TestDeadline     *time.Time   `json:"test_deadline"`
+	SectionDeadline  *time.Time   `json:"section_deadline"`
+	QuestionDeadline *time.Time   `json:"question_deadline"`
+	State            *playerState `json:"state"`
+	Result           *struct {
 		playerScore
 		Sections []struct {
 			Review []struct {
@@ -484,6 +485,164 @@ func TestPreviewDeadlines(t *testing.T) {
 	if out.StateVersion != 4 || out.Result.Score != "99999999.9999" || out.TestDeadline != nil ||
 		out.Result.Sections[0].Review[1].Answer != nil || out.Result.Sections[1].Review[0].Answer != nil {
 		t.Fatal("учтён просроченный ответ или потерян принятый ответ")
+	}
+}
+
+func checkQuestionTimer(t *testing.T, out previewOutput, deadline time.Time, expired, locked bool) {
+	t.Helper()
+	s := out.State
+	if out.QuestionDeadline == nil || !out.QuestionDeadline.Equal(deadline) ||
+		s == nil || s.TimeExpired == nil || *s.TimeExpired != expired ||
+		s.AnswerLocked == nil || *s.AnswerLocked != locked ||
+		len(s.SectionExpired) != len(s.SectionAnswered) || s.SectionExpired[s.Position-1] != expired {
+		t.Fatalf("ожидался срок %v, истечение %t, блокировка %t, получено %s", deadline, expired, locked, builderJSON(t, out))
+	}
+}
+
+func TestPreviewQuestionDeadline(t *testing.T) {
+	f := newAttemptFixture(t, 1)
+	f.snapshot.Sections = f.snapshot.Sections[:1]
+	f.snapshot.Test.Data.Navigation.AllowSkip = false
+	items := f.snapshot.Sections[0].Items
+	seconds := 5
+	items[0].Question.Data.Settings.TimeLimitSeconds = &seconds
+	items[2].Question.Data.Settings.TimeLimitSeconds = &seconds
+	out := f.ok(t, previewStart)
+	state := previewState(out.PreviewID)
+	end := f.now.Add(5 * time.Second)
+	checkQuestionTimer(t, out, end, false, false)
+	if out.State.Display.ShowTimer || !reflect.DeepEqual(out.State.SectionExpired, []bool{false, false, false}) {
+		t.Fatal("ожидался скрытый таймер без истёкших вопросов")
+	}
+	f.now = end.Add(-time.Nanosecond)
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "2", "null")), 400, "test_validation_failed", "answer")
+	checkQuestionTimer(t, f.ok(t, state), end, false, false)
+	f.now = end
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "2", rightChoice)), 409, "test_preview_state_conflict", "state_version")
+	out = f.ok(t, state)
+	checkQuestionTimer(t, out, end, true, true)
+	if out.StateVersion != 2 || out.State.Position != 1 || out.State.AnsweredCount != 0 ||
+		!reflect.DeepEqual(out.State.SectionAnswered, []bool{false, false, false}) {
+		t.Fatal("истечение срока изменило позицию или засчитало ответ")
+	}
+	f.now = end.Add(time.Nanosecond)
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "2", rightChoice)), 400, "test_validation_failed", "answer")
+	wrongID := strings.Replace(previewSubmit(out, "2", "null"), out.State.Question.ItemID, answerID2, 1)
+	checkQuestionHTTPError(t, f.post(wrongID), 400, "test_validation_failed", "item_id")
+	// Нельзя перескочить через второй вопрос, время которого не истекло.
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "3", "null")), 400, "test_validation_failed", "position")
+	out = f.ok(t, previewSubmit(out, "2", "null"))
+	if out.StateVersion != 3 || out.QuestionDeadline != nil || out.State.TimeExpired != nil || out.State.AnswerLocked != nil ||
+		!reflect.DeepEqual(out.State.SectionExpired, []bool{true, false, false}) {
+		t.Fatal("истечение срока перенеслось на другой вопрос")
+	}
+	out = f.ok(t, previewSubmit(out, "3", answerIDs("option_ids", answerID1, answerID2)))
+	end = f.now.Add(5 * time.Second)
+	checkQuestionTimer(t, out, end, false, false)
+	f.now = end.Add(time.Nanosecond)
+	out = f.ok(t, state)
+	checkQuestionTimer(t, out, end, true, true)
+	if out.StateVersion != 5 || out.State.AnsweredCount != 1 ||
+		!reflect.DeepEqual(out.State.SectionExpired, []bool{true, false, true}) ||
+		!reflect.DeepEqual(out.State.SectionAnswered, []bool{false, true, false}) {
+		t.Fatal("перепутаны принятые ответы и просроченные вопросы")
+	}
+	done := f.ok(t, previewSubmit(out, "finish", "null"))
+	if done.QuestionDeadline != nil || done.Result.Score != "9.8765" ||
+		done.Result.Sections[0].Review[0].Answer != nil || done.Result.Sections[0].Review[2].Answer != nil {
+		t.Fatal("неверный результат после двух пропусков по времени")
+	}
+}
+
+func TestPreviewQuestionExpiryWhileAway(t *testing.T) {
+	f := newAttemptFixture(t, 1)
+	f.snapshot.Sections = f.snapshot.Sections[:1]
+	items := f.snapshot.Sections[0].Items
+	seconds := 5
+	items[0].Question.Data.Settings.TimeLimitSeconds = &seconds
+	items[1].Question.Data.Settings.TimeLimitSeconds = &seconds
+	out := f.ok(t, previewStart)
+	firstEnd := f.now.Add(5 * time.Second)
+	f.now = firstEnd.Add(-time.Nanosecond)
+	out = f.ok(t, previewSubmit(out, "2", rightChoice))
+	secondEnd := f.now.Add(5 * time.Second)
+	checkQuestionTimer(t, out, secondEnd, false, false)
+	f.now = firstEnd
+	f.sessions.cleanup()
+	f.sessions.cleanup()
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "1", "null")), 409, "test_preview_state_conflict", "state_version")
+	out = f.ok(t, previewState(out.PreviewID))
+	checkQuestionTimer(t, out, secondEnd, false, false)
+	if out.StateVersion != 3 || !reflect.DeepEqual(out.State.SectionExpired, []bool{true, false, false}) ||
+		!reflect.DeepEqual(out.State.SectionAnswered, []bool{true, false, false}) {
+		t.Fatal("очистка должна однократно закрыть первый вопрос и сохранить его ответ")
+	}
+	out = f.expectAnswer(t, previewSubmit(out, "1", "null"), rightChoice)
+	checkQuestionTimer(t, out, firstEnd, true, true)
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "finish", wrongChoice)), 400, "test_validation_failed", "answer")
+	done := f.ok(t, previewSubmit(out, "finish", "null"))
+	if done.Result.Score != "99999999.9999" || done.Result.Sections[0].Review[0].Answer.OptionID != answerID1 {
+		t.Fatal("переход после истечения времени затёр принятый ответ")
+	}
+}
+
+func TestPreviewQuestionTimerPriority(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		testSeconds int
+	}{
+		{"Test", 30},
+		{"Section", 90},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAttemptFixture(t, 1)
+			f.snapshot.Test.TimeLimitSeconds = &tc.testSeconds
+			first, second := &f.snapshot.Sections[0], &f.snapshot.Sections[1]
+			first.Items[0].Question.Data.Settings.TimeLimitSeconds = first.TimeLimitSeconds
+			seconds := 2
+			second.Items[0].Question.Data.Settings.TimeLimitSeconds = &seconds
+			out := f.ok(t, previewStart)
+			checkQuestionTimer(t, out, *out.SectionDeadline, false, false)
+			f.now = *out.SectionDeadline
+			f.sessions.cleanup()
+			f.now = f.now.Add(10 * time.Second)
+			f.sessions.cleanup()
+			out = f.ok(t, previewState(out.PreviewID))
+			if out.StateVersion != 2 {
+				t.Fatal("совпавшие границы должны дать одну смену состояния", out.StateVersion)
+			}
+			if tc.name == "Test" {
+				if out.Result == nil || out.QuestionDeadline != nil || out.Result.Score != "0.0000" {
+					t.Fatal("время теста должно завершить прохождение")
+				}
+				return
+			}
+			// Раздел сменился при очистке, но вопрос выдан только сейчас.
+			checkQuestionTimer(t, out, f.now.Add(2*time.Second), false, false)
+			if out.State.SectionNumber != 2 || !reflect.DeepEqual(out.State.SectionExpired, []bool{false, false, false}) {
+				t.Fatal("сроки предыдущего раздела перешли в следующий")
+			}
+		})
+	}
+}
+
+func TestPreviewQuestionTimerIdle(t *testing.T) {
+	for _, seconds := range []int{1, 3600} {
+		t.Run(fmt.Sprint(seconds), func(t *testing.T) {
+			f := newAttemptFixture(t, 1)
+			f.snapshot.Test.TimeLimitSeconds = nil
+			first := &f.snapshot.Sections[0]
+			first.TimeLimitSeconds = nil
+			first.Items[0].Question.Data.Settings.TimeLimitSeconds = &seconds
+			out := f.ok(t, previewStart)
+			f.now = out.ServerTime.Add(previewIdle - time.Nanosecond)
+			f.sessions.cleanup()
+			if f.sessions.entries[out.PreviewID] == nil {
+				t.Fatal("преждевременное удаление прохождения")
+			}
+			f.now = out.ServerTime.Add(previewIdle)
+			checkQuestionHTTPError(t, f.post(previewState(out.PreviewID)), 410, "test_preview_expired", "preview_id")
+		})
 	}
 }
 

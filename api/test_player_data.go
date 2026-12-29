@@ -42,6 +42,7 @@ type playerState struct {
 	SectionInstructions string         `json:"section_instructions"`
 	Position            int            `json:"position"`
 	SectionAnswered     []bool         `json:"section_answered"`
+	SectionExpired      []bool         `json:"section_expired,omitempty"`
 	QuestionNumber      int            `json:"question_number"`
 	QuestionsCount      int            `json:"questions_count"`
 	AnsweredCount       int            `json:"answered_count"`
@@ -50,6 +51,24 @@ type playerState struct {
 	AttemptsUsed        *int           `json:"attempts_used,omitempty"`
 	AttemptsRemaining   *int           `json:"attempts_remaining,omitempty"`
 	AnswerLocked        *bool          `json:"answer_locked,omitempty"`
+	TimeExpired         *bool          `json:"time_expired,omitempty"`
+}
+
+// Истёкший вопрос может иметь принятый ответ. Для навигации нужны
+// оба признака, но в прогресс засчитываются только ответы.
+func (s *playerState) setQuestionTimers(timers map[int]previewQuestionTimer) {
+	if len(timers) == 0 {
+		return
+	}
+	s.SectionExpired = make([]bool, len(s.SectionAnswered))
+	for position, timer := range timers {
+		s.SectionExpired[position] = timer.expired
+	}
+	if current, ok := timers[s.Position-1]; ok {
+		s.TimeExpired = &current.expired
+		locked := current.expired || (s.AnswerLocked != nil && *s.AnswerLocked)
+		s.AnswerLocked = &locked
+	}
 }
 
 func stateForPlayer(v *testVariant, answers testAnswers, sectionIndex, itemIndex int) playerState {

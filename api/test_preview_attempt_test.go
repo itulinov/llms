@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -122,6 +123,42 @@ func TestPreviewAttemptNavigation(t *testing.T) {
 	review := out.Result.Sections[0].Review
 	if out.Result.Score != "0.0000" || *review[0].IsCorrect || *review[1].IsCorrect || review[2].IsCorrect != nil {
 		t.Fatal("потерян ошибочный ответ или пропуск")
+	}
+}
+
+func TestPreviewAttemptDeadline(t *testing.T) {
+	f := newAttemptFixture(t, 3)
+	f.snapshot.Sections = f.snapshot.Sections[:1]
+	seconds := 10
+	f.snapshot.Sections[0].Items[0].Question.Data.Settings.TimeLimitSeconds = &seconds
+	out := f.ok(t, previewStart)
+	end := f.now.Add(10 * time.Second)
+	checkQuestionTimer(t, out, end, false, false)
+	f.now = f.now.Add(time.Second)
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", wrongChoice), wrongChoice)
+	checkQuestionTimer(t, out, end, false, false)
+	out = f.ok(t, previewSubmit(out, "2", "null"))
+	f.now = end.Add(-time.Nanosecond)
+	out = f.expectAnswer(t, previewSubmit(out, "1", "null"), wrongChoice)
+	checkQuestionTimer(t, out, end, false, false)
+	checkAttempts(t, out, 3, 1, false)
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", wrongChoice), wrongChoice)
+	checkQuestionTimer(t, out, end, false, false)
+	checkAttempts(t, out, 3, 2, false)
+	f.now = end
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "attempt", rightChoice)), 409, "test_preview_state_conflict", "state_version")
+	locked := f.expectAnswer(t, previewState(out.PreviewID), wrongChoice)
+	checkQuestionTimer(t, locked, end, true, true)
+	checkAttempts(t, locked, 3, 2, true)
+	if locked.StateVersion != out.StateVersion+1 || locked.State.AnsweredCount != 1 {
+		t.Fatal("истечение срока должно изменить только версию и блокировку")
+	}
+	for _, target := range []string{"attempt", "2", "finish"} {
+		checkQuestionHTTPError(t, f.post(previewSubmit(locked, target, rightChoice)), 400, "test_validation_failed", "answer")
+	}
+	done := f.ok(t, previewSubmit(locked, "finish", "null"))
+	if done.Result.Score != "0.0000" || done.Result.Sections[0].Review[0].Answer.OptionID != answerID2 {
+		t.Fatal("после истечения срока должен сохраниться последний принятый ответ")
 	}
 }
 

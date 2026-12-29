@@ -27,13 +27,14 @@ type previewRequest struct {
 }
 
 type previewResponse struct {
-	PreviewID       string        `json:"preview_id"`
-	StateVersion    int64         `json:"state_version"`
-	ServerTime      time.Time     `json:"server_time"`
-	TestDeadline    *time.Time    `json:"test_deadline,omitempty"`
-	SectionDeadline *time.Time    `json:"section_deadline,omitempty"`
-	State           *playerState  `json:"state,omitempty"`
-	Result          *playerResult `json:"result,omitempty"`
+	PreviewID        string        `json:"preview_id"`
+	StateVersion     int64         `json:"state_version"`
+	ServerTime       time.Time     `json:"server_time"`
+	TestDeadline     *time.Time    `json:"test_deadline,omitempty"`
+	SectionDeadline  *time.Time    `json:"section_deadline,omitempty"`
+	QuestionDeadline *time.Time    `json:"question_deadline,omitempty"`
+	State            *playerState  `json:"state,omitempty"`
+	Result           *playerResult `json:"result,omitempty"`
 }
 
 func readPreviewRequest(r *http.Request) (previewRequest, *testError) {

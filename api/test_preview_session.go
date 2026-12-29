@@ -42,8 +42,16 @@ type previewSession struct {
 	extraTextBytes                int
 	section, position             int
 	testDeadline, sectionDeadline *time.Time
+	questionTimers                map[int]previewQuestionTimer
 	expiresAt, lastActivity       time.Time
 	result                        *playerResult
+}
+
+// Позиции фиксированы в пределах раздела. После его завершения
+// вернуться к этим размещениям нельзя, остаются только принятые ответы.
+type previewQuestionTimer struct {
+	deadline *time.Time
+	expired  bool
 }
 
 func newPreviewSessions(now func() time.Time) *previewSessions {
@@ -207,6 +215,35 @@ func (p *previewSession) beginSection(index int, start time.Time) {
 	p.section, p.position = index, 0
 	p.lastActivity = start
 	p.sectionDeadline = previewDeadline(start, p.variant.sections[index].source.TimeLimitSeconds)
+	p.questionTimers = make(map[int]previewQuestionTimer)
+}
+
+// Начинаем отсчёт только при выдаче вопроса. Фоновая очистка может
+// сменить раздел задолго до первого запроса его состояния.
+func (p *previewSession) issueQuestion(now time.Time) *time.Time {
+	if timer, ok := p.questionTimers[p.position]; ok {
+		return timer.deadline
+	}
+	item := &p.variant.sections[p.section].items[p.position]
+	settings := item.source.Question.Data.Settings.attemptSettings
+	if settings == nil || settings.TimeLimitSeconds == nil {
+		return nil
+	}
+	deadline := previewDeadline(now, settings.TimeLimitSeconds)
+	p.questionTimers[p.position] = previewQuestionTimer{deadline: deadline}
+	return deadline
+}
+
+func (p *previewSession) expireQuestions(now time.Time, end *time.Time) {
+	for position, timer := range p.questionTimers {
+		// В момент окончания раздела или теста его таймер имеет приоритет.
+		if timer.expired || now.Before(*timer.deadline) || (end != nil && !timer.deadline.Before(*end)) {
+			continue
+		}
+		timer.expired = true
+		p.questionTimers[position] = timer
+		p.version++
+	}
 }
 
 // Без запросов браузера отсчитываем каждый новый раздел от фактического
@@ -220,10 +257,11 @@ func (p *previewSession) advanceAndCheckExpiry(now time.Time) bool {
 		if p.testDeadline != nil && (end == nil || !p.testDeadline.After(*end)) {
 			end = p.testDeadline
 		}
-		if end == nil {
-			return !now.Before(p.lastActivity.Add(previewIdle))
+		if end == nil && !now.Before(p.lastActivity.Add(previewIdle)) {
+			return true
 		}
-		if now.Before(*end) {
+		p.expireQuestions(now, end)
+		if end == nil || now.Before(*end) {
 			return false
 		}
 		p.version++
@@ -243,6 +281,7 @@ func (p *previewSession) complete(at time.Time) {
 	// Для повторного чтения достаточно разрешённого результата.
 	p.variant, p.answers = nil, nil
 	p.testDeadline, p.sectionDeadline = nil, nil
+	p.questionTimers = nil
 }
 
 func (p *previewSession) response(id string, now time.Time) *previewResponse {
@@ -251,7 +290,9 @@ func (p *previewSession) response(id string, now time.Time) *previewResponse {
 		TestDeadline: p.testDeadline, SectionDeadline: p.sectionDeadline, Result: p.result,
 	}
 	if p.result == nil {
+		out.QuestionDeadline = p.issueQuestion(now)
 		state := stateForPlayer(p.variant, p.answers, p.section, p.position)
+		state.setQuestionTimers(p.questionTimers)
 		out.State = &state
 	}
 	return out
@@ -302,7 +343,7 @@ func (p *previewSession) checkMove(section *variantSection, in previewRequest, s
 			return invalidTestField("answer", "Ответьте на текущий вопрос")
 		}
 		for i, item := range section.items[:target] {
-			if i != p.position && p.answers[item.source.ID].answer == nil {
+			if i != p.position && !p.questionTimers[i].expired && p.answers[item.source.ID].answer == nil {
 				return invalidTestField("position", "Сначала ответьте на предыдущие вопросы")
 			}
 		}

@@ -184,6 +184,48 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		}
 	})
 
+	t.Run("QuestionDeadline", func(t *testing.T) {
+		current, q := singleSnapshotTest(t, ctx, store, author)
+		q.Data = validationInputV2(questionGapFill, `{"id":"`+answerID1+`","text":"книг","operator":"contains"}`,
+			`,"settings":{"max_attempts":3,"time_limit_seconds":5}`).Data
+		author.save(t, ctx, q)
+		saved := getBuilderCard(t, ctx, author, current.ID)
+		saved.Data.Navigation.AllowSkip = false
+		saved.Data.Display.ShowTimer = false
+		saved = putBuilderCard(t, ctx, author, saved)
+		post := requests(saved.ID)
+		before := previewDatabaseState(t, ctx, pool)
+		out := read(t, start(t, &saved))
+		end := now.Add(5 * time.Second)
+		checkQuestionTimer(t, out, end, false, false)
+		if out.State.Navigation.AllowSkip || out.State.Display.ShowTimer {
+			t.Fatal("не применены настройки навигации и отображения таймера")
+		}
+		now = end.Add(-time.Nanosecond)
+		out = read(t, post(author, previewSubmit(out, "attempt", `{"text":"книга"}`)))
+		checkQuestionTimer(t, out, end, false, true)
+		now = end
+		sessions.cleanup()
+		checkQuestionHTTPError(t, post(author, previewSubmit(out, "finish", "null")), 409, "test_preview_state_conflict", "state_version")
+		out = read(t, post(author, previewState(out.PreviewID)))
+		checkQuestionTimer(t, out, end, true, true)
+		checkAttempts(t, out, 3, 1, true)
+		done := read(t, post(author, previewSubmit(out, "finish", "null")))
+		if done.Result.Score != "9.8765" {
+			t.Fatal("потерян ответ, принятый до истечения времени")
+		}
+
+		out = read(t, start(t, &saved))
+		now = now.Add(5 * time.Second)
+		out = read(t, post(author, previewState(out.PreviewID)))
+		checkQuestionTimer(t, out, now, true, true)
+		checkAttempts(t, out, 3, 0, true)
+		done = read(t, post(author, previewSubmit(out, "finish", "null")))
+		if done.Result.Score != "0.0000" || before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("пропуск по времени изменил баллы или данные в PostgreSQL")
+		}
+	})
+
 	t.Run("AdminSession", func(t *testing.T) {
 		current, _ := singleSnapshotTest(t, ctx, store, author)
 		post := requests(current.ID)

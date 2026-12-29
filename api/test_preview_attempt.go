@@ -11,6 +11,9 @@ func (item *variantItem) maxAttempts() int {
 }
 
 func (p *previewSession) attempt(item *variantItem, in previewRequest) *testError {
+	if p.questionTimers[p.position].expired {
+		return invalidTestField("answer", "Время ответа истекло")
+	}
 	limit := item.maxAttempts()
 	if limit == 1 {
 		return invalidTestField("action", "Для этого вопроса ответ сохраняется при переходе")
@@ -31,17 +34,21 @@ func (p *previewSession) attempt(item *variantItem, in previewRequest) *testErro
 	return p.saveAnswer(item, grade)
 }
 
-// При нескольких попытках null означает переход с текущим результатом.
-// При одной попытке он по-прежнему заменяет прежний ответ пропуском.
+// После истечения времени или при нескольких попытках null означает
+// переход с текущим результатом. В остальных случаях это пропуск.
 func (p *previewSession) answerBeforeMove(section *variantSection, item *variantItem, in previewRequest) *testError {
-	if item.maxAttempts() > 1 {
+	expired := p.questionTimers[p.position].expired
+	if expired || item.maxAttempts() > 1 {
 		if problem := item.checkItemID(in.itemID); problem != nil {
 			return problem
 		}
 		if !bytes.Equal(bytes.TrimSpace(in.answer), []byte("null")) {
+			if expired {
+				return invalidTestField("answer", "Время ответа истекло. При переходе передайте null")
+			}
 			return invalidTestField("answer", "Отправьте ответ через attempt, при переходе передайте null")
 		}
-		return p.checkMove(section, in, p.answers[item.source.ID].answer == nil)
+		return p.checkMove(section, in, !expired && p.answers[item.source.ID].answer == nil)
 	}
 	grade, problem := gradeTestAnswer(item, in.itemID, in.answer)
 	if problem != nil {
