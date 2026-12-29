@@ -202,6 +202,24 @@ func TestPreviewAttemptValidation(t *testing.T) {
 	checkAttempts(t, f.ok(t, previewState(out.PreviewID)), 2, 0, false)
 }
 
+func TestPreviewAttemptNullKeepsPreviousAnswer(t *testing.T) {
+	f := newAttemptFixture(t, 2)
+	out := f.ok(t, previewStart)
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", wrongChoice), wrongChoice)
+	// В HTTP null уже отсекается при разборе запроса. Внутри сессии
+	// пропуск тоже не должен заменять принятый ответ или тратить попытку.
+	session := f.sessions.entries[out.PreviewID]
+	in := previewRequest{action: "attempt", itemID: out.State.Question.ItemID, answer: []byte("null")}
+	if problem := session.submit(in, f.now); problem == nil || problem.Field != "answer" {
+		t.Fatalf("ожидалась ошибка поля answer, получено %v", problem)
+	}
+	if !reflect.DeepEqual(out, f.expectAnswer(t, previewState(out.PreviewID), wrongChoice)) {
+		t.Fatal("пустая попытка изменила состояние сессии")
+	}
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", rightChoice), rightChoice)
+	checkAttempts(t, out, 2, 2, true)
+}
+
 func TestPreviewAttemptSingle(t *testing.T) {
 	for _, f := range []*previewFixture{newPreviewFixture(t), newAttemptFixture(t, 1)} {
 		f.snapshot.Sections[0].Data.Navigation.AllowBack = nil

@@ -1,0 +1,5 @@
+.flag {
+    composes: choice from '../../AnswerBlock/AnswerChoice/AnswerChoice.module.css';
+    width: fit-content;
+    color: #202b3b;
+}

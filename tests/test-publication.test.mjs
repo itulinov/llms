@@ -255,6 +255,29 @@ test('Предпросмотр использует UUID и редакции п�
     assert.deepEqual(previews, [started])
 })
 
+test('Перед запуском проверяются попытки и срок вопроса', async t => {
+    const { saved, replies, run, errors, previews, calls } = setup(t)
+    const start = preview(saved)
+    start.question_deadline = '2026-12-29T10:01:00Z'
+    Object.assign(start.state.question, { max_attempts: 2, hint: 'Подсказка' })
+    Object.assign(start.state, {
+        attempts_used: 0, attempts_remaining: 2, answer_locked: false,
+        time_expired: false, section_expired: [false]
+    })
+    for (const change of [{ attempts_remaining: 1 }, { time_expired: true }]) {
+        const state = { ...start.state, ...change }
+        replies.push(Response.json({ ...start, state }))
+        assert.equal(await run('preview'), false)
+        assert.match(errors.at(-1).message, /предпросмотра/)
+        assert.deepEqual(previews, [])
+    }
+    replies.push(Response.json(start))
+    assert.equal(await run('preview'), true)
+    assert.deepEqual(previews, [start])
+    const actions = calls.map(call => call.body.action)
+    assert.deepEqual(actions, ['start', 'start', 'start'])
+})
+
 test('После обратного обмена тип и редакция берутся из обновлённого банка',
     async t => {
         const { saved, params, calls, replies, run, errors } = setup(t)

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { createElement } from '../admin/node_modules/react/index.js'
+import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
+import { CardSession } from '../admin/src/App/useCardSession.js'
 import {
     addAnswer,
     changeAnswer,
@@ -23,12 +26,18 @@ import {
     checkQuestionResponse,
     getQuestionBody,
     getQuestionDraft,
+    getQuestionFlagsByType,
     getQuestionOptionsByType,
     getQuestionState,
+    getUsageMessage,
     isQuestionChanged,
     newQuestion
 } from '../admin/src/Questions/helpers.js'
 import { saveQuestion } from '../admin/src/Questions/questionSave.js'
+import { useQuestion } from '../admin/src/Questions/useQuestion.js'
+import { useQuestionAnswers } from '../admin/src/Questions/useQuestionAnswers.js'
+import { useQuestionError } from '../admin/src/Questions/useQuestionError.js'
+import { useQuestionUsage } from '../admin/src/Questions/useQuestionUsage.js'
 import { structureApi } from '../admin/src/structure-api.js'
 
 function savedRecord(question, revision = 1) {
@@ -604,6 +613,117 @@ function extendedQuestion(type, answers = []) {
     }
     return savedRecord(record, 4)
 }
+
+test('Карточка восстанавливает только свой черновик с исходной редакцией', () => {
+    const saved = extendedQuestion('gap_fill')
+    const draft = getQuestionDraft(saved)
+    draft.data.settings.time_limit_seconds = '1,'
+    draft.data.hint = 'Первая строка\nВторая'
+    const restored = { entity: 'questions', page: 'additional', saved, draft }
+    let model
+    function Card() {
+        model = useQuestion({})
+        return null
+    }
+    function render(snapshot) {
+        const value = { restored: snapshot }
+        const card = createElement(Card)
+        renderToStaticMarkup(createElement(CardSession.Provider, { value }, card))
+    }
+    render(restored)
+    assert.equal(model.page, 'additional')
+    assert.equal(model.dirty, true)
+    assert.equal(model.saved, saved)
+    assert.deepEqual(model.card, draft)
+    assert.equal(saved.data.settings.time_limit_seconds, null)
+    render({ ...restored, entity: 'tests' })
+    assert.equal(model.page, 'general')
+    assert.equal(model.dirty, false)
+    assert.equal(model.saved.id, undefined)
+    assert.equal(model.card.data.hint, '')
+})
+
+test('Редактор передаёт потерю верхней границы и источник подтверждения', () => {
+    const id = newAnswerId()
+    const range = { id, operator: 'range', value: -1, upper_bound: 0 }
+    const saved = extendedQuestion('numerical_fill_in_blank', [range])
+    const card = getQuestionDraft(saved)
+    const changes = []
+    let actions
+    function Editor() {
+        actions = useQuestionAnswers(card, (...args) => changes.push(args))
+        return null
+    }
+    renderToStaticMarkup(createElement(Editor))
+    const select = { name: 'operator', value: 'eq' }
+    actions.change(0, { target: select, currentTarget: select })
+    const [[next, prompt, origin]] = changes
+    assert.equal(origin, select)
+    assert.match(prompt.message, /«До»/)
+    assert.deepEqual(next.answers, [{ id, operator: 'eq', value: '-1' }])
+    assert.equal(card.data.answers[0].upper_bound, '0')
+    select.value = 'range'
+    actions.change(0, { target: select, currentTarget: select })
+    assert.deepEqual(changes[1], [{ answers: card.data.answers }, null, select])
+})
+
+test('Путь ошибки находит операнд в нужной строке и общие настройки', () => {
+    const pages = []
+    let validation
+    function Form() {
+        validation = useQuestionError(page => pages.push(page))
+        return null
+    }
+    renderToStaticMarkup(createElement(Form))
+    const upper = { closest: () => ({ dataset: { page: 'general' } }) }
+    const row = {
+        querySelector: key => key === '[name="upper_bound"]' ? upper : null
+    }
+    const attempts = {
+        name: 'max_attempts', closest: () => ({ dataset: { page: 'additional' } })
+    }
+    validation.form.current = {
+        querySelector: key => key === '[data-answer-index="1"]' ? row : null,
+        querySelectorAll: () => [attempts]
+    }
+    validation.reportError({ field: 'data.answers[1].upper_bound' })
+    validation.reportError({ field: 'data.settings.max_attempts' })
+    assert.deepEqual(pages, ['general', 'additional'])
+})
+
+test('До сохранения вопроса связанные тесты не загружаются', () => {
+    function Usage({ record }) {
+        const { list } = useQuestionUsage({ record })
+        assert.equal(list.busy, Boolean(record.id))
+        return getUsageMessage(record.id, list)
+    }
+    const fresh = createElement(Usage, { record: newQuestion() })
+    assert.match(renderToStaticMarkup(fresh), /Сохраните вопрос/)
+    const record = extendedQuestion('order')
+    assert.equal(renderToStaticMarkup(createElement(Usage, { record })), '')
+    assert.match(getUsageMessage(record.id, { total: 3 }), /3$/)
+    assert.match(getUsageMessage(record.id, { total: 0 }), /не используется/)
+})
+
+test('Флаги на вкладке настроек соответствуют полям конкретного типа', () => {
+    for (const type of Object.values(getQuestionTypes())) {
+        const { group, labels } = getQuestionFlagsByType(type)
+        const draft = getQuestionDraft(extendedQuestion(type))
+        const keys = Object.keys(labels)
+        if (type === 'gap_fill') {
+            assert.equal(group, 'grading')
+            assert.deepEqual(keys, ['case_sensitive', 'trim_spaces'])
+        } else if (type === 'multiple_choice' || type === 'multiple_response') {
+            assert.equal(group, 'settings')
+            assert.deepEqual(keys, ['shuffle_answers'])
+        } else {
+            assert.deepEqual(keys, [])
+        }
+        for (const key of keys) {
+            assert.equal(typeof draft.data[group][key], 'boolean')
+        }
+    }
+})
 
 test('Справочники условий текста и числа совпадают с контрактом', () => {
     assert.deepEqual(getTextOperatorLabels(), {

@@ -10,11 +10,6 @@
 .flags:empty {
     display: none;
 }
-.flag {
-    composes: choice from '../AnswerBlock/AnswerChoice/AnswerChoice.module.css';
-    width: fit-content;
-    color: #202b3b;
-}
 .help {
     display: block;
     margin-top: 4px;

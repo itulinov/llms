@@ -832,13 +832,13 @@
 
 - `scripts/check-question-coverage.sh`
 
-- [ ] Добавить автоматическую проверку покрытия банка вопросов по образцу существующих скриптов конструктора и публикаций. Включить новые серверные файлы и прикладную JavaScript-логику этапа 14 в соответствующие измерения.
-- [ ] На изолированном стенде PostgreSQL 17 проверить имя Compose-проекта, принадлежность контейнера и тома, версию сервера, права `CREATE DATABASE`, единственный локальный порт и `AUTH_TEST_DATABASE_URL`. Последовательно выполнить `./scripts/check-schema.sh`, `./scripts/check-auth-schema.sh` и `./scripts/check-testing-schema.sh`.
-- [ ] Выполнить из `api` команды `go test -race ./...`, `go build ./...`, `go vet ./...` и `go test -race -count=1 -v -run '^TestPostgresSessions$' .`. Проверить явный `PASS` подгрупп `Questions`, `Tests`, `Publications` и `Preview`.
-- [ ] Выполнить `npm run build` из `admin`. Из корня выполнить `node --test tests/auth.test.mjs tests/questions.test.mjs tests/test-builder.test.mjs tests/test-publication.test.mjs tests/test-preview.test.mjs`.
-- [ ] Выполнить `./scripts/check-question-coverage.sh`, `./scripts/check-test-builder-coverage.sh` и `./scripts/check-test-publication-coverage.sh`. Дополнить тесты до достижения покрытия не менее 80% отдельно для Go и JavaScript.
-- [ ] Выполнить все восемь сценариев `tests/*-browser.mjs` и четыре прикладных сценария `*-e2e.mjs` по командам README. Проверить отсутствие пропущенных обязательных проверок.
-- [ ] Проверить изменённые React-компоненты на соответствие react-skill, выполнить `git diff --check` и устранить найденные ошибки.
+- [x] Добавить автоматическую проверку покрытия банка вопросов по образцу существующих скриптов конструктора и публикаций. Включить новые серверные файлы и прикладную JavaScript-логику этапа 14 в соответствующие измерения.
+- [x] На изолированном стенде PostgreSQL 17 проверить имя Compose-проекта, принадлежность контейнера и тома, версию сервера, права `CREATE DATABASE`, единственный локальный порт и `AUTH_TEST_DATABASE_URL`. Последовательно выполнить `./scripts/check-schema.sh`, `./scripts/check-auth-schema.sh` и `./scripts/check-testing-schema.sh`.
+- [x] Выполнить из `api` команды `go test -race ./...`, `go build ./...`, `go vet ./...` и `go test -race -count=1 -v -run '^TestPostgresSessions$' .`. Проверить явный `PASS` подгрупп `Questions`, `Tests`, `Publications` и `Preview`.
+- [x] Выполнить `npm run build` из `admin`. Из корня выполнить `node --test tests/auth.test.mjs tests/questions.test.mjs tests/test-builder.test.mjs tests/test-publication.test.mjs tests/test-preview.test.mjs`.
+- [x] Выполнить `./scripts/check-question-coverage.sh`, `./scripts/check-test-builder-coverage.sh` и `./scripts/check-test-publication-coverage.sh`. Дополнить тесты до достижения покрытия не менее 80% отдельно для Go и JavaScript.
+- [x] Выполнить все восемь сценариев `tests/*-browser.mjs` и четыре прикладных сценария `*-e2e.mjs` по командам README. Проверить отсутствие пропущенных обязательных проверок.
+- [x] Проверить изменённые React-компоненты на соответствие react-skill, выполнить `git diff --check` и устранить найденные ошибки.
 
 В Admin отсутствует отдельная команда `lint`. Для статической проверки Go использовать `go vet`, для Admin — сборку, автоматические тесты и правила React проекта.
 

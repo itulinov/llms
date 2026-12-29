@@ -1,4 +1,4 @@
-import { useCardError } from '../RecordCard/useCardError'
+import { useCardError } from '../RecordCard/useCardError.js'
 
 function findField(form, field) {
     const answer = /^data\.answers\[(\d+)\](?:\.(\w+)(?:\.\w+)?)?$/.exec(field)

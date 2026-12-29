@@ -5,6 +5,7 @@ import Attempts from './Attempts'
 import Choice from './Choice'
 import Hint from './Hint'
 import Match from './Match'
+import Progress from './Progress'
 import Ranking from './Ranking'
 import TextAnswer from './TextAnswer'
 import { getEditorByType } from './helpers'
@@ -12,19 +13,13 @@ import styles from './Question.module.css'
 
 export default function Question({ player }) {
     const { state, draft, change, disabled } = player
-    const { question, display, answered_count, questions_count } = state
+    const { question, display } = state
     const instructions = state.section_instructions
     const title = React.useId()
     const name = display.show_section_name ? state.section_name : ''
     const number = display.show_question_number
         ? 'Вопрос ' + state.question_number
         : ''
-    const progress = display.show_progress && (
-        <label className={styles.progress}>
-            Отвечено {answered_count} из {questions_count}
-            <progress value={answered_count} max={questions_count} />
-        </label>
-    )
     const editors = { Choice, Match, Ranking, TextAnswer }
     const editor = getEditorByType(question, draft, editors)
     const { Editor, rows, hint, match } = editor
@@ -34,7 +29,7 @@ export default function Question({ player }) {
     return (
         <section className={styles.question}>
             <div className={styles.summary}>
-                {progress}
+                <Progress state={state} />
                 <Timing player={player} />
             </div>
             <div className={styles.panel}>

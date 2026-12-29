@@ -231,6 +231,39 @@ test('Счётчики попыток, блокировка и принятый 
     }
 })
 
+test('После попытки принимается только ответ для выданного редактора', () => {
+    const record = savedTest()
+    const item = record.sections[0].items[0]
+    const data = withAttempts(preview(record), 1)
+    const pairs = [
+        { left_id: 'x', right_id: 'a' }, { left_id: 'y', right_id: 'b' }
+    ]
+    for (const [type, fields, answer, invalid] of [
+        ['multiple_choice', { options }, { option_id: 'b' }, { option_id: 'c' }],
+        ['multiple_response', { options }, { option_ids: ['b'] },
+            { option_ids: ['b', 'b'] }],
+        ['gap_fill', {}, { text: 'текст' }, { text: 1 }],
+        ['numerical_fill_in_blank', {}, { value: 0 }, { value: '0' }],
+        ['match_item', { left, right }, { pairs }, { pairs: [pairs[0]] }],
+        ['order', { options }, { ordered_ids: ['b', 'a'] },
+            { ordered_ids: ['b'] }]
+    ]) {
+        item.question_type = type
+        const question = {
+            item_id: item.id, content: 'Вопрос', type, max_attempts: 3, ...fields
+        }
+        data.state = { ...data.state, question, answer }
+        checkPreviewStart(data, record)
+        const draft = getDraftByType(data.state)
+        assert.deepEqual(getAnswerByType(question, draft), answer, type)
+        for (const bad of [invalid, { ...answer, score: 1 }, 'ответ']) {
+            const state = { ...data.state, answer: bad }
+            assert.throws(() => checkPreviewStart({ ...data, state }, record),
+                /предпросмотра/, type)
+        }
+    }
+})
+
 test('Правки сравниваются с выданным порядком и последним ответом', () => {
     const { preview: examples } = readmeExamples()
     for (const [type, answer] of Object.entries(examples.answers)) {

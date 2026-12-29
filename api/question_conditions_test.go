@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+func TestUnknownConditionDoesNotMatch(t *testing.T) {
+	// Даже при совпадении операндов неизвестный оператор нельзя
+	// интерпретировать как неявное условие версии 1.
+	if textOperator("unknown").matches("книга", "книга") {
+		t.Fatal("неизвестный текстовый оператор засчитал ответ")
+	}
+	value := questionDecimal(0)
+	answer := numericalAnswer{Operator: "unknown", Value: &value}
+	if answer.matches(value) {
+		t.Fatal("неизвестный числовой оператор засчитал ответ")
+	}
+}
+
 func TestQuestionTextConditions(t *testing.T) {
 	const document = `{"schema_version":2,"answers":[
 		{"id":"` + answerID1 + `","text":"  Город\nМосква  ","operator":"eq"},

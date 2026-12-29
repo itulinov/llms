@@ -4,11 +4,11 @@ import {
     useRef,
     useState
 } from 'react'
-import { getTypeChange, getTypeWarningByLoss } from './conversion'
-import { getQuestionState, isQuestionChanged, newQuestion } from './helpers'
-import { readQuestion, saveQuestion } from './questionSave'
-import { useQuestionError } from './useQuestionError'
-import { useCardSnapshot, useRestoredCard } from '../App/useCardSession'
+import { getTypeChange, getTypeWarningByLoss } from './conversion.js'
+import { getQuestionState, isQuestionChanged, newQuestion } from './helpers.js'
+import { readQuestion, saveQuestion } from './questionSave.js'
+import { useQuestionError } from './useQuestionError.js'
+import { useCardSnapshot, useRestoredCard } from '../App/useCardSession.js'
 
 export function useQuestion(props) {
     const { initialId, onDirty, onBusy, onSaved, onUnauthorized } = props

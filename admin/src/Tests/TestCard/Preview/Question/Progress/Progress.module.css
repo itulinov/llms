@@ -1,0 +1,10 @@
+.progress {
+    flex: 1 1 200px;
+}
+.progress progress {
+    display: block;
+    margin-top: 6px;
+    width: 100%;
+    height: 7px;
+    accent-color: #295cb5;
+}

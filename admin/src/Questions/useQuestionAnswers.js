@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
-import { addAnswer, changeAnswer, moveAnswer, removeAnswer } from './answers'
-import { getOperatorPrompt } from './conditions'
+import { addAnswer, changeAnswer, moveAnswer, removeAnswer } from './answers.js'
+import { getOperatorPrompt } from './conditions.js'
 
 export function useQuestionAnswers(card, updateData) {
     const { type, data } = card
