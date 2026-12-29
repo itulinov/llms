@@ -34,6 +34,23 @@ func testPostgresVersions(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	t.Run("Damaged", func(t *testing.T) { testDamagedVersions(t, ctx, store, author) })
 }
 
+func checkVersionPrivacy(t *testing.T, ctx context.Context, admin questionAdmin, id, version string) {
+	t.Helper()
+	path := testsPath + "/" + id
+	for _, url := range []string{path, path + "/versions", path + "/versions/" + version} {
+		w := admin.request(ctx, "GET", url, nil)
+		if w.Code != 200 {
+			t.Fatalf("GET %s: HTTP %d", url, w.Code)
+		}
+		for _, hidden := range []string{`"answers"`, `"operator"`, `"upper_bound"`, `"tolerance"`, `"grading"`,
+			`"hint"`, `"max_attempts"`, `"feedback"`, `"explanation"`, `"comment"`, "Учебник", "оглавлением", "предисловии", "999999999.999999"} {
+			if strings.Contains(w.Body.String(), hidden) {
+				t.Fatalf("GET %s раскрывает данные вопроса: %s", url, hidden)
+			}
+		}
+	}
+}
+
 func testVersionHistory(t *testing.T, ctx context.Context, store pgTestStore, author, editor questionAdmin) {
 	card, q := singleSnapshotTest(t, ctx, store, author)
 	path := testsPath + "/" + card.ID + "/versions"
@@ -82,7 +99,7 @@ func testVersionHistory(t *testing.T, ctx context.Context, store pgTestStore, au
 	}
 
 	q.Content, q.DefaultPoints = ptr("Обновлённое задание"), "18.1250"
-	q.Data = validationInput(questionGapFill, textElement(answerID1, "Другой ответ"), "").Data
+	q.Data = json.RawMessage(gapDocumentV2)
 	q = editor.save(t, ctx, q)
 	page = history("")
 	if page.HasUnpublishedChanges || !page.HasChangedQuestions || page.ChangedQuestionsCount != 1 ||
@@ -98,6 +115,7 @@ func testVersionHistory(t *testing.T, ctx context.Context, store pgTestStore, au
 	if !page.HasUnpublishedChanges || page.HasChangedQuestions || page.ChangedQuestionsCount != 0 {
 		t.Fatalf("изменения конструктора и банка не разделены: %+v", page)
 	}
+	checkVersionPrivacy(t, ctx, editor, card.ID, "2")
 	updated := details("2")
 	newItem := updated.Sections[0].Items[0]
 	if !updated.IsLatest || updated.testPublication != second || updated.Name != original.Name ||
@@ -168,19 +186,23 @@ func insertDamagedVersions(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		(test_id, version, source_revision, published_by, published_by_login, data)
 		SELECT test_id, broken.version, source_revision, published_by, published_by_login, broken.data
 		FROM test_versions p CROSS JOIN LATERAL (VALUES
-			(2, jsonb_set(p.data, '{schema_version}', '2')),
-			(3, jsonb_set(p.data, '{grading_engine_version}', '2')),
+			(2, jsonb_set(p.data, '{schema_version}', '3')),
+			(3, jsonb_set(p.data, '{grading_engine_version}', '3')),
 			(4, jsonb_set(p.data, '{test,id}', to_jsonb(gen_random_uuid()))),
 			(5, jsonb_set(p.data, '{test,revision}', to_jsonb(p.source_revision+1))),
 			(6, jsonb_set(p.data, '{sections,0,items,0,question,data,Секрет}', 'true')),
 			(7, '{"schema_version":1,"sections":42}'::jsonb),
-			(8, jsonb_set(p.data, '{grading_engine_version}', '"1"'))
-		) broken(version, data) WHERE p.id=$1`, first.ID)
+			(8, jsonb_set(p.data, '{grading_engine_version}', '"1"')),
+			(9, p.data || '{"schema_version":2,"grading_engine_version":2}'::jsonb),
+			(10, jsonb_set(p.data || '{"schema_version":2,"grading_engine_version":2}'::jsonb,
+				'{sections,0,items,0,question,data}', $2::jsonb #- '{answers,0,operator}'))
+		) broken(version, data) WHERE p.id=$1`, first.ID, gapDocumentV2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return []string{"test_unsupported_schema_version", "test_unsupported_grading_engine_version",
-		"test_snapshot_invalid", "test_snapshot_invalid", "test_snapshot_invalid", "test_snapshot_invalid", "test_snapshot_invalid"}
+		"test_snapshot_invalid", "test_snapshot_invalid", "test_snapshot_invalid", "test_snapshot_invalid",
+		"test_snapshot_invalid", "test_snapshot_invalid", "test_snapshot_invalid"}
 }
 
 func testDamagedVersions(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) {

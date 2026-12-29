@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -11,10 +14,10 @@ type testPreviewSource interface {
 	previewSnapshot(context.Context, string, snapshotRevisions) (*testSnapshot, error)
 }
 
-// start принимает редакции, state — только preview_id. У move, finish и
-// close обязателен state_version. При move и finish передаём item_id и
-// answer (null для пропуска). Цель move — position внутри раздела с 1
-// или next_section: true. Завершение последнего раздела — только finish.
+// start принимает редакции, state — только preview_id. Остальные действия
+// требуют state_version. При нескольких попытках ответ принимает только
+// attempt, а move и finish требуют null. Цель move — position внутри
+// раздела с 1 или next_section: true.
 type previewRequest struct {
 	action      string
 	revisions   snapshotRevisions
@@ -27,13 +30,14 @@ type previewRequest struct {
 }
 
 type previewResponse struct {
-	PreviewID       string        `json:"preview_id"`
-	StateVersion    int64         `json:"state_version"`
-	ServerTime      time.Time     `json:"server_time"`
-	TestDeadline    *time.Time    `json:"test_deadline,omitempty"`
-	SectionDeadline *time.Time    `json:"section_deadline,omitempty"`
-	State           *playerState  `json:"state,omitempty"`
-	Result          *playerResult `json:"result,omitempty"`
+	PreviewID        string        `json:"preview_id"`
+	StateVersion     int64         `json:"state_version"`
+	ServerTime       time.Time     `json:"server_time"`
+	TestDeadline     *time.Time    `json:"test_deadline,omitempty"`
+	SectionDeadline  *time.Time    `json:"section_deadline,omitempty"`
+	QuestionDeadline *time.Time    `json:"question_deadline,omitempty"`
+	State            *playerState  `json:"state,omitempty"`
+	Result           *playerResult `json:"result,omitempty"`
 }
 
 func readPreviewRequest(r *http.Request) (previewRequest, *testError) {
@@ -52,7 +56,7 @@ func readPreviewRequest(r *http.Request) (previewRequest, *testError) {
 		var problem *testError
 		in.revisions, problem = readSnapshotRevisions(root)
 		return in, problem
-	case "state", "move", "finish", "close":
+	case "state", "attempt", "move", "finish", "close":
 		root.readRequired("preview_id", &in.id)
 	default:
 		return in, invalidTestField("action", "Неизвестное действие предпросмотра")
@@ -60,7 +64,11 @@ func readPreviewRequest(r *http.Request) (previewRequest, *testError) {
 	if in.action != "state" {
 		root.readRequired("state_version", &in.version)
 	}
-	if in.action == "move" || in.action == "finish" {
+	switch in.action {
+	case "attempt":
+		root.readRequired("item_id", &in.itemID)
+		root.readRequired("answer", &in.answer)
+	case "move", "finish":
 		root.readRequired("item_id", &in.itemID)
 		// В отличие от остальных обязательных полей здесь допустим явный null.
 		in.answer = root.fields["answer"]
@@ -102,6 +110,19 @@ var (
 	}}
 )
 
+// В пути ошибки сохранённого документа могут быть индекс эталона,
+// оператор или произвольный ключ JSONB. Для перехода к вопросу в
+// конструкторе достаточно ссылки на размещение и UUID вопроса.
+func previewStartError(err error) error {
+	var problem *testError
+	if errors.As(err, &problem) && problem.QuestionID != "" {
+		if path, _, ok := strings.Cut(problem.Field, ".question.data"); ok {
+			return invalidTestField(path+".question_id", "Проверьте данные вопроса в банке вопросов").forQuestion(problem.QuestionID)
+		}
+	}
+	return err
+}
+
 func registerTestPreview(mux *http.ServeMux, a *authService, store testPreviewSource, sessions *previewSessions) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := testPathID(w, r)
@@ -118,7 +139,15 @@ func registerTestPreview(mux *http.ServeMux, a *authService, store testPreviewSo
 		var out *previewResponse
 		var err error
 		if in.action == "start" {
+			started := sessions.now()
 			out, err = sessions.start(ctx, store, owner, in.revisions)
+			if err != nil {
+				err = previewStartError(err)
+			} else {
+				// Подготовка варианта до запуска таймеров не расходует время ответа.
+				preparation := out.ServerTime.Sub(started).Milliseconds()
+				w.Header().Set("Server-Timing", "preview;dur="+strconv.FormatInt(preparation, 10))
+			}
 		} else {
 			out, err = sessions.apply(owner, in)
 		}

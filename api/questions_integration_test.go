@@ -71,13 +71,20 @@ func testPostgresQuestions(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	author, editor := questionAdmins(t, ctx, pool)
 	t.Run("CreateRetry", func(t *testing.T) { testQuestionCreateRetry(t, ctx, pool, author, editor) })
 	t.Run("Lifecycle", func(t *testing.T) { testQuestionLifecycle(t, ctx, pool, author, editor) })
+	t.Run("Version2", func(t *testing.T) { testQuestionVersion2(t, ctx, pool, author, editor) })
 	t.Run("Search", func(t *testing.T) {
 		// Поиск проверяет total всего банка независимо от остальных сценариев.
 		searchDB := newTestDatabase(t, ctx, raw)
 		author, editor := questionAdmins(t, ctx, searchDB)
 		testQuestionSearch(t, ctx, author, editor)
 	})
+	t.Run("SearchV2", func(t *testing.T) {
+		searchDB := newTestDatabase(t, ctx, raw)
+		author, _ := questionAdmins(t, ctx, searchDB)
+		testQuestionSearchV2(t, ctx, searchDB, author)
+	})
 	t.Run("StoredDocument", func(t *testing.T) { testStoredQuestion(t, ctx, pool, editor) })
+	t.Run("StoredConditions", func(t *testing.T) { testStoredConditions(t, ctx, pool, editor) })
 	t.Run("Usage", func(t *testing.T) { testQuestionUsage(t, ctx, pool, author) })
 	t.Run("ConcurrentEditors", func(t *testing.T) { testQuestionEditors(t, ctx, pool, author, editor) })
 	t.Run("ConcurrentPlacements", func(t *testing.T) { testQuestionPlacements(t, ctx, pool, author) })
@@ -281,6 +288,48 @@ func testQuestionLifecycle(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	}
 }
 
+func testQuestionVersion2(t *testing.T, ctx context.Context, pool *pgxpool.Pool, author, editor questionAdmin) {
+	in := questionWithData(questionGapFill, gapDocumentV2)
+	post := func(in questionInput) *httptest.ResponseRecorder {
+		t.Helper()
+		return author.requestWithKey(ctx, "POST", questionsPath, questionBody(t, in), "a6ca7360-0988-4502-aa53-03155fde1153")
+	}
+	q := questionResult[savedQuestion](t, post(in), 201)
+	checkQuestionJSON(t, q.Data, gapDocumentV2)
+	if q.Revision != 1 || q.CreatedBy != author.login || !reflect.DeepEqual(q, questionResult[savedQuestion](t, post(in), 201)) {
+		t.Fatal("Повтор создания изменил карточку версии 2")
+	}
+	changed := in
+	changed.Data = bytes.Replace(in.Data, []byte("оглавлением"), []byte("указателем"), 1)
+	conflict := questionResult[questionConflict](t, post(changed), 409)
+	if conflict.Code != "question_creation_conflict" || conflict.ID != q.ID {
+		t.Fatalf("Изменение только подсказки не вызвало ожидаемый конфликт: %+v", conflict)
+	}
+	if got := editor.read(t, ctx, q.ID); !reflect.DeepEqual(got, q) {
+		t.Fatal("Повтор POST с другой подсказкой изменил исходный вопрос")
+	}
+
+	q.Title = "Новое название"
+	q = editor.save(t, ctx, q)
+	checkQuestionJSON(t, q.Data, gapDocumentV2)
+	q.Type, q.Data = questionNumerical, json.RawMessage(numericDocumentV2)
+	q = editor.save(t, ctx, q)
+	checkQuestionJSON(t, q.Data, numericDocumentV2)
+	old := q.questionUpdateInput
+	old.Data = validationInput(questionNumerical, `{"id":"`+answerID1+`","value":-50,"tolerance":0.000007}`, "").Data
+	w := author.request(ctx, "PUT", q.path(), questionBody(t, old))
+	checkQuestionHTTPError(t, w, 400, "question_validation_failed", "data.schema_version")
+	if got := author.read(t, ctx, q.ID); !reflect.DeepEqual(got, q) {
+		t.Fatal("Попытка понижения версии изменила вопрос")
+	}
+	var matches bool
+	err := pool.QueryRow(ctx, `SELECT data = $2::jsonb AND revision = $3 AND created_by = $4 AND updated_by = $5
+		FROM questions WHERE id = $1`, q.ID, numericDocumentV2, q.Revision, author.login, editor.login).Scan(&matches)
+	if err != nil || !matches {
+		t.Fatalf("В БД изменились условия, редакция или авторство: %v", err)
+	}
+}
+
 func testStoredQuestion(t *testing.T, ctx context.Context, pool *pgxpool.Pool, editor questionAdmin) {
 	in := validationInput(questionGapFill, textElement(answerID1, "Ответ"), "")
 	in.Code = ptr(" ")
@@ -288,7 +337,7 @@ func testStoredQuestion(t *testing.T, ctx context.Context, pool *pgxpool.Pool, e
 	if q.Code != nil {
 		t.Fatal("пустой код не преобразован в NULL")
 	}
-	const future = `{"schema_version":2,"future":"сохранить"}`
+	const future = `{"schema_version":3,"future":"сохранить"}`
 	if err := pool.QueryRow(ctx, `UPDATE questions SET data=$2 WHERE id=$1 AND code IS NULL RETURNING revision`,
 		q.ID, future).Scan(&q.Revision); err != nil {
 		t.Fatal(err)
@@ -296,6 +345,9 @@ func testStoredQuestion(t *testing.T, ctx context.Context, pool *pgxpool.Pool, e
 	body := questionBody(t, q.questionUpdateInput)
 	checkQuestionHTTPError(t, editor.request(ctx, "GET", q.path(), nil), 400, "question_unsupported_schema_version", "data.schema_version")
 	checkQuestionHTTPError(t, editor.request(ctx, "PUT", q.path(), body), 400, "question_unsupported_schema_version", "data.schema_version")
+	q.Data = json.RawMessage(gapDocumentV2)
+	w := editor.request(ctx, "PUT", q.path(), questionBody(t, q.questionUpdateInput))
+	checkQuestionHTTPError(t, w, 400, "question_unsupported_schema_version", "data.schema_version")
 	var unchanged bool
 	if err := pool.QueryRow(ctx, `SELECT data=$2::jsonb AND revision=$3 FROM questions WHERE id=$1`,
 		q.ID, future, q.Revision).Scan(&unchanged); err != nil || !unchanged {
@@ -305,6 +357,39 @@ func testStoredQuestion(t *testing.T, ctx context.Context, pool *pgxpool.Pool, e
 		checkQuestionHTTPError(t, editor.request(ctx, "GET", path, nil), 404, "question_not_found", "id")
 	}
 	checkQuestionHTTPError(t, editor.request(ctx, "PUT", questionURL, body), 404, "question_not_found", "id")
+}
+
+func testStoredConditions(t *testing.T, ctx context.Context, pool *pgxpool.Pool, editor questionAdmin) {
+	for _, tc := range []struct {
+		kind                 questionType
+		document, key, field string
+	}{
+		{questionNumerical, numericDocumentV2, "upper_bound", "data.answers[0].upper_bound"},
+		{questionGapFill, gapDocumentV2, "text", "data.answers[0].text"},
+	} {
+		q := editor.create(t, ctx, questionWithData(tc.kind, tc.document))
+		var damaged json.RawMessage
+		err := pool.QueryRow(ctx, `UPDATE questions SET data = data #- ARRAY['answers','0',$2]
+			WHERE id=$1 RETURNING revision, data`, q.ID, tc.key).Scan(&q.Revision, &damaged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkQuestionHTTPError(t, editor.request(ctx, "GET", q.path(), nil), 400, "question_validation_failed", tc.field)
+		// Входной документ корректен. Даже смена статуса не должна позволить
+		// перезаписать повреждённые условия сохранённой активной редакции.
+		q.Status = questionDraft
+		body := questionBody(t, q.questionUpdateInput)
+		checkQuestionHTTPError(t, editor.request(ctx, "PUT", q.path(), body), 400, "question_validation_failed", tc.field)
+		var unchanged bool
+		err = pool.QueryRow(ctx, `SELECT data=$2::jsonb AND revision=$3 AND status='active'
+			FROM questions WHERE id=$1`, q.ID, damaged, q.Revision).Scan(&unchanged)
+		if err != nil || !unchanged {
+			t.Fatalf("изменился повреждённый документ: %v", err)
+		}
+		q.Data = damaged
+		draft := editor.create(t, ctx, q.questionInput)
+		editor.save(t, ctx, editor.read(t, ctx, draft.ID))
+	}
 }
 
 func testQuestionSearch(t *testing.T, ctx context.Context, author, editor questionAdmin) {
@@ -343,8 +428,8 @@ func testQuestionSearch(t *testing.T, ctx context.Context, author, editor questi
 	for i, queries := range [][]string{
 		{"Единственный выбор", "Дуб", "Черновик", "bank.editor", "zULu"},
 		{"Множественный выбор", "Осина", "Архивный"},
-		{"Текстовый ввод", "Эталон  с пробелами", "Вопрос со знаками", "Отлично", "Попробуйте ещё", "Заметка", "%", "_", `\`, "'"},
-		{"Цифровой ввод", "-48.670089", "-48,670089", "0.5", "0,5"},
+		{"Текстовый ввод", "Равно", "Эталон  с пробелами", "Вопрос со знаками", "Отлично", "Попробуйте ещё", "Заметка", "%", "_", `\`, "'"},
+		{"Цифровой ввод", "С допустимой погрешностью", "-48.670089", "-48,670089", "0.5", "0,5"},
 		{"Соответствие", "Казань", "Москва", "Россия"},
 		{"Ранжирование", "Старт", "Финиш"},
 	} {
@@ -366,6 +451,62 @@ func testQuestionSearch(t *testing.T, ctx context.Context, author, editor questi
 		"shuffle_answers", "max_choices", "correct_order", "case_sensitive", "trim_spaces", "true", "false",
 		"multiple_choice", "draft", "revision", "1", "2", "' OR 'x'='x"} {
 		check(query, 50, 0, 0, nil)
+	}
+}
+
+func testQuestionSearchV2(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin) {
+	builder := admin
+	builder.handler = builderHandler(pgTestStore{pool}, pgAuthStore{pool})
+	create := func(title string, in questionInput) questionListItem {
+		t.Helper()
+		in.Title = title
+		q := admin.create(t, ctx, in)
+		return questionListItem{q.ID, q.Title, q.Type, q.Status}
+	}
+	gap := create("A", questionWithData(questionGapFill, gapDocumentV2))
+	number := create("B", questionWithData(questionNumerical, numericDocumentV2))
+	comparison := func(title, operator string) questionListItem {
+		return create(title, validationInputV2(questionNumerical,
+			`{"id":"`+answerID1+`","operator":"`+operator+`","value":42}`, ""))
+	}
+	eq, gt, lt := comparison("C", "eq"), comparison("D", "gt"), comparison("E", "lt")
+	gte, lte := comparison("F", "gte"), comparison("G", "lte")
+
+	check := func(query string, want ...questionListItem) {
+		t.Helper()
+		filter := "?q=" + url.QueryEscape(query)
+		page := questionPage{Items: append([]questionListItem{}, want...), Total: int64(len(want))}
+		w := admin.request(ctx, "GET", questionsPath+filter, nil)
+		checkQuestionResponse(t, w, 200, string(questionBody(t, page)))
+		// В конструкторе по этому же запросу нельзя найти сведения из data.
+		w = builder.request(ctx, "GET", optionsPath+filter, nil)
+		checkQuestionResponse(t, w, 200, `{"items":[],"total":0}`)
+	}
+	for _, query := range []string{"Сверьтесь\nс оглавлением", "в ПРЕДИСЛОВИИ", "73", "481", "Содержит", "Книг\nдля"} {
+		check(query, gap)
+	}
+	for _, query := range []string{"В диапазоне", "С допустимой погрешностью", "-24.560001", "-24,560001",
+		"999999999.999999", "999999999,999999", "0.000007", "0,000007"} {
+		check(query, number)
+	}
+	check("Равно", gap, eq, gte, lte)
+	check("Больше", gt, gte)
+	check("Меньше", lt, lte)
+	check("Больше или равно", gte)
+	check("Меньше или равно", lte)
+	for _, query := range []string{answerID1, "operator", "contains", "range", "tolerance", "upper_bound",
+		"max_attempts", "time_limit_seconds", "hint", "explanation", "case_sensitive", "false"} {
+		check(query)
+	}
+
+	// После блокировки учётной записи та же сессия не даёт искать или читать эталоны.
+	if _, err := pool.Exec(ctx, "UPDATE accounts SET is_active=false WHERE login=$1", admin.login); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{questionsPath + "?q=481", questionsPath + "/" + gap.ID} {
+		if w := admin.request(ctx, "GET", path, nil); w.Code != http.StatusUnauthorized {
+			t.Errorf("Заблокированная учётная запись получила HTTP %d для %s", w.Code, path)
+		}
 	}
 }
 
@@ -478,8 +619,9 @@ func testQuestionUsage(t *testing.T, ctx context.Context, pool *pgxpool.Pool, ad
 	}
 	checkPublication(true, false, false)
 	q.DefaultPoints = "6.7891"
-	q.Data = validationInput(questionGapFill, textElement(answerID1, "Новый эталон"), "").Data
+	q.Data = json.RawMessage(gapDocumentV2)
 	q = admin.save(t, ctx, q)
+	checkQuestionJSON(t, q.Data, gapDocumentV2)
 	for i := range tests {
 		if tests[i].PointsSource == "question" {
 			tests[i].Points = q.DefaultPoints
@@ -497,6 +639,7 @@ func testQuestionUsage(t *testing.T, ctx context.Context, pool *pgxpool.Pool, ad
 		}
 		q.Confirmation = &questionConfirmation{TestsCount: 4}
 		q = admin.save(t, ctx, q)
+		checkQuestionJSON(t, q.Data, gapDocumentV2)
 		checkPublication(false, true, status == questionArchive)
 		checkUsage("", 50, 0, 4, tests)
 		q.Status = questionActive
@@ -591,6 +734,7 @@ func testQuestionEditors(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 	first := author.create(t, ctx, validationInput(questionGapFill, textElement(answerID1, "Ответ"), ""))
 	second := editor.read(t, ctx, first.ID)
 	first.Title, second.Title = author.login, editor.login
+	second.Data = json.RawMessage(gapDocumentV2)
 	results := blockedQuestionEdits(t, ctx, pool, "SELECT id FROM questions WHERE id=$1 FOR UPDATE", []any{first.ID},
 		questionEdit{author, first}, questionEdit{editor, second})
 	ok, failed := results[0], results[1]
@@ -604,6 +748,11 @@ func testQuestionEditors(t *testing.T, ctx context.Context, pool *pgxpool.Pool, 
 		!reflect.DeepEqual(author.read(t, ctx, first.ID), winner) {
 		t.Fatalf("результаты одновременного редактирования: %s, %s", ok.Body, failed.Body)
 	}
+	want := first.Data
+	if winner.UpdatedBy == editor.login {
+		want = second.Data
+	}
+	checkQuestionJSON(t, winner.Data, string(want))
 }
 
 func testQuestionPlacements(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin) {

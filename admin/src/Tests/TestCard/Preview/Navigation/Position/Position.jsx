@@ -6,7 +6,8 @@ export default function Position({ row, move, disabled }) {
     const { number, current, answered } = row
     const active = current ? 'step' : undefined
     const status = answered ? 'есть ответ' : 'без ответа'
-    const label = 'Позиция ' + number + ', ' + status
+    const expiry = row.timedOut ? ', время истекло' : ''
+    const label = 'Позиция ' + number + ', ' + status + expiry
     const unavailable = disabled || row.disabled
     const select = () => move(number)
 

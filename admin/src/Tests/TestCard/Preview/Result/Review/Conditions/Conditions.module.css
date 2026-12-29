@@ -1,0 +1,17 @@
+.answers {
+    margin: 0;
+}
+
+.answers dt {
+    color: #536884;
+    font-size: 14px;
+}
+
+.answers dd {
+    white-space: pre-wrap;
+    margin: 0;
+}
+
+.answers dd + dt {
+    margin-top: 8px;
+}

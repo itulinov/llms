@@ -1,0 +1,7 @@
+.field select {
+    display: block;
+    width: 100%;
+}
+.field select:focus-visible {
+    outline: none;
+}

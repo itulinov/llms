@@ -1,3 +1,9 @@
+import {
+    getConditionOperators,
+    getNumericOperatorLabels,
+    getTextOperatorLabels
+} from '../../../../Questions/conditions.js'
+
 function decimal(value) {
     const text = JSON.isRawJSON(value) ? value.rawJSON : String(value)
     return text.replace('.', ',')
@@ -79,16 +85,43 @@ export function getAnswerTextByType(row, answer, index = indexQuestion(row)) {
     return answer.text
 }
 
+function getConditionTextByOperator(condition) {
+    const { operator, text, value, upper_bound, tolerance } = condition
+    if (text !== undefined) {
+        const labels = getTextOperatorLabels()
+        return labels[operator] + ' «' + text + '»'
+    }
+
+    const operators = getConditionOperators()
+    const number = decimal(value)
+    if (operator === operators.range) {
+        const upper = decimal(upper_bound)
+        return 'От ' + number + ' до ' + upper + ' включительно'
+    }
+
+    if (operator === operators.tolerance) {
+        return number + ' ± ' + decimal(tolerance)
+    }
+
+    const labels = getNumericOperatorLabels()
+    return labels[operator] + ' ' + number
+}
+
 export function getReview(row) {
-    if (!row.correct_answers) {
+    if (!row.correct_answers && !row.correct_conditions) {
         return {}
     }
     const index = indexQuestion(row)
     const format = answer => getAnswerTextByType(row, answer, index)
     const actual = format(row.answer)
-    const solutions = row.correct_answers.map(format)
-    const correct = solutions.join('\n')
     const status = row.is_correct ? 'Верно' : 'Неверно'
     const outcome = row.is_correct == null ? '' : status
+    if (row.correct_conditions) {
+        const conditions = row.correct_conditions.map(getConditionTextByOperator)
+        return { actual, conditions, outcome }
+    }
+
+    const solutions = row.correct_answers.map(format)
+    const correct = solutions.join('\n')
     return { actual, correct, outcome }
 }

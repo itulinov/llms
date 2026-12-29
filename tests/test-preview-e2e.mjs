@@ -3,11 +3,13 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { button, runAdminE2E } from './admin-e2e.mjs'
 import {
-    admin, changeQuestion, create, learningHistory, prepareBank, revisions,
-    secondAdmin, section, seedAssignments
+    admin, changeQuestion, checkMixedSnapshot, create, learningHistory, prepareBank,
+    publishTest, revisions, secondAdmin, section, seedAssignments
 } from './test-e2e-helpers.mjs'
+import { extendedQuestionData, questionExamples } from './test-publication-fixtures.mjs'
 
 const review = { show_correct_answers: true, show_feedback: true }
+const questionFields = ['item_id', 'type', 'content', 'options', 'left', 'right', 'max_choices']
 
 function onlyFields(value, allowed) {
     for (const key of Object.keys(value)) {
@@ -15,36 +17,72 @@ function onlyFields(value, allowed) {
     }
 }
 
-// Проверяем сам JSON до разбора клиентом. В answer допустим только
-// собственный ввод, например текст при возврате на предыдущую позицию.
-function checkPlayer(response) {
-    onlyFields(response, ['server_time', 'test_deadline', 'section_deadline',
-        'preview_id', 'state_version', 'state', 'result'])
-    const { state, result } = response
-    if (!state) {
-        assert.ok(result)
-        return
-    }
-    assert.equal(result, undefined)
-    onlyFields(state, ['name', 'display', 'navigation', 'section_number', 'sections_count',
-        'section_name', 'section_instructions', 'position', 'section_answered',
-        'question_number', 'questions_count', 'answered_count', 'question', 'answer'])
-    onlyFields(state.display, ['show_section_name', 'show_question_number',
-        'show_progress', 'show_timer'])
-    onlyFields(state.navigation, ['mode', 'allow_back', 'allow_skip'])
-    const { question, answer } = state
-    assert.equal(answer !== null, state.section_answered[state.position - 1])
-    onlyFields(question, ['item_id', 'type', 'content', 'options', 'left', 'right', 'max_choices'])
+function checkOptions(question) {
     for (const key of ['options', 'left', 'right']) {
         for (const item of question[key] ?? []) {
             onlyFields(item, ['id', 'text'])
         }
     }
-    if (answer !== null) {
-        onlyFields(answer, ['option_id', 'option_ids', 'text', 'value', 'pairs', 'ordered_ids'])
-        for (const pair of answer.pairs ?? []) {
-            onlyFields(pair, ['left_id', 'right_id'])
+}
+
+function checkAnswer(answer) {
+    onlyFields(answer, ['option_id', 'option_ids', 'text', 'value', 'pairs', 'ordered_ids'])
+    for (const pair of answer.pairs ?? []) {
+        onlyFields(pair, ['left_id', 'right_id'])
+    }
+}
+
+function checkResult(result) {
+    const scores = ['score', 'max_score', 'score_percent', 'is_passed']
+    onlyFields(result, [...scores, 'completion_message', 'grade', 'sections'])
+    for (const part of result.sections ?? []) {
+        onlyFields(part, [...scores, 'name', 'review'])
+        for (const row of part.review ?? []) {
+            onlyFields(row, [...questionFields, 'answer', 'is_correct', 'correct_answers',
+                'correct_conditions', 'feedback', 'explanation'])
+            checkOptions(row)
+            if (row.answer) checkAnswer(row.answer)
+            for (const answer of row.correct_answers ?? []) checkAnswer(answer)
+            for (const condition of row.correct_conditions ?? []) {
+                onlyFields(condition, ['operator', 'text', 'value', 'upper_bound', 'tolerance'])
+            }
         }
+    }
+}
+
+// Проверяем сам JSON до разбора клиентом. В answer допустим только
+// собственный ввод, например текст при возврате на предыдущую позицию.
+function checkPlayer(response) {
+    onlyFields(response, ['server_time', 'test_deadline', 'section_deadline',
+        'question_deadline', 'preview_id', 'state_version', 'state', 'result'])
+    const { state, result } = response
+    if (!state) {
+        assert.ok(result)
+        assert.equal(response.question_deadline, undefined)
+        checkResult(result)
+        return
+    }
+    assert.equal(result, undefined)
+    assert.doesNotMatch(JSON.stringify(state),
+        /Разбор решения|Верный ответ|Повторите урок|Служебное примечание/)
+    onlyFields(state, ['name', 'display', 'navigation', 'section_number', 'sections_count',
+        'section_name', 'section_instructions', 'position', 'section_answered',
+        'question_number', 'questions_count', 'answered_count', 'question', 'answer',
+        'attempts_used', 'attempts_remaining', 'answer_locked', 'time_expired', 'section_expired'])
+    onlyFields(state.display, ['show_section_name', 'show_question_number',
+        'show_progress', 'show_timer'])
+    onlyFields(state.navigation, ['mode', 'allow_back', 'allow_skip'])
+    const { question, answer } = state
+    assert.equal(answer !== null, state.section_answered[state.position - 1])
+    onlyFields(question, [...questionFields, 'hint', 'max_attempts'])
+    checkOptions(question)
+    if (answer !== null) checkAnswer(answer)
+    if (question.max_attempts === undefined) {
+        assert.equal(state.attempts_used, undefined)
+        assert.equal(state.attempts_remaining, undefined)
+    }
+    if (response.question_deadline === undefined) {
+        assert.equal(state.time_expired, undefined)
     }
 }
 
@@ -53,6 +91,8 @@ function checkIssued(state, original) {
     const question = state.question
     assert.equal(question.type, type)
     assert.equal(question.content, content)
+    assert.equal(question.hint, data.hint)
+    assert.equal(question.max_attempts, data.settings.max_attempts)
     function permutation(actual, expected) {
         const byId = (a, b) => a.id.localeCompare(b.id)
         assert.deepEqual(actual.toSorted(byId), expected.toSorted(byId))
@@ -62,7 +102,7 @@ function checkIssued(state, original) {
         permutation(question.right, data.answers.map(a => a.right))
         assert.equal(question.options, undefined)
     } else if (type === 'gap_fill' || type === 'numerical_fill_in_blank') {
-        assert.deepEqual(Object.keys(question).sort(), ['content', 'item_id', 'type'])
+        onlyFields(question, ['item_id', 'content', 'type', 'hint', 'max_attempts'])
     } else {
         const options = data.answers.map(({ id, text }) => ({ id, text }))
         permutation(question.options, options)
@@ -107,9 +147,37 @@ function waitForAction(page, action) {
 async function readAction(pending) {
     const response = await pending
     assert.equal(response.status(), 200, await response.text())
+    if (response.request().postDataJSON().action === 'start') {
+        const timing = await response.headerValue('server-timing')
+        assert.match(timing, /^preview;dur=\d+$/)
+    }
     const data = await response.json()
     checkPlayer(data)
     return data
+}
+
+// Первая сверка может прийти до срока, если часть времени запроса
+// ушла на подготовку снимка. До границы меняется только server_time.
+async function waitForExpiry(page, current, deadline) {
+    const end = Date.parse(deadline)
+    const response = await page.waitForResponse(async reply => {
+        if (!reply.url().endsWith('/preview') ||
+            reply.request().postDataJSON().action !== 'state') {
+            return false
+        }
+        const data = await readAction(reply)
+        const now = Date.parse(data.server_time)
+        assert.equal(data.preview_id, current.preview_id)
+        if (data.state_version !== current.state_version) {
+            assert.ok(now >= end)
+            return true
+        }
+        // Date.parse отбрасывает доли миллисекунды серверного времени.
+        assert.ok(now <= end)
+        assert.deepEqual(data, { ...current, server_time: data.server_time })
+        return false
+    })
+    return response.json()
 }
 
 async function click(view, label, action = 'move') {
@@ -139,6 +207,168 @@ async function closeCard(page) {
     const card = page.locator('dialog[open]').first()
     await button(card, 'Закрыть карточку').click()
     await card.waitFor({ state: 'hidden' })
+}
+
+async function publishMixed(page, sql, choice) {
+    const [, multiple, gap, number] = questionExamples()
+    const bank = []
+    for (const q of [gap, number, multiple]) {
+        const data = extendedQuestionData(q, q === multiple ? 2 : 90)
+        bank.push(await create(page, 'questions', { ...q, code: null, data }))
+    }
+    bank.push(choice)
+    const part = section(bank)
+    part.items[0].points = 5.125
+    part.items[1].points = 1.375
+    const card = await create(page, 'tests', {
+        name: 'Попытки в смешанном тесте', passing_percent: 61.25, sections: [part],
+        data: { schema_version: 1, navigation: { mode: 'free' }, results: review }
+    })
+    const publication = await publishTest(page, card)
+    checkMixedSnapshot(sql, card, publication.version)
+    return { card, bank }
+}
+
+function checkAttempts(response, original, used, locked, answer = null) {
+    const { state } = response
+    checkIssued(state, original)
+    assert.equal(state.attempts_used, used)
+    assert.equal(state.attempts_remaining, original.data.settings.max_attempts - used)
+    assert.equal(state.answer_locked, locked)
+    assert.deepEqual(state.answer, answer)
+}
+
+async function retryText(view, gap, number) {
+    const first = await click(view, 'Начать', 'start')
+    checkAttempts(first, gap, 0, false)
+    assert.equal(Date.parse(first.question_deadline) - Date.parse(first.server_time), 90000)
+    await button(view, 'Подсказка').click()
+    await view.getByText(gap.data.hint).waitFor()
+    const skipped = await click(view, 'Пропустить')
+    checkAttempts(skipped, number, 0, false)
+    assert.equal(skipped.state.answered_count, 0)
+    const back = await click(view, 'Назад')
+    checkAttempts(back, gap, 0, false)
+    assert.equal(back.question_deadline, first.question_deadline)
+    assert.equal(await button(view, 'Подсказка').getAttribute('aria-expanded'), 'false')
+
+    const input = view.getByRole('textbox')
+    const wrong = { text: 'секунда' }
+    await input.fill(wrong.text)
+    const attempt = await click(view, 'Ответить', 'attempt')
+    checkAttempts(attempt, gap, 1, false, wrong)
+    await view.getByText('Можно ответить ещё раз.').waitFor()
+    const next = await click(view, 'Далее')
+    assert.equal(next.question_deadline, skipped.question_deadline)
+    const returned = await click(view, 'Назад')
+    checkAttempts(returned, gap, 1, false, wrong)
+    assert.equal(await input.inputValue(), wrong.text)
+    const correct = { text: '  Единица длины — МЕТР  ' }
+    await input.fill(correct.text)
+    const accepted = await click(view, 'Ответить', 'attempt')
+    checkAttempts(accepted, gap, 2, true, correct)
+    assert.equal(accepted.question_deadline, first.question_deadline)
+    await view.getByText('Ответ изменить нельзя.').waitFor()
+    assert.ok(await input.isDisabled())
+}
+
+async function exhaustNumber(view, number) {
+    const start = await click(view, 'Далее')
+    checkAttempts(start, number, 0, false)
+    const input = view.getByRole('textbox')
+    // На миллионную выше границы допуска и ниже начала диапазона.
+    await input.fill('0,333335')
+    checkAttempts(await click(view, 'Ответить', 'attempt'), number, 1, false, { value: 0.333335 })
+    await view.getByText('Можно ответить ещё раз.').waitFor()
+    await input.fill('-2,000002')
+    const last = await click(view, 'Ответить', 'attempt')
+    checkAttempts(last, number, 2, true, { value: -2.000002 })
+    await view.getByText('Попытки исчерпаны.').waitFor()
+    assert.ok(await input.isDisabled())
+    assert.ok(await button(view, 'Ответить').isDisabled())
+}
+
+async function questionTimeout(view, multiple) {
+    const timed = await click(view, 'Далее')
+    checkAttempts(timed, multiple, 0, false)
+    assert.equal(timed.state.time_expired, false)
+    assert.equal(Date.parse(timed.question_deadline) - Date.parse(timed.server_time), 2000)
+    const expired = await waitForExpiry(view.page(), timed, timed.question_deadline)
+    checkAttempts(expired, multiple, 0, true)
+    assert.equal(expired.state_version, timed.state_version + 1)
+    assert.ok(Date.parse(expired.server_time) >= Date.parse(timed.question_deadline))
+    assert.equal(expired.state.time_expired, true)
+    assert.deepEqual(expired.state.section_expired, [false, false, true, false])
+    await view.getByText('Время ответа истекло').waitFor()
+    assert.ok(await view.getByRole('checkbox').first().isDisabled())
+}
+
+async function otherQuestionTimeout(view, gap) {
+    await click(view, 'Пройти ещё раз', 'start')
+    const timed = await click(view, 'Позиция 3, без ответа')
+    const back = await click(view, 'Позиция 1, без ответа')
+    const pending = waitForExpiry(view.page(), back, timed.question_deadline)
+    const input = view.getByRole('textbox')
+    await input.fill('метр')
+    const refreshed = await pending
+    assert.equal(refreshed.state_version, back.state_version + 1)
+    assert.equal(refreshed.question_deadline, back.question_deadline)
+    assert.deepEqual(refreshed.state.section_expired, [false, false, true, false])
+    await button(view, 'Позиция 3, без ответа, время истекло').waitFor()
+    assert.equal(await input.inputValue(), 'метр')
+    const accepted = await click(view, 'Ответить', 'attempt')
+    checkAttempts(accepted, gap, 1, true, { text: 'метр' })
+}
+
+async function mixedWalkthrough(page, { card, bank }) {
+    const [gap, number, multiple, choice] = bank
+    await page.reload()
+    await button(page, 'Тестирование').click()
+    await button(page, 'Тесты').click()
+    const view = await open(page, card)
+    await retryText(view, gap, number)
+    await exhaustNumber(view, number)
+    await questionTimeout(view, multiple)
+
+    const legacy = await click(view, 'Далее')
+    checkIssued(legacy.state, choice)
+    assert.equal(legacy.question_deadline, undefined)
+    assert.equal(legacy.state.answer_locked, undefined)
+    assert.equal(legacy.state.answered_count, 2)
+    assert.equal(await button(view, 'Ответить').count(), 0)
+    await view.getByRole('radio', { name: 'Москва' }).check()
+    await button(view, 'Завершить тест').click()
+    const confirm = page.getByRole('dialog', { name: 'Завершить тест?' })
+    await confirm.getByText(/Вопросов без ответа — 1/).waitFor()
+    const pending = waitForAction(page, 'finish')
+    await button(confirm, 'Завершить тест').click()
+    const { result } = await readAction(pending)
+    assert.equal(result.score, 6.125)
+    assert.equal(result.max_score, 10)
+    assert.equal(result.score_percent, 61.25)
+    assert.equal(result.is_passed, true)
+    const rows = result.sections[0].review
+    assert.deepEqual(rows.map(row => row.is_correct), [true, false, null, true])
+    assert.deepEqual(rows[1].answer, { value: -2.000002 })
+    assert.equal(rows[2].answer, null)
+    assert.deepEqual(rows.map(row => row.feedback), [
+        gap.data.feedback.correct, number.data.feedback.incorrect, 'Пропущено', choice.data.feedback.correct
+    ])
+    assert.deepEqual(rows.map(row => row.explanation), bank.map(q => q.data.feedback.explanation))
+    for (const [i, q] of [gap, number].entries()) {
+        assert.deepEqual(rows[i].correct_conditions, q.data.answers.map(({ id, ...rule }) => rule))
+        assert.equal(rows[i].correct_answers, undefined)
+    }
+    await view.getByText('Тест пройден', { exact: true }).waitFor()
+    await view.getByText('Содержит «метр»').waitFor()
+    await view.getByText('От -2,000001 до -1 включительно').waitFor()
+    await view.getByText(number.data.feedback.explanation).waitFor()
+    await otherQuestionTimeout(view, gap)
+    await page.keyboard.press('Escape')
+    const prompt = page.getByRole('dialog', { name: 'Закрыть предпросмотр?' })
+    await button(prompt, 'Закрыть').click()
+    await view.waitFor({ state: 'hidden' })
+    await closeCard(page)
 }
 
 async function walkthrough(page, card, bank) {
@@ -362,20 +592,23 @@ async function thresholds(page, bank) {
     }
 }
 
-async function resultSettings(page, choice) {
+async function resultSettings(page, choice, gap) {
     const answer = { option_id: choice.data.answers[0].id }
     for (const results of [
         { ...review, show_result: false },
+        review,
         { show_correct_answers: true },
         { show_feedback: true },
         {}
     ]) {
         const card = await create(page, 'tests', {
-            name: 'Показ результата', passing_percent: 75, sections: [section([choice])],
+            name: 'Показ результата', passing_percent: 75, sections: [section([choice, gap])],
             data: { schema_version: 1, results, completion_message: 'Готово' }
         })
         const current = await start(page, card)
-        const { result } = await send(page, card, current, answer)
+        const next = await send(page, card, current, answer, { position: 2 })
+        checkAttempts(next, gap, 0, false)
+        const { result } = await send(page, card, next, null)
         const repeated = await preview(page, card, {
             action: 'state', preview_id: current.preview_id
         })
@@ -387,13 +620,24 @@ async function resultSettings(page, choice) {
         const part = result.sections[0]
         if (results.show_correct_answers || results.show_feedback) {
             const expected = { ...current.state.question }
+            const skipped = {
+                item_id: card.sections[0].items[1].id, type: gap.type, content: gap.content
+            }
             if (results.show_correct_answers) {
                 Object.assign(expected, { answer, is_correct: true, correct_answers: [answer] })
+                Object.assign(skipped, {
+                    answer: null, is_correct: null,
+                    correct_conditions: gap.data.answers.map(({ id, ...rule }) => rule)
+                })
             }
             if (results.show_feedback) {
                 expected.feedback = choice.data.feedback.correct
+                skipped.feedback = 'Пропущено'
+                if (results.show_correct_answers) {
+                    skipped.explanation = gap.data.feedback.explanation
+                }
             }
-            assert.deepEqual(part.review, [expected])
+            assert.deepEqual(part.review, [expected, skipped])
         } else {
             assert.equal(part.review, undefined)
         }
@@ -411,20 +655,19 @@ async function deadlines(page, bank) {
     await button(page, 'Тесты').click()
     const view = await open(page, card)
     // Реальные часы сервера. Проигрыватель сам запрашивает state на обеих границах.
-    const transition = waitForAction(page, 'state')
     const first = await click(view, 'Начать', 'start')
-    const next = await readAction(transition)
-    const end = waitForAction(page, 'state')
+    const next = await waitForExpiry(page, first, first.section_deadline)
     assert.ok(Date.parse(next.server_time) >= Date.parse(first.section_deadline))
     assert.equal(next.state.section_number, 2)
     assert.equal(next.state.answered_count, 0)
     assert.equal(next.state_version, first.state_version + 1)
     assert.equal(next.test_deadline, first.test_deadline)
+    const end = waitForExpiry(page, next, next.test_deadline)
     const late = await send(page, card, first, {
         option_id: bank[0].data.answers[0].id
     }, { next_section: true }, 409)
     assert.equal(late.error, 'test_preview_state_conflict')
-    const done = await readAction(end)
+    const done = await end
     assert.ok(Date.parse(done.server_time) >= Date.parse(first.test_deadline))
     assert.equal(done.result.score, 0)
     assert.equal(done.result.is_passed, false)
@@ -516,18 +759,20 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     console.log('Проверены прохождение до публикации, новый тест и отмена записи')
 
     // Сверим также непустые публикации, результаты и статистику после всех запусков.
-    await create(page, 'tests/' + card.id + '/publish', {
-        ...revisions(card), expected_published_version: null
-    }, randomUUID())
+    await publishTest(page, card)
     seedAssignments(sql)
-    const versions = 'SELECT jsonb_agg(v ORDER BY id) FROM test_versions v'
-    const published = sql(versions)
     const history = learningHistory(sql)
     assert.deepEqual(JSON.parse(history).map(rows => rows.length), [2, 6, 1, 6])
+    const mixed = await publishMixed(page, sql, bank[0])
+    const versions = 'SELECT jsonb_agg(v ORDER BY id) FROM test_versions v'
+    const published = sql(versions)
+    await mixedWalkthrough(page, mixed)
+    assert.equal(learningHistory(sql), history)
+    console.log('Проверены подсказка, повтор, возврат, исчерпание попыток, таймер вопроса и разбор')
     await wrongAnswers(page, card, bank)
     await sample(page, bank)
     await thresholds(page, bank)
-    await resultSettings(page, bank[0])
+    await resultSettings(page, bank[0], mixed.bank[0])
     console.log('Проверены ошибки, пропуски, выборки, пороги и настройки показа результата')
     await deadlines(page, bank)
     await editDuringPreview(page, editor, bank[2])

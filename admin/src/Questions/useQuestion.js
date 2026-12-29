@@ -1,26 +1,26 @@
 import {
     useEffect,
     useEffectEvent,
-    useMemo,
     useRef,
     useState
 } from 'react'
-import { getTypeChange, getTypeWarningByLoss } from './conversion'
-import { getQuestionDraft, isQuestionChanged, newQuestion } from './helpers'
-import { readQuestion, saveQuestion } from './questionSave'
-import { useQuestionError } from './useQuestionError'
-import { useCardSnapshot, useRestoredCard } from '../App/useCardSession'
+import { getTypeChange, getTypeWarningByLoss } from './conversion.js'
+import { getQuestionState, isQuestionChanged, newQuestion } from './helpers.js'
+import { readQuestion, saveQuestion } from './questionSave.js'
+import { useQuestionError } from './useQuestionError.js'
+import { useCardSnapshot, useRestoredCard } from '../App/useCardSession.js'
 
 export function useQuestion(props) {
     const { initialId, onDirty, onBusy, onSaved, onUnauthorized } = props
     const restored = useRestoredCard('questions')
-    const [saved, setSaved] = useState(() => {
+    const [state, setState] = useState(() => {
         if (restored) {
-            return restored.saved
+            return getQuestionState(restored.saved, restored.draft)
         }
-        return initialId ? null : newQuestion()
+        const record = initialId ? null : newQuestion()
+        return getQuestionState(record)
     })
-    const [draft, setDraft] = useState(restored?.draft ?? null)
+    const { saved, original, draft } = state
     const [prompt, setPrompt] = useState(null)
     const [page, setPage] = useState(restored?.page ?? 'general')
     const [busy, setBusy] = useState(false)
@@ -29,7 +29,6 @@ export function useQuestion(props) {
     const { reportError, clearError, form, error, errorId } = validation
     const lifetime = useRef(null)
     const saving = useRef(false)
-    const original = useMemo(() => saved && getQuestionDraft(saved), [saved])
     const card = draft ?? original
     const dirty = Boolean(draft)
     useCardSnapshot({ entity: 'questions', saved, draft, page })
@@ -47,7 +46,8 @@ export function useQuestion(props) {
             try {
                 const record = await readQuestion(initialId, signal)
                 if (!signal.aborted) {
-                    setSaved(record)
+                    const next = getQuestionState(record)
+                    setState(next)
                 }
             } catch (problem) {
                 if (!signal.aborted) {
@@ -77,7 +77,8 @@ export function useQuestion(props) {
 
     function applyDraft(next) {
         const changed = isQuestionChanged(original, next)
-        setDraft(changed ? next : null)
+        const draft = changed ? next : null
+        setState(previous => ({ ...previous, draft }))
         clearError()
         setNotice('')
     }
@@ -102,12 +103,18 @@ export function useQuestion(props) {
         applyDraft({ ...card, [name]: value })
     }
 
-    function updateData(changes) {
+    async function updateData(changes, confirmation, origin) {
+        if (confirmation && !await ask(confirmation, origin)) {
+            return
+        }
         update('data', { ...card.data, ...changes })
     }
 
     function updateTestsCount(count) {
-        setSaved(previous => ({ ...previous, tests_count: count }))
+        setState(previous => {
+            const saved = { ...previous.saved, tests_count: count }
+            return { ...previous, saved }
+        })
     }
 
     function showInvalidField(event) {
@@ -148,8 +155,9 @@ export function useQuestion(props) {
             if (!result.record) {
                 return false
             }
-            setSaved(result.record)
-            setDraft(result.keepDraft ? card : null)
+            const keep = result.keepDraft ? card : null
+            const next = getQuestionState(result.record, keep)
+            setState(next)
             // Обновляем таблицу и после явной загрузки чужой редакции.
             onSaved()
             if (result.keepDraft) {

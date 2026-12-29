@@ -1,6 +1,10 @@
+.condition,
 .pair {
     display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+.pair {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
     align-items: end;
-    gap: 12px;
 }

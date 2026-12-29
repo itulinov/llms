@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
@@ -15,14 +14,9 @@ import (
 )
 
 func testPostgresPublications(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
-	author, editor := questionAdmins(t, ctx, pool)
 	store := pgTestStore{pool}
-	a := &authService{store: pgAuthStore{pool}, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
-	mux := http.NewServeMux()
-	registerQuestions(mux, a, pgQuestionStore{pool})
-	registerTests(mux, a, store)
-	registerTestPublish(mux, a, store)
-	author.handler, editor.handler = a.csrf(mux), a.csrf(mux)
+	author, editor := versionAdmins(t, ctx, store)
+	t.Run("Mixed", func(t *testing.T) { testPublishMixed(t, ctx, store, author, editor) })
 	t.Run("Publish", func(t *testing.T) { testPublishVersions(t, ctx, store, author, editor) })
 	t.Run("Conflicts", func(t *testing.T) { testPublishConflicts(t, ctx, store, author, editor) })
 	t.Run("VersionLimit", func(t *testing.T) { testPublishVersionLimit(t, ctx, store, author) })
@@ -155,6 +149,92 @@ func testPublishVersions(t *testing.T, ctx context.Context, store pgTestStore, a
 	}
 	if _, problem := parseTestSnapshot(raw); problem != nil {
 		t.Fatal(problem)
+	}
+}
+
+func testPublishMixed(t *testing.T, ctx context.Context, store pgTestStore, author, editor questionAdmin) {
+	card, _ := singleSnapshotTest(t, ctx, store, author)
+	q := author.create(t, ctx, questionSamples()[3])
+	// В вариант попадёт только обязательный вопрос версии 1. Второй
+	// вопрос всё равно определяет формат и должен пройти полную проверку.
+	section := &card.Sections[0]
+	count := 1
+	section.SelectionMode, section.SelectionCount = "random", &count
+	section.Items[0].IsRequired = true
+	section.Items = append(section.Items, testItem{
+		ID: answerID3, QuestionID: q.ID, SortOrder: 2, Data: testQuestionData{"schema_version": json.RawMessage("1")},
+	})
+	current := putBuilderCard(t, ctx, author, *card)
+	publish := func() func(context.Context) *httptest.ResponseRecorder {
+		return publicationRequest(t, author, card.ID, card.ID, testPublishInput{snapshotRevisions: expectedSnapshot(&current)})
+	}
+
+	// Конкурирующая запись переводит вопрос на версию 2 с неполным диапазоном.
+	results := blockedRequests(t, ctx, store.pool,
+		`UPDATE questions SET data = $2::jsonb #- '{answers,0,upper_bound}' WHERE id=$1`,
+		[]any{q.ID, numericDocumentV2}, publish(), snapshotRequest(store, &current))
+	for _, w := range results {
+		checkQuestionHTTPError(t, w, 409, "test_question_revision_conflict", "question_revisions")
+		if conflict := questionResult[testConflict](t, w, 409); !slices.Equal(conflict.ChangedQuestions,
+			[]changedTestQuestion{{q.ID, q.Title, q.Revision + 1}}) {
+			t.Fatal("после снятия блокировки не получена новая редакция вопроса")
+		}
+	}
+	current = getBuilderCard(t, ctx, editor, card.ID)
+	for _, w := range []*httptest.ResponseRecorder{publish()(ctx), snapshotRequest(store, &current)(ctx)} {
+		checkQuestionHTTPError(t, w, 400, "test_validation_failed", "sections[0].items[1].question.data.answers[0].upper_bound")
+		if problem := questionResult[testError](t, w, 400); problem.QuestionID != q.ID {
+			t.Fatal("в ошибке потерян UUID вопроса")
+		}
+	}
+	checkPublicationCount(t, ctx, store.pool, card.ID, 0)
+
+	if _, err := store.pool.Exec(ctx, "UPDATE questions SET data=$2 WHERE id=$1", q.ID, numericDocumentV2); err != nil {
+		t.Fatal(err)
+	}
+	current = getBuilderCard(t, ctx, author, card.ID)
+	preview, err := store.previewSnapshot(ctx, card.ID, expectedSnapshot(&current))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.SchemaVersion != 2 || preview.GradingEngineVersion != 2 || preview.Sections[0].Items[0].Question.Data.SchemaVersion != 1 {
+		t.Fatal("неверный формат смешанного снимка")
+	}
+	checkBuilderJSON(t, preview.Sections[0].Items[1].Question.Data, numericDocumentV2)
+	call := publish()
+	first := questionResult[testPublication](t, call(ctx), 201)
+	q = editor.read(t, ctx, q.ID)
+	q.Data = json.RawMessage(strings.Replace(numericDocumentV2, "999999999.999999", "123", 1))
+	editor.save(t, ctx, q)
+	if got := questionResult[testPublication](t, call(ctx), 201); got != first {
+		t.Fatal("правка условия изменила результат повтора публикации")
+	}
+	checkPublicationCount(t, ctx, store.pool, card.ID, 1)
+	var same bool
+	err = store.pool.QueryRow(ctx, "SELECT data = $2::jsonb FROM test_versions WHERE id=$1", first.ID, preview).Scan(&same)
+	if err != nil || !same {
+		t.Fatalf("публикация не сохранила исходный снимок предпросмотра: %v", err)
+	}
+	checkVersionPrivacy(t, ctx, editor, card.ID, "1")
+
+	// Редакция конструктора не менялась. Новый выпуск должен забрать
+	// правку условия даже у вопроса, который не попадёт в выборку.
+	changed := getBuilderCard(t, ctx, editor, card.ID)
+	if changed.Revision != current.Revision || changed.ChangedQuestionsCount != 1 || !changed.HasChangedQuestions {
+		t.Fatal("правка условия после выпуска не отражена в карточке")
+	}
+	second := publishForRestore(t, ctx, author, &changed, first.ID)
+	latest := getBuilderCard(t, ctx, editor, card.ID)
+	if second.Version != 2 || latest.ChangedQuestionsCount != 0 || latest.HasChangedQuestions {
+		t.Fatal("после повторной публикации остались изменения вопросов")
+	}
+	err = store.pool.QueryRow(ctx, `SELECT a.data = $3::jsonb AND a.source_revision = b.source_revision
+		AND b.data #> '{sections,0,items,1,question,data}' = $4::jsonb
+		AND a.data #> '{sections,0,items,0}' = b.data #> '{sections,0,items,0}'
+		FROM test_versions a, test_versions b WHERE a.id=$1 AND b.id=$2`,
+		first.ID, second.ID, preview, q.Data).Scan(&same)
+	if err != nil || !same {
+		t.Fatalf("повторный выпуск изменил историю или потерял новое условие: %v", err)
 	}
 }
 

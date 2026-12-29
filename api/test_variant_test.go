@@ -200,6 +200,57 @@ func TestVariantAnswerOrder(t *testing.T) {
 	}
 }
 
+func TestVariantAnswerFormatsV2(t *testing.T) {
+	s := variantSnapshot(t)
+	s.SchemaVersion, s.GradingEngineVersion = 2, 2
+	first := &s.Sections[0]
+	first.SelectionMode, first.SelectionCount = "all", nil
+	for _, section := range s.Sections {
+		for i := range section.Items {
+			q := &section.Items[i].Question
+			in := questionInput{questionFields: q.questionFields}
+			switch q.Type {
+			case questionGapFill:
+				in.Data = []byte(gapDocumentV2)
+			case questionNumerical:
+				in.Data = []byte(numericDocumentV2)
+			default:
+				q.Data.SchemaVersion = 2
+				in.Data = builderJSON(t, q.Data)
+			}
+			q.Data = checkQuestionValidation(t, in, "", "")
+		}
+	}
+	before := builderJSON(t, s)
+	v := resultVariant(t, s)
+	var pairs []testAnswerPair
+	for _, answer := range s.Sections[1].Items[1].Question.Data.Answers {
+		pair := answer.(*matchAnswer)
+		pairs = append(pairs, testAnswerPair{pair.Left.ID, pair.Right.ID})
+	}
+	answers := map[questionType]string{
+		questionMultipleChoice:   `{"option_id":"` + answerID1 + `"}`,
+		questionMultipleResponse: answerIDs("option_ids", answerID2, answerID1),
+		questionGapFill:          `{"text":"Список  Книг\nдля чтения  на лето"}`,
+		questionNumerical:        `{"value":-49.999993}`,
+		questionMatchItem:        string(builderJSON(t, testAnswer{Pairs: pairs})),
+		questionOrder:            answerIDs("ordered_ids", answerID1, answerID2),
+	}
+	for _, section := range v.sections {
+		for i := range section.items {
+			item := &section.items[i]
+			raw := answers[item.source.Question.Type]
+			checkInvalidAnswer(t, item, item.source.QuestionID, raw, "item_id")
+			grade := checkTestGrade(t, item, raw, true)
+			checkBuilderJSON(t, grade.answer, raw)
+			delete(answers, item.source.Question.Type)
+		}
+	}
+	if len(answers) != 0 || !bytes.Equal(before, builderJSON(t, s)) {
+		t.Fatal("Потерян вопрос варианта или изменён исходный снимок")
+	}
+}
+
 func TestVariantReplayAndIsolation(t *testing.T) {
 	s := variantSnapshot(t)
 	build := func() *testVariant {

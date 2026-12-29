@@ -119,8 +119,8 @@ func (p *testPublication) matchesPublish(testID, actorID string, in testPublishI
 		p.SourceRevision != in.Revision || !matchesPublishedVersion(in.ExpectedPublishedVersion, p.Version-1) {
 		return false
 	}
-	snapshot, problem := parseTestSnapshot(raw)
-	if problem != nil || snapshot.Test.ID != testID || snapshot.Test.Revision != in.Revision {
+	snapshot, problem := p.readSnapshot(raw)
+	if problem != nil {
 		return false
 	}
 	var questions []snapshotSourceQuestion

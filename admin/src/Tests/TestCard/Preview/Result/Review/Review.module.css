@@ -5,19 +5,9 @@
     padding-top: 16px;
     border-top: 1px solid #d5deef;
 }
-.review dl {
-    margin: 0;
-}
-.review dt {
-    color: #536884;
-    font-size: 14px;
-}
-.review dd {
-    white-space: pre-wrap;
-    margin: 0;
-}
-.review dd + dt {
-    margin-top: 8px;
+.title {
+    font-weight: 600;
+    color: #214587;
 }
 .feedback {
     border-radius: 6px;

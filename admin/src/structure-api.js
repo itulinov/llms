@@ -54,7 +54,7 @@ export async function structureApi(path, method = 'GET', body, signal, options) 
         try {
             if (response.ok && options?.parse) {
                 const text = await response.text()
-                data = options.parse(text)
+                data = options.parse(text, response.headers)
             } else {
                 data = await response.json()
             }

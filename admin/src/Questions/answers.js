@@ -1,3 +1,12 @@
+import {
+    getAnswerByOperator,
+    getConditionOperators,
+    getExtraFieldByOperator,
+    getNumericOperatorLabels,
+    getOperandLabelByField,
+    getTextOperatorLabels
+} from './conditions.js'
+
 // Проверяем исходную строку до Number. Для сравнения достаточно знака
 // и цифр целого количества миллионных долей без ведущих нулей.
 function getMillionths(source) {
@@ -78,6 +87,38 @@ export function newAnswerId(source = globalThis.crypto) {
         hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20)
 }
 
+function getDefaultOperatorByType(type) {
+    const types = getQuestionTypes()
+    const operators = getConditionOperators()
+    if (type === types.gap) {
+        return operators.eq
+    }
+
+    if (type === types.numerical) {
+        return operators.tolerance
+    }
+
+    return null
+}
+
+function getOperatorLabelsByType(type) {
+    const types = getQuestionTypes()
+    if (type === types.gap) {
+        return getTextOperatorLabels()
+    }
+
+    if (type === types.numerical) {
+        return getNumericOperatorLabels()
+    }
+
+    return null
+}
+
+export function hasExtendedConditions(type, answers) {
+    const implicit = getDefaultOperatorByType(type)
+    return implicit !== null && answers.some(item => item.operator !== implicit)
+}
+
 function getNewAnswerByType(type) {
     const types = getQuestionTypes()
     const id = newAnswerId()
@@ -85,8 +126,13 @@ function getNewAnswerByType(type) {
         return { id, text: '', is_correct: false }
     }
 
+    const operator = getDefaultOperatorByType(type)
+    if (type === types.gap) {
+        return { id, operator, text: '' }
+    }
+
     if (type === types.numerical) {
-        return { id, value: '', tolerance: '0' }
+        return { id, operator, value: '', tolerance: '0' }
     }
 
     if (type === types.match) {
@@ -112,6 +158,11 @@ export function changeAnswer(type, answers, index, field, value) {
     }
 
     const answer = answers[index]
+    if (field === 'operator') {
+        const condition = getAnswerByOperator(answer, value)
+        return answers.with(index, condition)
+    }
+
     const next = type === types.match ? { ...answer[field], text: value } : value
     const updated = { ...answer, [field]: next }
     return answers.with(index, updated)
@@ -152,22 +203,66 @@ function readableText(item) {
 }
 
 function readableNumber(value) {
-    return value === null || Number.isFinite(value)
+    if (value === null) {
+        return true
+    }
+    if (!Number.isFinite(value)) {
+        return false
+    }
+    const source = String(value)
+    try {
+        getMillionths(source)
+        return true
+    } catch {
+        return false
+    }
+}
+
+function readableNumericCondition(item, operator) {
+    const { value, upper_bound, tolerance } = item
+    const field = getExtraFieldByOperator(operator)
+    const keys = Object.keys(item)
+    const validKeys = keys.every(key =>
+        key === 'id' || key === 'value' || key === 'operator' || key === field
+    )
+    if (!validKeys || !readableNumber(value)) {
+        return false
+    }
+    if (field === 'upper_bound') {
+        return readableNumber(upper_bound) &&
+            (upper_bound === null || value === null || upper_bound >= value)
+    }
+    if (field === 'tolerance') {
+        return readableNumber(tolerance) && (tolerance === null || tolerance >= 0)
+    }
+    return true
 }
 
 // API возвращает заполненную структуру даже для неполных черновиков.
 // Не открываем повреждённый ответ сервера как набор пустых полей.
-export function canEditAnswers(type, answers) {
+export function canEditAnswers(type, answers, version) {
     const types = getQuestionTypes()
+    const implicit = getDefaultOperatorByType(type)
+    const labels = version === 2 ? getOperatorLabelsByType(type) : null
     return answers.every(item => {
         if (typeof item?.id !== 'string') {
             return false
         }
-        if (type === types.match) {
-            return readableText(item.left) && readableText(item.right)
+        const { operator } = item
+        const validOperator = labels
+            ? typeof operator === 'string' && Object.hasOwn(labels, operator)
+            : !Object.hasOwn(item, 'operator')
+        if (!validOperator) {
+            return false
         }
         if (type === types.numerical) {
-            return readableNumber(item.value) && readableNumber(item.tolerance)
+            return readableNumericCondition(item, operator ?? implicit)
+        }
+        if ('upper_bound' in item || 'tolerance' in item || 'value' in item) {
+            return false
+        }
+        if (type === types.match) {
+            return readableText(item.left) && readableText(item.right)
         }
         if (type === types.single || type === types.multiple) {
             return readableText(item) && typeof item.is_correct === 'boolean'
@@ -175,7 +270,9 @@ export function canEditAnswers(type, answers) {
         if (type === types.order) {
             return readableText(item) && Number.isInteger(item.correct_order)
         }
-        return readableText(item)
+        const keys = Object.keys(item)
+        const allowed = ['id', 'text', 'operator']
+        return readableText(item) && keys.every(key => allowed.includes(key))
     })
 }
 
@@ -187,16 +284,26 @@ export function getAnswerDraftByType(type, data) {
         return withLimit(data, input)
     }
 
-    if (type === types.numerical) {
-        const answers = data.answers.map(item => {
-            const value = String(item.value ?? '')
-            const tolerance = String(item.tolerance ?? '')
-            return { ...item, value, tolerance }
-        })
-        return { ...data, answers }
+    const implicit = getDefaultOperatorByType(type)
+    if (!implicit) {
+        return data
     }
 
-    return data
+    const answers = data.answers.map(item => {
+        const { id, operator = implicit } = item
+        if (type === types.gap) {
+            return { id, operator, text: item.text }
+        }
+
+        const value = String(item.value ?? '')
+        const field = getExtraFieldByOperator(operator)
+        if (field) {
+            const extra = String(item[field] ?? '')
+            return { id, operator, value, [field]: extra }
+        }
+        return { id, operator, value }
+    })
+    return { ...data, answers }
 }
 
 function parseLimit(input) {
@@ -220,7 +327,7 @@ function parseField(item, index, field) {
         return parseAnswerNumber(item[field], field)
     } catch (error) {
         error.field = 'data.answers[' + index + '].' + field
-        const label = field === 'value' ? 'Значение' : 'Допустимое отклонение'
+        const label = getOperandLabelByField(field, item.operator)
         error.message = 'Ответ ' + (index + 1) + ', «' + label + '». ' +
             error.message
         throw error
@@ -239,14 +346,24 @@ export function getAnswerDataByType(type, data) {
         return withLimit(data, limit)
     }
 
-    if (type === types.numerical) {
-        const answers = data.answers.map((item, index) => {
-            const value = parseField(item, index, 'value')
-            const tolerance = parseField(item, index, 'tolerance')
-            return { ...item, value, tolerance }
-        })
-        return { ...data, answers }
+    if (type !== types.gap && type !== types.numerical) {
+        return data
     }
 
-    return data
+    const answers = data.answers.map((item, index) => {
+        const { id, operator } = item
+        const condition = data.schema_version === 2 ? { id, operator } : { id }
+        if (type === types.gap) {
+            return { ...condition, text: item.text }
+        }
+
+        const value = parseField(item, index, 'value')
+        const field = getExtraFieldByOperator(operator)
+        if (field) {
+            const extra = parseField(item, index, field)
+            return { ...condition, value, [field]: extra }
+        }
+        return { ...condition, value }
+    })
+    return { ...data, answers }
 }

@@ -43,6 +43,19 @@ func validateQuestionBase(in questionInput) (*questionData, *questionError) {
 	return data, nil
 }
 
+func validateAttemptSettings(s *attemptSettings) *questionError {
+	if s == nil { // В версии 1 нет индивидуальных настроек прохождения.
+		return nil
+	}
+	if !validTestInteger(s.MaxAttempts) {
+		return invalidQuestionField("data.settings.max_attempts", "Укажите количество попыток целым числом от 1 до 2147483647")
+	}
+	if s.TimeLimitSeconds != nil && !validTestInteger(*s.TimeLimitSeconds) {
+		return invalidQuestionField("data.settings.time_limit_seconds", "Укажите длительность от 1 до 2147483647 целых секунд")
+	}
+	return nil
+}
+
 // При публикации теста вызывается напрямую для каждого вопроса из БД.
 // Даже полностью заполненный черновик нельзя включить в публикацию.
 func validateActiveQuestion(in questionInput) (*questionData, *questionError) {
@@ -56,22 +69,41 @@ func validateActiveQuestion(in questionInput) (*questionData, *questionError) {
 	if in.Content == nil || strings.TrimSpace(*in.Content) == "" {
 		return nil, invalidQuestionField("content", "Заполните формулировку вопроса")
 	}
-	switch in.Type {
-	case questionMultipleChoice, questionMultipleResponse:
-		problem = validateChoiceAnswers(in.Type, data)
-	case questionGapFill:
-		problem = validateGapAnswers(data)
-	case questionNumerical:
-		problem = validateNumericalAnswers(data.Answers)
-	case questionMatchItem:
-		problem = validateMatchAnswers(data.Answers)
-	case questionOrder:
-		problem = validateOrderAnswers(data.Answers)
-	}
-	if problem != nil {
+	if problem := validateActiveAnswers(in.Type, data); problem != nil {
 		return nil, problem
 	}
 	return data, nil
+}
+
+// Сохранённые активные вопросы версии 2 должны содержать полные ответы
+// даже при переводе в черновик. Для версии 1 сохраняем прежние правила чтения.
+func readStoredQuestionData(kind questionType, status questionStatus, raw []byte) (*questionData, *questionError) {
+	data, problem := parseQuestionData(kind, raw)
+	if problem != nil {
+		return nil, problem
+	}
+	if status == questionActive && data.SchemaVersion == 2 {
+		if problem := validateActiveAnswers(kind, data); problem != nil {
+			return nil, problem
+		}
+	}
+	return data, nil
+}
+
+func validateActiveAnswers(kind questionType, data *questionData) *questionError {
+	switch kind {
+	case questionMultipleChoice, questionMultipleResponse:
+		return validateChoiceAnswers(kind, data)
+	case questionGapFill:
+		return validateGapAnswers(data)
+	case questionNumerical:
+		return validateNumericalAnswers(data.Answers)
+	case questionMatchItem:
+		return validateMatchAnswers(data.Answers)
+	case questionOrder:
+		return validateOrderAnswers(data.Answers)
+	}
+	return invalidQuestionType()
 }
 
 // Нормализуем только ключи сравнения. Тексты в документе остаются исходными.
@@ -125,19 +157,17 @@ func validateGapAnswers(data *questionData) *questionError {
 	if len(data.Answers) == 0 {
 		return invalidQuestionField("data.answers", "Добавьте хотя бы один допустимый ответ")
 	}
-	seen := make(map[string]bool)
+	type textKey struct {
+		operator textOperator
+		text     string
+	}
+	seen := make(map[textKey]bool)
 	for i, answer := range data.Answers {
-		key := answer.(*textAnswer).Text
+		a := answer.(*textCondition)
 		path := fmt.Sprintf("data.answers[%d].text", i)
-		trimmed := strings.TrimSpace(key)
-		if trimmed == "" {
+		key := textKey{a.Operator, data.Grading.normalizeText(a.Text)}
+		if key.text == "" {
 			return invalidQuestionField(path, "Заполните текст ответа")
-		}
-		if *data.Grading.TrimSpaces {
-			key = trimmed
-		}
-		if !*data.Grading.CaseSensitive {
-			key = questionCaseFold.String(key)
 		}
 		if seen[key] {
 			return invalidQuestionField(path, "Допустимый ответ повторяется")
@@ -151,22 +181,46 @@ func validateNumericalAnswers(answers []questionAnswer) *questionError {
 	if len(answers) == 0 {
 		return invalidQuestionField("data.answers", "Добавьте хотя бы одно числовое значение")
 	}
-	type numericKey struct{ value, tolerance questionDecimal }
+	type numericKey struct {
+		operator      numericalOperator
+		value, second questionDecimal
+	}
 	seen := make(map[numericKey]bool)
+	hasSolution := false
 	for i, answer := range answers {
 		a := answer.(*numericalAnswer)
 		path := fmt.Sprintf("data.answers[%d]", i)
 		if a.Value == nil {
 			return invalidQuestionField(path+".value", "Заполните числовое значение")
 		}
-		if a.Tolerance == nil {
-			return invalidQuestionField(path+".tolerance", "Заполните допуск")
+		key := numericKey{operator: a.Operator, value: *a.Value}
+		// Только строгие неравенства на краях диапазона могут не иметь решения.
+		if (a.Operator != numberGreater || key.value < maxQuestionDecimal) &&
+			(a.Operator != numberLess || key.value > -maxQuestionDecimal) {
+			hasSolution = true
 		}
-		key := numericKey{*a.Value, *a.Tolerance}
+		switch {
+		case a.toleranceOperand != nil:
+			if a.Tolerance == nil {
+				return invalidQuestionField(path+".tolerance", "Заполните допуск")
+			}
+			key.second = *a.Tolerance
+		case a.rangeOperand != nil:
+			if a.UpperBound == nil {
+				return invalidQuestionField(path+".upper_bound", "Заполните верхнюю границу")
+			}
+			key.second = *a.UpperBound
+		}
 		if seen[key] {
-			return invalidQuestionField(path+".value", "Числовое значение с таким допуском уже есть")
+			if a.toleranceOperand != nil {
+				return invalidQuestionField(path+".value", "Числовое значение с таким допуском уже есть")
+			}
+			return invalidQuestionField(path+".value", "Числовое условие повторяется")
 		}
 		seen[key] = true
+	}
+	if !hasSolution {
+		return invalidQuestionField("data.answers[0].value", "Нет выполнимых условий в допустимом диапазоне чисел")
 	}
 	return nil
 }

@@ -54,11 +54,45 @@ const questionOptionSearchDocument = `jsonb_build_array(
 	trim_scale(v.default_points)::text, replace(trim_scale(v.default_points)::text, '.', ',')
 )`
 
+// В первой версии условия неявные. В поиске используем только названия
+// применимых операторов, без внутренних кодов.
+const questionOperatorLabels = `CASE
+	WHEN q.data->>'schema_version' = '1' AND v.answers_count > 0 THEN
+		CASE v.type
+			WHEN 'gap_fill' THEN to_jsonb('Равно'::text)
+			WHEN 'numerical_fill_in_blank' THEN to_jsonb('С допустимой погрешностью'::text)
+		END
+	WHEN q.data->>'schema_version' = '2' AND v.type IN ('gap_fill', 'numerical_fill_in_blank') THEN (
+		SELECT jsonb_agg(CASE v.type
+			WHEN 'gap_fill' THEN CASE a->>'operator'
+				WHEN 'eq' THEN 'Равно'
+				WHEN 'contains' THEN 'Содержит'
+			END
+			WHEN 'numerical_fill_in_blank' THEN CASE a->>'operator'
+				WHEN 'eq' THEN 'Равно'
+				WHEN 'gt' THEN 'Больше'
+				WHEN 'lt' THEN 'Меньше'
+				WHEN 'gte' THEN 'Больше или равно'
+				WHEN 'lte' THEN 'Меньше или равно'
+				WHEN 'range' THEN 'В диапазоне'
+				WHEN 'tolerance' THEN 'С допустимой погрешностью'
+			END
+		END)
+		FROM jsonb_array_elements(q.data->'answers') AS a)
+END`
+
 // Проверки типов не дают вложенному объекту из несовместимой версии
 // документа попасть в поиск.
 const questionSearchDocument = `jsonb_build_array(
 	` + questionOptionSearchDocument + `,
 	q.content, v.created_by, v.updated_by,
+	` + questionOperatorLabels + `,
+	CASE WHEN q.data->>'schema_version' = '2' THEN jsonb_build_array(
+		jsonb_path_query_array(q.data, '$.hint ? (@.type() == "string")'),
+		jsonb_path_query_array(q.data, '$.feedback.explanation ? (@.type() == "string")'),
+		jsonb_path_query_array(q.data, '$.settings.max_attempts ? (@.type() == "number")'),
+		jsonb_path_query_array(q.data, '$.settings.time_limit_seconds ? (@.type() == "number")')
+	) END,
 	jsonb_path_query_array(q.data, '$.feedback.correct ? (@.type() == "string")'),
 	jsonb_path_query_array(q.data, '$.feedback.incorrect ? (@.type() == "string")'),
 	jsonb_path_query_array(q.data, '$.comment ? (@.type() == "string")'),
@@ -69,7 +103,9 @@ const questionSearchDocument = `jsonb_build_array(
 		WHEN 'numerical_fill_in_blank' THEN (
 			SELECT jsonb_agg(jsonb_build_array(n, replace(n::text, '.', ',')))
 			FROM jsonb_array_elements(q.data->'answers') AS a
-			CROSS JOIN LATERAL (VALUES (a->'value'), (a->'tolerance')) AS numbers(n)
+			CROSS JOIN LATERAL (VALUES (a->'value'), (a->'tolerance'),
+				(CASE WHEN q.data->>'schema_version' = '2' AND a->>'operator' = 'range' THEN a->'upper_bound' END)
+			) AS numbers(n)
 			WHERE jsonb_typeof(n) = 'number')
 		ELSE jsonb_path_query_array(q.data, '$.answers[*].text ? (@.type() == "string")')
 	END

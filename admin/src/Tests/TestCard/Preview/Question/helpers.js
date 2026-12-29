@@ -2,6 +2,7 @@ import {
     getQuestionTypes,
     parseAnswerNumber
 } from '../../../../Questions/answers.js'
+import { hasQuestionText } from '../../../../Questions/conditions.js'
 
 export function getDraftByType(state) {
     const types = getQuestionTypes()
@@ -27,7 +28,7 @@ export function getAnswerByType(question, draft) {
     }
 
     if (question.type === types.gap) {
-        return draft.text?.trim() ? draft : null
+        return hasQuestionText(draft.text) ? draft : null
     }
 
     if (question.type === types.match) {
@@ -48,9 +49,47 @@ export function getAnswerByType(question, draft) {
 }
 
 export function hasInput(draft) {
+    const text = hasQuestionText(draft.text)
     return Boolean(draft.option_id || draft.option_ids?.length ||
-        draft.ordered_ids || draft.pairs?.length || draft.text?.trim() ||
-        draft.value?.trim())
+        draft.ordered_ids || draft.pairs?.length || text || draft.value?.trim())
+}
+
+export function getAttemptMessageByState(state) {
+    if (!state.attempts_remaining) {
+        return 'Попытки исчерпаны.'
+    }
+
+    if (state.answer_locked) {
+        return 'Ответ изменить нельзя.'
+    }
+
+    return state.attempts_used ? 'Можно ответить ещё раз.' : ''
+}
+
+// Сравниваем сам ввод, включая незавершённое число и неполные пары.
+// Порядок выбора важен только для ранжирования.
+export function hasDraftChanges(state, draft) {
+    const saved = getDraftByType(state)
+    if (draft.ordered_ids) {
+        return draft.ordered_ids.some((id, i) => id !== saved.ordered_ids[i])
+    }
+
+    if (draft.option_ids) {
+        const selected = new Set(saved.option_ids)
+        return draft.option_ids.length !== selected.size ||
+            draft.option_ids.some(id => !selected.has(id))
+    }
+
+    if (draft.pairs) {
+        const pairs = saved.pairs ?? []
+        const entries = pairs.map(pair => [pair.left_id, pair.right_id])
+        const selected = new Map(entries)
+        return draft.pairs.length !== selected.size ||
+            draft.pairs.some(pair => selected.get(pair.left_id) !== pair.right_id)
+    }
+
+    return draft.option_id !== saved.option_id ||
+        draft.value !== saved.value || (draft.text ?? '') !== (saved.text ?? '')
 }
 
 export function toggleOption(ids, id) {

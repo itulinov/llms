@@ -1,0 +1,12 @@
+.root {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap: 16px;
+    max-width: 840px;
+}
+.root input {
+    width: min(168px, 100%);
+}
+.help {
+    composes: help from '../QuestionSettings.module.css';
+}

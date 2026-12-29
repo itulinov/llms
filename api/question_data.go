@@ -96,6 +96,7 @@ type questionData struct {
 	Answers       []questionAnswer `json:"answers"`
 	Settings      questionSettings `json:"settings"`
 	Grading       questionGrading  `json:"grading"`
+	Hint          *string          `json:"hint,omitempty"`
 	Feedback      questionFeedback `json:"feedback"`
 	Comment       string           `json:"comment"`
 }
@@ -103,11 +104,18 @@ type questionData struct {
 type questionSettings struct {
 	ShuffleAnswers *bool `json:"shuffle_answers,omitempty"`
 	*responseLimit
+	*attemptSettings
 }
 
 // Только у multiple_response есть ключ max_choices, в том числе при значении null.
 type responseLimit struct {
 	MaxChoices *int `json:"max_choices"`
+}
+
+// В версии 2 оба поля присутствуют даже без индивидуального таймера.
+type attemptSettings struct {
+	MaxAttempts      int  `json:"max_attempts"`
+	TimeLimitSeconds *int `json:"time_limit_seconds"`
 }
 
 type questionGrading struct {
@@ -116,8 +124,9 @@ type questionGrading struct {
 }
 
 type questionFeedback struct {
-	Correct   string `json:"correct"`
-	Incorrect string `json:"incorrect"`
+	Correct     string  `json:"correct"`
+	Incorrect   string  `json:"incorrect"`
+	Explanation *string `json:"explanation,omitempty"`
 }
 
 type questionAnswer interface {
@@ -130,7 +139,7 @@ type questionElement struct {
 
 func (e questionElement) answerID() string { return e.ID }
 
-// Текстовый эталон gap_fill и каждая сторона match_item имеют одинаковый формат.
+// Только открытые поля вариантов, элементов ранжирования и сторон соответствия.
 type textAnswer struct {
 	questionElement
 	Text string `json:"text"`
@@ -139,12 +148,6 @@ type textAnswer struct {
 type choiceAnswer struct {
 	textAnswer
 	IsCorrect bool `json:"is_correct"`
-}
-
-type numericalAnswer struct {
-	questionElement
-	Value     *questionDecimal `json:"value"`
-	Tolerance *questionDecimal `json:"tolerance"`
 }
 
 type matchAnswer struct {
@@ -158,7 +161,7 @@ type orderAnswer struct {
 	CorrectOrder int `json:"correct_order"`
 }
 
-// Миллионные доли. В версии 1 максимум 9 цифр до точки и 6 после неё.
+// Миллионные доли. Максимум 9 цифр до точки и 6 после неё.
 type questionDecimal int64
 
 const (
@@ -364,10 +367,10 @@ func parseQuestionData(kind questionType, raw json.RawMessage, status ...questio
 	if root.problem != nil {
 		return nil, root.problem
 	}
-	if data.SchemaVersion != 1 {
+	if data.SchemaVersion != 1 && data.SchemaVersion != 2 {
 		return nil, &questionError{
 			Code:    "question_unsupported_schema_version",
-			Message: "Поддерживается только версия 1 документа вопроса",
+			Message: "Поддерживаются только версии 1 и 2 документа вопроса",
 			Field:   "data.schema_version",
 		}
 	}
@@ -379,6 +382,10 @@ func parseQuestionData(kind questionType, raw json.RawMessage, status ...questio
 	root.read("grading", &grading)
 	root.read("feedback", &feedback)
 	root.read("comment", &data.Comment)
+	if data.SchemaVersion == 2 {
+		data.Hint = new(string)
+		root.read("hint", data.Hint)
+	}
 	if problem := root.finish(); problem != nil {
 		return nil, problem
 	}
@@ -404,18 +411,28 @@ func parseQuestionData(kind questionType, raw json.RawMessage, status ...questio
 	f := readQuestionObject(feedback, "data.feedback")
 	f.read("correct", &data.Feedback.Correct)
 	f.read("incorrect", &data.Feedback.Incorrect)
+	if data.SchemaVersion == 2 {
+		data.Settings.attemptSettings = &attemptSettings{MaxAttempts: 1}
+		s.read("max_attempts", &data.Settings.MaxAttempts)
+		s.read("time_limit_seconds", &data.Settings.TimeLimitSeconds)
+		data.Feedback.Explanation = new(string)
+		f.read("explanation", data.Feedback.Explanation)
+	}
 	for _, obj := range []*questionObject{s, g, f} {
 		if problem := obj.finish(); problem != nil {
 			return nil, problem
 		}
 	}
+	if problem := validateAttemptSettings(data.Settings.attemptSettings); problem != nil {
+		return nil, problem
+	}
 
 	ids := make(questionIDs)
-	requireTolerance := len(status) > 0 && status[0] == questionActive
+	active := len(status) > 0 && status[0] == questionActive
 	data.Answers = make([]questionAnswer, len(answers))
 	for i, rawAnswer := range answers {
 		path := fmt.Sprintf("data.answers[%d]", i)
-		answer, problem := parseQuestionAnswer(kind, rawAnswer, path, ids, requireTolerance)
+		answer, problem := parseQuestionAnswer(kind, data.SchemaVersion, rawAnswer, path, ids, active)
 		if problem != nil {
 			return nil, problem
 		}
@@ -440,7 +457,7 @@ func (ids questionIDs) add(id, path string) *questionError {
 	return nil
 }
 
-func parseQuestionAnswer(kind questionType, raw json.RawMessage, path string, ids questionIDs, requireTolerance bool) (questionAnswer, *questionError) {
+func parseQuestionAnswer(kind questionType, version int, raw json.RawMessage, path string, ids questionIDs, active bool) (questionAnswer, *questionError) {
 	o := readQuestionObject(raw, path)
 	var element questionElement
 	o.read("id", &element.ID)
@@ -454,20 +471,9 @@ func parseQuestionAnswer(kind questionType, raw json.RawMessage, path string, id
 		o.read("is_correct", &a.IsCorrect)
 		answer = a
 	case questionGapFill:
-		a := &textAnswer{questionElement: element}
-		o.read("text", &a.Text)
-		answer = a
+		answer = readTextCondition(o, element, version)
 	case questionNumerical:
-		a := &numericalAnswer{questionElement: element}
-		if !requireTolerance {
-			a.Tolerance = new(questionDecimal)
-		}
-		o.read("value", &a.Value)
-		o.read("tolerance", &a.Tolerance)
-		if a.Tolerance != nil && *a.Tolerance < 0 {
-			return nil, invalidQuestionField(path+".tolerance", "Допуск не может быть отрицательным")
-		}
-		answer = a
+		answer = readNumericalCondition(o, element, version, active)
 	case questionMatchItem:
 		o.read("left", &left)
 		o.read("right", &right)

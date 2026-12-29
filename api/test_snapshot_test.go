@@ -66,6 +66,69 @@ func TestSnapshotREADME(t *testing.T) {
 	checkBuilderJSON(t, page, string(examples["versions"]))
 }
 
+// Повторяем правку из README на составе «Разминки». Формат нового снимка
+// выбирает тот же код, что и при публикации сохранённого конструктора.
+func readmeMixedPublication(t *testing.T) readmePreviewSource {
+	t.Helper()
+	examples := readmeTestExamples(t, "test-publication", "snapshot", "mixed-publish")
+	var original struct {
+		Test     json.RawMessage
+		Sections []json.RawMessage
+	}
+	if err := json.Unmarshal(examples["snapshot"], &original); err != nil {
+		t.Fatal(err)
+	}
+	if len(original.Sections) != 1 {
+		t.Fatal("в первом снимке «Разминки» ожидается один раздел")
+	}
+	var card testCard
+	if problem := readSnapshotTest(original.Test, &card); problem != nil {
+		t.Fatal(problem)
+	}
+	questions := make(map[string]snapshotQuestion)
+	var section testSection
+	if problem := readSnapshotSection(original.Sections[0], "sections[0]", &section, questions); problem != nil {
+		t.Fatal(problem)
+	}
+	if len(section.Items) != 2 {
+		t.Fatal("для смешанной публикации нужны два размещения")
+	}
+	card.Sections = []testSection{section}
+	old := questions[section.Items[1].QuestionID]
+	next := readmeQuestionV2(t, "text")
+	if !slices.EqualFunc(old.Data.Answers, next.Data.Answers, func(a, b questionAnswer) bool {
+		return a.answerID() == b.answerID()
+	}) {
+		t.Fatal("переход на версию 2 должен сохранить UUID эталонов")
+	}
+	next.ID, next.Revision = old.ID, old.Revision+1
+	questions[next.ID] = next
+	snapshot, problem := assembleTestSnapshot(&card, questions)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	var in testPublishInput
+	if err := json.Unmarshal(examples["mixed-publish"], &in); err != nil {
+		t.Fatal(err)
+	}
+	checkBuilderJSON(t, in, string(examples["mixed-publish"]))
+	publication := testPublication{TestID: card.ID, PublishedBy: answerID1, Version: 2, SourceRevision: card.Revision}
+	if !publication.matchesPublish(card.ID, answerID1, in, builderJSON(t, snapshot)) {
+		t.Fatal("запрос второй публикации не согласован со смешанным снимком")
+	}
+	return readmePreviewSource{snapshot, in.snapshotRevisions}
+}
+
+func TestMixedSnapshotREADME(t *testing.T) {
+	s := readmeMixedPublication(t).snapshot
+	items := s.Sections[0].Items
+	if s.SchemaVersion != 2 || s.GradingEngineVersion != 2 || s.Test.Revision != 7 ||
+		items[0].Question.Data.SchemaVersion != 1 || items[1].Question.Data.SchemaVersion != 2 ||
+		items[1].QuestionRevision != 2 || items[1].PointsSource != "test" || items[1].EffectivePoints != "2.0000" {
+		t.Fatal("после правки вопроса ожидался снимок 2/2 с прежней стоимостью размещения")
+	}
+}
+
 func snapshotFixture(t *testing.T) (*testCard, map[string]snapshotQuestion) {
 	t.Helper()
 	in := checkBuilderInput(t, []byte(builderInputJSON), "")
@@ -209,6 +272,113 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	}
 }
 
+func snapshotJSONV2(t *testing.T, all bool) json.RawMessage {
+	t.Helper()
+	card, questions := snapshotFixture(t)
+	for id, q := range questions {
+		in := questionInput{questionFields: q.questionFields}
+		switch q.Type {
+		case questionGapFill:
+			in.Data = json.RawMessage(gapDocumentV2)
+		case questionNumerical:
+			in.Data = json.RawMessage(numericDocumentV2)
+		default:
+			if !all {
+				continue
+			}
+			// В банке у этих вопросов нет явно заданных новых настроек.
+			q.Data.SchemaVersion = 2
+			in.Data = builderJSON(t, q.Data)
+		}
+		q.Data = checkQuestionValidation(t, in, "", "")
+		questions[id] = q
+	}
+	raw, err := buildTestSnapshot(card, questions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestSnapshotRoundTripV2(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		raw := snapshotJSONV2(t, all)
+		s, problem := parseTestSnapshot(raw)
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		checkBuilderJSON(t, s, string(raw))
+		if s.SchemaVersion != 2 || s.GradingEngineVersion != 2 || s.Test.Data.SchemaVersion != 1 {
+			t.Fatal("неверная версия снимка, алгоритма или документа конструктора")
+		}
+		for _, section := range s.Sections {
+			for _, item := range section.Items {
+				if section.Data.SchemaVersion != 1 || string(item.Data["schema_version"]) != "1" {
+					t.Fatal("изменилась версия документа раздела или размещения")
+				}
+				data := item.Question.Data
+				switch {
+				case item.Question.Type == questionGapFill:
+					checkBuilderJSON(t, data, gapDocumentV2)
+				case item.Question.Type == questionNumerical:
+					checkBuilderJSON(t, data, numericDocumentV2)
+				case all:
+					if data.SchemaVersion != 2 || data.Settings.attemptSettings == nil || data.Settings.MaxAttempts != 1 ||
+						data.Settings.TimeLimitSeconds != nil || data.Hint == nil || data.Feedback.Explanation == nil {
+						t.Fatalf("потеряны начальные настройки %s", item.Question.Type)
+					}
+				default:
+					if data.SchemaVersion != 1 || data.Settings.attemptSettings != nil || data.Hint != nil || data.Feedback.Explanation != nil {
+						t.Fatalf("изменён формат вопроса версии 1 типа %s", item.Question.Type)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestSnapshotRejectsInconsistentComposition(t *testing.T) {
+	const v1 = `"schema_version":1,"grading_engine_version":1`
+	const v2 = `"schema_version":2,"grading_engine_version":2`
+	for _, raw := range [][]byte{
+		bytes.Replace(snapshotJSON(t), []byte(v1), []byte(v2), 1),
+		bytes.Replace(snapshotJSONV2(t, false), []byte(v2), []byte(v1), 1),
+	} {
+		s, problem := parseTestSnapshot(raw)
+		checkTestProblem(t, problem, "test_validation_failed", "schema_version")
+		if s != nil {
+			t.Fatal("вместо отказа выполнена смена версии снимка")
+		}
+	}
+}
+
+func TestSnapshotRejectsDamagedConditions(t *testing.T) {
+	const gap = "sections[0].items[2].question.data."
+	const number = "sections[1].items[0].question.data."
+	raw := snapshotJSONV2(t, false)
+	for _, tc := range []struct{ from, to, field string }{
+		{`"max_attempts":73,`, "", gap + "settings.max_attempts"},
+		{`"max_attempts":73`, `"max_attempts":0`, gap + "settings.max_attempts"},
+		{`,"time_limit_seconds":481`, "", gap + "settings.time_limit_seconds"},
+		{`"max_attempts":3,"time_limit_seconds":null`, `"max_attempts":3`, number + "settings.time_limit_seconds"},
+		{`"hint":"",`, "", number + "hint"},
+		{`,"explanation":""`, "", number + "feedback.explanation"},
+		{`,"operator":"contains"`, "", gap + "answers[0].operator"},
+		{`"operator":"eq"`, `"operator":"gt"`, gap + "answers[1].operator"},
+		{`"operator":"range",`, "", number + "answers[0].operator"},
+		{`"upper_bound":999999999.999999`, `"upper_bound":-24.560002`, number + "answers[0].upper_bound"},
+		{`"operator":"range"`, `"operator":"eq"`, number + "answers[0].upper_bound"},
+		{`"tolerance":0.000007`, `"tolerance":null`, number + "answers[1].tolerance"},
+	} {
+		broken := bytes.Replace(raw, []byte(tc.from), []byte(tc.to), 1)
+		s, problem := parseTestSnapshot(broken)
+		checkTestProblem(t, problem, "test_validation_failed", tc.field)
+		if s != nil {
+			t.Fatalf("получен частичный снимок с ошибкой в %s", tc.field)
+		}
+	}
+}
+
 func TestSnapshotContract(t *testing.T) {
 	raw := snapshotJSON(t)
 	// Проверяем JSON-пути v_tests независимо от тегов внутренней модели Go.
@@ -245,6 +415,12 @@ func TestSnapshotContract(t *testing.T) {
 func TestSnapshotBuildRequiresQuestion(t *testing.T) {
 	card, questions := snapshotFixture(t)
 	id := card.Sections[0].Items[0].QuestionID
+	questions[id].Data.SchemaVersion = 3
+	s, problem := assembleTestSnapshot(card, questions)
+	checkTestProblem(t, problem, "test_validation_failed", builderFirstItem+"question.data.schema_version")
+	if s != nil || problem.QuestionID != id {
+		t.Fatal("неверный результат сборки снимка с неизвестной версией вопроса")
+	}
 	delete(questions, id)
 	if raw, err := buildTestSnapshot(card, questions); err == nil || raw != nil {
 		t.Fatal("вопрос восстановлен из неполных сведений конструктора")
@@ -293,7 +469,9 @@ func TestSnapshotErrorPaths(t *testing.T) {
 
 func TestSnapshotRejectsUnknownVersions(t *testing.T) {
 	for _, tc := range []struct{ raw, code, field string }{
-		{`{"schema_version":2,"grading_engine_version":1,"future":true}`, "test_unsupported_schema_version", "schema_version"},
+		{`{"schema_version":3,"grading_engine_version":1,"future":true}`, "test_unsupported_schema_version", "schema_version"},
+		{`{"schema_version":2,"grading_engine_version":3}`, "test_unsupported_grading_engine_version", "grading_engine_version"},
+		{`{"schema_version":2,"grading_engine_version":1}`, "test_unsupported_grading_engine_version", "grading_engine_version"},
 		{`{"schema_version":1,"grading_engine_version":2}`, "test_unsupported_grading_engine_version", "grading_engine_version"},
 		{`{"schema_version":1,"grading_engine_version":0}`, "test_unsupported_grading_engine_version", "grading_engine_version"},
 		{`{"schema_version":1}`, "test_validation_failed", "grading_engine_version"},
@@ -355,7 +533,8 @@ func TestSnapshotRejectsDamagedDocuments(t *testing.T) {
 		{"custom points", `"effective_points":99999999.9999`, `"effective_points":99999999.99991`},
 		{"points type", `"effective_points":9.8765`, `"effective_points":"9.8765"`},
 		{"question status", `"status":"active"`, `"status":"archive"`},
-		{"question version", `"schema_version":1,"answers"`, `"schema_version":2,"answers"`},
+		{"question version", `"schema_version":1,"answers"`, `"schema_version":3,"answers"`},
+		{"v2 question in v1 snapshot", `"schema_version":1,"answers"`, `"schema_version":2,"answers"`},
 		{"missing feedback", `"feedback":{"correct":"","incorrect":""},`, ""},
 		{"missing feedback text", `"correct":"",`, ""},
 		{"missing shuffle", `"shuffle_answers":true`, ""},

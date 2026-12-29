@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { questionExamples } from './test-publication-fixtures.mjs'
 
 // Все запросы проходят через Firefox и Nginx с cookie текущего контекста.
 export async function request(page, path, options = {}) {
@@ -34,11 +35,8 @@ export function create(page, path, body, key, discard = false) {
 }
 
 export async function prepareBank(page, customize = () => {}) {
-    const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
-    const examples = readme.matchAll(/^```json question\r?\n(.+?)^```\r?$/gms)
     const bank = []
-    for (const [, json] of examples) {
-        const input = JSON.parse(json)
+    for (const input of questionExamples()) {
         customize(input)
         const question = await create(page, 'questions', input)
         assert.equal(question.status, 'active')
@@ -81,6 +79,41 @@ export function revisions(card) {
             question_id: item.question_id, revision: item.question_revision
         }))
     }
+}
+
+export function publishTest(page, card) {
+    return create(page, 'tests/' + card.id + '/publish', {
+        ...revisions(card), expected_published_version: card.published_version
+    }, randomUUID())
+}
+
+// Сверяем все размещения до выборки. Равенство JSONB проверяем в PostgreSQL,
+// чтобы преобразование чисел в JavaScript не скрыло потерю точности.
+export function checkMixedSnapshot(sql, card, version) {
+    const snapshot = JSON.parse(sql(`SELECT data FROM test_versions
+        WHERE test_id = '${card.id}' AND version = ${version}`))
+    assert.equal(snapshot.schema_version, 2)
+    assert.equal(snapshot.grading_engine_version, 2)
+    assert.equal(snapshot.test.revision, card.revision)
+    const items = snapshot.sections.flatMap(s => s.items)
+    const expected = card.sections.flatMap(s => s.items)
+    assert.deepEqual(items.map(i => i.id), expected.map(i => i.id))
+    assert.deepEqual(new Set(items.map(i => i.question.data.schema_version)), new Set([1, 2]))
+    for (const [index, item] of items.entries()) {
+        const source = expected[index]
+        assert.equal(item.question_id, source.question_id)
+        assert.equal(item.question_revision, source.question_revision)
+        assert.equal(item.question.id, source.question_id)
+        assert.equal(item.question.revision, source.question_revision)
+        assert.equal(item.effective_points, source.effective_points)
+    }
+    assert.equal(sql(`SELECT count(*) FROM test_versions v
+        CROSS JOIN LATERAL jsonb_array_elements(v.data->'sections') s
+        CROSS JOIN LATERAL jsonb_array_elements(s->'items') i
+        JOIN questions q ON q.id = (i->>'question_id')::uuid
+        WHERE v.test_id = '${card.id}' AND v.version = ${version}
+          AND q.revision = (i->>'question_revision')::bigint
+          AND q.data = i #> '{question,data}'`), String(expected.length))
 }
 
 export function seedAssignments(sql) {

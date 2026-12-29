@@ -1,0 +1,8 @@
+.root {
+    composes: condition from '../AnswerFields.module.css';
+}
+@container (min-width: 440px) {
+    .root {
+        grid-template-columns: 160px minmax(0, 1fr);
+    }
+}

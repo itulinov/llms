@@ -1,0 +1,20 @@
+.hint {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    color: #214587;
+}
+
+.hint button {
+    background: #edf3ff;
+    color: inherit;
+}
+
+.hint button:hover {
+    background: #dae7ff;
+}
+
+.hint p {
+    padding: 4px 12px;
+    border-left: 3px solid #bdcce1;
+}

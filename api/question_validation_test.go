@@ -10,12 +10,20 @@ import (
 )
 
 func validationInput(kind questionType, answers, extra string) questionInput {
+	return questionWithData(kind, `{"schema_version":1,"answers":[`+answers+`]`+extra+`}`)
+}
+
+func validationInputV2(kind questionType, answers, extra string) questionInput {
+	return questionWithData(kind, `{"schema_version":2,"answers":[`+answers+`]`+extra+`}`)
+}
+
+func questionWithData(kind questionType, raw string) questionInput {
 	content := "  Формулировка\nвопроса  "
 	return questionInput{
 		questionFields: questionFields{
 			Title: "Заголовок", Type: kind, Status: questionActive, Content: &content, DefaultPoints: "1",
 		},
-		Data: json.RawMessage(`{"schema_version":1,"answers":[` + answers + `]` + extra + `}`),
+		Data: json.RawMessage(raw),
 	}
 }
 
@@ -55,8 +63,8 @@ func TestQuestionValidationBase(t *testing.T) {
 		{"type", func(q *questionInput) { q.Type = "other" }, "type", "Неизвестный тип вопроса"},
 		{"status", func(q *questionInput) { q.Status = "closed" }, "status", "Неизвестный статус вопроса"},
 		{"no data", func(q *questionInput) { q.Data = nil }, "data", "Некорректный JSON вопроса"},
-		{"version", func(q *questionInput) { q.Data = json.RawMessage(`{"schema_version":2}`) },
-			"data.schema_version", "Поддерживается только версия 1 документа вопроса"},
+		{"version", func(q *questionInput) { q.Data = json.RawMessage(`{"schema_version":3}`) },
+			"data.schema_version", "Поддерживаются только версии 1 и 2 документа вопроса"},
 		{"structure", func(q *questionInput) {
 			q.Data = json.RawMessage(`{"schema_version":1,"grading":{"trim_spaces":true}}`)
 		},
@@ -270,7 +278,7 @@ func TestQuestionValidationGapFill(t *testing.T) {
 		in := validationInput(questionGapFill, answers, `,"grading":`+tc.grading)
 		if tc.message == "" {
 			data := checkQuestionValidation(t, in, "", "")
-			if data.Answers[1].(*textAnswer).Text != tc.text {
+			if data.Answers[1].(*textCondition).Text != tc.text {
 				t.Fatal("изменён текст эталона")
 			}
 		} else {
@@ -347,6 +355,111 @@ func TestQuestionValidationMissingNumbers(t *testing.T) {
 				t.Fatal("пропущенный допуск должен получить начальное значение 0")
 			}
 		}
+	}
+}
+
+func TestQuestionValidationAttemptSettings(t *testing.T) {
+	const attempts = "Укажите количество попыток целым числом от 1 до 2147483647"
+	const seconds = "Укажите длительность от 1 до 2147483647 целых секунд"
+	for _, in := range questionSamples() {
+		t.Run(string(in.Type), func(t *testing.T) {
+			// Используем заполненные вопросы всех шести типов, чтобы проверить и активацию.
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal(in.Data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			doc["schema_version"] = json.RawMessage("2")
+			switch in.Type {
+			case questionGapFill:
+				doc["answers"] = json.RawMessage(`[{"id":"` + answerID1 + `","operator":"contains","text":"А"}]`)
+			case questionNumerical:
+				doc["answers"] = json.RawMessage(`[{"id":"` + answerID1 + `","operator":"eq","value":0}]`)
+			}
+			for _, tc := range []struct{ settings, field, message string }{
+				{`{}`, "", ""},
+				{`{"max_attempts":1,"time_limit_seconds":null}`, "", ""},
+				{`{"max_attempts":2,"time_limit_seconds":1}`, "", ""},
+				{`{"max_attempts":2147483647,"time_limit_seconds":2147483647}`, "", ""},
+				{`{"max_attempts":null}`, "max_attempts", "Значение null недопустимо"},
+				{`{"max_attempts":-1}`, "max_attempts", attempts},
+				{`{"max_attempts":0}`, "max_attempts", attempts},
+				{`{"max_attempts":2147483648}`, "max_attempts", attempts},
+				{`{"max_attempts":"1"}`, "max_attempts", "Неверный тип значения"},
+				{`{"time_limit_seconds":-1}`, "time_limit_seconds", seconds},
+				{`{"time_limit_seconds":0}`, "time_limit_seconds", seconds},
+				{`{"time_limit_seconds":2147483648}`, "time_limit_seconds", seconds},
+				{`{"time_limit_seconds":1.5}`, "time_limit_seconds", "Неверный тип значения"},
+			} {
+				doc["settings"] = json.RawMessage(tc.settings)
+				in.Data = questionBody(t, doc)
+				field := ""
+				if tc.field != "" {
+					field = "data.settings." + tc.field
+					rejectQuestionData(t, in.Type, string(in.Data), "question_validation_failed", field)
+				}
+				for _, status := range []questionStatus{questionDraft, questionArchive, questionActive} {
+					in.Status = status
+					checkQuestionValidation(t, in, field, tc.message)
+				}
+			}
+		})
+	}
+}
+
+func TestQuestionValidationConditionFields(t *testing.T) {
+	for _, tc := range []struct {
+		kind                  questionType
+		fields, path, message string
+	}{
+		{questionGapFill, `"operator":"eq","text":"А"`, "", ""},
+		{questionGapFill, `"operator":"contains"`, "text", "Заполните текст ответа"},
+		{questionGapFill, `"operator":"eq","text":" \u00a0\n"`, "text", "Заполните текст ответа"},
+		{questionGapFill, `"operator":"eq","text":"\u0085"`, "text", "Заполните текст ответа"},
+		{questionGapFill, `"operator":"eq","text":"\ufeff"`, "", ""},
+		{questionNumerical, `"operator":"gte","value":0`, "", ""},
+		{questionNumerical, `"operator":"gt","value":999999999.999999`, "value", "Нет выполнимых условий в допустимом диапазоне чисел"},
+		{questionNumerical, `"operator":"lt","value":-999999999.999999`, "value", "Нет выполнимых условий в допустимом диапазоне чисел"},
+		{questionNumerical, `"operator":"eq"`, "value", "Заполните числовое значение"},
+		{questionNumerical, `"operator":"gt","value":null`, "value", "Заполните числовое значение"},
+		{questionNumerical, `"operator":"lt","value":null`, "value", "Заполните числовое значение"},
+		{questionNumerical, `"operator":"gte","value":null`, "value", "Заполните числовое значение"},
+		{questionNumerical, `"operator":"lte","value":null`, "value", "Заполните числовое значение"},
+		{questionNumerical, `"operator":"range","value":0,"upper_bound":1`, "", ""},
+		{questionNumerical, `"operator":"range","value":null,"upper_bound":-1`, "value", "Заполните числовое значение"},
+		{questionNumerical, `"operator":"range","value":0`, "upper_bound", "Заполните верхнюю границу"},
+		{questionNumerical, `"operator":"range","value":1,"upper_bound":null`, "upper_bound", "Заполните верхнюю границу"},
+		{questionNumerical, `"operator":"tolerance","value":null,"tolerance":0`, "value", "Заполните числовое значение"},
+		{questionNumerical, `"operator":"tolerance","value":0`, "tolerance", "Заполните допуск"},
+		{questionNumerical, `"operator":"tolerance","value":0,"tolerance":null`, "tolerance", "Заполните допуск"},
+	} {
+		in := validationInputV2(tc.kind, `{"id":"`+answerID1+`",`+tc.fields+`}`, "")
+		for _, status := range []questionStatus{questionDraft, questionArchive, questionActive} {
+			in.Status = status
+			if status == questionActive && tc.path != "" {
+				checkQuestionValidation(t, in, "data.answers[0]."+tc.path, tc.message)
+				continue
+			}
+			data := checkQuestionValidation(t, in, "", "")
+			if data.SchemaVersion != 2 || data.Answers[0].answerID() != answerID1 {
+				t.Fatal("изменились версия документа или UUID эталона")
+			}
+		}
+	}
+}
+
+func TestQuestionNumericalAlternatives(t *testing.T) {
+	const impossible = `{"id":"` + answerID1 + `","operator":"gt","value":999999999.999999},
+		{"id":"` + answerID2 + `","operator":"lt","value":-999999999.999999}`
+	in := validationInputV2(questionNumerical, impossible, "")
+	checkQuestionValidation(t, in, "data.answers[0].value", "Нет выполнимых условий в допустимом диапазоне чисел")
+	for _, condition := range []string{
+		`"operator":"gt","value":999999999.999998`,
+		`"operator":"lt","value":-999999999.999998`,
+		`"operator":"gte","value":999999999.999999`,
+		`"operator":"lte","value":-999999999.999999`,
+	} {
+		answers := impossible + `,{"id":"` + answerID3 + `",` + condition + `}`
+		checkQuestionValidation(t, validationInputV2(questionNumerical, answers, ""), "", "")
 	}
 }
 

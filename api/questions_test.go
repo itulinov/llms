@@ -112,11 +112,14 @@ func questionRequest(handler http.Handler, method, path, body string) *httptest.
 }
 
 func TestQuestionHTTPPermissions(t *testing.T) {
+	v2 := questionWithData(questionGapFill, gapDocumentV2)
 	for _, route := range []struct{ method, path, body string }{
 		{"GET", "/admin/questions", ""},
 		{"GET", questionURL, ""},
 		{"POST", "/admin/questions", draftRequest},
 		{"PUT", questionURL, updateRequest},
+		{"POST", questionsPath, string(questionBody(t, v2))},
+		{"PUT", questionURL, string(questionBody(t, questionUpdateInput{questionInput: v2, Revision: 7}))},
 		{"GET", questionURL + "/tests", ""},
 	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
@@ -197,7 +200,7 @@ func TestQuestionHTTPCreateValidation(t *testing.T) {
 		{replace("multiple_choice", "unknown"), "question_invalid_type", "type"},
 		{replace("draft", "closed"), "question_invalid_status", "status"},
 		{replace("draft", "active"), invalid, "content"},
-		{replace(`"schema_version":1`, `"schema_version":2`), "question_unsupported_schema_version", "data.schema_version"},
+		{replace(`"schema_version":1`, `"schema_version":3`), "question_unsupported_schema_version", "data.schema_version"},
 		{replace(`"schema_version":1`, `"schema_version":1,"answers":[{}]`), invalid, "data.answers[0].id"},
 		{replace(`"schema_version":1`, `"schema_version":1,"comment":"\u0000"`), invalid, "data.comment"},
 		{replace(`"schema_version":1`, `"schema_version":1,"extra":false`), invalid, "data.extra"},
@@ -211,6 +214,39 @@ func TestQuestionHTTPCreateValidation(t *testing.T) {
 		body := replace("{", `{"`+field+`":null,`)
 		w := questionRequest(handler, "POST", "/admin/questions", body)
 		checkQuestionHTTPError(t, w, 400, invalid, field)
+	}
+}
+
+func TestQuestionHTTPValidationV2(t *testing.T) {
+	for _, tc := range []struct {
+		kind        questionType
+		status      questionStatus
+		data, field string
+	}{
+		{questionMultipleChoice, questionDraft, `{"schema_version":2,"settings":{"max_attempts":0}}`, "settings.max_attempts"},
+		{questionMatchItem, questionArchive, `{"schema_version":2,"settings":{"time_limit_seconds":2147483648}}`, "settings.time_limit_seconds"},
+		{questionGapFill, questionActive, `{"schema_version":2,"answers":[
+			{"id":"` + answerID1 + `","operator":"contains","text":" Книг "},
+			{"id":"` + answerID2 + `","operator":"contains","text":"КНИГ"}]}`, "answers[1].text"},
+		{questionNumerical, questionActive, `{"schema_version":2,"answers":[
+			{"id":"` + answerID1 + `","operator":"tolerance","value":0,"tolerance":null}]}`, "answers[0].tolerance"},
+		{questionNumerical, questionDraft, `{"schema_version":2,"answers":[
+			{"id":"` + answerID1 + `","operator":"range","value":2,"upper_bound":1}]}`, "answers[0].upper_bound"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			in := questionWithData(tc.kind, tc.data)
+			in.Status = tc.status
+			store := questionForUpdate(t, questionDraft, 0)
+			handler := questionTestHandler(store, nil)
+			w := questionRequest(handler, "POST", questionsPath, string(questionBody(t, in)))
+			checkQuestionHTTPError(t, w, 400, "question_validation_failed", "data."+tc.field)
+			update := questionUpdateInput{questionInput: in, Revision: 7}
+			w = questionRequest(handler, "PUT", questionURL, string(questionBody(t, update)))
+			checkQuestionHTTPError(t, w, 400, "question_validation_failed", "data."+tc.field)
+			if store.card.Revision != 7 || store.card.Title != "Исходный" || store.card.Status != questionDraft {
+				t.Fatal("Отклонённый запрос изменил исходную карточку")
+			}
+		})
 	}
 }
 
@@ -252,6 +288,39 @@ func TestQuestionHTTPCreateAndRead(t *testing.T) {
 	}
 }
 
+func TestQuestionHTTPVersionChange(t *testing.T) {
+	store := &fakeQuestionStore{}
+	handler := questionTestHandler(store, nil)
+	post := questionWithData(questionGapFill, gapDocumentV2)
+	w := questionRequest(handler, "POST", questionsPath, string(questionBody(t, post)))
+	created := questionResult[savedQuestion](t, w, 201)
+	checkQuestionJSON(t, created.Data, gapDocumentV2)
+	checkQuestionResponse(t, questionRequest(handler, "GET", questionURL, ""), 200, w.Body.String())
+
+	put := func(in questionUpdateInput) *httptest.ResponseRecorder {
+		t.Helper()
+		return questionRequest(handler, "PUT", questionURL, string(questionBody(t, in)))
+	}
+	change := questionUpdateInput{questionInput: questionWithData(questionNumerical, numericDocumentV2), Revision: created.Revision}
+	w = put(change)
+	updated := questionResult[savedQuestion](t, w, 200)
+	checkQuestionJSON(t, updated.Data, numericDocumentV2)
+	if updated.Revision != 2 || updated.Type != questionNumerical || updated.AnswersCount != 2 {
+		t.Fatal("При смене типа потеряны данные вопроса")
+	}
+
+	// Старый клиент пытается перезаписать документ, одновременно меняя тип и статус.
+	old := questionUpdateInput{questionInput: validationInput(questionMultipleChoice, "", ""), Revision: created.Revision}
+	old.Status = questionArchive
+	checkQuestionResponse(t, put(old), 409, `{"error":"question_revision_conflict"}`)
+	old.Revision = updated.Revision
+	checkQuestionHTTPError(t, put(old), 400, "question_validation_failed", "data.schema_version")
+	if store.locks != 0 {
+		t.Fatal("Отклонённая смена версии заблокировала размещения")
+	}
+	checkQuestionResponse(t, questionRequest(handler, "GET", questionURL, ""), 200, w.Body.String())
+}
+
 func TestQuestionHTTPList(t *testing.T) {
 	store := &fakeQuestionStore{page: questionPage{Items: []questionListItem{{
 		ID: answerID1, Title: "Название", Type: questionGapFill, Status: questionArchive,
@@ -280,7 +349,7 @@ func TestQuestionHTTPStoreErrors(t *testing.T) {
 	w = questionRequest(handler, "PUT", questionURL, updateRequest)
 	checkQuestionHTTPError(t, w, 404, "question_not_found", "id")
 
-	_, problem := parseQuestionData(questionGapFill, []byte(`{"schema_version":2}`))
+	_, problem := parseQuestionData(questionGapFill, []byte(`{"schema_version":3}`))
 	store.err = problem
 	w = questionRequest(handler, "GET", questionURL, "")
 	checkQuestionHTTPError(t, w, 400, "question_unsupported_schema_version", "data.schema_version")
@@ -379,7 +448,7 @@ func TestQuestionHTTPUpdateValidationOrder(t *testing.T) {
 	handler := questionTestHandler(store, nil)
 	body := strings.Replace(updateRequest, "active", "archive", 1)
 	body = strings.Replace(body, "Столица", " ", 1)
-	store.card.Data.SchemaVersion = 2
+	store.card.Data.SchemaVersion = 3
 	w := questionRequest(handler, "PUT", questionURL, strings.Replace(body, `"revision":7`, `"revision":6`, 1))
 	checkQuestionResponse(t, w, 409, `{"error":"question_revision_conflict"}`)
 	w = questionRequest(handler, "PUT", questionURL, body)

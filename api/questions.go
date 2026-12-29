@@ -266,7 +266,7 @@ func scanQuestion(row pgx.Row) (*questionCard, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, problem := parseQuestionData(card.Type, raw)
+	data, problem := readStoredQuestionData(card.Type, card.Status, raw)
 	if problem != nil {
 		return nil, problem
 	}
@@ -351,12 +351,16 @@ func (current lockedQuestion) prepareUpdate(in questionUpdateInput, lockTests fu
 		return nil, errQuestionRevisionConflict
 	}
 	// Проверяем сохранённый документ по прежнему типу даже при смене типа.
-	if _, problem := parseQuestionData(current.Type, current.Data); problem != nil {
+	saved, problem := readStoredQuestionData(current.Type, current.Status, current.Data)
+	if problem != nil {
 		return nil, problem
 	}
 	data, problem := validateQuestion(in.questionInput)
 	if problem != nil {
 		return nil, problem
+	}
+	if data.SchemaVersion < saved.SchemaVersion {
+		return nil, invalidQuestionField("data.schema_version", "Нельзя понизить версию сохранённого документа вопроса")
 	}
 	if current.Status == questionActive && (in.Status == questionDraft || in.Status == questionArchive) {
 		count, err := lockTests()

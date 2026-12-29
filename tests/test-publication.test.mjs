@@ -155,6 +155,29 @@ test('README согласует выпуск, историю и восстано
     assert.deepEqual(calls[4].body, player.start)
 })
 
+test('README согласует смешанную публикацию и запуск с Admin', async t => {
+    const { publication: examples, preview: player } = readmeExamples()
+    const original = readmeTest(examples)
+    const saved = publishedTest(original)
+    const second = saved.sections[0].items[1]
+    second.question_revision += 1
+    saved.has_changed_questions = true
+    saved.changed_questions_count = 1
+    const { replies, calls, run } = setup(t, saved)
+    const issued = publication(saved, 2)
+    const latest = publishedTest(saved, 2)
+    const response = Response.json(issued, { status: 201 })
+    const refreshed = Response.json(latest)
+    const started = Response.json(player.state)
+    replies.push(response, refreshed, started)
+    const published = await run('publish')
+    assert.equal(published, true)
+    assert.deepEqual(calls[0].body, examples['mixed-publish'])
+    const opened = await run('preview')
+    assert.equal(opened, true)
+    assert.deepEqual(calls[2].body, player['mixed-start'])
+})
+
 test('README описывает конфликты редакций и последней версии', async t => {
     const { publication: examples } = readmeExamples()
     const saved = readmeTest(examples)
@@ -253,6 +276,43 @@ test('Предпросмотр использует UUID и редакции п�
         action: 'start', revision: record.revision, question_revisions: expected
     })
     assert.deepEqual(previews, [started])
+})
+
+test('Для отсчёта берётся только время подготовки варианта', async t => {
+    const { saved, replies, run, previews } = setup(t)
+    const start = preview(saved)
+    for (const timing of ['proxy;dur=200, preview;dur=4000, db;dur=100',
+        'preview;dur=-20', 'proxy;dur=500', 'preview;dur=1000ms']) {
+        const headers = { 'Server-Timing': timing }
+        replies.push(Response.json(start, { headers }))
+        assert.equal(await run('preview'), true)
+    }
+    assert.deepEqual(previews, [
+        { ...start, preparationMs: 4000 }, start, start, start
+    ])
+})
+
+test('Перед запуском проверяются попытки и срок вопроса', async t => {
+    const { saved, replies, run, errors, previews, calls } = setup(t)
+    const start = preview(saved)
+    start.question_deadline = '2026-12-29T10:01:00Z'
+    Object.assign(start.state.question, { max_attempts: 2, hint: 'Подсказка' })
+    Object.assign(start.state, {
+        attempts_used: 0, attempts_remaining: 2, answer_locked: false,
+        time_expired: false, section_expired: [false]
+    })
+    for (const change of [{ attempts_remaining: 1 }, { time_expired: true }]) {
+        const state = { ...start.state, ...change }
+        replies.push(Response.json({ ...start, state }))
+        assert.equal(await run('preview'), false)
+        assert.match(errors.at(-1).message, /предпросмотра/)
+        assert.deepEqual(previews, [])
+    }
+    replies.push(Response.json(start))
+    assert.equal(await run('preview'), true)
+    assert.deepEqual(previews, [start])
+    const actions = calls.map(call => call.body.action)
+    assert.deepEqual(actions, ['start', 'start', 'start'])
 })
 
 test('После обратного обмена тип и редакция берутся из обновлённого банка',

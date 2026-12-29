@@ -1,0 +1,35 @@
+.expired {
+    color: #8a4007;
+    background: #fff4e5;
+    padding: 12px 16px;
+    border-radius: 8px;
+}
+
+.attempts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: 8px;
+    background: #f0f5ff;
+    color: #435b7e;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+}
+
+.attempts strong {
+    color: #214587;
+    font-size: 16px;
+}
+
+.attempts button:disabled {
+    cursor: default;
+}
+
+@media (max-width: 560px) {
+    .attempts button {
+        width: 100%;
+    }
+}

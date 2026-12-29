@@ -16,7 +16,8 @@ export default function AnswerBlock(props) {
     const checked = !labels.warning && answer.is_correct
 
     return (
-        <div className={styles.block} role="group" aria-label={name}>
+        <div className={styles.block} role="group" aria-label={name}
+            data-answer-index={index}>
             <div className={styles.header}>
                 <span className={styles.position}>{position}.</span>
                 <AnswerChoice control={labels.control} checked={checked}

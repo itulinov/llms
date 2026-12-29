@@ -30,13 +30,23 @@ type gradedAnswer struct {
 	answer  *testAnswer
 	correct *bool
 	score   int64
+	// Заполняются при приёме явной попытки вместе с последней оценкой.
+	attemptsUsed int
+	answerLocked bool
+}
+
+func (item *variantItem) checkItemID(itemID string) *testError {
+	if !questionUUID.MatchString(itemID) || !strings.EqualFold(itemID, item.source.ID) {
+		return invalidTestField("item_id", "Укажите UUID текущего размещения")
+	}
+	return nil
 }
 
 // Текущее размещение выбирает сервер. Даже для пропуска проверяем item_id.
 // При ошибке вызывающий код не получает нового состояния ответа.
 func gradeTestAnswer(item *variantItem, itemID string, raw json.RawMessage) (*gradedAnswer, *testError) {
-	if !questionUUID.MatchString(itemID) || !strings.EqualFold(itemID, item.source.ID) {
-		return nil, invalidTestField("item_id", "Укажите UUID текущего размещения")
+	if problem := item.checkItemID(itemID); problem != nil {
+		return nil, problem
 	}
 	if !utf8.Valid(raw) || !json.Valid(raw) {
 		return nil, invalidTestField("answer", "Некорректный JSON ответа")
@@ -138,30 +148,20 @@ func (a *testAnswer) check(item *variantItem) (bool, *testError) {
 	case questionMultipleChoice, questionMultipleResponse:
 		return a.checkChoice(item)
 	case questionGapFill:
-		if strings.TrimSpace(a.Text) == "" {
+		actual := data.Grading.normalizeText(a.Text)
+		if actual == "" {
 			return false, invalidTestField("answer.text", "Введите текст ответа")
 		}
-		key := func(text string) string {
-			if *data.Grading.TrimSpaces {
-				text = strings.TrimSpace(text)
-			}
-			if !*data.Grading.CaseSensitive {
-				text = questionCaseFold.String(text)
-			}
-			return text
-		}
-		actual := key(a.Text)
 		for _, answer := range data.Answers {
-			if actual == key(answer.(*textAnswer).Text) {
+			condition := answer.(*textCondition)
+			expected := data.Grading.normalizeText(condition.Text)
+			if condition.Operator.matches(actual, expected) {
 				return true, nil
 			}
 		}
 	case questionNumerical:
 		for _, answer := range data.Answers {
-			n := answer.(*numericalAnswer)
-			// Разность двух questionDecimal по модулю меньше 2 × 10¹⁵.
-			delta := *a.Value - *n.Value
-			if -*n.Tolerance <= delta && delta <= *n.Tolerance {
+			if answer.(*numericalAnswer).matches(*a.Value) {
 				return true, nil
 			}
 		}

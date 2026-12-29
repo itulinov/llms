@@ -3,7 +3,12 @@ import { parseTestJSON } from './numbers.js'
 import { checkPreviewResult, checkPreviewStart } from './testResponse.js'
 
 export function getPreviewActions() {
-    return { move: 'move', finish: 'finish', state: 'state' }
+    return {
+        attempt: 'attempt',
+        move: 'move',
+        finish: 'finish',
+        state: 'state'
+    }
 }
 
 // Проверяем состояние до замены локального ответа. После истечения времени
@@ -36,12 +41,16 @@ export async function readPreview(session, previous) {
 
 export async function submitPreview(session, previous, body) {
     const { path, signal } = session
+    const actions = getPreviewActions()
     try {
         const options = { parse: parseTestJSON }
         const data = await structureApi(path, 'POST', body, signal, options)
         signal.throwIfAborted()
         checkResponse(data, previous, session)
-        if (data.state_version > previous.state_version) {
+        const accepted = body.action !== actions.attempt ||
+            data.state?.question.item_id === body.item_id &&
+            data.state.attempts_used === previous.state.attempts_used + 1
+        if (accepted && data.state_version > previous.state_version) {
             return data
         }
     } catch (problem) {
@@ -50,39 +59,76 @@ export async function submitPreview(session, previous, body) {
             throw problem
         }
     }
-    // Не повторяем переход после обрыва связи или конфликта с таймером.
+    // После обрыва или конфликта сверяем состояние без повторной отправки.
     return readPreview(session, previous)
 }
 
-export function getTransition(response, answer, position) {
+function currentItem(response) {
     const { preview_id, state_version, state } = response
     const item_id = state.question.item_id
-    const current = { preview_id, state_version, item_id, answer }
-    const actions = getPreviewActions()
-    if (position) {
-        const body = { ...current, action: actions.move, position }
-        return { body }
-    }
+    return { preview_id, state_version, item_id }
+}
 
-    const last = state.section_number === state.sections_count
-    const body = last
-        ? { ...current, action: actions.finish }
-        : { ...current, action: actions.move, next_section: true }
+export function getAttempt(response, answer) {
+    const { state } = response
+    const limit = state.question.max_attempts ?? 1
+    if (limit <= 1 || state.answer_locked) {
+        throw new Error('Отправка попытки недоступна.')
+    }
+    if (!answer) {
+        throw new Error('Сначала укажите ответ.')
+    }
+    const actions = getPreviewActions()
+    const current = currentItem(response)
+    return { ...current, action: actions.attempt, answer }
+}
+
+export function savesOnMove(state) {
+    return !state.answer_locked && (state.question?.max_attempts ?? 1) === 1
+}
+
+function missingAnswers(state, answer, last) {
     const flags = state.section_answered
     const empty = flags.filter(value => !value)
     const missing = last
         ? state.questions_count - state.answered_count
         : empty.length
+    // При отдельной отправке null оставляет последний принятый ответ.
+    if (!savesOnMove(state)) {
+        return missing
+    }
     const before = flags[state.position - 1] ? 1 : 0
-    const count = missing + before - (answer ? 1 : 0)
-    if (!count) {
+    return missing + before - (answer ? 1 : 0)
+}
+
+export function getTransition(response, input, position, discard = false) {
+    const { state } = response
+    const actions = getPreviewActions()
+    const current = currentItem(response)
+    const answer = savesOnMove(state) ? input : null
+    const last = state.section_number === state.sections_count
+    const end = last
+        ? { action: actions.finish }
+        : { action: actions.move, next_section: true }
+    const target = position ? { action: actions.move, position } : end
+    const body = { ...current, ...target, answer }
+    const count = position ? 0 : missingAnswers(state, answer, last)
+    if (!count && !discard) {
         return { body }
     }
 
-    const confirm = last ? 'Завершить тест' : 'Завершить раздел'
-    const title = confirm + '?'
-    const message = 'Вопросов без ответа — ' + count +
-        '. Вернуться к ним будет нельзя.'
+    const finish = last ? 'Завершить тест' : 'Завершить раздел'
+    const confirm = position ? 'Перейти' : finish
+    const title = position ? 'Перейти без отправки ответа?' : finish + '?'
+    const warning = discard
+        ? 'Неотправленные изменения ответа будут потеряны.'
+        : ''
+    const skipped = count
+        ? 'Вопросов без ответа — ' + count + '. Вернуться к ним будет нельзя.'
+        : ''
+    const message = warning && skipped
+        ? warning + ' ' + skipped
+        : warning || skipped
     return { body, prompt: { title, message, confirm } }
 }
 
@@ -90,16 +136,23 @@ function getModes() {
     return { free: 'free', sequential: 'sequential' }
 }
 
-export function getNavigation(state, answered) {
+export function getNavigation(state, input) {
     const { navigation, position, section_answered: flags } = state
     const { allow_skip, allow_back, mode } = navigation
     const modes = getModes()
+    const expired = state.section_expired ?? []
+    const save = savesOnMove(state)
+    const answered = save ? input : flags[position - 1]
+    const canAdvance = answered || Boolean(state.time_expired)
+    const canSkip = allow_skip && (save || !canAdvance)
     const last = state.section_number === state.sections_count
     const label = last ? 'Завершить тест' : 'Завершить раздел'
     const back = allow_back && position > 1 ? position - 1 : null
     const next = position < flags.length ? position + 1 : null
-    const blocked = !allow_skip && !answered
-    const firstGap = flags.findIndex((value, i) => !value && i + 1 !== position)
+    const blocked = !allow_skip && !canAdvance
+    const firstGap = flags.findIndex((value, i) => {
+        return !value && !expired[i] && i + 1 !== position
+    })
     const limit = allow_skip || firstGap < 0 ? flags.length : firstGap + 1
     const canFinish = allow_skip || firstGap < 0
     const positions = mode === modes.free ? flags.map((value, index) => {
@@ -107,13 +160,57 @@ export function getNavigation(state, answered) {
         const current = number === position
         const forbidden = number < position && !allow_back || number > limit
         const disabled = current || blocked || forbidden
-        return { number, current, disabled, answered: value }
+        const timedOut = expired[index]
+        return { number, current, disabled, answered: value, timedOut }
     }) : []
-    return { back, next, blocked, allow_skip, canFinish, label, positions }
+    return {
+        back, next, blocked, canSkip, canAdvance, canFinish, label, positions
+    }
 }
 
-// Отсчитываем от серверного времени монотонным таймером браузера.
-// Даже если показ таймера выключен, на границе запрашиваем state.
+// API выдаёт срок только текущей позиции, но истечение любого срока
+// в разделе меняет state_version. Первым держим ближайший из остальных.
+export function getOtherDeadlines(previous, response) {
+    const { state } = response
+    if (!previous?.state || !state ||
+        previous.preview_id !== response.preview_id ||
+        previous.state.section_number !== state.section_number) {
+        return []
+    }
+
+    const { position, time_expired } = previous.state
+    const deadline = previous.question_deadline
+    const known = previous.otherDeadlines ?? []
+    const timers = deadline && !time_expired
+        ? [...known, { position, deadline }]
+        : known
+    const active = timers.filter(timer => timer.position !== state.position &&
+        !state.section_expired?.[timer.position - 1])
+    return active.sort((a, b) => Date.parse(a.deadline) - Date.parse(b.deadline))
+}
+
+// server_time получен между отправкой запроса и чтением ответа. До
+// первой сверки берём самое раннее возможное начало, чтобы задержка
+// доставки start не продлила время ввода даже на часть лимита.
+export function getTimerOrigin(previous, response, sentAt, receivedAt) {
+    if (!response.state) {
+        return receivedAt
+    }
+
+    if (!previous?.state) {
+        const prepared = sentAt + (response.preparationMs ?? 0)
+        return Math.min(receivedAt, prepared)
+    }
+
+    // Уточняем начало по каждому ответу, включая state той же версии.
+    // Если подготовка снимка заняла часть интервала, новый server_time
+    // не мог наступить раньше отправки текущего запроса.
+    const before = Date.parse(previous.server_time)
+    const elapsed = Date.parse(response.server_time) - before
+    const earliest = Math.max(sentAt, previous.timerOrigin + elapsed)
+    return Math.min(receivedAt, earliest)
+}
+
 export function getRemaining(response, elapsed) {
     const now = Date.parse(response.server_time) + elapsed
     function remaining(deadline) {
@@ -126,8 +223,12 @@ export function getRemaining(response, elapsed) {
     }
     const test = remaining(response.test_deadline)
     const section = remaining(response.section_deadline)
-    const expired = test === 0 || section === 0
-    return { test, section, expired }
+    const question = remaining(response.question_deadline)
+    // Сервер возвращает прежний срок и после блокировки вопроса.
+    const due = question === 0 && !response.state?.time_expired
+    const other = remaining(response.otherDeadlines?.[0]?.deadline)
+    const expired = test === 0 || section === 0 || due || other === 0
+    return { test, section, question, expired }
 }
 
 function digits(number) {

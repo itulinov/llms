@@ -1,25 +1,20 @@
 import React from "react"
-import Input from '../../../Input'
 import { getQuestionTypes } from '../../answers'
+import NumericCondition from './NumericCondition'
+import TextCondition from './TextCondition'
 import styles from './AnswerFields.module.css'
 
 export default function AnswerFields({ type, answer, textLabel, onChange }) {
     const types = getQuestionTypes()
-    if (type === types.numerical) {
+    if (type === types.gap) {
         return (
-            <div className={styles.pair}>
-                <label>
-                    Значение
-                    <Input name="value" type="text" inputMode="decimal"
-                        value={answer.value} onChange={onChange} />
-                </label>
-                <label>
-                    Допустимое отклонение
-                    <Input name="tolerance" type="text" inputMode="decimal"
-                        value={answer.tolerance} onChange={onChange} />
-                </label>
-            </div>
+            <TextCondition answer={answer} textLabel={textLabel}
+                onChange={onChange} />
         )
+    }
+
+    if (type === types.numerical) {
+        return <NumericCondition answer={answer} onChange={onChange} />
     }
 
     if (type === types.match) {

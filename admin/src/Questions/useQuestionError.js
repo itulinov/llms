@@ -1,11 +1,11 @@
-import { useCardError } from '../RecordCard/useCardError'
+import { useCardError } from '../RecordCard/useCardError.js'
 
 function findField(form, field) {
     const answer = /^data\.answers\[(\d+)\](?:\.(\w+)(?:\.\w+)?)?$/.exec(field)
     if (answer) {
-        const rows = form.querySelectorAll('[role="group"]')
-        const row = rows[answer[1]]
-        const input = row?.querySelector('[name="' + answer[2] + '"]')
+        const [, index, name] = answer
+        const row = form.querySelector('[data-answer-index="' + index + '"]')
+        const input = name && row?.querySelector('[name="' + name + '"]')
         const first = row?.querySelector('textarea, input[type="text"]')
         return input ?? first ?? form.querySelector('[data-field="answers"]')
     }

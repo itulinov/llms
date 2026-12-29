@@ -4,18 +4,26 @@ import { createElement } from '../admin/node_modules/react/index.js'
 import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
 import {
     formatTime,
+    getAttempt,
     getNavigation,
+    getOtherDeadlines,
     getRemaining,
+    getTimerOrigin,
     getTransition,
     readPreview,
     submitPreview
 } from '../admin/src/Tests/preview.js'
-import { checkPreviewStart } from '../admin/src/Tests/testResponse.js'
+import {
+    checkPreviewResult,
+    checkPreviewStart
+} from '../admin/src/Tests/testResponse.js'
 import {
     changePair,
     getAnswerByType,
+    getAttemptMessageByState,
     getDraftByType,
     getEditorByType,
+    hasDraftChanges,
     hasInput,
     moveOption,
     toggleOption
@@ -80,6 +88,46 @@ test('README согласует выдачу, переходы и разбор �
     })
 })
 
+test('README согласует повторную попытку, срок ответа и разбор', () => {
+    const { publication, preview: examples } = readmeExamples()
+    const record = readmeTest(publication)
+    const first = examples['retry-state']
+    const { attempt, retry, expired } = examples
+    checkPreviewStart(first, record)
+    assert.deepEqual(first.state.answer, attempt.answer)
+    assert.equal(first.state_version, attempt.state_version + 1)
+    assert.equal(first.state.attempts_used, 1)
+    assert.equal(first.state.attempts_remaining, 2)
+    const message = getAttemptMessageByState(first.state)
+    assert.equal(message, 'Можно ответить ещё раз.')
+    const body = getAttempt(first, { text: ' КИЛОМЕТР ' })
+    assert.deepEqual(body, retry)
+    const remaining = getRemaining(first, 0)
+    assert.equal(remaining.question, 25)
+    const boundary = getRemaining(first, 25000)
+    assert.equal(boundary.expired, true)
+
+    checkPreviewStart(expired, record)
+    assert.equal(expired.server_time, first.question_deadline)
+    assert.equal(expired.state.time_expired, true)
+    assert.deepEqual(expired.state.answer, first.state.answer)
+    assert.equal(expired.state.attempts_used, 1)
+    assert.throws(() => getAttempt(expired, retry.answer), /недоступна/)
+    const navigation = getNavigation(expired.state, false)
+    assert.equal(navigation.canFinish, true)
+    const finish = getTransition(expired, retry.answer, null)
+    assert.deepEqual(finish.body, examples['mixed-finish'])
+
+    const review = examples['mixed-review']
+    const { result } = examples.result
+    result.sections[0].review[1] = review
+    checkPreviewResult(result)
+    assert.deepEqual(review.answer, retry.answer)
+    const rendered = getReview(review)
+    assert.equal(rendered.outcome, 'Верно')
+    assert.deepEqual(rendered.conditions, ['Содержит «метр»', 'Равно «м»'])
+})
+
 test('README сохраняет ответы всех шести редакторов при возврате', () => {
     const { preview: examples } = readmeExamples()
     const answers = Object.entries(examples.answers)
@@ -140,6 +188,31 @@ test('Текст сохраняет пробелы, числовой ввод о
     assert.throws(() => getAnswerByType(numeric, { value: '-' }))
 })
 
+test('Ввод и разбор используют тот же набор пробельных символов, что Go', () => {
+    const type = 'gap_fill'
+    const question = { item_id: 'text', content: 'Текст', type }
+    for (const [text, empty] of [['\u0085', true], ['\ufeff', false]]) {
+        const draft = { text }
+        assert.equal(hasInput(draft), !empty)
+        assert.equal(getAnswerByType(question, draft), empty ? null : draft)
+        const solution = reviewResult({
+            ...question, answer: null, is_correct: null,
+            correct_conditions: [{ operator: 'eq', text }]
+        })
+        const submitted = reviewResult({
+            ...question, answer: draft, is_correct: false,
+            correct_conditions: [{ operator: 'eq', text: 'пример' }]
+        })
+        if (empty) {
+            assert.throws(() => checkPreviewResult(solution), /результат/)
+            assert.throws(() => checkPreviewResult(submitted), /результат/)
+        } else {
+            checkPreviewResult(solution)
+            checkPreviewResult(submitted)
+        }
+    }
+})
+
 test('Повторяющийся текст соответствий не заменяет идентификаторы', () => {
     const match = { type: 'match_item', left, right }
     assert.equal(getEditorByType(match, {}, {}).rows, left)
@@ -168,6 +241,176 @@ test('Ранжирование сохраняет выданный порядо�
     const editor = getEditorByType(question, restored, {})
     assert.deepEqual(editor.rows, [options[1], options[0]])
     assert.equal(getAnswerTextByType(question, answer), 'Б → А')
+})
+
+function withAttempts(data, used = 0, locked = used === 3) {
+    const { state } = data
+    return {
+        ...data,
+        state_version: data.state_version + used,
+        state: {
+            ...state,
+            question: { ...state.question, max_attempts: 3 },
+            attempts_used: used, attempts_remaining: 3 - used,
+            answer_locked: locked, answer: used ? { option_id: 'one' } : null,
+            section_answered: [used > 0], answered_count: used ? 1 : 0
+        }
+    }
+}
+
+test('Счётчики попыток, блокировка и принятый ответ согласованы', () => {
+    const record = savedTest()
+    const data = preview(record)
+    const single = { option_id: 'one' }
+    assert.throws(() => getAttempt(data, single), /недоступна/)
+    const start = withAttempts(data)
+    const retry = withAttempts(data, 1)
+    const locked = withAttempts(data, 2, true)
+    const exhausted = withAttempts(data, 3)
+    for (const response of [start, retry, locked, exhausted]) {
+        checkPreviewStart(response, record)
+    }
+    assert.equal(getAttemptMessageByState(start.state), '')
+    assert.match(getAttemptMessageByState(retry.state), /ещё раз/)
+    assert.match(getAttemptMessageByState(locked.state), /изменить нельзя/)
+    assert.match(getAttemptMessageByState(exhausted.state), /исчерпаны/)
+    assert.throws(() => getAttempt(start, null), /укажите ответ/)
+    assert.throws(() => getAttempt(locked, single), /недоступна/)
+    assert.throws(() => getAttempt(exhausted, single), /недоступна/)
+    const { state } = retry
+    for (const patch of [
+        { attempts_used: undefined }, { attempts_remaining: null },
+        { attempts_remaining: 3 }, { attempts_used: -1, attempts_remaining: 4 },
+        { attempts_used: 1.5, attempts_remaining: 1.5 },
+        { attempts_used: 4, attempts_remaining: -1, answer_locked: true },
+        { answer_locked: 1 }, { answer_locked: undefined }, { answer: null },
+        { section_answered: [false] }, { section_expired: [] },
+        { section_expired: ['нет'] }, { time_expired: 'нет' },
+        { time_expired: true, section_expired: [true] },
+        { question: data.state.question },
+        { question: { ...state.question, max_attempts: 2147483648 } },
+        { ...start.state, answer_locked: true },
+        { ...exhausted.state, answer_locked: false }
+    ]) {
+        const invalid = { ...retry, state: { ...state, ...patch } }
+        assert.throws(() => checkPreviewStart(invalid, record), /предпросмотра/)
+    }
+})
+
+test('После попытки принимается только ответ для выданного редактора', () => {
+    const record = savedTest()
+    const item = record.sections[0].items[0]
+    const data = withAttempts(preview(record), 1)
+    const pairs = [
+        { left_id: 'x', right_id: 'a' }, { left_id: 'y', right_id: 'b' }
+    ]
+    for (const [type, fields, answer, invalid] of [
+        ['multiple_choice', { options }, { option_id: 'b' }, { option_id: 'c' }],
+        ['multiple_response', { options }, { option_ids: ['b'] },
+            { option_ids: ['b', 'b'] }],
+        ['gap_fill', {}, { text: 'текст' }, { text: 1 }],
+        ['numerical_fill_in_blank', {}, { value: 0 }, { value: '0' }],
+        ['match_item', { left, right }, { pairs }, { pairs: [pairs[0]] }],
+        ['order', { options }, { ordered_ids: ['b', 'a'] },
+            { ordered_ids: ['b'] }]
+    ]) {
+        item.question_type = type
+        const question = {
+            item_id: item.id, content: 'Вопрос', type, max_attempts: 3, ...fields
+        }
+        data.state = { ...data.state, question, answer }
+        checkPreviewStart(data, record)
+        const draft = getDraftByType(data.state)
+        assert.deepEqual(getAnswerByType(question, draft), answer, type)
+        for (const bad of [invalid, { ...answer, score: 1 }, 'ответ']) {
+            const state = { ...data.state, answer: bad }
+            assert.throws(() => checkPreviewStart({ ...data, state }, record),
+                /предпросмотра/, type)
+        }
+    }
+})
+
+test('Правки сравниваются с выданным порядком и последним ответом', () => {
+    const { preview: examples } = readmeExamples()
+    for (const [type, answer] of Object.entries(examples.answers)) {
+        const state = { question: { type, options }, answer }
+        const draft = getDraftByType(state)
+        assert.equal(hasDraftChanges(state, draft), false, type)
+        const empty = { ...state, answer: null }
+        const initial = getDraftByType(empty)
+        assert.equal(hasDraftChanges(empty, initial), false, type)
+        assert.equal(hasDraftChanges(empty, draft), true, type)
+    }
+    const multi = { question: {}, answer: { option_ids: ['a', 'b'] } }
+    assert.equal(hasDraftChanges(multi, { option_ids: ['b', 'a'] }), false)
+    assert.equal(hasDraftChanges(multi, { option_ids: ['b', 'c'] }), true)
+    const pairs = [
+        { left_id: 'x', right_id: 'a' }, { left_id: 'y', right_id: 'b' }
+    ]
+    const match = { question: {}, answer: { pairs } }
+    assert.equal(hasDraftChanges(match, { pairs: pairs.toReversed() }), false)
+    assert.ok(hasDraftChanges(match, changePair(pairs, 'x', '')))
+    const numeric = { question: { type: 'numerical_fill_in_blank' } }
+    assert.ok(hasDraftChanges(numeric, { value: '-' }))
+    const order = { question: { type: 'order', options } }
+    assert.ok(hasDraftChanges(order, { ordered_ids: ['b', 'a'] }))
+})
+
+test('Отдельная отправка сохраняет ответ при переходе и завершении', () => {
+    const data = preview(savedTest())
+    const initial = withAttempts(data)
+    const draft = { option_id: 'two' }
+    const { preview_id, state_version } = initial
+    const item_id = initial.state.question.item_id
+    const current = { preview_id, state_version, item_id }
+    assert.deepEqual(getAttempt(initial, draft), {
+        ...current, action: 'attempt', answer: draft
+    })
+    const jump = getTransition(initial, draft, 2, true)
+    assert.match(jump.prompt.message, /потеряны/)
+    assert.deepEqual(jump.body, {
+        ...current, action: 'move', position: 2, answer: null
+    })
+    const skip = getTransition(initial, null, null, true)
+    assert.match(skip.prompt.message, /потеряны.*без ответа — 1/)
+    assert.deepEqual(skip.body, {
+        ...current, action: 'move', next_section: true, answer: null
+    })
+    const accepted = withAttempts(data, 1)
+    assert.equal(getTransition(accepted, null, null).prompt, undefined)
+    Object.assign(accepted.state, { section_number: 2, answered_count: 2 })
+    const last = getTransition(accepted, draft, null, true)
+    assert.match(last.prompt.message, /потеряны/)
+    assert.doesNotMatch(last.prompt.message, /без ответа/)
+    assert.deepEqual(last.body, {
+        preview_id, state_version: 2, item_id, action: 'finish', answer: null
+    })
+    assert.equal(getTransition(accepted, null, null).prompt, undefined)
+})
+
+test('Запрет пропуска учитывает принятые попытки и истёкшие позиции', () => {
+    const data = withAttempts(preview(savedTest()))
+    const { state } = data
+    state.navigation = { mode: 'free', allow_skip: false, allow_back: true }
+    state.section_answered = [false, false, false]
+    state.section_expired = [true, false, false]
+    state.position = 2
+    const draft = getNavigation(state, true)
+    assert.ok(draft.blocked && draft.positions.every(row => row.disabled))
+    assert.ok(!draft.canSkip && !draft.canAdvance && !draft.canFinish)
+    state.section_answered[1] = true
+    const retry = getNavigation(state, false)
+    assert.equal(retry.canAdvance, true)
+    const disabled = retry.positions.map(row => row.disabled)
+    assert.deepEqual(disabled, [false, true, false])
+    state.section_answered = [false, false, true]
+    state.section_expired[1] = true
+    state.time_expired = true
+    state.answer_locked = true
+    const after = getNavigation(state, false)
+    assert.ok(after.canFinish && after.canAdvance && !after.blocked)
+    assert.ok(after.positions[0].timedOut && !after.positions[0].answered)
+    assert.equal(getTransition(data, { option_id: 'two' }, 3).body.answer, null)
 })
 
 test('Свободное перемещение не обходит запрет пропуска и возврата', () => {
@@ -233,11 +476,15 @@ test('Подтверждение учитывает замену ответа и
 test('Таймеры отсчитывают серверный интервал, включая доли секунды', () => {
     const data = preview(savedTest())
     const unlimited = getRemaining(data, 5000)
-    assert.deepEqual(unlimited, { test: null, section: null, expired: false })
+    assert.deepEqual(unlimited, {
+        test: null, section: null, question: null, expired: false
+    })
     data.test_deadline = '2026-12-29T13:02:00+03:00'
     data.section_deadline = '2026-12-29T10:00:01.345Z'
     const before = getRemaining(data, 1344)
-    assert.deepEqual(before, { test: 119, section: 1, expired: false })
+    assert.deepEqual(before, {
+        test: 119, section: 1, question: null, expired: false
+    })
     assert.ok(getRemaining(data, 1345).expired)
     delete data.section_deadline
     assert.ok(getRemaining(data, 120000).expired)
@@ -245,6 +492,150 @@ test('Таймеры отсчитывают серверный интервал,
     assert.equal(formatTime(0), '00:00')
     assert.equal(formatTime(80), '01:20')
     assert.equal(formatTime(3723), '1:02:03')
+})
+
+test('Истёкший вопрос не перезапускает запрос и не отменяет другие сроки', () => {
+    const data = preview(savedTest())
+    const end = '2026-12-29T10:00:02.201Z'
+    data.question_deadline = end
+    data.test_deadline = '2026-12-29T10:00:07Z'
+    data.section_deadline = '2026-12-29T10:00:05Z'
+    assert.deepEqual(getRemaining(data, 2200), {
+        test: 5, section: 3, question: 1, expired: false
+    })
+    assert.deepEqual(getRemaining(data, 2201), {
+        test: 5, section: 3, question: 0, expired: true
+    })
+    data.state.time_expired = true
+    data.server_time = end
+    assert.deepEqual(getRemaining(data, 1000), {
+        test: 4, section: 2, question: 0, expired: false
+    })
+    assert.ok(getRemaining(data, 2799).expired)
+    data.section_deadline = end
+    data.test_deadline = end
+    assert.deepEqual(getRemaining(data, 0), {
+        test: 0, section: 0, question: 0, expired: true
+    })
+})
+
+test('Сроки других позиций действуют только в текущем разделе', () => {
+    const first = preview(savedTest())
+    first.question_deadline = '2026-12-29T10:00:06Z'
+    const second = {
+        ...first, state: { ...first.state, position: 2 },
+        question_deadline: '2026-12-29T10:00:03.125Z'
+    }
+    second.otherDeadlines = getOtherDeadlines(first, second)
+    const third = preview(savedTest())
+    third.state.position = 3
+    third.state.section_expired = [false, false, false]
+    third.otherDeadlines = getOtherDeadlines(second, third)
+    assert.equal(getRemaining(third, 3124).expired, false)
+    assert.deepEqual(getRemaining(third, 3125), {
+        test: null, section: null, question: null, expired: true
+    })
+    const back = getOtherDeadlines(third, second)
+    assert.deepEqual(back, second.otherDeadlines)
+    const refreshed = {
+        ...third, state_version: 4, server_time: second.question_deadline,
+        state: { ...third.state, section_expired: [false, true, false] }
+    }
+    refreshed.otherDeadlines = getOtherDeadlines(third, refreshed)
+    assert.equal(getRemaining(refreshed, 2874).expired, false)
+    assert.equal(getRemaining(refreshed, 2875).expired, true)
+    const next = { ...third, state: { ...third.state, section_number: 2 } }
+    assert.deepEqual(getOtherDeadlines(refreshed, next), [])
+    const restarted = { ...first, preview_id: 'new' }
+    assert.deepEqual(getOtherDeadlines(third, restarted), [])
+    assert.deepEqual(getOtherDeadlines(third, { result: {} }), [])
+})
+
+test('Задержка запуска короче лимита учитывается до первой сверки', () => {
+    const deadline = '2026-12-29T10:00:05Z'
+    const keys = ['question_deadline', 'section_deadline', 'test_deadline']
+    for (const key of keys) {
+        const first = { ...preview(savedTest()), [key]: deadline }
+        for (const previous of [null, { result: {} }]) {
+            const origin = getTimerOrigin(previous, first, 1000, 5900)
+            assert.equal(getRemaining(first, 5999 - origin).expired, false)
+            assert.equal(getRemaining(first, 6000 - origin).expired, true)
+            const prepared = { ...first, preparationMs: 3000 }
+            assert.equal(getTimerOrigin(previous, prepared, 1000, 5900), 4000)
+            assert.equal(getTimerOrigin(previous, prepared, 1000, 3999), 3999)
+        }
+    }
+})
+
+test('После долгой подготовки снимка state уточняет момент запуска', () => {
+    const first = preview(savedTest())
+    first.question_deadline = '2026-12-29T10:00:02Z'
+    for (const previous of [null, { result: {} }]) {
+        first.timerOrigin = getTimerOrigin(previous, first, 1000, 4000)
+        assert.ok(getRemaining(first, 4000 - first.timerOrigin).expired)
+        // Если запуск задержала подготовка снимка, сервер ещё разрешает ввод.
+        const actual = { ...first, server_time: '2026-12-29T10:00:00.500Z' }
+        const origin = getTimerOrigin(first, actual, 4000, 4100)
+        assert.equal(getRemaining(actual, 5499 - origin).expired, false)
+        assert.equal(getRemaining(actual, 5500 - origin).expired, true)
+    }
+})
+
+test('Запоздавший ответ не продлевает индивидуальный срок', () => {
+    const first = preview(savedTest())
+    first.question_deadline = '2026-12-29T10:00:03Z'
+    first.timerOrigin = getTimerOrigin(null, first, 1000, 1200)
+    const accepted = {
+        ...first, state_version: 2, server_time: '2026-12-29T10:00:01Z'
+    }
+    const origin = getTimerOrigin(first, accepted, 2000, 4200)
+    assert.equal(origin, 2000)
+    assert.ok(getRemaining(accepted, 4200 - origin).expired)
+    assert.equal(getTimerOrigin(first, accepted, 1800, 1900), 1900)
+    const unchanged = { ...accepted, state_version: first.state_version }
+    assert.equal(getTimerOrigin(first, unchanged, 2000, 4200), 2000)
+    // Поздняя сверка исключает время подготовки снимка из отсчёта.
+    assert.equal(getTimerOrigin(first, unchanged, 4200, 4300), 4200)
+    assert.equal(getTimerOrigin(first, { result: {} }, 4200, 4500), 4500)
+})
+
+test('Выдача проверяет подсказку и согласованность срока с блокировкой', () => {
+    const record = savedTest()
+    const data = preview(record)
+    const { state } = data
+    const deadline = '2026-12-29T10:00:01Z'
+    state.question.hint = '  Первая строка\nВторая  '
+    checkPreviewStart(data, record)
+    for (const hint of [12, {}, false, null]) {
+        const question = { ...state.question, hint }
+        const invalid = { ...data, state: { ...state, question } }
+        assert.throws(() => checkPreviewStart(invalid, record))
+    }
+
+    data.question_deadline = deadline
+    assert.throws(() => checkPreviewStart(data, record))
+    Object.assign(state, {
+        time_expired: false, answer_locked: false, section_expired: [false]
+    })
+    checkPreviewStart(data, record)
+    for (const end of [null, '', 'вчера', 1000, '2026-12-29T09:00:00Z']) {
+        const invalid = { ...data, question_deadline: end }
+        assert.throws(() => checkPreviewStart(invalid, record))
+    }
+    Object.assign(state, {
+        time_expired: true, answer_locked: true, section_expired: [true]
+    })
+    assert.throws(() => checkPreviewStart(data, record))
+    data.server_time = deadline
+    checkPreviewStart(data, record)
+    assert.equal(getTransition(data, { option_id: 'one' }, 2).body.answer, null)
+    for (const patch of [
+        { answer_locked: false }, { section_expired: [false] },
+        { section_expired: undefined }, { time_expired: 'нет' }
+    ]) {
+        const invalid = { ...data, state: { ...state, ...patch } }
+        assert.throws(() => checkPreviewStart(invalid, record))
+    }
 })
 
 test('Разбор различает скрытые данные, нулевые баллы и пропуск', () => {
@@ -272,6 +663,93 @@ test('Разбор различает скрытые данные, нулевы�
     const multi = { option_ids: ['a', 'b'] }
     assert.equal(getAnswerTextByType(row, multi), 'А, Б')
     assert.equal(getAnswerTextByType(row, { text: '  Я ' }), '  Я ')
+})
+
+function reviewResult(...review) {
+    return { completion_message: 'Готово', sections: [{ review }] }
+}
+
+test('Разбор сохраняет смысл условий, пробелы и нулевой допуск', () => {
+    const text = {
+        item_id: 'text', content: 'Название', type: 'gap_fill',
+        answer: { text: 'Книга' }, is_correct: true,
+        correct_conditions: [
+            { operator: 'eq', text: ' Книга\n ' },
+            { operator: 'contains', text: 'книг' }
+        ],
+        feedback: 'Хорошо', explanation: 'Разбор\nпо строкам'
+    }
+    const number = {
+        item_id: 'number', content: 'Число', type: 'numerical_fill_in_blank',
+        answer: null, is_correct: null,
+        correct_conditions: [
+            { operator: 'eq', value: -999999999.999999 },
+            { operator: 'gt', value: 10 },
+            { operator: 'lt', value: 0.000001 },
+            { operator: 'gte', value: 0 },
+            { operator: 'lte', value: 999999999.999999 },
+            { operator: 'range', value: -1.5, upper_bound: 0 },
+            { operator: 'tolerance', value: 0, tolerance: 0.1 },
+            { operator: 'tolerance', value: 3, tolerance: 0 }
+        ]
+    }
+    checkPreviewResult(reviewResult(text, number))
+    assert.deepEqual(getReview(text), {
+        actual: 'Книга', outcome: 'Верно',
+        conditions: ['Равно « Книга\n »', 'Содержит «книг»']
+    })
+    assert.deepEqual(getReview(number), {
+        actual: 'Пропущено', outcome: '',
+        conditions: [
+            'Равно -999999999,999999', 'Больше 10', 'Меньше 0,000001',
+            'Больше или равно 0', 'Меньше или равно 999999999,999999',
+            'От -1,5 до 0 включительно', '0 ± 0,1', '3 ± 0'
+        ]
+    })
+})
+
+test('Разбор отклоняет несовместимые решения и повреждённые условия', () => {
+    const row = {
+        item_id: 'number', content: 'Число', type: 'numerical_fill_in_blank',
+        answer: { value: 1 }, is_correct: false,
+        correct_conditions: [{ operator: 'gt', value: 10 }]
+    }
+    function rejects(patch) {
+        const result = reviewResult({ ...row, ...patch })
+        assert.throws(() => checkPreviewResult(result), /результат/)
+    }
+    for (const patch of [
+        { correct_answers: [{ value: 1 }] }, { correct_conditions: [] },
+        { correct_conditions: {} }, { correct_conditions: null },
+        { answer: { text: '1' } }, { answer: null }, { is_correct: null },
+        { feedback: {} }, { explanation: 1 },
+        { type: 'gap_fill', answer: { text: '1' } },
+        { type: 'multiple_choice', options, answer: { option_id: 'a' } },
+        { answer: undefined, is_correct: undefined,
+            correct_conditions: undefined, explanation: 'Скрыто' }
+    ]) {
+        rejects(patch)
+    }
+    for (const invalid of [
+        null, { operator: 'gte' }, { operator: 'lt', value: null },
+        { operator: 'eq', value: 1.0000001 },
+        { operator: 'eq', value: 1000000000 },
+        { operator: 'gt', value: 0, tolerance: 0 },
+        { operator: 'other', value: 1 }, { operator: 'constructor', value: 2 },
+        { operator: 'contains', text: '1' }, { operator: 'range', value: 1 },
+        { operator: 'range', value: 2, upper_bound: 1 },
+        { operator: 'tolerance', value: 1, tolerance: -1 }
+    ]) {
+        rejects({ correct_conditions: [invalid] })
+    }
+    for (const invalid of [
+        { operator: 'eq', text: ' ' }, { operator: 'contains', text: 10 },
+        { operator: 'lte', text: '1' }, { operator: 'eq', text: 'a', id: 'id' }
+    ]) {
+        rejects({
+            type: 'gap_fill', answer: { text: '1' }, correct_conditions: [invalid]
+        })
+    }
 })
 
 test('Разбор читает UUID каждого варианта один раз для ответа и эталона', () => {
@@ -379,13 +857,39 @@ test('Обрыв, конфликт и неверный ответ приводя
     assert.deepEqual(calls, [body])
 })
 
+test('Сбой attempt вызывает чтение состояния без повтора попытки', async t => {
+    const { previous, session, calls, replies } = setup(t)
+    const initial = withAttempts(previous)
+    const accepted = withAttempts(previous, 1)
+    const body = getAttempt(initial, accepted.state.answer)
+    const state = { action: 'state', preview_id: previous.preview_id }
+    const stale = { ...initial, state_version: 2 }
+    const broken = { ...accepted.state, attempts_remaining: 3 }
+    for (const response of [
+        new TypeError(), Response.json({}, { status: 409 }),
+        Response.json(stale), Response.json({ ...accepted, state: broken })
+    ]) {
+        replies.push(response, Response.json(accepted))
+        assert.deepEqual(await submitPreview(session, initial, body), accepted)
+        assert.deepEqual(calls.splice(0), [body, state])
+    }
+    replies.push(Response.json(accepted))
+    assert.deepEqual(await submitPreview(session, initial, body), accepted)
+    assert.deepEqual(calls, [body])
+})
+
 test('Истечение сессии, отказ и ошибки ввода не повторяют запрос', async t => {
     const { previous, session, calls, replies, controller } = setup(t)
     const { body } = getTransition(previous, null, null)
+    const initial = withAttempts(previous)
+    const attempt = getAttempt(initial, { option_id: 'two' })
     for (const status of [400, 401, 403, 410, 413]) {
-        replies.push(Response.json({}, { status }))
-        await assert.rejects(submitPreview(session, previous, body), { status })
-        assert.deepEqual(calls.splice(0), [body])
+        for (const [before, action] of [[previous, body], [initial, attempt]]) {
+            replies.push(Response.json({}, { status }))
+            const sent = submitPreview(session, before, action)
+            await assert.rejects(sent, { status })
+            assert.deepEqual(calls.splice(0), [action])
+        }
     }
     replies.push(Response.json(previous))
     assert.deepEqual(await readPreview(session, previous), previous)

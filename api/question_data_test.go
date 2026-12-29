@@ -16,6 +16,19 @@ const (
 	answerID1 = "41fb819c-57dd-4f2c-8102-c5ffadb51592"
 	answerID2 = "06c2fdf4-50e1-4b9e-852d-372355b38308"
 	answerID3 = "82ac229c-3471-4810-a5cb-c5d139549780"
+
+	gapDocumentV2 = `{"schema_version":2,"answers":[
+		{"id":"` + answerID1 + `","text":"  Книг\nдля чтения  ","operator":"contains"},
+		{"id":"` + answerID2 + `","text":"Учебник","operator":"eq"}],
+		"settings":{"max_attempts":73,"time_limit_seconds":481},
+		"grading":{"case_sensitive":true,"trim_spaces":false},
+		"hint":" Сверьтесь\nс оглавлением ","feedback":{"correct":"Да","incorrect":"Нет",
+		"explanation":" Ответ приведён\nв предисловии "},"comment":"Литература"}`
+	numericDocumentV2 = `{"schema_version":2,"answers":[
+		{"id":"` + answerID1 + `","operator":"range","value":-24.560001,"upper_bound":999999999.999999},
+		{"id":"` + answerID2 + `","operator":"tolerance","value":-50,"tolerance":0.000007}],
+		"settings":{"max_attempts":3,"time_limit_seconds":null},"grading":{},
+		"hint":"","feedback":{"correct":"","incorrect":"","explanation":""},"comment":""}`
 )
 
 func roundTripQuestionData(t *testing.T, kind questionType, raw, expected string) *questionData {
@@ -28,7 +41,17 @@ func roundTripQuestionData(t *testing.T, kind questionType, raw, expected string
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Сравниваем и десятичную запись, не преобразуя числа в float64.
+	checkQuestionJSON(t, encoded, expected)
+	reloaded, problem := parseQuestionData(kind, encoded)
+	if problem != nil || !reflect.DeepEqual(data, reloaded) {
+		t.Fatalf("повторное чтение %s: %#v, ошибка %v", encoded, reloaded, problem)
+	}
+	return data
+}
+
+// Сравниваем и десятичную запись, не преобразуя числа в float64.
+func checkQuestionJSON(t *testing.T, encoded []byte, expected string) {
+	t.Helper()
 	decodeJSON := func(s string) any {
 		t.Helper()
 		var value any
@@ -42,11 +65,6 @@ func roundTripQuestionData(t *testing.T, kind questionType, raw, expected string
 	if !reflect.DeepEqual(decodeJSON(string(encoded)), decodeJSON(expected)) {
 		t.Fatalf("получено %s, ожидалось %s", encoded, expected)
 	}
-	reloaded, problem := parseQuestionData(kind, encoded)
-	if problem != nil || !reflect.DeepEqual(data, reloaded) {
-		t.Fatalf("повторное чтение %s: %#v, ошибка %v", encoded, reloaded, problem)
-	}
-	return data
 }
 
 func TestQuestionDataREADME(t *testing.T) {
@@ -80,6 +98,47 @@ func TestQuestionDataREADME(t *testing.T) {
 	}
 }
 
+func readmeQuestionV2(t *testing.T, name string) snapshotQuestion {
+	t.Helper()
+	raw := readmeTestExamples(t, "question-v2", name)[name]
+	req := httptest.NewRequest("POST", questionsPath, strings.NewReader(string(raw)))
+	var in questionUpdateInput
+	if problem := decodeQuestion(req, &in); problem != nil {
+		t.Fatal(problem)
+	}
+	data, problem := validateActiveQuestion(in.questionInput)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if data.SchemaVersion != 2 {
+		t.Fatalf("в примере %s ожидалась версия 2", name)
+	}
+	roundTripQuestionData(t, in.Type, string(in.Data), string(in.Data))
+	return snapshotQuestion{questionFields: in.questionFields, Data: data}
+}
+
+func TestQuestionDataV2README(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		valid, invalid []string
+	}{
+		{"text", []string{`{"text":"километр"}`, `{"text":" М "}`, `{"text":"термометр"}`}, []string{`{"text":"см"}`}},
+		{"number", []string{`{"value":5}`, `{"value":10}`, `{"value":20.000001}`},
+			[]string{`{"value":10.000001}`, `{"value":20.000002}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := readmeQuestionV2(t, tc.name)
+			item := variantItem{source: &snapshotItem{ID: snapshotTestID, Question: q}, maxPoints: 10000}
+			for _, answer := range tc.valid {
+				checkTestGrade(t, &item, answer, true)
+			}
+			for _, answer := range tc.invalid {
+				checkTestGrade(t, &item, answer, false)
+			}
+		})
+	}
+}
+
 func TestQuestionDataRoundTrip(t *testing.T) {
 	const choice = `{"id":"` + answerID1 + `","text":"  Москва\n<b>РФ</b>  ","is_correct":true}`
 	const pair = `{"id":"` + answerID1 + `","left":{"id":"` + answerID2 + `","text":"Казань"},
@@ -100,8 +159,28 @@ func TestQuestionDataRoundTrip(t *testing.T) {
 				"feedback":{"correct":"Да!","incorrect":"Нет.\nЕщё раз"},"comment":" <p>Текст</p> "}`,
 				tc.answer, tc.settings, tc.grading)
 			roundTripQuestionData(t, tc.kind, raw, raw)
+
+			answer := tc.answer
+			switch tc.kind {
+			case questionGapFill:
+				answer = strings.TrimSuffix(answer, "}") + `,"operator":"contains"}`
+			case questionNumerical:
+				answer = strings.TrimSuffix(answer, "}") + `,"operator":"tolerance"}`
+			}
+			settings := withAttemptSettings(tc.settings, `"max_attempts":3,"time_limit_seconds":60`)
+			v2 := fmt.Sprintf(`{"schema_version":2,"answers":[%s],"settings":%s,"grading":%s,
+				"hint":" Первая строка\nВторая ","feedback":{"correct":"Да!","incorrect":"Нет.\nЕщё раз",
+				"explanation":" Решение\nпо шагам "},"comment":" <p>Текст</p> "}`, answer, settings, tc.grading)
+			roundTripQuestionData(t, tc.kind, v2, v2)
 		})
 	}
+}
+
+func withAttemptSettings(settings, fields string) string {
+	if settings == "{}" {
+		return "{" + fields + "}"
+	}
+	return strings.TrimSuffix(settings, "}") + "," + fields + "}"
 }
 
 func TestQuestionDataDefaults(t *testing.T) {
@@ -120,12 +199,50 @@ func TestQuestionDataDefaults(t *testing.T) {
 			expected := fmt.Sprintf(`{"schema_version":1,"answers":[],"settings":%s,"grading":%s,
 				"feedback":{"correct":"","incorrect":""},"comment":""}`, tc.settings, tc.grading)
 			roundTripQuestionData(t, tc.kind, `{"schema_version":1}`, expected)
+
+			settings := withAttemptSettings(tc.settings, `"max_attempts":1,"time_limit_seconds":null`)
+			expected = fmt.Sprintf(`{"schema_version":2,"answers":[],"settings":%s,"grading":%s,
+				"hint":"","feedback":{"correct":"","incorrect":"","explanation":""},"comment":""}`, settings, tc.grading)
+			roundTripQuestionData(t, tc.kind, `{"schema_version":2}`, expected)
 		})
 	}
 	roundTripQuestionData(t, questionNumerical,
 		`{"schema_version":1,"answers":[{"id":"`+answerID1+`"}],"feedback":{"correct":"Да"}}`,
 		`{"schema_version":1,"answers":[{"id":"`+answerID1+`","value":null,"tolerance":0}],
 			"settings":{},"grading":{},"feedback":{"correct":"Да","incorrect":""},"comment":""}`)
+}
+
+func TestQuestionDataVersionFields(t *testing.T) {
+	for _, tc := range []struct {
+		version      int
+		fields, path string
+	}{
+		{1, `"hint":""`, "hint"},
+		{1, `"feedback":{"explanation":""}`, "feedback.explanation"},
+		{1, `"settings":{"max_attempts":1}`, "settings.max_attempts"},
+		{1, `"settings":{"time_limit_seconds":null}`, "settings.time_limit_seconds"},
+		{2, `"schema_version":1`, "schema_version"},
+		{2, `"hint":"А","hint":"Б"`, "hint"},
+		{2, `"hint":null`, "hint"},
+		{2, `"hint":"\u0000"`, "hint"},
+		{2, `"Hint":"текст"`, "Hint"},
+		{2, `"feedback":{"explanation":null}`, "feedback.explanation"},
+		{2, `"feedback":{"explanation":{}}`, "feedback.explanation"},
+		{2, `"feedback":{"explanation":"А","explanation":"Б"}`, "feedback.explanation"},
+		{2, `"feedback":{"hint":""}`, "feedback.hint"},
+		{2, `"settings":{"max_attempts":null}`, "settings.max_attempts"},
+		{2, `"settings":{"max_attempts":1.5}`, "settings.max_attempts"},
+		{2, `"settings":{"max_attempts":1,"max_\u0061ttempts":2}`, "settings.max_attempts"},
+		{2, `"settings":{"time_limit_seconds":"3"}`, "settings.time_limit_seconds"},
+		{2, `"settings":{"time_limit_seconds":false}`, "settings.time_limit_seconds"},
+		{2, `"settings":{"time_limit_seconds":null,"time_limit_seconds":1}`, "settings.time_limit_seconds"},
+		{2, `"settings":{"max_choices":1}`, "settings.max_choices"},
+		{2, `"grading":{"operator":"eq"}`, "grading.operator"},
+	} {
+		raw := fmt.Sprintf(`{"schema_version":%d,%s}`, tc.version, tc.fields)
+		rejectQuestionData(t, questionGapFill, raw, "question_validation_failed", "data."+tc.path)
+	}
+	rejectQuestionData(t, "unknown", `{"schema_version":2}`, "question_invalid_type", "type")
 }
 
 func TestQuestionDataNumbers(t *testing.T) {
@@ -181,7 +298,7 @@ func TestQuestionDataInvalidNumbers(t *testing.T) {
 }
 
 func TestQuestionDataRejectsIncompatibleDocuments(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"schema_version":0}`, `{"schema_version":2,"future":true}`} {
+	for _, raw := range []string{`{}`, `{"schema_version":0}`, `{"schema_version":3,"future":true}`} {
 		rejectQuestionData(t, questionGapFill, raw, "question_unsupported_schema_version", "data.schema_version")
 	}
 	rejectQuestionData(t, "unknown", `{"schema_version":1}`, "question_invalid_type", "type")

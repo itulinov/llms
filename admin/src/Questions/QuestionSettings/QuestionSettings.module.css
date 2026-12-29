@@ -1,0 +1,18 @@
+.root {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+}
+.flags {
+    display: grid;
+    gap: 4px;
+}
+.flags:empty {
+    display: none;
+}
+.help {
+    display: block;
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 1.5;
+}

@@ -3,8 +3,10 @@ import {
     getAnswerDataByType,
     getAnswerDraftByType,
     getQuestionTypes,
+    hasExtendedConditions,
     newAnswerId as newUUID
 } from './answers.js'
+import { isTestInteger, parseTestInteger } from '../Tests/numbers.js'
 
 export function getQuestionTypeLabels() {
     const types = getQuestionTypes()
@@ -119,8 +121,29 @@ function hasQuestionMetadata(record, expectedId) {
         isNullableText(record.created_by) && isNullableText(record.updated_by)
 }
 
-function hasQuestionOptions(type, { settings, grading }) {
-    if (!isObject(settings) || !isObject(grading)) {
+function checkQuestionVersion(data) {
+    if (data?.schema_version !== 1 && data?.schema_version !== 2) {
+        throw new Error('Не удалось прочитать карточку вопроса. ' +
+            'Поддерживаются только версии 1 и 2 документа вопроса.')
+    }
+}
+
+function hasVersionFields(data) {
+    const { settings, feedback } = data
+    if (data.schema_version === 1) {
+        return !('hint' in data) && !('explanation' in feedback) &&
+            !('max_attempts' in settings) && !('time_limit_seconds' in settings)
+    }
+
+    const seconds = settings.time_limit_seconds
+    return isTestInteger(settings.max_attempts) &&
+        (seconds === null || isTestInteger(seconds)) &&
+        typeof data.hint === 'string' && typeof feedback.explanation === 'string'
+}
+
+function hasQuestionOptions(type, data) {
+    const { settings, grading } = data
+    if (!isObject(settings) || !isObject(grading) || !hasVersionFields(data)) {
         return false
     }
 
@@ -141,6 +164,7 @@ function hasQuestionOptions(type, { settings, grading }) {
 
 export function checkQuestionResponse(record, expectedId) {
     const data = record?.data
+    checkQuestionVersion(data)
     const types = getQuestionTypeLabels()
     const statuses = getQuestionStatusLabels()
     const validCard = hasQuestionMetadata(record, expectedId) &&
@@ -149,19 +173,28 @@ export function checkQuestionResponse(record, expectedId) {
         typeof record.status === 'string' &&
         Object.hasOwn(statuses, record.status) &&
         typeof record.title === 'string' && Number.isFinite(record.default_points)
-    const validData = data?.schema_version === 1 && Array.isArray(data.answers) &&
+    const validData = Array.isArray(data?.answers) &&
         record.answers_count === data.answers.length &&
         isObject(data.feedback) && typeof data.feedback.correct === 'string' &&
         typeof data.feedback.incorrect === 'string' &&
         typeof data.comment === 'string' && hasQuestionOptions(record.type, data)
-    if (!validCard || !validData || !canEditAnswers(record.type, data.answers)) {
+    if (!validCard || !validData ||
+        !canEditAnswers(record.type, data.answers, data.schema_version)) {
         throw new Error('Не удалось прочитать карточку вопроса.')
     }
 }
 
 export function getQuestionDraft(record) {
+    checkQuestionVersion(record.data)
     const points = String(record.default_points)
-    const data = getAnswerDraftByType(record.type, record.data)
+    const copy = structuredClone(record.data)
+    const source = getAnswerDraftByType(record.type, copy)
+    const max_attempts = String(source.settings.max_attempts ?? 1)
+    const time_limit_seconds = String(source.settings.time_limit_seconds ?? '')
+    const settings = { ...source.settings, max_attempts, time_limit_seconds }
+    const explanation = source.feedback.explanation ?? ''
+    const feedback = { ...source.feedback, explanation }
+    const data = { ...source, settings, feedback, hint: source.hint ?? '' }
     return {
         code: record.code ?? '',
         title: record.title,
@@ -173,19 +206,42 @@ export function getQuestionDraft(record) {
     }
 }
 
-export function isQuestionChanged(original, draft) {
-    const keys = Object.keys(original)
-    for (const key of keys) {
-        if (key !== 'data' && original[key] !== draft[key]) {
-            return true
-        }
+// Порядок свойств в JSON ответа может отличаться от порядка полей формы.
+// У массива ответов значим каждый индекс.
+function sameQuestionData(before, after) {
+    if (before === after) {
+        return true
     }
-    if (original.data === draft.data) {
+    if (!before || !after || typeof before !== 'object' ||
+        typeof after !== 'object') {
         return false
     }
-    const before = JSON.stringify(original.data)
-    const after = JSON.stringify(draft.data)
-    return before !== after
+    if (Array.isArray(before) !== Array.isArray(after)) {
+        return false
+    }
+    const keys = Object.keys(before)
+    const next = Object.keys(after)
+    return keys.length === next.length && keys.every(key =>
+        Object.hasOwn(after, key) && sameQuestionData(before[key], after[key])
+    )
+}
+
+export function isQuestionChanged(original, draft) {
+    return !sameQuestionData(original, draft)
+}
+
+// При восстановлении сохраняем незавершённый ввод без разбора чисел.
+// После потери ответа POST версия первой записи уже может быть второй.
+export function getQuestionState(saved, draft = null) {
+    const original = saved && getQuestionDraft(saved)
+    if (!draft) {
+        return { saved, original, draft: null }
+    }
+
+    const data = { ...draft.data, schema_version: saved.data.schema_version }
+    const next = { ...draft, data }
+    const changed = isQuestionChanged(original, next)
+    return { saved, original, draft: changed ? next : null }
 }
 
 function parsePoints(input) {
@@ -204,10 +260,43 @@ function parsePoints(input) {
     return points
 }
 
+// В форме обе версии редактируются одинаково. Выбираем формат только при
+// записи, в том числе после восстановления первой редакции по ключу POST.
+function getDocumentByVersion({ type, data }, saved) {
+    checkQuestionVersion(data)
+    if (saved.data) {
+        checkQuestionVersion(saved.data)
+    }
+    const { settings, feedback, hint, ...document } = data
+    const { max_attempts, time_limit_seconds, ...options } = settings
+    const { explanation, ...messages } = feedback
+    const attempts = parseTestInteger(max_attempts, 'data.settings.max_attempts')
+    if (attempts === null) {
+        const error = new RangeError('Укажите количество попыток ответа')
+        error.field = 'data.settings.max_attempts'
+        throw error
+    }
+    const timeField = 'data.settings.time_limit_seconds'
+    const seconds = parseTestInteger(time_limit_seconds, timeField)
+    if (data.schema_version === 1 && saved.data?.schema_version !== 2 &&
+        attempts === 1 && seconds === null && !hint && !explanation &&
+        !hasExtendedConditions(type, data.answers)) {
+        return { ...document, settings: options, feedback: messages }
+    }
+
+    const extended = {
+        ...options,
+        max_attempts: attempts,
+        time_limit_seconds: seconds
+    }
+    return { ...data, schema_version: 2, settings: extended }
+}
+
 export function getQuestionBody(draft, saved) {
     const { code, title, type, status, content } = draft
     const points = parsePoints(draft.default_points)
-    const data = getAnswerDataByType(type, draft.data)
+    const document = getDocumentByVersion(draft, saved)
+    const data = getAnswerDataByType(type, document)
     const storedCode = code.trim() ? code : null
     const body = {
         code: storedCode,
