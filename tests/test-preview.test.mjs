@@ -87,6 +87,46 @@ test('README согласует выдачу, переходы и разбор �
     })
 })
 
+test('README согласует повторную попытку, срок ответа и разбор', () => {
+    const { publication, preview: examples } = readmeExamples()
+    const record = readmeTest(publication)
+    const first = examples['retry-state']
+    const { attempt, retry, expired } = examples
+    checkPreviewStart(first, record)
+    assert.deepEqual(first.state.answer, attempt.answer)
+    assert.equal(first.state_version, attempt.state_version + 1)
+    assert.equal(first.state.attempts_used, 1)
+    assert.equal(first.state.attempts_remaining, 2)
+    const message = getAttemptMessageByState(first.state)
+    assert.equal(message, 'Можно ответить ещё раз.')
+    const body = getAttempt(first, { text: ' КИЛОМЕТР ' })
+    assert.deepEqual(body, retry)
+    const remaining = getRemaining(first, 0)
+    assert.equal(remaining.question, 25)
+    const boundary = getRemaining(first, 25000)
+    assert.equal(boundary.expired, true)
+
+    checkPreviewStart(expired, record)
+    assert.equal(expired.server_time, first.question_deadline)
+    assert.equal(expired.state.time_expired, true)
+    assert.deepEqual(expired.state.answer, first.state.answer)
+    assert.equal(expired.state.attempts_used, 1)
+    assert.throws(() => getAttempt(expired, retry.answer), /недоступна/)
+    const navigation = getNavigation(expired.state, false)
+    assert.equal(navigation.canFinish, true)
+    const finish = getTransition(expired, retry.answer, null)
+    assert.deepEqual(finish.body, examples['mixed-finish'])
+
+    const review = examples['mixed-review']
+    const { result } = examples.result
+    result.sections[0].review[1] = review
+    checkPreviewResult(result)
+    assert.deepEqual(review.answer, retry.answer)
+    const rendered = getReview(review)
+    assert.equal(rendered.outcome, 'Верно')
+    assert.deepEqual(rendered.conditions, ['Содержит «метр»', 'Равно «м»'])
+})
+
 test('README сохраняет ответы всех шести редакторов при возврате', () => {
     const { preview: examples } = readmeExamples()
     const answers = Object.entries(examples.answers)

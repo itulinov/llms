@@ -66,6 +66,69 @@ func TestSnapshotREADME(t *testing.T) {
 	checkBuilderJSON(t, page, string(examples["versions"]))
 }
 
+// Повторяем правку из README на составе «Разминки». Формат нового снимка
+// выбирает тот же код, что и при публикации сохранённого конструктора.
+func readmeMixedPublication(t *testing.T) readmePreviewSource {
+	t.Helper()
+	examples := readmeTestExamples(t, "test-publication", "snapshot", "mixed-publish")
+	var original struct {
+		Test     json.RawMessage
+		Sections []json.RawMessage
+	}
+	if err := json.Unmarshal(examples["snapshot"], &original); err != nil {
+		t.Fatal(err)
+	}
+	if len(original.Sections) != 1 {
+		t.Fatal("в первом снимке «Разминки» ожидается один раздел")
+	}
+	var card testCard
+	if problem := readSnapshotTest(original.Test, &card); problem != nil {
+		t.Fatal(problem)
+	}
+	questions := make(map[string]snapshotQuestion)
+	var section testSection
+	if problem := readSnapshotSection(original.Sections[0], "sections[0]", &section, questions); problem != nil {
+		t.Fatal(problem)
+	}
+	if len(section.Items) != 2 {
+		t.Fatal("для смешанной публикации нужны два размещения")
+	}
+	card.Sections = []testSection{section}
+	old := questions[section.Items[1].QuestionID]
+	next := readmeQuestionV2(t, "text")
+	if !slices.EqualFunc(old.Data.Answers, next.Data.Answers, func(a, b questionAnswer) bool {
+		return a.answerID() == b.answerID()
+	}) {
+		t.Fatal("переход на версию 2 должен сохранить UUID эталонов")
+	}
+	next.ID, next.Revision = old.ID, old.Revision+1
+	questions[next.ID] = next
+	snapshot, problem := assembleTestSnapshot(&card, questions)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	var in testPublishInput
+	if err := json.Unmarshal(examples["mixed-publish"], &in); err != nil {
+		t.Fatal(err)
+	}
+	checkBuilderJSON(t, in, string(examples["mixed-publish"]))
+	publication := testPublication{TestID: card.ID, PublishedBy: answerID1, Version: 2, SourceRevision: card.Revision}
+	if !publication.matchesPublish(card.ID, answerID1, in, builderJSON(t, snapshot)) {
+		t.Fatal("запрос второй публикации не согласован со смешанным снимком")
+	}
+	return readmePreviewSource{snapshot, in.snapshotRevisions}
+}
+
+func TestMixedSnapshotREADME(t *testing.T) {
+	s := readmeMixedPublication(t).snapshot
+	items := s.Sections[0].Items
+	if s.SchemaVersion != 2 || s.GradingEngineVersion != 2 || s.Test.Revision != 7 ||
+		items[0].Question.Data.SchemaVersion != 1 || items[1].Question.Data.SchemaVersion != 2 ||
+		items[1].QuestionRevision != 2 || items[1].PointsSource != "test" || items[1].EffectivePoints != "2.0000" {
+		t.Fatal("после правки вопроса ожидался снимок 2/2 с прежней стоимостью размещения")
+	}
+}
+
 func snapshotFixture(t *testing.T) (*testCard, map[string]snapshotQuestion) {
 	t.Helper()
 	in := checkBuilderInput(t, []byte(builderInputJSON), "")

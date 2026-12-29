@@ -155,6 +155,29 @@ test('README согласует выпуск, историю и восстано
     assert.deepEqual(calls[4].body, player.start)
 })
 
+test('README согласует смешанную публикацию и запуск с Admin', async t => {
+    const { publication: examples, preview: player } = readmeExamples()
+    const original = readmeTest(examples)
+    const saved = publishedTest(original)
+    const second = saved.sections[0].items[1]
+    second.question_revision += 1
+    saved.has_changed_questions = true
+    saved.changed_questions_count = 1
+    const { replies, calls, run } = setup(t, saved)
+    const issued = publication(saved, 2)
+    const latest = publishedTest(saved, 2)
+    const response = Response.json(issued, { status: 201 })
+    const refreshed = Response.json(latest)
+    const started = Response.json(player.state)
+    replies.push(response, refreshed, started)
+    const published = await run('publish')
+    assert.equal(published, true)
+    assert.deepEqual(calls[0].body, examples['mixed-publish'])
+    const opened = await run('preview')
+    assert.equal(opened, true)
+    assert.deepEqual(calls[2].body, player['mixed-start'])
+})
+
 test('README описывает конфликты редакций и последней версии', async t => {
     const { publication: examples } = readmeExamples()
     const saved = readmeTest(examples)

@@ -218,6 +218,87 @@ func TestPreviewREADME(t *testing.T) {
 	}
 }
 
+func TestPreviewAttemptsREADME(t *testing.T) {
+	examples := readmeTestExamples(t, "test-preview", "mixed-start", "state", "move", "attempt",
+		"retry-state", "retry", "expired", "mixed-finish", "mixed-review")
+	var initial previewOutput
+	if err := json.Unmarshal(examples["state"], &initial); err != nil {
+		t.Fatal(err)
+	}
+	request := func(name string) previewRequest {
+		t.Helper()
+		in, problem := readPreviewRequest(publishRequest(previewPath, string(examples[name])))
+		if problem != nil {
+			t.Fatalf("%s: %v", name, problem)
+		}
+		return in
+	}
+	start := request("mixed-start")
+	for _, branch := range []string{"retry", "expired"} {
+		t.Run(branch, func(t *testing.T) {
+			source := readmeMixedPublication(t)
+			owner := previewOwner{testID: source.snapshot.Test.ID, adminID: answerID1}
+			now := initial.ServerTime
+			sessions := newPreviewSessions(func() time.Time { return now })
+			p, err := sessions.prepare(context.Background(), source, owner, start.revisions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessions.entries[initial.PreviewID] = p
+			checkBuilderJSON(t, p.response(initial.PreviewID, now), string(examples["state"]))
+			send := func(name string) *previewResponse {
+				t.Helper()
+				out, err := sessions.apply(owner, request(name))
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				return out
+			}
+			now = now.Add(10 * time.Second)
+			moved := send("move")
+			now = now.Add(5 * time.Second)
+			first := send("attempt")
+			checkBuilderJSON(t, first, string(examples["retry-state"]))
+			if moved.QuestionDeadline == nil || first.QuestionDeadline == nil ||
+				!moved.QuestionDeadline.Equal(*first.QuestionDeadline) {
+				t.Fatal("первая попытка изменила срок вопроса")
+			}
+			if branch == "expired" {
+				now = *first.QuestionDeadline
+				if _, err := sessions.apply(owner, request("retry")); err != errPreviewConflict {
+					t.Fatalf("на границе срока ожидался конфликт версии, получено %v", err)
+				}
+				state, err := sessions.apply(owner, previewRequest{action: "state", id: initial.PreviewID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				checkBuilderJSON(t, state, string(examples["expired"]))
+				result := send("mixed-finish").Result
+				review := result.Sections[0].Review[1]
+				if result.Score != "1.0000" || review.playerSolution == nil || review.Answer == nil ||
+					review.Answer.Text != "см" || review.IsCorrect == nil || *review.IsCorrect {
+					t.Fatal("после истечения срока должен сохраниться первый ответ")
+				}
+				return
+			}
+			now = now.Add(5 * time.Second)
+			second := send("retry")
+			state := second.State
+			if state == nil || state.AnswerLocked == nil || !*state.AnswerLocked ||
+				state.AttemptsUsed == nil || *state.AttemptsUsed != 2 ||
+				state.AttemptsRemaining == nil || *state.AttemptsRemaining != 1 ||
+				second.QuestionDeadline == nil || !second.QuestionDeadline.Equal(*first.QuestionDeadline) {
+				t.Fatal("повторная попытка должна заблокировать ввод и сохранить срок")
+			}
+			result := send("mixed-finish").Result
+			if result.Score != "3.0000" || result.MaxScore != result.Score {
+				t.Fatal("верный ответ со второй попытки должен дать полный балл")
+			}
+			checkBuilderJSON(t, result.Sections[0].Review[1], string(examples["mixed-review"]))
+		})
+	}
+}
+
 func TestPreviewAnswersREADME(t *testing.T) {
 	examples := readmeTestExamples(t, "test-preview", "answers")
 	var answers map[questionType]json.RawMessage

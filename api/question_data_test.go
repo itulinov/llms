@@ -98,6 +98,47 @@ func TestQuestionDataREADME(t *testing.T) {
 	}
 }
 
+func readmeQuestionV2(t *testing.T, name string) snapshotQuestion {
+	t.Helper()
+	raw := readmeTestExamples(t, "question-v2", name)[name]
+	req := httptest.NewRequest("POST", questionsPath, strings.NewReader(string(raw)))
+	var in questionUpdateInput
+	if problem := decodeQuestion(req, &in); problem != nil {
+		t.Fatal(problem)
+	}
+	data, problem := validateActiveQuestion(in.questionInput)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if data.SchemaVersion != 2 {
+		t.Fatalf("в примере %s ожидалась версия 2", name)
+	}
+	roundTripQuestionData(t, in.Type, string(in.Data), string(in.Data))
+	return snapshotQuestion{questionFields: in.questionFields, Data: data}
+}
+
+func TestQuestionDataV2README(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		valid, invalid []string
+	}{
+		{"text", []string{`{"text":"километр"}`, `{"text":" М "}`, `{"text":"термометр"}`}, []string{`{"text":"см"}`}},
+		{"number", []string{`{"value":5}`, `{"value":10}`, `{"value":20.000001}`},
+			[]string{`{"value":10.000001}`, `{"value":20.000002}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := readmeQuestionV2(t, tc.name)
+			item := variantItem{source: &snapshotItem{ID: snapshotTestID, Question: q}, maxPoints: 10000}
+			for _, answer := range tc.valid {
+				checkTestGrade(t, &item, answer, true)
+			}
+			for _, answer := range tc.invalid {
+				checkTestGrade(t, &item, answer, false)
+			}
+		})
+	}
+}
+
 func TestQuestionDataRoundTrip(t *testing.T) {
 	const choice = `{"id":"` + answerID1 + `","text":"  Москва\n<b>РФ</b>  ","is_correct":true}`
 	const pair = `{"id":"` + answerID1 + `","left":{"id":"` + answerID2 + `","text":"Казань"},

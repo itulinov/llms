@@ -67,6 +67,31 @@ test('Примеры README сохраняются через форму без 
     assert.deepEqual(types.sort(), Object.values(getQuestionTypes()).sort())
 })
 
+test('README согласует переход на версию 2 и повторную запись', () => {
+    const path = new URL('../README.md', import.meta.url)
+    const readme = readFileSync(path, 'utf8')
+    const pattern = /^```json question-v2 ([a-z-]+)\r?\n(.+?)^```\r?$/gms
+    const names = []
+    for (const [, name, raw] of readme.matchAll(pattern)) {
+        names.push(name)
+        const body = JSON.parse(raw)
+        assert.equal(body.data.schema_version, 2)
+        const record = savedRecord(body)
+        checkQuestionResponse(record, record.id)
+        const draft = getQuestionDraft(record)
+        const update = getQuestionBody(draft, record)
+        assert.deepEqual(update, { ...body, revision: 1 })
+
+        // В новой карточке до первой записи формат остаётся исходным.
+        draft.data.schema_version = 1
+        const initial = newQuestion()
+        const created = getQuestionBody(draft, initial)
+        assert.deepEqual(created, body)
+    }
+    names.sort()
+    assert.deepEqual(names, ['number', 'text'])
+})
+
 test('Новый вопрос получает собственный пустой документ версии 1', () => {
     const { createKey, ...record } = newQuestion()
     assert.match(createKey, uuidV4)
