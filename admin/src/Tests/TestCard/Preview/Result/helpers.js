@@ -29,24 +29,37 @@ export function getOutcomeByStatus(passed, section) {
     return subject + (passed ? ' пройден' : ' не пройден')
 }
 
-function optionText(options, id) {
-    const row = options.find(option => option.id === id)
-    return row?.text ?? '—'
+function indexOptions(rows) {
+    if (!rows) {
+        return null
+    }
+    const texts = new Map()
+    for (const row of rows) {
+        texts.set(row.id, row.text)
+    }
+    return texts
 }
 
-export function getAnswerTextByType(row, answer) {
+function indexQuestion(row) {
+    const options = indexOptions(row.options)
+    const left = indexOptions(row.left)
+    const right = indexOptions(row.right)
+    return { options, left, right }
+}
+
+export function getAnswerTextByType(row, answer, index = indexQuestion(row)) {
     if (!answer) {
         return 'Пропущено'
     }
 
     if (answer.option_id) {
-        return optionText(row.options, answer.option_id)
+        return index.options.get(answer.option_id) ?? '—'
     }
 
     if (answer.pairs) {
         const pairs = answer.pairs.map(pair => {
-            const left = optionText(row.left, pair.left_id)
-            const right = optionText(row.right, pair.right_id)
+            const left = index.left.get(pair.left_id) ?? '—'
+            const right = index.right.get(pair.right_id) ?? '—'
             return left + ' → ' + right
         })
         return pairs.join('\n')
@@ -54,7 +67,7 @@ export function getAnswerTextByType(row, answer) {
 
     if (answer.option_ids || answer.ordered_ids) {
         const ids = answer.option_ids ?? answer.ordered_ids
-        const options = ids.map(id => optionText(row.options, id))
+        const options = ids.map(id => index.options.get(id) ?? '—')
         const separator = answer.ordered_ids ? ' → ' : ', '
         return options.join(separator)
     }
@@ -70,8 +83,10 @@ export function getReview(row) {
     if (!row.correct_answers) {
         return {}
     }
-    const actual = getAnswerTextByType(row, row.answer)
-    const solutions = row.correct_answers.map(a => getAnswerTextByType(row, a))
+    const index = indexQuestion(row)
+    const format = answer => getAnswerTextByType(row, answer, index)
+    const actual = format(row.answer)
+    const solutions = row.correct_answers.map(format)
     const correct = solutions.join('\n')
     const status = row.is_correct ? 'Верно' : 'Неверно'
     const outcome = row.is_correct == null ? '' : status

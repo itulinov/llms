@@ -599,14 +599,66 @@ func TestPreviewSizeLimits(t *testing.T) {
 	f.snapshot.Test.Data.Description = strings.Repeat("x", maxSnapshotBytes)
 	checkQuestionHTTPError(t, f.post(previewStart), 400, "test_validation_failed", "sections")
 	f.snapshot.Test.Data.Description = ""
+	first := &f.snapshot.Sections[0]
+	first.Data.Navigation.AllowBack = nil
+	first.Items[2].Question.Data.Answers[0].(*textAnswer).Text = "я"
 	out := f.ok(t, previewStart)
 	out = f.ok(t, previewSubmit(out, "3", "null"))
 	p := f.sessions.entries[out.PreviewID]
-	p.textBytes = maxPreviewTextBytes - 1
-	checkQuestionHTTPError(t, f.post(previewSubmit(out, "next", `{"text":"аб"}`)), 400, "test_validation_failed", "answer.text")
-	out = f.ok(t, previewSubmit(out, "next", `{"text":"a"}`))
-	if p.textBytes != maxPreviewTextBytes || out.State.AnsweredCount != 1 {
+	p.extraTextBytes = maxPreviewExtraTextBytes - 1
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "2", `{"text":"аб"}`)), 400, "test_validation_failed", "answer.text")
+	out = f.ok(t, previewSubmit(out, "2", `{"text":"я!"}`))
+	if p.extraTextBytes != maxPreviewExtraTextBytes || out.State.AnsweredCount != 1 {
 		t.Fatal("ошибка учёта размера ответов")
+	}
+	out = f.expectAnswer(t, previewSubmit(out, "3", "null"), `{"text":"я!"}`)
+	out = f.ok(t, previewSubmit(out, "2", `{"text":"abc"}`))
+	out = f.expectAnswer(t, previewSubmit(out, "3", "null"), `{"text":"abc"}`)
+	out = f.ok(t, previewSubmit(out, "next", "null"))
+	if p.extraTextBytes != maxPreviewExtraTextBytes-1 || out.State.AnsweredCount != 0 {
+		t.Fatal("после замены и пропуска не освободилось место для текста")
+	}
+}
+
+func TestPreviewRequiredTextAnswers(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.snapshot.Test.TimeLimitSeconds = nil
+	f.snapshot.Test.CompletionPeriodDays = nil
+	f.snapshot.Test.Data.Navigation = testNavigation{Mode: "sequential"}
+	f.snapshot.Test.Data.Results.ShowCorrectAnswers = false
+	f.snapshot.Test.Data.Results.ShowPercent = true
+	// Первые пять ответов занимают ровно 4 МиБ. Каждый запрос меньше 1 МиБ.
+	sizes := []int{850000, 850000, 850000, 850000, 794304, 1}
+	var answers []string
+	for i := range f.snapshot.Sections {
+		section := &f.snapshot.Sections[i]
+		section.TimeLimitSeconds = nil
+		section.Data.Navigation = testNavigationOverrides{}
+		for j := range section.Items {
+			q := &section.Items[j].Question
+			text := strings.Repeat("x", sizes[len(answers)])
+			options := textElement(answerID1, "y") + "," + textElement(answerID2, text)
+			input := validationInput(questionGapFill, options, "")
+			q.Type = input.Type
+			q.Data = checkQuestionValidation(t, input, "", "")
+			answers = append(answers, string(builderJSON(t, testAnswer{Text: text})))
+		}
+	}
+	if _, problem := parseTestSnapshot(builderJSON(t, f.snapshot)); problem != nil {
+		t.Fatal(problem)
+	}
+	out := f.ok(t, previewStart)
+	for i, target := range []string{"2", "3", "next", "2", "3", "finish"} {
+		if out.State.Navigation.AllowSkip || out.State.Navigation.AllowBack {
+			t.Fatal("ожидался запрет пропуска и возврата")
+		}
+		out = f.ok(t, previewSubmit(out, target, answers[i]))
+		if f.sessions.entries[out.PreviewID].extraTextBytes != 0 {
+			t.Fatal("текст эталона израсходовал общий запас")
+		}
+	}
+	if out.Result == nil || out.Result.ScorePercent != "100.00" {
+		t.Fatal("ожидалось завершение со всеми правильными ответами")
 	}
 }
 

@@ -274,6 +274,44 @@ test('Разбор различает скрытые данные, нулевы�
     assert.equal(getAnswerTextByType(row, { text: '  Я ' }), '  Я ')
 })
 
+test('Разбор читает UUID каждого варианта один раз для ответа и эталона', () => {
+    let reads = 0
+    const ids = Array.from({ length: 64 }, () => crypto.randomUUID())
+    const makeRows = values => values.map((id, i) => ({
+        get id() {
+            reads++
+            return id
+        },
+        text: String(i)
+    }))
+    const rows = makeRows(ids)
+    const reversed = ids.toReversed()
+    for (const field of ['ordered_ids', 'option_ids']) {
+        reads = 0
+        const review = getReview({
+            options: rows, answer: { [field]: reversed },
+            correct_answers: [{ [field]: ids }]
+        })
+        const separator = field === 'ordered_ids' ? ' → ' : ', '
+        const values = rows.map(row => row.text)
+        assert.equal(review.actual, values.toReversed().join(separator))
+        assert.equal(review.correct, values.join(separator))
+        assert.equal(reads, ids.length)
+    }
+
+    reads = 0
+    const other = ids.map(() => crypto.randomUUID())
+    const pairs = reversed.map((left_id, i) => ({ left_id, right_id: other[i] }))
+    const right = makeRows(other)
+    const review = getReview({
+        left: rows, right, answer: { pairs },
+        correct_answers: [{ pairs: pairs.toReversed() }]
+    })
+    assert.ok(review.actual.startsWith('63 → 0\n'))
+    assert.ok(review.correct.startsWith('0 → 63\n'))
+    assert.equal(reads, 2 * ids.length)
+})
+
 function setup(t) {
     const record = savedTest()
     const previous = preview(record)

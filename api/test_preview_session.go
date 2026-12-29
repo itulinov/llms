@@ -11,11 +11,11 @@ import (
 )
 
 const (
-	maxPreviews           = 32
-	maxPreviewTextBytes   = 4 << 20
-	previewLifetime       = 24 * time.Hour
-	previewIdle           = 30 * time.Minute
-	previewResultLifetime = 15 * time.Minute
+	maxPreviews              = 32
+	maxPreviewExtraTextBytes = 4 << 20
+	previewLifetime          = 24 * time.Hour
+	previewIdle              = 30 * time.Minute
+	previewResultLifetime    = 15 * time.Minute
 )
 
 type previewOwner struct {
@@ -39,7 +39,7 @@ type previewSession struct {
 	version                       int64
 	variant                       *testVariant
 	answers                       testAnswers
-	textBytes                     int
+	extraTextBytes                int
 	section, position             int
 	testDeadline, sectionDeadline *time.Time
 	expiresAt, lastActivity       time.Time
@@ -256,6 +256,20 @@ func (p *previewSession) response(id string, now time.Time) *previewResponse {
 	return out
 }
 
+// Для каждого вопроса оставляем место под самый длинный эталон, даже
+// если предыдущие ответы уже исчерпали общий запас. Сумма таких резервов
+// не больше размера снимка. Место занимаем только при приёме ответа.
+func previewExtraTextBytes(item *variantItem, answer *testAnswer) int {
+	if answer == nil || item.source.Question.Type != questionGapFill {
+		return 0
+	}
+	reserved := 0
+	for _, option := range item.source.Question.Data.Answers {
+		reserved = max(reserved, len(option.(*textAnswer).Text))
+	}
+	return max(0, len(answer.Text)-reserved)
+}
+
 func (p *previewSession) submit(in previewRequest, now time.Time) *testError {
 	section := &p.variant.sections[p.section]
 	item := &section.items[p.position]
@@ -266,18 +280,12 @@ func (p *previewSession) submit(in previewRequest, now time.Time) *testError {
 	if problem := p.checkMove(section, in, grade.answer == nil); problem != nil {
 		return problem
 	}
-	// Только свободный текст может расти независимо от размера снимка.
-	size := p.textBytes
-	if previous := p.answers[item.source.ID].answer; previous != nil {
-		size -= len(previous.Text)
+	previous := p.answers[item.source.ID].answer
+	extra := p.extraTextBytes - previewExtraTextBytes(item, previous) + previewExtraTextBytes(item, grade.answer)
+	if extra > maxPreviewExtraTextBytes {
+		return invalidTestField("answer.text", "Превышен лимит дополнительного текста на прохождение (4 МиБ). Сократите ответ")
 	}
-	if grade.answer != nil {
-		size += len(grade.answer.Text)
-	}
-	if size > maxPreviewTextBytes {
-		return invalidTestField("answer.text", "Общий размер текстовых ответов превышает 4 МиБ")
-	}
-	p.textBytes = size
+	p.extraTextBytes = extra
 	p.answers[item.source.ID] = *grade
 	p.version++
 	switch {
