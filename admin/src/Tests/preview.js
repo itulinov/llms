@@ -168,8 +168,19 @@ export function getNavigation(state, input) {
     }
 }
 
-// Отсчитываем от серверного времени монотонным таймером браузера.
-// Даже если показ таймера выключен, на границе запрашиваем state.
+// Задержавшийся ответ не продлевает отсчёт других таймеров. Если сервер
+// ещё не подтвердил истечение срока, сверяем часы с ним заново.
+export function getTimerOrigin(previous, response, receivedAt) {
+    if (!previous?.state || !response.state ||
+        previous.state_version === response.state_version) {
+        return receivedAt
+    }
+
+    const before = Date.parse(previous.server_time)
+    const elapsed = Date.parse(response.server_time) - before
+    return Math.min(receivedAt, previous.timerOrigin + elapsed)
+}
+
 export function getRemaining(response, elapsed) {
     const now = Date.parse(response.server_time) + elapsed
     function remaining(deadline) {
@@ -182,8 +193,11 @@ export function getRemaining(response, elapsed) {
     }
     const test = remaining(response.test_deadline)
     const section = remaining(response.section_deadline)
-    const expired = test === 0 || section === 0
-    return { test, section, expired }
+    const question = remaining(response.question_deadline)
+    // Сервер возвращает прежний срок и после блокировки вопроса.
+    const due = question === 0 && !response.state?.time_expired
+    const expired = test === 0 || section === 0 || due
+    return { test, section, question, expired }
 }
 
 function digits(number) {

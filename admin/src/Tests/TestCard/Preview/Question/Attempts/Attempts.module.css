@@ -1,3 +1,10 @@
+.expired {
+    color: #8a4007;
+    background: #fff4e5;
+    padding: 12px 16px;
+    border-radius: 8px;
+}
+
 .attempts {
     display: flex;
     flex-wrap: wrap;

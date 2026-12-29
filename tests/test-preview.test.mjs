@@ -7,11 +7,15 @@ import {
     getAttempt,
     getNavigation,
     getRemaining,
+    getTimerOrigin,
     getTransition,
     readPreview,
     submitPreview
 } from '../admin/src/Tests/preview.js'
-import { checkPreviewStart } from '../admin/src/Tests/testResponse.js'
+import {
+    checkPreviewResult,
+    checkPreviewStart
+} from '../admin/src/Tests/testResponse.js'
 import {
     changePair,
     getAnswerByType,
@@ -373,11 +377,15 @@ test('Подтверждение учитывает замену ответа и
 test('Таймеры отсчитывают серверный интервал, включая доли секунды', () => {
     const data = preview(savedTest())
     const unlimited = getRemaining(data, 5000)
-    assert.deepEqual(unlimited, { test: null, section: null, expired: false })
+    assert.deepEqual(unlimited, {
+        test: null, section: null, question: null, expired: false
+    })
     data.test_deadline = '2026-12-29T13:02:00+03:00'
     data.section_deadline = '2026-12-29T10:00:01.345Z'
     const before = getRemaining(data, 1344)
-    assert.deepEqual(before, { test: 119, section: 1, expired: false })
+    assert.deepEqual(before, {
+        test: 119, section: 1, question: null, expired: false
+    })
     assert.ok(getRemaining(data, 1345).expired)
     delete data.section_deadline
     assert.ok(getRemaining(data, 120000).expired)
@@ -385,6 +393,85 @@ test('Таймеры отсчитывают серверный интервал,
     assert.equal(formatTime(0), '00:00')
     assert.equal(formatTime(80), '01:20')
     assert.equal(formatTime(3723), '1:02:03')
+})
+
+test('Истёкший вопрос не перезапускает запрос и не отменяет другие сроки', () => {
+    const data = preview(savedTest())
+    const end = '2026-12-29T10:00:02.201Z'
+    data.question_deadline = end
+    data.test_deadline = '2026-12-29T10:00:07Z'
+    data.section_deadline = '2026-12-29T10:00:05Z'
+    assert.deepEqual(getRemaining(data, 2200), {
+        test: 5, section: 3, question: 1, expired: false
+    })
+    assert.deepEqual(getRemaining(data, 2201), {
+        test: 5, section: 3, question: 0, expired: true
+    })
+    data.state.time_expired = true
+    data.server_time = end
+    assert.deepEqual(getRemaining(data, 1000), {
+        test: 4, section: 2, question: 0, expired: false
+    })
+    assert.ok(getRemaining(data, 2799).expired)
+    data.section_deadline = end
+    data.test_deadline = end
+    assert.deepEqual(getRemaining(data, 0), {
+        test: 0, section: 0, question: 0, expired: true
+    })
+})
+
+test('Запоздавший ответ не продлевает индивидуальный срок', () => {
+    const first = preview(savedTest())
+    first.question_deadline = '2026-12-29T10:00:03Z'
+    first.timerOrigin = getTimerOrigin(null, first, 1200)
+    const accepted = {
+        ...first, state_version: 2, server_time: '2026-12-29T10:00:01Z'
+    }
+    const origin = getTimerOrigin(first, accepted, 4200)
+    assert.equal(origin, 2200)
+    assert.ok(getRemaining(accepted, 4200 - origin).expired)
+    assert.equal(getTimerOrigin(first, accepted, 2100), 2100)
+    assert.equal(getTimerOrigin(first, first, 4200), 4200)
+    assert.equal(getTimerOrigin(first, { result: {} }, 4500), 4500)
+})
+
+test('Выдача проверяет подсказку и согласованность срока с блокировкой', () => {
+    const record = savedTest()
+    const data = preview(record)
+    const { state } = data
+    const deadline = '2026-12-29T10:00:01Z'
+    state.question.hint = '  Первая строка\nВторая  '
+    checkPreviewStart(data, record)
+    for (const hint of [12, {}, false, null]) {
+        const question = { ...state.question, hint }
+        const invalid = { ...data, state: { ...state, question } }
+        assert.throws(() => checkPreviewStart(invalid, record))
+    }
+
+    data.question_deadline = deadline
+    assert.throws(() => checkPreviewStart(data, record))
+    Object.assign(state, {
+        time_expired: false, answer_locked: false, section_expired: [false]
+    })
+    checkPreviewStart(data, record)
+    for (const end of [null, '', 'вчера', 1000, '2026-12-29T09:00:00Z']) {
+        const invalid = { ...data, question_deadline: end }
+        assert.throws(() => checkPreviewStart(invalid, record))
+    }
+    Object.assign(state, {
+        time_expired: true, answer_locked: true, section_expired: [true]
+    })
+    assert.throws(() => checkPreviewStart(data, record))
+    data.server_time = deadline
+    checkPreviewStart(data, record)
+    assert.equal(getTransition(data, { option_id: 'one' }, 2).body.answer, null)
+    for (const patch of [
+        { answer_locked: false }, { section_expired: [false] },
+        { section_expired: undefined }, { time_expired: 'нет' }
+    ]) {
+        const invalid = { ...data, state: { ...state, ...patch } }
+        assert.throws(() => checkPreviewStart(invalid, record))
+    }
 })
 
 test('Разбор различает скрытые данные, нулевые баллы и пропуск', () => {
@@ -412,6 +499,93 @@ test('Разбор различает скрытые данные, нулевы�
     const multi = { option_ids: ['a', 'b'] }
     assert.equal(getAnswerTextByType(row, multi), 'А, Б')
     assert.equal(getAnswerTextByType(row, { text: '  Я ' }), '  Я ')
+})
+
+function reviewResult(...review) {
+    return { completion_message: 'Готово', sections: [{ review }] }
+}
+
+test('Разбор сохраняет смысл условий, пробелы и нулевой допуск', () => {
+    const text = {
+        item_id: 'text', content: 'Название', type: 'gap_fill',
+        answer: { text: 'Книга' }, is_correct: true,
+        correct_conditions: [
+            { operator: 'eq', text: ' Книга\n ' },
+            { operator: 'contains', text: 'книг' }
+        ],
+        feedback: 'Хорошо', explanation: 'Разбор\nпо строкам'
+    }
+    const number = {
+        item_id: 'number', content: 'Число', type: 'numerical_fill_in_blank',
+        answer: null, is_correct: null,
+        correct_conditions: [
+            { operator: 'eq', value: -999999999.999999 },
+            { operator: 'gt', value: 10 },
+            { operator: 'lt', value: 0.000001 },
+            { operator: 'gte', value: 0 },
+            { operator: 'lte', value: 999999999.999999 },
+            { operator: 'range', value: -1.5, upper_bound: 0 },
+            { operator: 'tolerance', value: 0, tolerance: 0.1 },
+            { operator: 'tolerance', value: 3, tolerance: 0 }
+        ]
+    }
+    checkPreviewResult(reviewResult(text, number))
+    assert.deepEqual(getReview(text), {
+        actual: 'Книга', outcome: 'Верно',
+        conditions: ['Равно « Книга\n »', 'Содержит «книг»']
+    })
+    assert.deepEqual(getReview(number), {
+        actual: 'Пропущено', outcome: '',
+        conditions: [
+            'Равно -999999999,999999', 'Больше 10', 'Меньше 0,000001',
+            'Больше или равно 0', 'Меньше или равно 999999999,999999',
+            'От -1,5 до 0 включительно', '0 ± 0,1', '3 ± 0'
+        ]
+    })
+})
+
+test('Разбор отклоняет несовместимые решения и повреждённые условия', () => {
+    const row = {
+        item_id: 'number', content: 'Число', type: 'numerical_fill_in_blank',
+        answer: { value: 1 }, is_correct: false,
+        correct_conditions: [{ operator: 'gt', value: 10 }]
+    }
+    function rejects(patch) {
+        const result = reviewResult({ ...row, ...patch })
+        assert.throws(() => checkPreviewResult(result), /результат/)
+    }
+    for (const patch of [
+        { correct_answers: [{ value: 1 }] }, { correct_conditions: [] },
+        { correct_conditions: {} }, { correct_conditions: null },
+        { answer: { text: '1' } }, { answer: null }, { is_correct: null },
+        { feedback: {} }, { explanation: 1 },
+        { type: 'gap_fill', answer: { text: '1' } },
+        { type: 'multiple_choice', options, answer: { option_id: 'a' } },
+        { answer: undefined, is_correct: undefined,
+            correct_conditions: undefined, explanation: 'Скрыто' }
+    ]) {
+        rejects(patch)
+    }
+    for (const invalid of [
+        null, { operator: 'gte' }, { operator: 'lt', value: null },
+        { operator: 'eq', value: 1.0000001 },
+        { operator: 'eq', value: 1000000000 },
+        { operator: 'gt', value: 0, tolerance: 0 },
+        { operator: 'other', value: 1 }, { operator: 'constructor', value: 2 },
+        { operator: 'contains', text: '1' }, { operator: 'range', value: 1 },
+        { operator: 'range', value: 2, upper_bound: 1 },
+        { operator: 'tolerance', value: 1, tolerance: -1 }
+    ]) {
+        rejects({ correct_conditions: [invalid] })
+    }
+    for (const invalid of [
+        { operator: 'eq', text: ' ' }, { operator: 'contains', text: 10 },
+        { operator: 'lte', text: '1' }, { operator: 'eq', text: 'a', id: 'id' }
+    ]) {
+        rejects({
+            type: 'gap_fill', answer: { text: '1' }, correct_conditions: [invalid]
+        })
+    }
 })
 
 test('Разбор читает UUID каждого варианта один раз для ответа и эталона', () => {

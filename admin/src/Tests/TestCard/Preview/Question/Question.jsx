@@ -3,6 +3,7 @@ import Navigation from '../Navigation'
 import Timing from '../Timing'
 import Attempts from './Attempts'
 import Choice from './Choice'
+import Hint from './Hint'
 import Match from './Match'
 import Ranking from './Ranking'
 import TextAnswer from './TextAnswer'
@@ -10,7 +11,7 @@ import { getEditorByType } from './helpers'
 import styles from './Question.module.css'
 
 export default function Question({ player }) {
-    const { state, response, refresh, draft, change, disabled } = player
+    const { state, draft, change, disabled } = player
     const { question, display, answered_count, questions_count } = state
     const instructions = state.section_instructions
     const title = React.useId()
@@ -34,7 +35,7 @@ export default function Question({ player }) {
         <section className={styles.question}>
             <div className={styles.summary}>
                 {progress}
-                <Timing response={response} refresh={refresh} paused={disabled} />
+                <Timing player={player} />
             </div>
             <div className={styles.panel}>
                 <p className={styles.name}>{name}</p>
@@ -49,6 +50,7 @@ export default function Question({ player }) {
                         <Editor key={row.id} {...props} row={row} index={index} />
                     ))}
                 </fieldset>
+                <Hint key={question.item_id} text={question.hint} />
                 <Attempts player={player} />
                 <Navigation player={player} />
             </div>

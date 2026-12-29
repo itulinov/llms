@@ -7,6 +7,11 @@ import { getScaleError } from './gradingScale.js'
 import { isTestInteger } from './numbers.js'
 import { getNewerQuestion } from './structure.js'
 import { getQuestionTypes } from '../Questions/answers.js'
+import {
+    getConditionOperators,
+    getNumericOperatorLabels,
+    getTextOperatorLabels
+} from '../Questions/conditions.js'
 
 export function isTestUUID(value) {
     const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
@@ -345,6 +350,22 @@ function getValidAnswerByType(question, answer) {
         ids.every(id => issued.delete(id))
 }
 
+function hasQuestionClock(response) {
+    const { state, question_deadline, server_time } = response
+    if (question_deadline === undefined) {
+        return state.time_expired === undefined
+    }
+
+    if (!isTimestamp(question_deadline) || !isFlag(state.time_expired) ||
+        !isFlag(state.answer_locked) || !Array.isArray(state.section_expired)) {
+        return false
+    }
+    // У сервера точность выше миллисекунды, на границе доверяем флагу.
+    const deadline = Date.parse(question_deadline)
+    const now = Date.parse(server_time)
+    return state.time_expired ? deadline <= now : deadline >= now
+}
+
 function hasAttemptState(state) {
     const {
         answer_locked,
@@ -358,9 +379,6 @@ function hasAttemptState(state) {
     if (section_expired !== undefined && (!Array.isArray(section_expired) ||
         section_expired.length !== state.section_answered.length ||
         !section_expired.every(isFlag))) {
-        return false
-    }
-    if (time_expired !== undefined && !isFlag(time_expired)) {
         return false
     }
     const expired = Boolean(time_expired)
@@ -396,9 +414,11 @@ export function checkPreviewStart(response, record, questions) {
     const valid = isText(response?.preview_id) && response.preview_id.trim() &&
         !('result' in response) &&
         isRevision(response.state_version) && isTimestamp(response.server_time) &&
-        (!response.test_deadline || isTimestamp(response.test_deadline)) &&
-        (!response.section_deadline || isTimestamp(response.section_deadline)) &&
+        (response.test_deadline == null || isTimestamp(response.test_deadline)) &&
+        (response.section_deadline == null ||
+            isTimestamp(response.section_deadline)) &&
         state?.name === record.name && isText(question?.content) &&
+        (question.hint === undefined || isText(question.hint)) &&
         (state.section_name === undefined || isText(state.section_name)) &&
         isText(state.section_instructions) &&
         hasDisplay(state.display) && hasNavigation(state.navigation, false) &&
@@ -409,11 +429,46 @@ export function checkPreviewStart(response, record, questions) {
         isTestInteger(state.question_number) &&
         Number.isSafeInteger(state.answered_count) &&
         item && type === question.type && getValidOptionsByType(question) &&
-        hasAttemptState(state) &&
+        hasQuestionClock(response) && hasAttemptState(state) &&
         (state.answer === null || getValidAnswerByType(question, state.answer))
     if (!valid) {
         throw new Error('Не удалось прочитать данные предпросмотра.')
     }
+}
+
+function isOperand(value) {
+    return isDecimal(value, 6) && Math.abs(value) <= 999999999.999999
+}
+
+function getValidConditionByType(type, condition) {
+    if (!isText(condition?.operator)) {
+        return false
+    }
+    const types = getQuestionTypes()
+    const { operator, text, value, upper_bound, tolerance } = condition
+    const keys = Object.keys(condition)
+    if (type === types.gap) {
+        const labels = getTextOperatorLabels()
+        return keys.length === 2 && Object.hasOwn(labels, operator) &&
+            isText(text) && text.trim() !== ''
+    }
+
+    const labels = getNumericOperatorLabels()
+    if (type !== types.numerical || !Object.hasOwn(labels, operator) ||
+        !isOperand(value)) {
+        return false
+    }
+
+    const operators = getConditionOperators()
+    if (operator === operators.range) {
+        return keys.length === 3 && isOperand(upper_bound) && upper_bound >= value
+    }
+
+    if (operator === operators.tolerance) {
+        return keys.length === 3 && isOperand(tolerance) && tolerance >= 0
+    }
+
+    return keys.length === 2
 }
 
 function hasReview(row) {
@@ -422,15 +477,25 @@ function hasReview(row) {
         (row.feedback !== undefined && !isText(row.feedback))) {
         return false
     }
-    const { answer, is_correct, correct_answers } = row
-    if (correct_answers === undefined) {
-        return answer === undefined && is_correct === undefined
+    const { answer, is_correct, correct_answers, correct_conditions } = row
+    if (correct_answers === undefined && correct_conditions === undefined) {
+        return answer === undefined && is_correct === undefined &&
+            row.explanation === undefined
     }
     const valid = answer === null
         ? is_correct === null
         : isFlag(is_correct) && getValidAnswerByType(row, answer)
-    return valid && Array.isArray(correct_answers) &&
-        correct_answers.length > 0 &&
+    if (!valid || row.explanation !== undefined && !isText(row.explanation)) {
+        return false
+    }
+    if (correct_conditions !== undefined) {
+        const validCondition = item => getValidConditionByType(row.type, item)
+        return correct_answers === undefined &&
+            Array.isArray(correct_conditions) && correct_conditions.length > 0 &&
+            correct_conditions.every(validCondition)
+    }
+
+    return Array.isArray(correct_answers) && correct_answers.length > 0 &&
         correct_answers.every(value => getValidAnswerByType(row, value))
 }
 

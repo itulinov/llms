@@ -1,8 +1,13 @@
 .timers {
     display: flex;
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 4px 16px;
     margin-left: auto;
     font-variant-numeric: tabular-nums;
     color: #214587;
     font-weight: 600;
+}
+
+.timers span {
+    white-space: nowrap;
 }

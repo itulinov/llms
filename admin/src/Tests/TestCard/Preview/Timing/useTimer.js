@@ -1,37 +1,50 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useEffectEvent, useLayoutEffect, useState } from 'react'
 import { getRemaining } from '../../../preview.js'
 
-export function useTimer(response, refresh, paused) {
+export function useTimer(response, refresh, disabled) {
     const [remaining, setRemaining] = useState(() => getRemaining(response, 0))
     const expire = useEffectEvent(refresh)
 
-    useEffect(() => {
-        if (paused) {
-            return
-        }
-        if (!response.test_deadline && !response.section_deadline) {
-            const unlimited = getRemaining(response, 0)
-            setRemaining(unlimited)
-            return
+    useLayoutEffect(() => {
+        const { test_deadline, section_deadline, question_deadline } = response
+        const question = response.state.time_expired ? null : question_deadline
+        const deadlines = [test_deadline, section_deadline, question]
+        const active = deadlines.filter(Boolean)
+        const start = Date.parse(response.server_time)
+        const limits = active.map(end => Date.parse(end) - start)
+        let timer
+
+        function stop() {
+            clearTimeout(timer)
+            document.removeEventListener('visibilitychange', tick)
         }
 
         function tick() {
-            const elapsed = performance.now() - response.receivedAt
+            clearTimeout(timer)
+            const elapsed = performance.now() - response.timerOrigin
             const next = getRemaining(response, elapsed)
             setRemaining(next)
-            if (next.expired) {
-                clearInterval(timer)
-                expire()
+            if (next.expired || !limits.length) {
+                stop()
+                // Пока идёт запрос, поля уже заблокированы. После ответа
+                // проверим сроки снова, не запуская параллельный state.
+                if (next.expired && !disabled) {
+                    expire()
+                }
+                return
             }
+
+            // У трёх таймеров могут различаться доли секунды.
+            const delays = limits.map(end => (end - elapsed) % 1000 || 1000)
+            const nearest = Math.min(...delays)
+            const delay = Math.ceil(nearest)
+            timer = setTimeout(tick, delay)
         }
-        const timer = setInterval(tick, 250)
-        tick()
+
         document.addEventListener('visibilitychange', tick)
-        return () => {
-            clearInterval(timer)
-            document.removeEventListener('visibilitychange', tick)
-        }
-    }, [response, paused])
+        tick()
+        return stop
+    }, [response, disabled])
 
     return remaining
 }

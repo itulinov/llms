@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { closePreview } from '../../publication.js'
 import {
     getAttempt,
+    getTimerOrigin,
     getTransition,
     readPreview,
     savesOnMove,
@@ -40,7 +41,7 @@ export function usePreview(session) {
         title?.focus({ preventScroll: true })
     }, [item, result])
 
-    async function request(operation, fatal = false) {
+    async function request(operation, { fatal, reading = false } = {}) {
         if (pending.current || signal.aborted) {
             return
         }
@@ -61,15 +62,18 @@ export function usePreview(session) {
             const current = data.state
             const unchanged = state && item === current?.question.item_id &&
                 state.attempts_used === current.attempts_used &&
-                state.answer_locked === current.answer_locked
-            if (unchanged) {
+                state.answer_locked === current.answer_locked &&
+                state.time_expired === current.time_expired
+            if (unchanged && (!reading || retry)) {
                 setError('Действие не выполнено. Проверьте ответ и повторите.')
-            } else {
+            }
+            if (!unchanged) {
                 const answer = current ? getDraftByType(current) : null
                 setDraft(answer)
             }
             const receivedAt = performance.now()
-            setResponse({ ...data, receivedAt })
+            const timerOrigin = getTimerOrigin(response, data, receivedAt)
+            setResponse({ ...data, timerOrigin })
         } catch (problem) {
             if (signal.aborted) {
                 return
@@ -86,6 +90,7 @@ export function usePreview(session) {
                 return
             }
             if (problem.status === 400 || problem.status === 413) {
+                setRetry(reading)
                 setError(problem.message)
                 return
             }
@@ -145,7 +150,7 @@ export function usePreview(session) {
     }
 
     function refresh() {
-        return request(() => readPreview(session, response))
+        return request(() => readPreview(session, response), { reading: true })
     }
 
     async function release() {
@@ -158,7 +163,7 @@ export function usePreview(session) {
         return request(async () => {
             await release()
             return start()
-        }, true)
+        }, { fatal: true })
     }
 
     function dismiss(event) {
@@ -167,7 +172,7 @@ export function usePreview(session) {
         if (pending.current) {
             return
         }
-        const close = () => request(release, true)
+        const close = () => request(release, { fatal: true })
         if (!state) {
             close()
             return

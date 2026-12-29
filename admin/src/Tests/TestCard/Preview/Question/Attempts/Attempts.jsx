@@ -6,6 +6,12 @@ import styles from './Attempts.module.css'
 export default function Attempts({ player }) {
     const { state, draft, disabled, attempt } = player
     const limit = state.question.max_attempts
+    if (state.time_expired) {
+        return (
+            <p className={styles.expired} role="status">Время ответа истекло</p>
+        )
+    }
+
     if (!limit || limit === 1) {
         return null
     }
