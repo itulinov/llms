@@ -16,6 +16,19 @@ const (
 	answerID1 = "41fb819c-57dd-4f2c-8102-c5ffadb51592"
 	answerID2 = "06c2fdf4-50e1-4b9e-852d-372355b38308"
 	answerID3 = "82ac229c-3471-4810-a5cb-c5d139549780"
+
+	gapDocumentV2 = `{"schema_version":2,"answers":[
+		{"id":"` + answerID1 + `","text":"  Книг\nдля чтения  ","operator":"contains"},
+		{"id":"` + answerID2 + `","text":"Учебник","operator":"eq"}],
+		"settings":{"max_attempts":73,"time_limit_seconds":481},
+		"grading":{"case_sensitive":true,"trim_spaces":false},
+		"hint":" Сверьтесь\nс оглавлением ","feedback":{"correct":"Да","incorrect":"Нет",
+		"explanation":" Ответ приведён\nв предисловии "},"comment":"Литература"}`
+	numericDocumentV2 = `{"schema_version":2,"answers":[
+		{"id":"` + answerID1 + `","operator":"range","value":-24.560001,"upper_bound":999999999.999999},
+		{"id":"` + answerID2 + `","operator":"tolerance","value":-50,"tolerance":0.000007}],
+		"settings":{"max_attempts":3,"time_limit_seconds":null},"grading":{},
+		"hint":"","feedback":{"correct":"","incorrect":"","explanation":""},"comment":""}`
 )
 
 func roundTripQuestionData(t *testing.T, kind questionType, raw, expected string) *questionData {
@@ -28,7 +41,17 @@ func roundTripQuestionData(t *testing.T, kind questionType, raw, expected string
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Сравниваем и десятичную запись, не преобразуя числа в float64.
+	checkQuestionJSON(t, encoded, expected)
+	reloaded, problem := parseQuestionData(kind, encoded)
+	if problem != nil || !reflect.DeepEqual(data, reloaded) {
+		t.Fatalf("повторное чтение %s: %#v, ошибка %v", encoded, reloaded, problem)
+	}
+	return data
+}
+
+// Сравниваем и десятичную запись, не преобразуя числа в float64.
+func checkQuestionJSON(t *testing.T, encoded []byte, expected string) {
+	t.Helper()
 	decodeJSON := func(s string) any {
 		t.Helper()
 		var value any
@@ -42,11 +65,6 @@ func roundTripQuestionData(t *testing.T, kind questionType, raw, expected string
 	if !reflect.DeepEqual(decodeJSON(string(encoded)), decodeJSON(expected)) {
 		t.Fatalf("получено %s, ожидалось %s", encoded, expected)
 	}
-	reloaded, problem := parseQuestionData(kind, encoded)
-	if problem != nil || !reflect.DeepEqual(data, reloaded) {
-		t.Fatalf("повторное чтение %s: %#v, ошибка %v", encoded, reloaded, problem)
-	}
-	return data
 }
 
 func TestQuestionDataREADME(t *testing.T) {

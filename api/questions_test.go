@@ -112,11 +112,14 @@ func questionRequest(handler http.Handler, method, path, body string) *httptest.
 }
 
 func TestQuestionHTTPPermissions(t *testing.T) {
+	v2 := questionWithData(questionGapFill, gapDocumentV2)
 	for _, route := range []struct{ method, path, body string }{
 		{"GET", "/admin/questions", ""},
 		{"GET", questionURL, ""},
 		{"POST", "/admin/questions", draftRequest},
 		{"PUT", questionURL, updateRequest},
+		{"POST", questionsPath, string(questionBody(t, v2))},
+		{"PUT", questionURL, string(questionBody(t, questionUpdateInput{questionInput: v2, Revision: 7}))},
 		{"GET", questionURL + "/tests", ""},
 	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
@@ -283,6 +286,39 @@ func TestQuestionHTTPCreateAndRead(t *testing.T) {
 	if w.Code != 413 {
 		t.Fatal(w.Code)
 	}
+}
+
+func TestQuestionHTTPVersionChange(t *testing.T) {
+	store := &fakeQuestionStore{}
+	handler := questionTestHandler(store, nil)
+	post := questionWithData(questionGapFill, gapDocumentV2)
+	w := questionRequest(handler, "POST", questionsPath, string(questionBody(t, post)))
+	created := questionResult[savedQuestion](t, w, 201)
+	checkQuestionJSON(t, created.Data, gapDocumentV2)
+	checkQuestionResponse(t, questionRequest(handler, "GET", questionURL, ""), 200, w.Body.String())
+
+	put := func(in questionUpdateInput) *httptest.ResponseRecorder {
+		t.Helper()
+		return questionRequest(handler, "PUT", questionURL, string(questionBody(t, in)))
+	}
+	change := questionUpdateInput{questionInput: questionWithData(questionNumerical, numericDocumentV2), Revision: created.Revision}
+	w = put(change)
+	updated := questionResult[savedQuestion](t, w, 200)
+	checkQuestionJSON(t, updated.Data, numericDocumentV2)
+	if updated.Revision != 2 || updated.Type != questionNumerical || updated.AnswersCount != 2 {
+		t.Fatal("При смене типа потеряны данные вопроса")
+	}
+
+	// Старый клиент пытается перезаписать документ, одновременно меняя тип и статус.
+	old := questionUpdateInput{questionInput: validationInput(questionMultipleChoice, "", ""), Revision: created.Revision}
+	old.Status = questionArchive
+	checkQuestionResponse(t, put(old), 409, `{"error":"question_revision_conflict"}`)
+	old.Revision = updated.Revision
+	checkQuestionHTTPError(t, put(old), 400, "question_validation_failed", "data.schema_version")
+	if store.locks != 0 {
+		t.Fatal("Отклонённая смена версии заблокировала размещения")
+	}
+	checkQuestionResponse(t, questionRequest(handler, "GET", questionURL, ""), 200, w.Body.String())
 }
 
 func TestQuestionHTTPList(t *testing.T) {
