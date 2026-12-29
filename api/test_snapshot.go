@@ -6,11 +6,7 @@ import (
 	"strings"
 )
 
-const (
-	testSnapshotSchemaVersion = 1
-	gradingEngineVersion      = 1
-	maxSnapshotBytes          = 8 << 20
-)
+const maxSnapshotBytes = 8 << 20
 
 var errSnapshotSize = invalidTestField("sections", "Размер снимка теста превышает 8 МиБ")
 
@@ -94,8 +90,7 @@ func snapshotPoints(points *testNumber, q snapshotQuestion) (questionPoints, str
 // сведения из карточки могут устареть, когда редакция теста не менялась.
 func assembleTestSnapshot(card *testCard, questions map[string]snapshotQuestion) (*testSnapshot, *testError) {
 	s := testSnapshot{
-		SchemaVersion:        testSnapshotSchemaVersion,
-		GradingEngineVersion: gradingEngineVersion,
+		SchemaVersion: 1,
 		Test: snapshotTest{
 			ID: card.ID, Revision: card.Revision, Code: card.Code, Name: card.Name,
 			Status: card.Status, AccessMode: card.AccessMode, PassingPercent: card.PassingPercent,
@@ -118,10 +113,12 @@ func assembleTestSnapshot(card *testCard, questions map[string]snapshotQuestion)
 				return nil, invalidTestField(fmt.Sprintf("sections[%d].items[%d].question_id", i, j),
 					"Нет проверенной редакции вопроса")
 			}
-			if q.Data.SchemaVersion != 1 {
+			if q.Data.SchemaVersion != 1 && q.Data.SchemaVersion != 2 {
 				field := fmt.Sprintf("sections[%d].items[%d].question.data.schema_version", i, j)
-				return nil, invalidTestField(field, "Снимок версии 1 поддерживает только вопросы версии 1").forQuestion(q.ID)
+				return nil, invalidTestField(field, "Версия документа вопроса не поддерживается").forQuestion(q.ID)
 			}
+			// Учитываем и вопросы, которые могут не попасть в случайную выборку.
+			s.SchemaVersion = max(s.SchemaVersion, q.Data.SchemaVersion)
 			points, source := snapshotPoints(item.Points, q)
 			dst.Items[j] = snapshotItem{
 				ID: item.ID, QuestionID: q.ID, QuestionRevision: q.Revision, SortOrder: item.SortOrder,
@@ -131,6 +128,8 @@ func assembleTestSnapshot(card *testCard, questions map[string]snapshotQuestion)
 		}
 		s.Sections[i] = dst
 	}
+	// Поддерживаются только пары версий 1/1 и 2/2.
+	s.GradingEngineVersion = s.SchemaVersion
 	return &s, nil
 }
 
@@ -191,7 +190,7 @@ func checkSnapshotSettings(raw json.RawMessage, path string, section bool) *test
 	return requireSnapshotFields(scale, "enabled", "boundaries")
 }
 
-func checkSnapshotQuestionData(raw json.RawMessage, path string, kind questionType) *testError {
+func checkSnapshotQuestionData(raw json.RawMessage, path string, kind questionType, version int) *testError {
 	o := readQuestionObject(raw, path)
 	if problem := requireSnapshotFields(o, "settings", "grading", "feedback", "comment"); problem != nil {
 		return problem
@@ -200,9 +199,20 @@ func checkSnapshotQuestionData(raw json.RawMessage, path string, kind questionTy
 	if problem := requireSnapshotFields(feedback, "correct", "incorrect"); problem != nil {
 		return problem
 	}
+	settings := readQuestionObject(o.fields["settings"], o.field("settings"))
+	if version == 2 {
+		if problem := requireSnapshotFields(settings, "max_attempts", "time_limit_seconds"); problem != nil {
+			return problem
+		}
+		if problem := requireSnapshotFields(o, "hint"); problem != nil {
+			return problem
+		}
+		if problem := requireSnapshotFields(feedback, "explanation"); problem != nil {
+			return problem
+		}
+	}
 	switch kind {
 	case questionMultipleChoice, questionMultipleResponse:
-		settings := readQuestionObject(o.fields["settings"], o.field("settings"))
 		if problem := requireSnapshotFields(settings, "shuffle_answers"); problem != nil {
 			return problem
 		}
@@ -234,13 +244,13 @@ func parseTestSnapshot(raw json.RawMessage) (*testSnapshot, *testError) {
 	if root.problem != nil {
 		return nil, invalidTestField(root.problem.Field, root.problem.Message)
 	}
-	if schema != testSnapshotSchemaVersion {
+	if schema != 1 && schema != 2 {
 		return nil, &testError{Code: "test_unsupported_schema_version", Field: "schema_version",
 			Message: "Версия снимка теста не поддерживается"}
 	}
-	if engine != gradingEngineVersion {
+	if engine != schema {
 		return nil, &testError{Code: "test_unsupported_grading_engine_version", Field: "grading_engine_version",
-			Message: "Версия алгоритма проверки не поддерживается"}
+			Message: "Версия алгоритма проверки не поддерживается для этого формата снимка"}
 	}
 	var test json.RawMessage
 	var sections []json.RawMessage
@@ -275,7 +285,14 @@ func parseTestSnapshot(raw json.RawMessage) (*testSnapshot, *testError) {
 	if warnings := card.publicationWarnings(); len(warnings) != 0 {
 		return nil, invalidTestField(warnings[0].Field, warnings[0].Message)
 	}
-	return assembleTestSnapshot(&card, questions)
+	snapshot, problem := assembleTestSnapshot(&card, questions)
+	if problem != nil {
+		return nil, problem
+	}
+	if snapshot.SchemaVersion != schema {
+		return nil, invalidTestField("schema_version", "Версия снимка не соответствует составу вопросов")
+	}
+	return snapshot, nil
 }
 
 func readSnapshotTest(raw json.RawMessage, card *testCard) *testError {
@@ -417,7 +434,7 @@ func readSnapshotQuestion(raw json.RawMessage, path string) (snapshotQuestion, *
 	if problem != nil {
 		return snapshotQuestion{}, invalidTestField(o.field(problem.Field), problem.Message)
 	}
-	if problem := checkSnapshotQuestionData(data, o.field("data"), q.Type); problem != nil {
+	if problem := checkSnapshotQuestionData(data, o.field("data"), q.Type, checked.SchemaVersion); problem != nil {
 		return snapshotQuestion{}, problem
 	}
 	q.Data = checked

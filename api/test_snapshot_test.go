@@ -209,6 +209,113 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	}
 }
 
+func snapshotJSONV2(t *testing.T, all bool) json.RawMessage {
+	t.Helper()
+	card, questions := snapshotFixture(t)
+	for id, q := range questions {
+		in := questionInput{questionFields: q.questionFields}
+		switch q.Type {
+		case questionGapFill:
+			in.Data = json.RawMessage(gapDocumentV2)
+		case questionNumerical:
+			in.Data = json.RawMessage(numericDocumentV2)
+		default:
+			if !all {
+				continue
+			}
+			// В банке у этих вопросов нет явно заданных новых настроек.
+			q.Data.SchemaVersion = 2
+			in.Data = builderJSON(t, q.Data)
+		}
+		q.Data = checkQuestionValidation(t, in, "", "")
+		questions[id] = q
+	}
+	raw, err := buildTestSnapshot(card, questions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestSnapshotRoundTripV2(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		raw := snapshotJSONV2(t, all)
+		s, problem := parseTestSnapshot(raw)
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		checkBuilderJSON(t, s, string(raw))
+		if s.SchemaVersion != 2 || s.GradingEngineVersion != 2 || s.Test.Data.SchemaVersion != 1 {
+			t.Fatal("неверная версия снимка, алгоритма или документа конструктора")
+		}
+		for _, section := range s.Sections {
+			for _, item := range section.Items {
+				if section.Data.SchemaVersion != 1 || string(item.Data["schema_version"]) != "1" {
+					t.Fatal("изменилась версия документа раздела или размещения")
+				}
+				data := item.Question.Data
+				switch {
+				case item.Question.Type == questionGapFill:
+					checkBuilderJSON(t, data, gapDocumentV2)
+				case item.Question.Type == questionNumerical:
+					checkBuilderJSON(t, data, numericDocumentV2)
+				case all:
+					if data.SchemaVersion != 2 || data.Settings.attemptSettings == nil || data.Settings.MaxAttempts != 1 ||
+						data.Settings.TimeLimitSeconds != nil || data.Hint == nil || data.Feedback.Explanation == nil {
+						t.Fatalf("потеряны начальные настройки %s", item.Question.Type)
+					}
+				default:
+					if data.SchemaVersion != 1 || data.Settings.attemptSettings != nil || data.Hint != nil || data.Feedback.Explanation != nil {
+						t.Fatalf("изменён формат вопроса версии 1 типа %s", item.Question.Type)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestSnapshotRejectsInconsistentComposition(t *testing.T) {
+	const v1 = `"schema_version":1,"grading_engine_version":1`
+	const v2 = `"schema_version":2,"grading_engine_version":2`
+	for _, raw := range [][]byte{
+		bytes.Replace(snapshotJSON(t), []byte(v1), []byte(v2), 1),
+		bytes.Replace(snapshotJSONV2(t, false), []byte(v2), []byte(v1), 1),
+	} {
+		s, problem := parseTestSnapshot(raw)
+		checkTestProblem(t, problem, "test_validation_failed", "schema_version")
+		if s != nil {
+			t.Fatal("вместо отказа выполнена смена версии снимка")
+		}
+	}
+}
+
+func TestSnapshotRejectsDamagedConditions(t *testing.T) {
+	const gap = "sections[0].items[2].question.data."
+	const number = "sections[1].items[0].question.data."
+	raw := snapshotJSONV2(t, false)
+	for _, tc := range []struct{ from, to, field string }{
+		{`"max_attempts":73,`, "", gap + "settings.max_attempts"},
+		{`"max_attempts":73`, `"max_attempts":0`, gap + "settings.max_attempts"},
+		{`,"time_limit_seconds":481`, "", gap + "settings.time_limit_seconds"},
+		{`"max_attempts":3,"time_limit_seconds":null`, `"max_attempts":3`, number + "settings.time_limit_seconds"},
+		{`"hint":"",`, "", number + "hint"},
+		{`,"explanation":""`, "", number + "feedback.explanation"},
+		{`,"operator":"contains"`, "", gap + "answers[0].operator"},
+		{`"operator":"eq"`, `"operator":"gt"`, gap + "answers[1].operator"},
+		{`"operator":"range",`, "", number + "answers[0].operator"},
+		{`"upper_bound":999999999.999999`, `"upper_bound":-24.560002`, number + "answers[0].upper_bound"},
+		{`"operator":"range"`, `"operator":"eq"`, number + "answers[0].upper_bound"},
+		{`"tolerance":0.000007`, `"tolerance":null`, number + "answers[1].tolerance"},
+	} {
+		broken := bytes.Replace(raw, []byte(tc.from), []byte(tc.to), 1)
+		s, problem := parseTestSnapshot(broken)
+		checkTestProblem(t, problem, "test_validation_failed", tc.field)
+		if s != nil {
+			t.Fatalf("получен частичный снимок с ошибкой в %s", tc.field)
+		}
+	}
+}
+
 func TestSnapshotContract(t *testing.T) {
 	raw := snapshotJSON(t)
 	// Проверяем JSON-пути v_tests независимо от тегов внутренней модели Go.
@@ -245,6 +352,12 @@ func TestSnapshotContract(t *testing.T) {
 func TestSnapshotBuildRequiresQuestion(t *testing.T) {
 	card, questions := snapshotFixture(t)
 	id := card.Sections[0].Items[0].QuestionID
+	questions[id].Data.SchemaVersion = 3
+	s, problem := assembleTestSnapshot(card, questions)
+	checkTestProblem(t, problem, "test_validation_failed", builderFirstItem+"question.data.schema_version")
+	if s != nil || problem.QuestionID != id {
+		t.Fatal("неверный результат сборки снимка с неизвестной версией вопроса")
+	}
 	delete(questions, id)
 	if raw, err := buildTestSnapshot(card, questions); err == nil || raw != nil {
 		t.Fatal("вопрос восстановлен из неполных сведений конструктора")
@@ -293,7 +406,9 @@ func TestSnapshotErrorPaths(t *testing.T) {
 
 func TestSnapshotRejectsUnknownVersions(t *testing.T) {
 	for _, tc := range []struct{ raw, code, field string }{
-		{`{"schema_version":2,"grading_engine_version":1,"future":true}`, "test_unsupported_schema_version", "schema_version"},
+		{`{"schema_version":3,"grading_engine_version":1,"future":true}`, "test_unsupported_schema_version", "schema_version"},
+		{`{"schema_version":2,"grading_engine_version":3}`, "test_unsupported_grading_engine_version", "grading_engine_version"},
+		{`{"schema_version":2,"grading_engine_version":1}`, "test_unsupported_grading_engine_version", "grading_engine_version"},
 		{`{"schema_version":1,"grading_engine_version":2}`, "test_unsupported_grading_engine_version", "grading_engine_version"},
 		{`{"schema_version":1,"grading_engine_version":0}`, "test_unsupported_grading_engine_version", "grading_engine_version"},
 		{`{"schema_version":1}`, "test_validation_failed", "grading_engine_version"},

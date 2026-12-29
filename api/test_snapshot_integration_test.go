@@ -37,18 +37,19 @@ func testPostgresSnapshots(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 func largeSnapshotTest(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) *testCard {
 	t.Helper()
 	card, q := singleSnapshotTest(t, ctx, store, author)
-	// Каждый вопрос помещается в отдельный запрос записи, но вместе
-	// документы превышают лимит ещё до сборки варианта и его сериализации.
+	// Каждый вопрос помещается в отдельный запрос записи. Вместе подсказки
+	// и объяснения превышают лимит ещё до сборки снимка.
 	_, err := store.pool.Exec(ctx, `WITH added AS (
 		INSERT INTO questions(title, type, status, content, data)
-		SELECT title, type, status, repeat('x', 450 * 1024),
-			data || jsonb_build_object('comment', repeat('y', 450 * 1024))
+		SELECT title, type, status, content,
+			$4::jsonb || jsonb_build_object('hint', repeat('x', 450 * 1024),
+				'feedback', jsonb_build_object('explanation', repeat('y', 450 * 1024)))
 		FROM questions CROSS JOIN generate_series(1, 10) WHERE id = $1
 		RETURNING id
 	)
 	INSERT INTO test_questions(test_id,section_id,question_id,sort_order)
 	SELECT $2, $3, id, row_number() OVER (ORDER BY id) + 1 FROM added`,
-		q.ID, card.ID, card.Sections[0].ID)
+		q.ID, card.ID, card.Sections[0].ID, gapDocumentV2)
 	if err != nil {
 		t.Fatal(err)
 	}

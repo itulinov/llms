@@ -91,7 +91,7 @@ func testRestoreHistory(t *testing.T, ctx context.Context, store pgTestStore, au
 	current = putBuilderCard(t, ctx, author, current)
 	second := publishForRestore(t, ctx, author, &current, first.ID)
 	q.Content, q.DefaultPoints = ptr("Другая формулировка"), "18.1250"
-	q.Data = validationInput(questionGapFill, textElement(answerID1, "Новый ответ"), "").Data
+	q.Data = []byte(gapDocumentV2)
 	q = editor.save(t, ctx, q)
 	current = getBuilderCard(t, ctx, editor, card.ID)
 	third := publishForRestore(t, ctx, author, &current, second.ID)
@@ -122,8 +122,20 @@ func testRestoreHistory(t *testing.T, ctx context.Context, store pgTestStore, au
 		t.Fatal("восстановление изменило конструктор, банк вопросов или признаки изменений")
 	}
 
-	// Восстанавливаем саму копию после выхода ещё одной версии.
-	questionResult[testPublication](t, restoreRequest(author, card.ID, 2, 4, answerID1)(ctx), 201)
+	// После архивирования вопроса восстанавливаем снимок 2/2 и сверяем
+	// документ целиком, включая поля, недоступные при просмотре истории.
+	fifth := questionResult[testPublication](t, restoreRequest(author, card.ID, 3, 4, answerID1)(ctx), 201)
+	var same bool
+	err := store.pool.QueryRow(ctx, `SELECT copy.data::text = src.data::text AND copy.source_revision = src.source_revision
+		AND src.data->>'schema_version' = '2' AND src.data->>'grading_engine_version' = '2'
+		AND src.data #> '{sections,0,items,0,question,data}' = $3::jsonb
+		FROM test_versions copy JOIN test_versions src ON src.id = copy.restored_from_version_id
+		WHERE copy.id=$1 AND src.id=$2`, fifth.ID, third.ID, gapDocumentV2).Scan(&same)
+	if err != nil || !same {
+		t.Fatalf("восстановление изменило документ версии 2 или исходную редакцию: %v", err)
+	}
+
+	// Восстанавливаем саму копию первой публикации.
 	sixth := questionResult[testPublication](t, restoreRequest(author, card.ID, 4, 5, answerID2)(ctx), 201)
 	if sixth.Version != 6 || sixth.RestoredFromVersionID == nil || *sixth.RestoredFromVersionID != fourth.ID {
 		t.Fatalf("потерян непосредственный источник восстановления: %+v", sixth)
@@ -133,7 +145,7 @@ func testRestoreHistory(t *testing.T, ctx context.Context, store pgTestStore, au
 	}
 	checkPublicationCount(t, ctx, store.pool, card.ID, 6)
 	var copies []int32
-	err := store.pool.QueryRow(ctx, `SELECT array_agg(v.version ORDER BY v.version)
+	err = store.pool.QueryRow(ctx, `SELECT array_agg(v.version ORDER BY v.version)
 		FROM test_versions v JOIN test_versions src ON src.id=$1 AND v.test_id=src.test_id
 		WHERE v.data=src.data AND v.source_revision=src.source_revision`, first.ID).Scan(&copies)
 	if err != nil || !slices.Equal(copies, []int32{1, 4, 6}) {

@@ -106,7 +106,7 @@ func validateSnapshotSource(card *testCard, source []snapshotSourceQuestion) (*t
 				problem := invalidTestField(fmt.Sprintf("sections[%d].items[%d].question_id", i, j), "Вопрос не найден")
 				return nil, problem.forQuestion(item.QuestionID)
 			}
-			// Проверяем исходный JSONB, в том числе наличие допуска у чисел.
+			// Проверяем операнды условий в исходном JSONB до выборки вопросов.
 			// Баллы размещения уже проверены в validateParsedTestInput,
 			// наследуемые баллы проверяет validateActiveQuestion.
 			data, invalid := validateActiveQuestion(q.questionInput)
