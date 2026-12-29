@@ -141,8 +141,8 @@ func testListHandler[T any](list func(context.Context, string, int, int) (testPa
 
 type testConflict struct {
 	testError
-	ID         string `json:"id,omitempty"`
-	QuestionID string `json:"question_id,omitempty"`
+	ID               string                `json:"id,omitempty"`
+	ChangedQuestions []changedTestQuestion `json:"changed_questions,omitempty"`
 }
 
 func writeTestError(w http.ResponseWriter, err error) {

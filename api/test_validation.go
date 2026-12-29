@@ -7,15 +7,23 @@ import (
 )
 
 type testError struct {
-	Code    string `json:"error"`
-	Message string `json:"message"`
-	Field   string `json:"field"`
+	Code       string `json:"error"`
+	Message    string `json:"message"`
+	Field      string `json:"field"`
+	QuestionID string `json:"question_id,omitempty"`
 }
 
 func (e *testError) Error() string { return e.Field + ": " + e.Message }
 
 func invalidTestField(field, message string) *testError {
 	return &testError{Code: "test_validation_failed", Field: field, Message: message}
+}
+
+func (e *testError) forQuestion(id string) *testError {
+	if questionUUID.MatchString(id) {
+		e.QuestionID = strings.ToLower(id)
+	}
+	return e
 }
 
 func validTestNavigation(mode string) bool {
@@ -203,19 +211,26 @@ func validateTestSection(section *testSection, path string, ids, questions testI
 	for i := range section.Items {
 		item := &section.Items[i]
 		itemPath := fmt.Sprintf("%s.items[%d]", path, i)
-		if problem := ids.add(&item.ID, itemPath+".id", duplicateTestID); problem != nil {
-			return problem
+		if problem := validateTestItem(item, itemPath, ids, questions, orders); problem != nil {
+			return problem.forQuestion(item.QuestionID)
 		}
-		if problem := questions.add(&item.QuestionID, itemPath+".question_id", "Вопрос уже используется в тесте"); problem != nil {
-			return problem
-		}
-		if problem := orders.add(item.SortOrder, itemPath+".sort_order"); problem != nil {
-			return problem
-		}
-		if item.Points != nil {
-			if units, ok := scaledQuestionNumber([]byte(*item.Points), 12, 4); !ok || units <= 0 {
-				return invalidTestField(itemPath+".points", "Укажите баллы от 0,0001 до 99999999,9999 с точностью до 4 знаков после запятой")
-			}
+	}
+	return nil
+}
+
+func validateTestItem(item *testItem, path string, ids, questions testIDs, orders testOrders) *testError {
+	if problem := ids.add(&item.ID, path+".id", duplicateTestID); problem != nil {
+		return problem
+	}
+	if problem := questions.add(&item.QuestionID, path+".question_id", "Вопрос уже используется в тесте"); problem != nil {
+		return problem
+	}
+	if problem := orders.add(item.SortOrder, path+".sort_order"); problem != nil {
+		return problem
+	}
+	if item.Points != nil {
+		if units, ok := scaledQuestionNumber([]byte(*item.Points), 12, 4); !ok || units <= 0 {
+			return invalidTestField(path+".points", "Укажите баллы от 0,0001 до 99999999,9999 с точностью до 4 знаков после запятой")
 		}
 	}
 	return nil

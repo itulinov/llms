@@ -76,23 +76,47 @@ func testFieldTargets(card *testCard, raw *json.RawMessage) []any {
 		&card.Revision, raw}
 }
 
-// Для сравнения правок не нужны показатели публикации из v_tests.
-// До разбора сохранённых документов проверяем ожидаемую редакцию.
-func lockTestForUpdate(ctx context.Context, tx pgx.Tx, id string, revision int64) (*testInput, error) {
-	var card testCard
-	var raw json.RawMessage
-	err := tx.QueryRow(ctx, testFieldsSQL+" FROM tests t WHERE t.id=$1 FOR UPDATE", id).
-		Scan(testFieldTargets(&card, &raw)...)
+type testLockMode int
+
+const (
+	testForShare testLockMode = iota
+	testForUpdate
+)
+
+type lockedTest struct {
+	tx   pgx.Tx
+	card testCard
+	raw  json.RawMessage
+}
+
+// До проверки редакции и возможного повтора операции не разбираем документы.
+func lockTest(ctx context.Context, tx pgx.Tx, id string, mode testLockMode) (*lockedTest, error) {
+	query := testFieldsSQL + " FROM tests t WHERE t.id=$1"
+	if mode == testForUpdate {
+		query += " FOR UPDATE"
+	} else {
+		query += " FOR SHARE"
+	}
+	current := &lockedTest{tx: tx}
+	err := tx.QueryRow(ctx, query, id).Scan(testFieldTargets(&current.card, &current.raw)...)
 	if err != nil {
 		return nil, err
 	}
-	if card.Revision != revision {
-		return nil, errTestRevisionConflict
-	}
-	if err := readTestDocuments(ctx, tx, &card, raw); err != nil {
+	return current, nil
+}
+
+func lockTestForUpdate(ctx context.Context, tx pgx.Tx, id string, revision int64) (*testInput, error) {
+	current, err := lockTest(ctx, tx, id, testForUpdate)
+	if err != nil {
 		return nil, err
 	}
-	return &card.testInput, nil
+	if current.card.Revision != revision {
+		return nil, errTestRevisionConflict
+	}
+	if err := readTestDocuments(ctx, tx, &current.card, current.raw); err != nil {
+		return nil, err
+	}
+	return &current.card.testInput, nil
 }
 
 const testCardSQL = testFieldsSQL + `, v.sections_count, v.questions_count, v.selected_questions_count,
@@ -195,7 +219,7 @@ func readTestItems(ctx context.Context, tx pgx.Tx, card *testCard) error {
 		path := fmt.Sprintf("sections[%d].items[%d].data", i, len(section.Items))
 		data, problem := parseTestQuestionData(raw, path)
 		if problem != nil {
-			return problem
+			return problem.forQuestion(item.QuestionID)
 		}
 		item.Data = data
 		section.Items = append(section.Items, item)
