@@ -1,0 +1,9 @@
+.result {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+}
+.summary {
+    composes: panel from '../Preview.module.css';
+    justify-items: start;
+}

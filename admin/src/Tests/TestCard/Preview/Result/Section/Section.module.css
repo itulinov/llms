@@ -1,0 +1,7 @@
+.section {
+    composes: panel from '../../Preview.module.css';
+    gap: 16px;
+}
+.section h3 {
+    color: #214587;
+}

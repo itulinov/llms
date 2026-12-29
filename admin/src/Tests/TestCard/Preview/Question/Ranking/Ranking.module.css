@@ -1,0 +1,22 @@
+.row {
+    display: grid;
+    align-items: center;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 8px;
+    padding: 8px 0;
+    border-bottom: 1px solid #d5deef;
+    white-space: pre-wrap;
+}
+.row button[type] {
+    padding: 4px;
+    width: 42px;
+    font-size: 20px;
+    background: #edf3ff;
+    color: #214587;
+}
+.row button:enabled:hover {
+    background: #d7e5ff;
+}
+.row button:disabled {
+    cursor: default;
+}

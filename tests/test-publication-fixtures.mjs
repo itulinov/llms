@@ -38,8 +38,23 @@ export function preview(record) {
         server_time: now,
         state: {
             name: record.name,
+            display: record.data.display,
+            navigation: record.data.navigation,
+            section_name: record.sections[0].name,
+            section_instructions: record.sections[0].data.instructions,
+            section_number: 1,
+            sections_count: record.sections.length,
+            position: 1,
+            section_answered: [false],
+            question_number: 1,
+            questions_count: record.selected_questions_count,
+            answered_count: 0,
+            answer: null,
             question: {
                 item_id: item.id, type: item.question_type,
+                options: [
+                    { id: 'one', text: 'Четыре' }, { id: 'two', text: 'Два' }
+                ],
                 content: 'Сколько будет два плюс два?'
             }
         }

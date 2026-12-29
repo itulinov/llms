@@ -5,6 +5,7 @@ import {
 import { getDeadlinePolicies, getTestStatusLabels } from './helpers.js'
 import { getScaleError } from './gradingScale.js'
 import { isTestInteger } from './numbers.js'
+import { getQuestionTypes } from '../Questions/answers.js'
 
 export function isTestUUID(value) {
     const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
@@ -81,6 +82,12 @@ function hasNavigation(nav, inherit) {
         && (isFlag(nav.allow_skip) || inherit && nav.allow_skip === null)
 }
 
+function hasDisplay(display) {
+    return isFlag(display?.show_section_name) &&
+        isFlag(display.show_question_number) &&
+        isFlag(display.show_progress) && isFlag(display.show_timer)
+}
+
 function hasSettings(data) {
     const { deadline_policy, display, results, grading_scale } = data
     const policies = getDeadlinePolicies()
@@ -88,9 +95,7 @@ function hasSettings(data) {
         Object.hasOwn(policies, deadline_policy)
     const texts = isText(data.description) && isText(data.completion_message)
     return policy && texts && hasNavigation(data.navigation, false) &&
-        isFlag(display?.show_section_name) &&
-        isFlag(display.show_question_number) &&
-        isFlag(display.show_progress) && isFlag(display.show_timer) &&
+        hasDisplay(display) &&
         isFlag(results?.show_result) && isFlag(results.show_points) &&
         isFlag(results.show_percent) && isFlag(results.show_grade) &&
         isFlag(results.show_correct_answers) && isFlag(results.show_feedback) &&
@@ -280,15 +285,44 @@ export function checkVersionDetails(record, row) {
     }
 }
 
+function hasOptions(options) {
+    return Array.isArray(options) && options.length > 0 &&
+        options.every(row => isText(row?.id) && isText(row.text))
+}
+
+function getValidOptionsByType(question) {
+    const types = getQuestionTypes()
+    if (question.type === types.match) {
+        return hasOptions(question.left) && hasOptions(question.right)
+    }
+
+    if (question.type === types.gap || question.type === types.numerical) {
+        return true
+    }
+
+    return hasOptions(question.options)
+}
+
 export function checkPreviewStart(response, record) {
     const state = response?.state
     const question = state?.question
+    const flags = state?.section_answered
+    const section = record.sections[state?.section_number - 1]
     const valid = isText(response?.preview_id) && response.preview_id.trim() &&
         isRevision(response.state_version) && isTimestamp(response.server_time) &&
+        (!response.test_deadline || isTimestamp(response.test_deadline)) &&
+        (!response.section_deadline || isTimestamp(response.section_deadline)) &&
         state?.name === record.name && isText(question?.content) &&
-        record.sections.some(section => {
-            return section.items.some(item => item.id === question.item_id)
-        })
+        hasDisplay(state.display) && hasNavigation(state.navigation, false) &&
+        Array.isArray(flags) && flags.every(isFlag) &&
+        isTestInteger(state.position) && state.position <= flags.length &&
+        state.sections_count === record.sections.length &&
+        state.questions_count === record.selected_questions_count &&
+        isTestInteger(state.question_number) &&
+        Number.isSafeInteger(state.answered_count) &&
+        getValidOptionsByType(question) &&
+        section?.items.some(item => item.id === question.item_id &&
+            item.question_type === question.type)
     if (!valid) {
         throw new Error('Не удалось прочитать данные предпросмотра.')
     }

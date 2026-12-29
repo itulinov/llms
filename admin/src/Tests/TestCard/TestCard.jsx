@@ -6,6 +6,7 @@ import ConfirmationDialog from '../../RecordCard/ConfirmationDialog'
 import { useTest } from '../useTest'
 import TestActions from './TestActions'
 import TestPanels from './TestPanels'
+import Preview from './Preview'
 import QuestionPicker from './TestStructure/QuestionPicker'
 import { getTestPages } from './helpers'
 import styles from './TestCard.module.css'
@@ -33,8 +34,9 @@ export default function TestCard(props) {
         <QuestionPicker {...model.picker} sections={card.sections} />
     )
     const actions = <TestActions model={model} />
+    const preview = model.preview && <Preview session={model.preview} />
 
-    return (
+    const editor = (
         <RecordCard title={title} record={saved} onClose={onClose}
             onOpenRelated={onOpenRelated} closePrompt={closePrompt}
             sections={sections} page={page} onChange={setPage}
@@ -48,5 +50,11 @@ export default function TestCard(props) {
             {picker}
             <ConfirmationDialog prompt={model.prompt} />
         </RecordCard>
+    )
+    return (
+        <>
+            {editor}
+            {preview}
+        </>
     )
 }

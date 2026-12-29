@@ -1,0 +1,32 @@
+.choice {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    align-items: start;
+    gap: 12px;
+    padding: 13px 15px;
+    border: 1px solid #c8d3e6;
+    border-radius: 8px;
+    cursor: pointer;
+    white-space: pre-wrap;
+}
+.choice input {
+    width: 18px;
+    height: 18px;
+    margin: 3px 0;
+    accent-color: #295cb5;
+}
+.choice:hover {
+    border-color: #7096cf;
+}
+.choice:has(:checked) {
+    border-color: #295cb5;
+    background: #f0f5ff;
+}
+.choice:has(:disabled) {
+    color: #64748e;
+    cursor: default;
+}
+.choice:focus-within {
+    outline: 2px solid #295cb5;
+    outline-offset: 2px;
+}

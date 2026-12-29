@@ -1,0 +1,19 @@
+.pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px 24px;
+    align-items: center;
+    white-space: pre-wrap;
+}
+.pair select {
+    min-width: 0;
+    border-radius: 6px;
+    border: 1px solid #98abc8;
+    color: #202b3b;
+    background: #fff;
+}
+@media (max-width: 540px) {
+    .pair {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

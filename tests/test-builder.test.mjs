@@ -12,6 +12,7 @@ import {
 } from '../admin/src/Tests/TestCard/TestStructure/Summary/helpers.js'
 import { useTest } from '../admin/src/Tests/useTest.js'
 import { usePublication } from '../admin/src/Tests/usePublication.js'
+import { closePreview, runTestAction } from '../admin/src/Tests/publication.js'
 import {
     useVersions
 } from '../admin/src/Tests/TestCard/Publications/useVersions.js'
@@ -1986,7 +1987,13 @@ test('Действия конструктора используют общую 
     const event = { currentTarget: {} }
     assert.equal(await actions.onPublish(event), true)
     assert.equal(params.saved.published_version, 1)
-    assert.equal(await actions.onPreview(event), true)
+    async function onPreview({ start, signal, path }) {
+        assert.equal(calls.length, 3)
+        const data = await start()
+        await closePreview(data, path, signal)
+    }
+    const options = { ...params, action: 'preview', onPreview }
+    assert.equal(await requests.run(options, runTestAction), true)
     assert.deepEqual(busy, [true, false, true, false])
     assert.deepEqual(context.errors, [])
     const path = '/api/admin/tests/' + saved.id

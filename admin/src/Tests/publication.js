@@ -237,17 +237,22 @@ export async function runRestore(params, signal) {
     }
 }
 
-async function startPreview(params, record, revisions, signal) {
+function openPreview(params, record, revisions, signal) {
     const path = 'tests/' + record.id + '/preview'
     const body = {
         action: 'start',
         revision: record.revision,
         question_revisions: revisions
     }
-    const result = await structureApi(path, 'POST', body, signal)
-    signal.throwIfAborted()
-    checkPreviewStart(result, record)
-    await params.onPreview(result, path, signal)
+    // Время начинает идти только после чтения инструкции и нажатия «Начать».
+    async function start() {
+        const result = await structureApi(path, 'POST', body, signal)
+        signal.throwIfAborted()
+        checkPreviewStart(result, record)
+        return result
+    }
+
+    return params.onPreview({ record, path, signal, start })
 }
 
 function getConflicts() {
@@ -348,7 +353,7 @@ export async function runTestAction(params, signal) {
     const actions = getTestActions()
     try {
         if (params.action === actions.preview) {
-            await startPreview(params, record, revisions, signal)
+            await openPreview(params, record, revisions, signal)
             return true
         }
         if (params.action !== actions.publish) {

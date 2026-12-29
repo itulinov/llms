@@ -59,7 +59,10 @@ function setup(t, saved = savedTest()) {
         },
         onSaved: (result, changed) => writes.push({ ...result, changed }),
         onRefresh: (record, message) => updates.push({ record, message }),
-        onPreview: result => previews.push(result),
+        async onPreview({ start }) {
+            const result = await start()
+            previews.push(result)
+        },
         onBusy: value => busy.push(value),
         onError: problem => errors.push(problem)
     }

@@ -1,0 +1,70 @@
+.question {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+}
+.summary {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px 24px;
+    color: #435b7e;
+    font-size: 14px;
+}
+.summary:not(:has(> *)) {
+    display: none;
+}
+.progress {
+    flex: 1 1 200px;
+}
+.progress progress {
+    display: block;
+    margin-top: 6px;
+    width: 100%;
+    height: 7px;
+    accent-color: #295cb5;
+}
+.panel {
+    composes: panel from '../Preview.module.css';
+    gap: 14px;
+}
+.panel h2 {
+    font-size: clamp(18px, 3vw, 22px);
+    line-height: 1.4;
+    font-weight: 600;
+}
+.panel fieldset {
+    padding: 0;
+    margin: 0;
+    border: 0;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+}
+.name {
+    font-weight: 600;
+    color: #214587;
+}
+.instructions {
+    color: #445773;
+    padding-bottom: 16px;
+    border-bottom: 1px solid #d5deef;
+}
+.number,
+.hint {
+    font-size: 14px;
+    color: #536884;
+}
+.number {
+    padding-bottom: 6px;
+}
+@media (max-height: 780px) {
+    .panel {
+        gap: 10px;
+    }
+    .instructions {
+        padding-bottom: 10px;
+    }
+}

@@ -1,0 +1,25 @@
+.score {
+    width: 100%;
+}
+.score dl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 36px;
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+.score dd {
+    font-size: 18px;
+}
+.passed,
+.failed {
+    display: inline-block;
+    font-weight: 600;
+    color: #14603f;
+}
+.failed {
+    color: #a53d2b;
+}
+.score p:not(:empty) + dl:not(:empty) {
+    padding-top: 16px;
+}
