@@ -94,6 +94,11 @@ func validateTestInput(root *questionObject, creating bool) (*testInput, *testEr
 	if problem != nil {
 		return nil, problem
 	}
+	return validateParsedTestInput(in, creating)
+}
+
+// Проверки общие для конструктора и чтения сохранённого снимка.
+func validateParsedTestInput(in *testInput, creating bool) (*testInput, *testError) {
 	if strings.TrimSpace(in.Name) == "" {
 		return nil, invalidTestField("name", "Заполните название теста")
 	}

@@ -1,0 +1,323 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
+	"testing"
+)
+
+const (
+	snapshotTestID = "09000000-0000-4000-8000-000000000001"
+	snapshotExtra  = `{"values":[null,9007199254740993,0.000000000000000000123456789],"flag":false}`
+)
+
+func snapshotFixture(t *testing.T) (*testCard, map[string]snapshotQuestion) {
+	t.Helper()
+	in := checkBuilderInput(t, []byte(builderInputJSON), "")
+	in.Status, in.AccessMode = "draft", "open"
+	in.Data.Description = "Описание"
+	in.Data.Instructions = " До начала\nтеста "
+	in.Data.CompletionMessage = "Готово"
+	in.Data.Navigation.Mode = "free"
+	in.Data.Display.ShowTimer = false
+	in.Data.Results.ShowCorrectAnswers = true
+	in.Data.Results.ShowFeedback = true
+	in.Data.DeadlinePolicy = "soft"
+	in.Data.RequireAllSections = true
+	in.Data.GradingScale = testGradingScale{Enabled: true, Boundaries: []testGradeBoundary{
+		{Percent: "0", Grade: "Повторить"}, {Percent: "74.99", Grade: "Зачёт"},
+	}}
+	count, back := 2, false
+	first := &in.Sections[0]
+	first.SelectionMode, first.SelectionCount = "random", &count
+	first.Data.Instructions = "Часть 1"
+	first.Data.Navigation.AllowBack = &back
+	first.Items = nil
+	in.Sections = append(in.Sections, testSection{
+		ID: "10000000-0000-4000-8000-000000000002", Name: "Ещё раздел", Code: ptr("Р-2"),
+		SortOrder: 20, SelectionMode: "all", OrderMode: "sequential", Data: testSectionData{SchemaVersion: 1},
+	})
+	questions := make(map[string]snapshotQuestion)
+	for i, input := range questionSamples() {
+		id := fmt.Sprintf("30000000-0000-4000-8000-%012d", i+1)
+		if input.Type == questionNumerical {
+			input.Data = bytes.ReplaceAll(input.Data, []byte("-48.670089"), []byte("-999999999.999999"))
+			input.Data = bytes.ReplaceAll(input.Data, []byte("0.5"), []byte("0.000001"))
+		}
+		q := snapshotQuestion{
+			ID: id, Revision: int64(i + 11), questionFields: input.questionFields,
+			Data: checkQuestionValidation(t, input, "", ""),
+		}
+		questions[id] = q
+		item := testItem{
+			ID: fmt.Sprintf("20000000-0000-4000-8000-%012d", i+1), QuestionID: id,
+			SortOrder: (i + 1) * 10, IsRequired: i == 0,
+			Data:             testQuestionData{"schema_version": json.RawMessage("1")},
+			TestQuestionInfo: &TestQuestionInfo{QuestionRevision: 1, EffectivePoints: "42"},
+		}
+		if i == 0 {
+			points := testNumber("99999999.9999")
+			item.Points = &points
+			item.Data["extra"] = json.RawMessage(snapshotExtra)
+		}
+		s := &in.Sections[i/3]
+		s.Items = append(s.Items, item)
+	}
+	card := &testCard{ID: snapshotTestID, Revision: 9007199254740993, testInput: *in, UpdatedBy: ptr("редактор")}
+	return card, questions
+}
+
+func snapshotJSON(t *testing.T) json.RawMessage {
+	t.Helper()
+	card, questions := snapshotFixture(t)
+	raw, err := buildTestSnapshot(card, questions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestSnapshotRoundTrip(t *testing.T) {
+	card, questions := snapshotFixture(t)
+	// Блокировки и выдача теста могут задавать разный порядок.
+	slices.Reverse(card.Sections)
+	slices.Reverse(card.Sections[1].Items)
+	before := builderJSON(t, card)
+	raw, err := buildTestSnapshot(card, questions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, builderJSON(t, card)) {
+		t.Fatal("сборка снимка изменила карточку конструктора")
+	}
+	s, problem := parseTestSnapshot(raw)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	checkBuilderJSON(t, s, string(raw))
+	if s.SchemaVersion != 1 || s.GradingEngineVersion != 1 || s.Test.ID != card.ID ||
+		s.Test.Revision != card.Revision || s.Test.Status != "draft" || s.Test.AccessMode != "open" ||
+		*s.Test.PassingPercent != "0" || *s.Test.TimeLimitSeconds != 90 || *s.Test.ResultValidityDays != 365 ||
+		*s.Test.CompletionPeriodDays != 7 || !reflect.DeepEqual(s.Test.Data, card.Data) {
+		t.Fatalf("изменились сведения о тесте: %+v", s.Test)
+	}
+	if len(s.Sections) != 2 || s.Sections[0].SelectionMode != "random" || *s.Sections[0].SelectionCount != 2 ||
+		s.Sections[0].OrderMode != "random" || *s.Sections[0].PassingPercent != "65.25" ||
+		*s.Sections[0].TimeLimitSeconds != 30 || s.Sections[1].SelectionCount != nil ||
+		s.Sections[1].PassingPercent != nil || *s.Sections[1].Code != "Р-2" {
+		t.Fatalf("потеряны настройки разделов: %+v", s.Sections)
+	}
+	ordered := testCreationFields(card.testInput)
+	var types []questionType
+	for i, section := range s.Sections {
+		want := ordered.Sections[i]
+		if section.ID != want.ID || section.SortOrder != want.SortOrder || section.Name != want.Name ||
+			!reflect.DeepEqual(section.Data, want.Data) || len(section.Items) != 3 {
+			t.Fatalf("раздел %d: %+v", i, section)
+		}
+		for j, item := range section.Items {
+			w := want.Items[j]
+			q := questions[w.QuestionID]
+			types = append(types, item.Question.Type)
+			if item.ID != w.ID || item.SortOrder != w.SortOrder || item.IsRequired != w.IsRequired ||
+				item.QuestionID != q.ID || item.QuestionRevision != q.Revision ||
+				!reflect.DeepEqual(item.Question, q) || !reflect.DeepEqual(item.Data, w.Data) ||
+				!reflect.DeepEqual(item.Points, w.Points) {
+				t.Fatalf("размещение %d.%d: %+v", i, j, item)
+			}
+			if w.Points == nil {
+				if item.PointsSource != "question" || item.EffectivePoints != q.DefaultPoints {
+					t.Fatalf("ошибка наследования: %+v", item)
+				}
+			} else if item.PointsSource != "test" || item.EffectivePoints != "99999999.9999" {
+				t.Fatalf("ошибка переопределения: %+v", item)
+			}
+		}
+	}
+	if !slices.Equal(types, []questionType{questionMultipleChoice, questionMultipleResponse, questionGapFill,
+		questionNumerical, questionMatchItem, questionOrder}) {
+		t.Fatalf("состав или порядок вопросов изменился: %v", types)
+	}
+	// Снимок не зависит от дальнейших правок связанных объектов и исходного буфера.
+	q := questions[s.Sections[0].Items[0].QuestionID]
+	*q.Content = "Поздняя правка"
+	q.Data.Answers[0].(*choiceAnswer).IsCorrect = false
+	card.Data.GradingScale.Boundaries[0].Grade = "Поздняя правка"
+	clear(card.Sections[1].Items[2].Data["extra"])
+	clear(raw)
+	if got := builderJSON(t, s); !bytes.Equal(got, snapshotJSON(t)) {
+		t.Fatal("изменился документ публикации после правки исходных данных")
+	}
+}
+
+func TestSnapshotContract(t *testing.T) {
+	raw := snapshotJSON(t)
+	// Проверяем JSON-пути v_tests независимо от тегов внутренней модели Go.
+	var stored struct {
+		Test     struct{ Name string } `json:"test"`
+		Sections []struct {
+			ID    string `json:"id"`
+			Items []struct {
+				ID         string `json:"id"`
+				QuestionID string `json:"question_id"`
+				Revision   int64  `json:"question_revision"`
+			} `json:"items"`
+		} `json:"sections"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Test.Name != " Основы " || len(stored.Sections) != 2 ||
+		stored.Sections[0].ID != "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" || len(stored.Sections[0].Items) != 3 {
+		t.Fatal("нарушены пути test.name, sections[].id или sections[].items")
+	}
+	item := stored.Sections[0].Items[0]
+	if item.ID != "20000000-0000-4000-8000-000000000001" ||
+		item.QuestionID != "30000000-0000-4000-8000-000000000001" || item.Revision != 11 {
+		t.Fatal("изменились пути размещения для v_tests")
+	}
+	for _, key := range []string{"created_at", "updated_by", "published_version", "can_publish", "question_title", "tests_count"} {
+		if bytes.Contains(raw, []byte(`"`+key+`":`)) {
+			t.Errorf("лишнее поле карточки %s", key)
+		}
+	}
+}
+
+func TestSnapshotBuildRequiresQuestion(t *testing.T) {
+	card, questions := snapshotFixture(t)
+	id := card.Sections[0].Items[0].QuestionID
+	delete(questions, id)
+	if raw, err := buildTestSnapshot(card, questions); err == nil || raw != nil {
+		t.Fatal("вопрос восстановлен из неполных сведений конструктора")
+	}
+}
+
+func TestSnapshotNullableFieldsAndPointsSource(t *testing.T) {
+	card, questions := snapshotFixture(t)
+	card.Code, card.TimeLimitSeconds, card.CompletionPeriodDays, card.ResultValidityDays = nil, nil, nil, nil
+	item := &card.Sections[0].Items[1]
+	q := questions[item.QuestionID]
+	q.Code, q.Data.Settings.MaxChoices = nil, nil
+	questions[q.ID] = q
+	// Равные баллы при явном переопределении по-прежнему принадлежат тесту.
+	points := testNumber(q.DefaultPoints)
+	item.Points = &points
+	raw, err := buildTestSnapshot(card, questions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, problem := parseTestSnapshot(raw)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	got := s.Sections[0].Items[1]
+	if got.PointsSource != "test" || got.EffectivePoints != q.DefaultPoints || got.Points == nil ||
+		got.Question.Code != nil || got.Question.Data.Settings.MaxChoices != nil ||
+		s.Test.Code != nil || s.Test.TimeLimitSeconds != nil || s.Test.CompletionPeriodDays != nil || s.Test.ResultValidityDays != nil {
+		t.Fatal("изменились пустые поля или источник баллов")
+	}
+}
+
+func TestSnapshotErrorPaths(t *testing.T) {
+	raw := snapshotJSON(t)
+	for _, tc := range []struct{ from, to, path string }{
+		{`"name":" Основы "`, `"name":" "`, "test.name"},
+		{`"effective_points":99999999.9999`, `"effective_points":"1"`, builderFirstItem + "effective_points"},
+		{`"default_points":9.8765`, `"default_points":true`, builderFirstItem + "question.default_points"},
+		{`,"is_correct":false`, "", builderFirstItem + "question.data.answers[1].is_correct"},
+	} {
+		broken := bytes.Replace(raw, []byte(tc.from), []byte(tc.to), 1)
+		_, problem := parseTestSnapshot(broken)
+		checkTestProblem(t, problem, "test_validation_failed", tc.path)
+	}
+}
+
+func TestSnapshotRejectsUnknownVersions(t *testing.T) {
+	for _, tc := range []struct{ raw, code, field string }{
+		{`{"schema_version":2,"grading_engine_version":1,"future":true}`, "test_unsupported_schema_version", "schema_version"},
+		{`{"schema_version":1,"grading_engine_version":2}`, "test_unsupported_grading_engine_version", "grading_engine_version"},
+		{`{"schema_version":1,"grading_engine_version":0}`, "test_unsupported_grading_engine_version", "grading_engine_version"},
+		{`{"schema_version":1}`, "test_validation_failed", "grading_engine_version"},
+		{`{"schema_version":1.0,"grading_engine_version":1}`, "test_validation_failed", "schema_version"},
+		{`{"schema_version":1,"grading_engine_version":"1"}`, "test_validation_failed", "grading_engine_version"},
+		{`{"schema_version":1,"schema_version":1}`, "test_validation_failed", "schema_version"},
+	} {
+		s, problem := parseTestSnapshot([]byte(tc.raw))
+		checkTestProblem(t, problem, tc.code, tc.field)
+		if s != nil {
+			t.Fatal("возвращён частичный снимок")
+		}
+	}
+}
+
+func TestSnapshotRejectsDamagedDocuments(t *testing.T) {
+	reject := func(t *testing.T, raw []byte) {
+		t.Helper()
+		s, problem := parseTestSnapshot(raw)
+		if s != nil || problem == nil || problem.Code == "" || problem.Field == "" || problem.Message == "" {
+			t.Fatalf("ожидалась контролируемая ошибка без снимка, получено %#v", problem)
+		}
+	}
+	doc := snapshotJSON(t)
+	for _, raw := range []string{"", "\xff", "null", "[]", "{}", "{", string(doc) + "{}", `{"schema_version":1,"grading_engine_version":1,"test":null,"sections":[]}`} {
+		reject(t, []byte(raw))
+	}
+
+	for _, tc := range []struct{ name, from, to string }{
+		{"extra field", `"test":`, `"extra":null,"test":`},
+		{"wrong case", `"sections":`, `"Sections":`},
+		{"test id", snapshotTestID, "bad"},
+		{"revision", `"revision":9007199254740993`, `"revision":0`},
+		{"missing nullable", `"result_validity_days":365,`, ""},
+		{"percent", `"passing_percent":0`, `"passing_percent":null`},
+		{"settings version", `"schema_version":1,"description"`, `"schema_version":9,"description"`},
+		{"missing instructions", `"instructions":"Часть 1",`, ""},
+		{"missing policy", `"deadline_policy":"soft",`, ""},
+		{"missing timer", `,"show_timer":false`, ""},
+		{"timer", `"show_timer":false`, `"show_timer":null`},
+		{"result flag", `"show_result":true,`, ""},
+		{"invalid scale", `"percent":74.99`, `"percent":74.999`},
+		{"missing items", `"items":[`, `"ignored":[`},
+		{"section order", `"sort_order":1,`, `"sort_order":21,`},
+		{"selection", `"selection_count":2`, `"selection_count":4`},
+		{"section settings", `"allow_back":false`, `"allow_back":42`},
+		{"lost override", `"allow_back":false,`, ""},
+		{"item order", `"sort_order":10`, `"sort_order":25`},
+		{"item id", "20000000-0000-4000-8000-000000000001", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+		{"item fields", `"is_required":false,`, ""},
+		{"missing points", `"points":null,`, ""},
+		{"item data", `"extra":` + snapshotExtra + `,"schema_version":1`, `"schema_version":2`},
+		{"duplicate keys", `"points":null`, `"points":1,"points":null`},
+		{"unknown key", `"question":{`, `"question":{"tests_count":1,`},
+		{"id mismatch", `"question_id":"30000000`, `"question_id":"40000000`},
+		{"revision mismatch", `"question_revision":11`, `"question_revision":12`},
+		{"points source", `"points_source":"test"`, `"points_source":"question"`},
+		{"inherited points", `"effective_points":9.8765`, `"effective_points":9.8764`},
+		{"custom points", `"effective_points":99999999.9999`, `"effective_points":99999999.99991`},
+		{"points type", `"effective_points":9.8765`, `"effective_points":"9.8765"`},
+		{"question status", `"status":"active"`, `"status":"archive"`},
+		{"question version", `"schema_version":1,"answers"`, `"schema_version":2,"answers"`},
+		{"missing feedback", `"feedback":{"correct":"","incorrect":""},`, ""},
+		{"missing feedback text", `"correct":"",`, ""},
+		{"missing shuffle", `"shuffle_answers":true`, ""},
+		{"missing limit", `,"max_choices":2`, ""},
+		{"answer", `"is_correct":true`, `"is_correct":false`},
+		{"missing flag", `,"is_correct":false`, ""},
+		{"tolerance", `,"tolerance":0.000001`, ""},
+		{"duplicate answer id", answerID2, answerID1},
+		{"choice limit", `"max_choices":2`, `"max_choices":1`},
+		{"grading", `"case_sensitive":true,`, ""},
+		{"ranking", `"correct_order":1`, `"correct_order":2`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broken := bytes.Replace(doc, []byte(tc.from), []byte(tc.to), 1)
+			if bytes.Equal(doc, broken) || !json.Valid(broken) {
+				t.Fatal("не удалось подготовить документ для проверки")
+			}
+			reject(t, broken)
+		})
+	}
+}
