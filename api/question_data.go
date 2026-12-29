@@ -423,6 +423,9 @@ func parseQuestionData(kind questionType, raw json.RawMessage, status ...questio
 			return nil, problem
 		}
 	}
+	if problem := validateAttemptSettings(data.Settings.attemptSettings); problem != nil {
+		return nil, problem
+	}
 
 	ids := make(questionIDs)
 	active := len(status) > 0 && status[0] == questionActive

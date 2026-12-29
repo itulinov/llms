@@ -43,6 +43,19 @@ func validateQuestionBase(in questionInput) (*questionData, *questionError) {
 	return data, nil
 }
 
+func validateAttemptSettings(s *attemptSettings) *questionError {
+	if s == nil { // В версии 1 нет индивидуальных настроек прохождения.
+		return nil
+	}
+	if !validTestInteger(s.MaxAttempts) {
+		return invalidQuestionField("data.settings.max_attempts", "Укажите количество попыток целым числом от 1 до 2147483647")
+	}
+	if s.TimeLimitSeconds != nil && !validTestInteger(*s.TimeLimitSeconds) {
+		return invalidQuestionField("data.settings.time_limit_seconds", "Укажите длительность от 1 до 2147483647 целых секунд")
+	}
+	return nil
+}
+
 // При публикации теста вызывается напрямую для каждого вопроса из БД.
 // Даже полностью заполненный черновик нельзя включить в публикацию.
 func validateActiveQuestion(in questionInput) (*questionData, *questionError) {

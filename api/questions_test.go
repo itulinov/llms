@@ -214,6 +214,39 @@ func TestQuestionHTTPCreateValidation(t *testing.T) {
 	}
 }
 
+func TestQuestionHTTPValidationV2(t *testing.T) {
+	for _, tc := range []struct {
+		kind        questionType
+		status      questionStatus
+		data, field string
+	}{
+		{questionMultipleChoice, questionDraft, `{"schema_version":2,"settings":{"max_attempts":0}}`, "settings.max_attempts"},
+		{questionMatchItem, questionArchive, `{"schema_version":2,"settings":{"time_limit_seconds":2147483648}}`, "settings.time_limit_seconds"},
+		{questionGapFill, questionActive, `{"schema_version":2,"answers":[
+			{"id":"` + answerID1 + `","operator":"contains","text":" Книг "},
+			{"id":"` + answerID2 + `","operator":"contains","text":"КНИГ"}]}`, "answers[1].text"},
+		{questionNumerical, questionActive, `{"schema_version":2,"answers":[
+			{"id":"` + answerID1 + `","operator":"tolerance","value":0,"tolerance":null}]}`, "answers[0].tolerance"},
+		{questionNumerical, questionDraft, `{"schema_version":2,"answers":[
+			{"id":"` + answerID1 + `","operator":"range","value":2,"upper_bound":1}]}`, "answers[0].upper_bound"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			in := questionWithData(tc.kind, tc.data)
+			in.Status = tc.status
+			store := questionForUpdate(t, questionDraft, 0)
+			handler := questionTestHandler(store, nil)
+			w := questionRequest(handler, "POST", questionsPath, string(questionBody(t, in)))
+			checkQuestionHTTPError(t, w, 400, "question_validation_failed", "data."+tc.field)
+			update := questionUpdateInput{questionInput: in, Revision: 7}
+			w = questionRequest(handler, "PUT", questionURL, string(questionBody(t, update)))
+			checkQuestionHTTPError(t, w, 400, "question_validation_failed", "data."+tc.field)
+			if store.card.Revision != 7 || store.card.Title != "Исходный" || store.card.Status != questionDraft {
+				t.Fatal("Отклонённый запрос изменил исходную карточку")
+			}
+		})
+	}
+}
+
 func checkQuestionResponse(t *testing.T, w *httptest.ResponseRecorder, status int, expected string) {
 	t.Helper()
 	var got, want any

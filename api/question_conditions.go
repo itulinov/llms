@@ -82,6 +82,9 @@ func readNumericalCondition(o *questionObject, element questionElement, version 
 	o.read("value", &a.Value)
 	if a.rangeOperand != nil {
 		o.read("upper_bound", &a.UpperBound)
+		if o.problem == nil && a.Value != nil && a.UpperBound != nil && *a.UpperBound < *a.Value {
+			o.problem = invalidQuestionField(o.field("upper_bound"), "Верхняя граница не может быть меньше нижней")
+		}
 	}
 	if a.toleranceOperand != nil {
 		o.read("tolerance", &a.Tolerance)
