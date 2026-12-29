@@ -19,6 +19,8 @@ const versionsPath = builderCardPath + "/versions"
 type fakeVersionStore struct {
 	id                    string
 	limit, offset, number int
+	expected              int
+	key                   string
 	details               *testVersionDetails
 	err                   error
 }
@@ -41,7 +43,7 @@ func versionHandler(store testVersionStore, auth authStore) http.Handler {
 }
 
 func TestVersionsPermissions(t *testing.T) {
-	for _, path := range []string{versionsPath, versionsPath + "/1"} {
+	for _, path := range []string{versionsPath, versionsPath + "/1", restorePath} {
 		for _, tc := range []struct {
 			cookie string
 			auth   fakeStore
@@ -54,6 +56,9 @@ func TestVersionsPermissions(t *testing.T) {
 			{"lms_session", fakeStore{err: errors.New("db down")}, 503},
 		} {
 			r := httptest.NewRequest("GET", path, nil)
+			if path == restorePath {
+				r = publishRequest(path, restoreBody, answerID1)
+			}
 			if tc.cookie != "" {
 				r.AddCookie(&http.Cookie{Name: tc.cookie, Value: strings.Repeat("A", 43)})
 			}

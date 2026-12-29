@@ -13,9 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func testPostgresVersions(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func versionAdmins(t *testing.T, ctx context.Context, store pgTestStore) (questionAdmin, questionAdmin) {
+	t.Helper()
+	pool := store.pool
 	author, editor := questionAdmins(t, ctx, pool)
-	store := pgTestStore{pool}
 	a := &authService{store: pgAuthStore{pool}, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
 	mux := http.NewServeMux()
 	registerQuestions(mux, a, pgQuestionStore{pool})
@@ -23,6 +24,12 @@ func testPostgresVersions(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	registerTestPublish(mux, a, store)
 	registerTestVersions(mux, a, store)
 	author.handler, editor.handler = a.csrf(mux), a.csrf(mux)
+	return author, editor
+}
+
+func testPostgresVersions(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	store := pgTestStore{pool}
+	author, editor := versionAdmins(t, ctx, store)
 	t.Run("History", func(t *testing.T) { testVersionHistory(t, ctx, store, author, editor) })
 	t.Run("Damaged", func(t *testing.T) { testDamagedVersions(t, ctx, store, author) })
 }
@@ -153,15 +160,11 @@ func testVersionHistory(t *testing.T, ctx context.Context, store pgTestStore, au
 	}
 }
 
-func testDamagedVersions(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) {
-	card, _ := singleSnapshotTest(t, ctx, store, author)
-	first := questionResult[testPublication](t, publicationRequest(t, author, card.ID, answerID2,
-		testPublishInput{snapshotRevisions: expectedSnapshot(card)})(ctx), 201)
-	path := testsPath + "/" + card.ID + "/versions"
-	before := questionResult[testVersionDetails](t, author.request(ctx, "GET", path+"/1", nil), 200)
-	// В БД проверяется только базовая форма JSONB. Ошибка одной версии
-	// не должна раскрыть содержимое документа или закрыть доступ к истории.
-	_, err := store.pool.Exec(ctx, `INSERT INTO test_versions
+// В БД проверяется только базовая форма JSONB. Чтение и восстановление
+// должны одинаково отклонять повреждённые или неподдерживаемые снимки.
+func insertDamagedVersions(t *testing.T, ctx context.Context, pool *pgxpool.Pool, first testPublication) []string {
+	t.Helper()
+	_, err := pool.Exec(ctx, `INSERT INTO test_versions
 		(test_id, version, source_revision, published_by, published_by_login, data)
 		SELECT test_id, broken.version, source_revision, published_by, published_by_login, broken.data
 		FROM test_versions p CROSS JOIN LATERAL (VALUES
@@ -170,13 +173,24 @@ func testDamagedVersions(t *testing.T, ctx context.Context, store pgTestStore, a
 			(4, jsonb_set(p.data, '{test,id}', to_jsonb(gen_random_uuid()))),
 			(5, jsonb_set(p.data, '{test,revision}', to_jsonb(p.source_revision+1))),
 			(6, jsonb_set(p.data, '{sections,0,items,0,question,data,Секрет}', 'true')),
-			(7, '{"schema_version":1,"sections":42}'::jsonb)
+			(7, '{"schema_version":1,"sections":42}'::jsonb),
+			(8, jsonb_set(p.data, '{grading_engine_version}', '"1"'))
 		) broken(version, data) WHERE p.id=$1`, first.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, code := range []string{"test_unsupported_schema_version", "test_unsupported_grading_engine_version",
-		"test_snapshot_invalid", "test_snapshot_invalid", "test_snapshot_invalid", "test_snapshot_invalid"} {
+	return []string{"test_unsupported_schema_version", "test_unsupported_grading_engine_version",
+		"test_snapshot_invalid", "test_snapshot_invalid", "test_snapshot_invalid", "test_snapshot_invalid", "test_snapshot_invalid"}
+}
+
+func testDamagedVersions(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) {
+	card, _ := singleSnapshotTest(t, ctx, store, author)
+	first := questionResult[testPublication](t, publicationRequest(t, author, card.ID, answerID2,
+		testPublishInput{snapshotRevisions: expectedSnapshot(card)})(ctx), 201)
+	path := testsPath + "/" + card.ID + "/versions"
+	before := questionResult[testVersionDetails](t, author.request(ctx, "GET", path+"/1", nil), 200)
+	codes := insertDamagedVersions(t, ctx, store.pool, first)
+	for i, code := range codes {
 		w := author.request(ctx, "GET", fmt.Sprintf("%s/%d", path, i+2), nil)
 		checkQuestionHTTPError(t, w, 400, code, "version")
 		if strings.Contains(w.Body.String(), "Секрет") || strings.Contains(w.Body.String(), "Эталон") {
@@ -186,7 +200,7 @@ func testDamagedVersions(t *testing.T, ctx context.Context, store pgTestStore, a
 	w := author.request(ctx, "GET", path, nil)
 	page := questionResult[testVersionPage](t, w, 200)
 	checkBuilderJSON(t, page, w.Body.String())
-	if page.Total != 7 || len(page.Items) != 7 || !page.Items[0].IsLatest || page.Items[6].ID != first.ID {
+	if page.Total != int64(len(codes)+1) || len(page.Items) != len(codes)+1 || !page.Items[0].IsLatest || page.Items[len(codes)].ID != first.ID {
 		t.Fatalf("повреждённая версия помешала чтению истории: %s", w.Body)
 	}
 	before.IsLatest = false

@@ -71,6 +71,11 @@ type testVersionItem struct {
 type testVersionStore interface {
 	versions(context.Context, string, int, int) (testVersionPage, error)
 	version(context.Context, string, int) (*testVersionDetails, error)
+	restore(ctx context.Context, id string, version, expected int, key string) (*testPublication, error)
+}
+
+var errTestVersionNotFound = &testError{
+	Code: "test_version_not_found", Field: "version", Message: "Публикация теста не найдена",
 }
 
 func testPathVersion(w http.ResponseWriter, r *http.Request) int {
@@ -83,11 +88,11 @@ func testPathVersion(w http.ResponseWriter, r *http.Request) int {
 }
 
 func registerTestVersions(mux *http.ServeMux, a *authService, store testVersionStore) {
-	const path = "GET " + testsPath + "/{id}/versions"
+	const path = testsPath + "/{id}/versions"
 	handle := func(pattern string, h http.HandlerFunc) {
 		mux.Handle(pattern, a.RequireAuth(RequireRole("admin", h)))
 	}
-	handle(path, func(w http.ResponseWriter, r *http.Request) {
+	handle("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 		id := testPathID(w, r)
 		if id == "" {
 			return
@@ -104,7 +109,7 @@ func registerTestVersions(mux *http.ServeMux, a *authService, store testVersionS
 		}
 		reply(w, http.StatusOK, page)
 	})
-	handle(path+"/{version}", func(w http.ResponseWriter, r *http.Request) {
+	handle("GET "+path+"/{version}", func(w http.ResponseWriter, r *http.Request) {
 		id := testPathID(w, r)
 		if id == "" {
 			return
@@ -115,8 +120,7 @@ func registerTestVersions(mux *http.ServeMux, a *authService, store testVersionS
 		}
 		details, err := store.version(r.Context(), id, version)
 		if errors.Is(err, pgx.ErrNoRows) {
-			reply(w, http.StatusNotFound, testError{Code: "test_version_not_found", Field: "version",
-				Message: "Публикация теста не найдена"})
+			reply(w, http.StatusNotFound, errTestVersionNotFound)
 			return
 		}
 		if err != nil {
@@ -125,6 +129,7 @@ func registerTestVersions(mux *http.ServeMux, a *authService, store testVersionS
 		}
 		reply(w, http.StatusOK, details)
 	})
+	handle("POST "+path+"/{version}/restore", restoreTestHandler(store))
 }
 
 // Источник восстановления — непосредственный предшественник по ссылке,
