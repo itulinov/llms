@@ -76,6 +76,40 @@ func resultVariant(t *testing.T, s *testSnapshot) *testVariant {
 	return v
 }
 
+func TestResultConditionPoints(t *testing.T) {
+	s := variantSnapshot(t)
+	s.SchemaVersion, s.GradingEngineVersion = 2, 2
+	first, second := &s.Sections[0], &s.Sections[1]
+	first.SelectionMode, first.SelectionCount, first.OrderMode = "all", nil, "sequential"
+	text, number := &first.Items[2], &second.Items[0]
+	in := validationInputV2(questionGapFill, `{"id":"`+answerID1+`","operator":"eq","text":"Книга"},
+		{"id":"`+answerID2+`","operator":"contains","text":"книг"}`, "")
+	text.Question.Data = checkQuestionValidation(t, in, "", "")
+	points := testNumber("3.1234")
+	text.Points = &points
+	text.EffectivePoints, text.PointsSource = snapshotPoints(text.Points, text.Question)
+	number.Question.Data = checkQuestionValidation(t, questionWithData(questionNumerical, numericDocumentV2), "", "")
+	v := resultVariant(t, s)
+	a, b := v.sections[0].items, v.sections[1].items
+
+	// Два совпадения дают стоимость размещения один раз. Для числа
+	// действует стоимость из банка, если подошло хотя бы одно условие.
+	answers := testAnswers{
+		a[1].source.ID: *checkTestGrade(t, &a[1], answerIDs("option_ids", answerID1, answerID2), true),
+		text.ID:        *checkTestGrade(t, &a[2], `{"text":" КНИГА "}`, true),
+		number.ID:      *checkTestGrade(t, &b[0], `{"value":-24.560001}`, true),
+	}
+	const inherited, overridden = 98_765, 31_234
+	result := calculateTestResult(v, answers)
+	if result.sections[0].score != inherited+overridden || result.sections[1].score != inherited || result.score != 2*inherited+overridden {
+		t.Fatalf("Ошибка начисления баллов за вопросы обеих версий: %+v", result)
+	}
+	answers[number.ID] = *checkTestGrade(t, &b[0], `{"value":-24.560002}`, false)
+	if got := calculateTestResult(v, answers); got.score != inherited+overridden || got.sections[1].score != 0 {
+		t.Fatalf("За ответ вне обоих условий начислены баллы: %+v", got)
+	}
+}
+
 func TestResultIssuedQuestions(t *testing.T) {
 	s := variantSnapshot(t)
 	first, second := &s.Sections[0], &s.Sections[1]

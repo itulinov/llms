@@ -145,19 +145,11 @@ func validateGapAnswers(data *questionData) *questionError {
 	seen := make(map[textKey]bool)
 	for i, answer := range data.Answers {
 		a := answer.(*textCondition)
-		text := a.Text
 		path := fmt.Sprintf("data.answers[%d].text", i)
-		trimmed := strings.TrimSpace(text)
-		if trimmed == "" {
+		key := textKey{a.Operator, data.Grading.normalizeText(a.Text)}
+		if key.text == "" {
 			return invalidQuestionField(path, "Заполните текст ответа")
 		}
-		if *data.Grading.TrimSpaces {
-			text = trimmed
-		}
-		if !*data.Grading.CaseSensitive {
-			text = questionCaseFold.String(text)
-		}
-		key := textKey{a.Operator, text}
 		if seen[key] {
 			return invalidQuestionField(path, "Допустимый ответ повторяется")
 		}

@@ -138,6 +138,7 @@ func TestGradingText(t *testing.T) {
 		{false, false, " STRASSE  ёЖ ", true},
 		{false, false, "STRASSE  ёж", false},
 		{false, true, "\n STRASSE  ёж", true},
+		{false, true, "текст STRASSE  ёж", false},
 		{false, true, "STRASSE ёж", false},
 		{false, true, "STRASSE\tЁж", false},
 	} {
@@ -146,6 +147,44 @@ func TestGradingText(t *testing.T) {
 		grade := checkTestGrade(t, item, raw, tc.correct)
 		checkBuilderJSON(t, grade.answer, raw)
 	}
+}
+
+func TestGradingTextConditionsV2(t *testing.T) {
+	item := gradingItems(t)[questionGapFill]
+	const answers = `{"id":"` + answerID1 + `","operator":"eq","text":"  Книга "},
+		{"id":"` + answerID2 + `","operator":"contains","text":" Straße  .*\nЁж "}`
+	for _, tc := range []struct {
+		sensitive, trim bool
+		text            string
+		correct         bool
+	}{
+		{false, true, "\tКНИГА\u00a0", true},
+		{false, true, "Моя книга", false},
+		{true, true, "книга", false},
+		{true, false, "  Книга ", true},
+		{true, false, "Книга", false},
+		{false, true, "До:STRASSE  .*\nёж!\n", true},
+		{false, true, "До:STRASSE  текст\nёж!", false},
+		{false, true, "STRASSE .*\nёж", false},
+		{false, true, "STRASSE  .* ёж", false},
+		{false, false, "До:STRASSE  .*\nёж!", false},
+		{false, false, "До STRASSE  .*\nёж после", true},
+		{true, true, "До:STRASSE  .*\nЁж!", false},
+		{true, true, "До:Straße  .*\nЁж!", true},
+	} {
+		extra := fmt.Sprintf(`,"grading":{"case_sensitive":%t,"trim_spaces":%t}`, tc.sensitive, tc.trim)
+		in := validationInputV2(questionGapFill, answers, extra)
+		item.source.Question.Data = checkQuestionValidation(t, in, "", "")
+		before := builderJSON(t, item.source)
+		raw := string(builderJSON(t, map[string]string{"text": tc.text}))
+		grade := checkTestGrade(t, item, raw, tc.correct)
+		checkBuilderJSON(t, grade.answer, raw)
+		if !bytes.Equal(before, builderJSON(t, item.source)) {
+			t.Fatal("Проверка изменила исходные эталоны")
+		}
+	}
+	checkInvalidAnswer(t, item, item.source.ID, `{"text":" \n\t "}`, "answer.text")
+	checkInvalidAnswer(t, item, item.source.ID, `{"text":"Книга","operator":"eq"}`, "answer.operator")
 }
 
 func TestGradingNumerical(t *testing.T) {
@@ -179,6 +218,55 @@ func TestGradingNumerical(t *testing.T) {
 	for _, number := range []string{"null", "true", `"0"`, `""`, "0.0000001", "1e-7", "1e9999", "-1000000000", "1000000000"} {
 		checkInvalidAnswer(t, item, item.source.ID, `{"value":`+number+`}`, "answer.value")
 	}
+}
+
+func TestGradingNumericalConditionsV2(t *testing.T) {
+	item := gradingItems(t)[questionNumerical]
+	for _, tc := range []struct {
+		operator, operands string
+		accepted, rejected []string
+	}{
+		{"eq", `"value":-10`, []string{"-10", "-1e1"}, []string{"-10.000001", "-9.999999"}},
+		{"gt", `"value":-10`, []string{"-9.999999"}, []string{"-10", "-10.000001"}},
+		{"lt", `"value":-10`, []string{"-10.000001"}, []string{"-10", "-9.999999"}},
+		{"gte", `"value":-10`, []string{"-10", "-9.999999"}, []string{"-10.000001"}},
+		{"lte", `"value":-10`, []string{"-10.000001", "-10"}, []string{"-9.999999"}},
+		{"range", `"value":-0.1,"upper_bound":0.2`, []string{"-0.1", "0", "0.2"}, []string{"-0.100001", "0.200001"}},
+		{"range", `"value":999999999.999999,"upper_bound":999999999.999999`,
+			[]string{"999999999.999999"}, []string{"999999999.999998"}},
+		{"tolerance", `"value":-0.1,"tolerance":0.2`, []string{"-0.3", "-0.1", "0.1"}, []string{"-0.300001", "0.100001"}},
+		{"tolerance", `"value":0,"tolerance":0`, []string{"-0"}, []string{"-1e-6", "1e-6"}},
+		{"tolerance", `"value":-999999999.999999,"tolerance":999999999.999999`,
+			[]string{"-999999999.999999", "0"}, []string{"0.000001", "999999999.999999"}},
+	} {
+		t.Run(tc.operator, func(t *testing.T) {
+			answers := fmt.Sprintf(`{"id":%q,"operator":%q,%s}`, answerID1, tc.operator, tc.operands)
+			in := validationInputV2(questionNumerical, answers, "")
+			item.source.Question.Data = checkQuestionValidation(t, in, "", "")
+			for _, number := range tc.accepted {
+				checkTestGrade(t, item, `{"value":`+number+`}`, true)
+			}
+			for _, number := range tc.rejected {
+				checkTestGrade(t, item, `{"value":`+number+`}`, false)
+			}
+		})
+	}
+	checkInvalidAnswer(t, item, item.source.ID, `{"value":0.0000001}`, "answer.value")
+	checkInvalidAnswer(t, item, item.source.ID, `{"value":0,"operator":"gt"}`, "answer.operator")
+}
+
+func TestGradingMissingToleranceV1(t *testing.T) {
+	item := gradingItems(t)[questionNumerical]
+	in := validationInput(questionNumerical, `{"id":"`+answerID1+`","value":-1}`, "")
+	checkQuestionValidation(t, in, "data.answers[0].tolerance", "Заполните допуск")
+	// При чтении старого документа без проверки статуса допуск равен нулю.
+	data, problem := parseQuestionData(in.Type, in.Data)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	item.source.Question.Data = data
+	checkTestGrade(t, item, `{"value":-1}`, true)
+	checkTestGrade(t, item, `{"value":-0.999999}`, false)
 }
 
 func TestGradingMatch(t *testing.T) {

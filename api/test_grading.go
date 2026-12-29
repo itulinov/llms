@@ -138,30 +138,20 @@ func (a *testAnswer) check(item *variantItem) (bool, *testError) {
 	case questionMultipleChoice, questionMultipleResponse:
 		return a.checkChoice(item)
 	case questionGapFill:
-		if strings.TrimSpace(a.Text) == "" {
+		actual := data.Grading.normalizeText(a.Text)
+		if actual == "" {
 			return false, invalidTestField("answer.text", "Введите текст ответа")
 		}
-		key := func(text string) string {
-			if *data.Grading.TrimSpaces {
-				text = strings.TrimSpace(text)
-			}
-			if !*data.Grading.CaseSensitive {
-				text = questionCaseFold.String(text)
-			}
-			return text
-		}
-		actual := key(a.Text)
 		for _, answer := range data.Answers {
-			if actual == key(answer.(*textCondition).Text) {
+			condition := answer.(*textCondition)
+			expected := data.Grading.normalizeText(condition.Text)
+			if condition.Operator.matches(actual, expected) {
 				return true, nil
 			}
 		}
 	case questionNumerical:
 		for _, answer := range data.Answers {
-			n := answer.(*numericalAnswer)
-			// Разность двух questionDecimal по модулю меньше 2 × 10¹⁵.
-			delta := *a.Value - *n.Value
-			if -*n.Tolerance <= delta && delta <= *n.Tolerance {
+			if answer.(*numericalAnswer).matches(*a.Value) {
 				return true, nil
 			}
 		}

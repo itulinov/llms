@@ -1,5 +1,7 @@
 package main
 
+import "strings"
+
 type textOperator string
 type numericalOperator string
 
@@ -40,6 +42,54 @@ type rangeOperand struct {
 
 type toleranceOperand struct {
 	Tolerance *questionDecimal `json:"tolerance"`
+}
+
+// Строку из одних пробелов считаем пустой даже при выключенном trim_spaces.
+func (g questionGrading) normalizeText(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	if *g.TrimSpaces {
+		text = trimmed
+	}
+	if !*g.CaseSensitive {
+		text = questionCaseFold.String(text)
+	}
+	return text
+}
+
+func (op textOperator) matches(actual, expected string) bool {
+	switch op {
+	case "", textEqual:
+		return actual == expected
+	case textContains:
+		return strings.Contains(actual, expected)
+	}
+	return false
+}
+
+func (a *numericalAnswer) matches(actual questionDecimal) bool {
+	value := *a.Value
+	switch a.Operator {
+	case numberEqual:
+		return actual == value
+	case numberGreater:
+		return actual > value
+	case numberLess:
+		return actual < value
+	case numberGreaterEqual:
+		return actual >= value
+	case numberLessEqual:
+		return actual <= value
+	case numberRange:
+		return value <= actual && actual <= *a.UpperBound
+	case "", numberTolerance:
+		// Разность двух questionDecimal по модулю меньше 2 × 10¹⁵.
+		delta := actual - value
+		return -*a.Tolerance <= delta && delta <= *a.Tolerance
+	}
+	return false
 }
 
 func readTextCondition(o *questionObject, element questionElement, version int) *textCondition {
