@@ -1,0 +1,250 @@
+package main
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const (
+	rightChoice = `{"option_id":"` + answerID1 + `"}`
+	wrongChoice = `{"option_id":"` + answerID2 + `"}`
+)
+
+func newAttemptFixture(t *testing.T, limit int) *previewFixture {
+	t.Helper()
+	f := newPreviewFixture(t)
+	s, problem := parseTestSnapshot(snapshotJSONV2(t, true))
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	first := &s.Sections[0]
+	first.SelectionMode, first.SelectionCount, first.OrderMode = "all", nil, "sequential"
+	first.Data.Navigation = testNavigationOverrides{}
+	for _, section := range s.Sections {
+		for _, item := range section.Items {
+			item.Question.Data.Settings.MaxAttempts = limit
+			item.Question.Data.Settings.TimeLimitSeconds = nil
+		}
+	}
+	f.snapshot = s
+	return f
+}
+
+func checkAttempts(t *testing.T, out previewOutput, limit, used int, locked bool) {
+	t.Helper()
+	s := out.State
+	if s == nil || s.Question.MaxAttempts != limit || s.AttemptsUsed == nil || *s.AttemptsUsed != used ||
+		s.AttemptsRemaining == nil || *s.AttemptsRemaining != limit-used ||
+		s.AnswerLocked == nil || *s.AnswerLocked != locked {
+		t.Fatalf("ожидалось попыток %d из %d, блокировка %t, получено %s", used, limit, locked, builderJSON(t, s))
+	}
+	if s.SectionAnswered[s.Position-1] != (used > 0) || (s.Answer != nil) != (used > 0) {
+		t.Fatal("ответ и прогресс не соответствуют числу попыток")
+	}
+}
+
+func TestPreviewAttemptAllTypes(t *testing.T) {
+	f := newAttemptFixture(t, 3)
+	f.snapshot.Test.Data.Navigation.AllowSkip = false
+	match := &f.snapshot.Sections[1].Items[1].Question
+	match.Data.Answers[1].(*matchAnswer).Right.Text = "Италия"
+	pairs := correctTestAnswers(match)[0]
+	correctPairs := string(builderJSON(t, pairs))
+	a, b := &pairs.Pairs[0], &pairs.Pairs[1]
+	a.RightID, b.RightID = b.RightID, a.RightID
+
+	out := f.ok(t, previewStart)
+	for i, tc := range []struct {
+		wrong, right, target string
+	}{
+		{wrongChoice, rightChoice, "2"},
+		{answerIDs("option_ids", answerID1), answerIDs("option_ids", answerID2, answerID1), "3"},
+		{`{"text":"книги"}`, `{"text":"Есть  Книг\nдля чтения  много"}`, "next"},
+		{`{"value":-24.560002}`, `{"value":-24.560001}`, "2"},
+		{string(builderJSON(t, pairs)), correctPairs, "3"},
+		{answerIDs("ordered_ids", answerID2, answerID1), answerIDs("ordered_ids", answerID1, answerID2), "finish"},
+	} {
+		checkAttempts(t, out, 3, 0, false)
+		id := out.State.Question.ItemID
+		for j, answer := range []string{tc.wrong, tc.right} {
+			version := out.StateVersion
+			out = f.expectAnswer(t, previewSubmit(out, "attempt", answer), answer)
+			checkAttempts(t, out, 3, j+1, j == 1)
+			if out.StateVersion != version+1 || out.State.Question.ItemID != id || out.State.AnsweredCount != i+1 {
+				t.Fatal("попытка изменила позицию или исказила прогресс")
+			}
+		}
+		checkQuestionHTTPError(t, f.post(previewSubmit(out, "attempt", tc.wrong)), 400, "test_validation_failed", "answer")
+		checkQuestionHTTPError(t, f.post(previewSubmit(out, tc.target, tc.wrong)), 400, "test_validation_failed", "answer")
+		out = f.ok(t, previewSubmit(out, tc.target, "null"))
+	}
+	if out.StateVersion != 19 || out.Result == nil || out.Result.Score != "100000049.3824" ||
+		out.Result.Score != out.Result.MaxScore || out.Result.ScorePercent != "100.00" {
+		t.Fatalf("ожидался полный результат после повторных попыток, получено %+v", out.Result)
+	}
+	for _, section := range out.Result.Sections {
+		for _, review := range section.Review {
+			if review.IsCorrect == nil || !*review.IsCorrect || review.Answer == nil {
+				t.Fatal("в разбор не попал последний проверенный ответ")
+			}
+		}
+	}
+}
+
+func TestPreviewAttemptNavigation(t *testing.T) {
+	f := newAttemptFixture(t, 2)
+	f.snapshot.Sections = f.snapshot.Sections[:1]
+	out := f.ok(t, previewStart)
+	// Пропускаем первый вопрос, затем возвращаемся, сохранив ошибку на втором.
+	out = f.ok(t, previewSubmit(out, "2", "null"))
+	multi := answerIDs("option_ids", answerID1)
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", multi), multi)
+	out = f.ok(t, previewSubmit(out, "1", "null"))
+	checkAttempts(t, out, 2, 0, false)
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", wrongChoice), wrongChoice)
+	out = f.expectAnswer(t, previewSubmit(out, "2", "null"), multi)
+	checkAttempts(t, out, 2, 1, false)
+	out = f.expectAnswer(t, previewSubmit(out, "1", "null"), wrongChoice)
+	checkAttempts(t, out, 2, 1, false)
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", wrongChoice), wrongChoice)
+	checkAttempts(t, out, 2, 2, true)
+	out = f.ok(t, previewSubmit(out, "3", "null"))
+	out = f.expectAnswer(t, previewSubmit(out, "1", "null"), wrongChoice)
+	checkAttempts(t, out, 2, 2, true)
+	if out.State.AnsweredCount != 2 || !reflect.DeepEqual(out.State.SectionAnswered, []bool{true, true, false}) {
+		t.Fatal("повторный ответ изменил прогресс")
+	}
+	for _, action := range []string{"attempt", "2", "finish"} {
+		checkQuestionHTTPError(t, f.post(previewSubmit(out, action, rightChoice)), 400, "test_validation_failed", "answer")
+	}
+	out = f.ok(t, previewSubmit(out, "finish", "null"))
+	review := out.Result.Sections[0].Review
+	if out.Result.Score != "0.0000" || *review[0].IsCorrect || *review[1].IsCorrect || review[2].IsCorrect != nil {
+		t.Fatal("потерян ошибочный ответ или пропуск")
+	}
+}
+
+func TestPreviewAttemptValidation(t *testing.T) {
+	f := newAttemptFixture(t, 2)
+	f.snapshot.Test.Data.Navigation = testNavigation{Mode: "sequential"}
+	out := f.ok(t, previewStart)
+	deny := func(body, field string) {
+		t.Helper()
+		checkQuestionHTTPError(t, f.post(body), 400, "test_validation_failed", field)
+	}
+	for _, action := range []string{"attempt", "2", "next"} {
+		command := previewSubmit(out, action, "null")
+		if action == "attempt" {
+			command = previewSubmit(out, action, rightChoice)
+		}
+		deny(strings.Replace(command, out.State.Question.ItemID, answerID2, 1), "item_id")
+		deny(previewSubmit(out, action, "null"), "answer")
+	}
+	deny(previewSubmit(out, "2", rightChoice), "answer")
+	deny(previewSubmit(out, "attempt", `{}`), "answer.option_id")
+	deny(previewSubmit(out, "attempt", `{"option_id":"`+answerID3+`"}`), "answer.option_id")
+	deny(previewSubmit(out, "attempt", `{"option_id":"`+answerID1+`","score":1}`), "answer.score")
+	if !reflect.DeepEqual(out, f.ok(t, previewState(out.PreviewID))) {
+		t.Fatal("отклонённый запрос изменил состояние")
+	}
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", wrongChoice), wrongChoice)
+	deny(previewSubmit(out, "next", "null"), "position")
+	deny(previewSubmit(out, "3", "null"), "position")
+	out = f.ok(t, previewSubmit(out, "2", "null"))
+	multi := answerIDs("option_ids", answerID1)
+	deny(previewSubmit(out, "attempt", answerIDs("option_ids", answerID1, answerID1)), "answer.option_ids[1]")
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", multi), multi)
+	deny(previewSubmit(out, "1", "null"), "position")
+	out = f.ok(t, previewSubmit(out, "3", "null"))
+	deny(previewSubmit(out, "attempt", `{"text":""}`), "answer.text")
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", `{"text":"Учебник"}`), `{"text":"Учебник"}`)
+	out = f.ok(t, previewSubmit(out, "next", "null"))
+	deny(previewSubmit(out, "attempt", `{"value":0.0000001}`), "answer.value")
+	deny(previewSubmit(out, "finish", "null"), "answer")
+	checkAttempts(t, f.ok(t, previewState(out.PreviewID)), 2, 0, false)
+}
+
+func TestPreviewAttemptSingle(t *testing.T) {
+	for _, f := range []*previewFixture{newPreviewFixture(t), newAttemptFixture(t, 1)} {
+		f.snapshot.Sections[0].Data.Navigation.AllowBack = nil
+		out := f.ok(t, previewStart)
+		s := out.State
+		if s.Question.MaxAttempts != 0 || s.AttemptsUsed != nil || s.AttemptsRemaining != nil || s.AnswerLocked != nil {
+			t.Fatal("у вопроса с одной попыткой изменился формат выдачи")
+		}
+		checkQuestionHTTPError(t, f.post(previewSubmit(out, "attempt", rightChoice)), 400, "test_validation_failed", "action")
+		out = f.ok(t, previewSubmit(out, "2", wrongChoice))
+		out = f.expectAnswer(t, previewSubmit(out, "1", "null"), wrongChoice)
+		out = f.ok(t, previewSubmit(out, "next", rightChoice))
+		out = f.ok(t, previewSubmit(out, "finish", "null"))
+		if out.Result.Score != "99999999.9999" {
+			t.Fatal("потеряна правка при возврате к вопросу с одной попыткой")
+		}
+	}
+}
+
+func TestPreviewAttemptConcurrent(t *testing.T) {
+	f := newAttemptFixture(t, 3)
+	out := f.ok(t, previewStart)
+	body := previewSubmit(out, "attempt", wrongChoice)
+	success := 0
+	for _, w := range f.concurrentRequests(body, 12) {
+		if w.Code == 200 {
+			success++
+		} else {
+			checkQuestionHTTPError(t, w, 409, "test_preview_state_conflict", "state_version")
+		}
+	}
+	if success != 1 {
+		t.Fatalf("принято %d одновременных попыток вместо одной", success)
+	}
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "attempt", rightChoice)), 409, "test_preview_state_conflict", "state_version")
+	out = f.expectAnswer(t, previewState(out.PreviewID), wrongChoice)
+	checkAttempts(t, out, 3, 1, false)
+	if out.StateVersion != 2 {
+		t.Fatal("повторная отправка изменила версию")
+	}
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", rightChoice), rightChoice)
+	checkAttempts(t, out, 3, 2, true)
+	f.now = *out.TestDeadline
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "attempt", wrongChoice)), 409, "test_preview_state_conflict", "state_version")
+	done := f.ok(t, previewState(out.PreviewID))
+	out.StateVersion = done.StateVersion
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "attempt", wrongChoice)), 409, "test_preview_state_conflict", "state_version")
+	if done.Result.Score != "99999999.9999" {
+		t.Fatal("при завершении по времени потерян последний ответ")
+	}
+}
+
+func TestPreviewAttemptTextLimit(t *testing.T) {
+	f := newAttemptFixture(t, 4)
+	q := f.snapshot.Sections[0].Items[2].Question.Data
+	q.Answers[0].(*textCondition).Text = "я"
+	q.Answers = q.Answers[:1]
+	out := f.ok(t, previewStart)
+	out = f.ok(t, previewSubmit(out, "3", "null"))
+	p := f.sessions.entries[out.PreviewID]
+	// Учитываются байты UTF-8 сверх двух байтов, зарезервированных под «я».
+	const base = maxPreviewExtraTextBytes - 2
+	p.extraTextBytes = base
+	for i, answer := range []string{`{"text":"аб"}`, `{"text":"вг"}`, `{"text":"xyz"}`, `{"text":"я"}`} {
+		out = f.expectAnswer(t, previewSubmit(out, "attempt", answer), answer)
+		checkAttempts(t, out, 4, i+1, i == 3)
+		want := base + []int{2, 2, 1, 0}[i]
+		if p.extraTextBytes != want || len(p.answers) != 1 {
+			t.Fatalf("после замены сохранено %d ответов, учтено %d байтов вместо %d", len(p.answers), p.extraTextBytes, want)
+		}
+		if i == 0 {
+			checkQuestionHTTPError(t, f.post(previewSubmit(out, "attempt", `{"text":"аб!"}`)), 400, "test_validation_failed", "answer.text")
+			if p.extraTextBytes != want || !reflect.DeepEqual(out, f.expectAnswer(t, previewState(out.PreviewID), answer)) {
+				t.Fatal("превышение лимита изменило принятую попытку")
+			}
+			out = f.ok(t, previewSubmit(out, "2", "null"))
+			if p.extraTextBytes != want {
+				t.Fatal("переход освободил место принятого ответа")
+			}
+			out = f.expectAnswer(t, previewSubmit(out, "3", "null"), answer)
+		}
+	}
+}

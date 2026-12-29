@@ -110,6 +110,34 @@ func TestResultConditionPoints(t *testing.T) {
 	}
 }
 
+func TestResultAttemptPoints(t *testing.T) {
+	v := resultVariant(t, newAttemptFixture(t, 3).snapshot)
+	p := previewSession{variant: v, answers: make(testAnswers)}
+	choice, number := &v.sections[0].items[0], &v.sections[1].items[0]
+	// Проверяем результат в том числе между попытками, когда тест
+	// может завершиться по времени или по инициативе пользователя.
+	for _, step := range []struct {
+		item          *variantItem
+		answer        string
+		first, second int64
+	}{
+		{choice, wrongChoice, 0, 0},
+		{number, `{"value":-24.560002}`, 0, 0},
+		{choice, rightChoice, 999_999_999_999, 0},
+		{number, `{"value":-51}`, 999_999_999_999, 0},
+		{number, `{"value":-50}`, 999_999_999_999, 98_765},
+	} {
+		in := previewRequest{action: "attempt", itemID: step.item.source.ID, answer: []byte(step.answer)}
+		if problem := p.attempt(step.item, in); problem != nil {
+			t.Fatal(problem)
+		}
+		got := calculateTestResult(v, p.answers)
+		if got.score != step.first+step.second || got.sections[0].score != step.first || got.sections[1].score != step.second {
+			t.Fatalf("неверная сумма по последним попыткам: %+v", got)
+		}
+	}
+}
+
 func TestResultIssuedQuestions(t *testing.T) {
 	s := variantSnapshot(t)
 	first, second := &s.Sections[0], &s.Sections[1]

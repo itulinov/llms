@@ -11,10 +11,10 @@ type testPreviewSource interface {
 	previewSnapshot(context.Context, string, snapshotRevisions) (*testSnapshot, error)
 }
 
-// start принимает редакции, state — только preview_id. У move, finish и
-// close обязателен state_version. При move и finish передаём item_id и
-// answer (null для пропуска). Цель move — position внутри раздела с 1
-// или next_section: true. Завершение последнего раздела — только finish.
+// start принимает редакции, state — только preview_id. Остальные действия
+// требуют state_version. При нескольких попытках ответ принимает только
+// attempt, а move и finish требуют null. Цель move — position внутри
+// раздела с 1 или next_section: true.
 type previewRequest struct {
 	action      string
 	revisions   snapshotRevisions
@@ -52,7 +52,7 @@ func readPreviewRequest(r *http.Request) (previewRequest, *testError) {
 		var problem *testError
 		in.revisions, problem = readSnapshotRevisions(root)
 		return in, problem
-	case "state", "move", "finish", "close":
+	case "state", "attempt", "move", "finish", "close":
 		root.readRequired("preview_id", &in.id)
 	default:
 		return in, invalidTestField("action", "Неизвестное действие предпросмотра")
@@ -60,7 +60,11 @@ func readPreviewRequest(r *http.Request) (previewRequest, *testError) {
 	if in.action != "state" {
 		root.readRequired("state_version", &in.version)
 	}
-	if in.action == "move" || in.action == "finish" {
+	switch in.action {
+	case "attempt":
+		root.readRequired("item_id", &in.itemID)
+		root.readRequired("answer", &in.answer)
+	case "move", "finish":
 		root.readRequired("item_id", &in.itemID)
 		// В отличие от остальных обязательных полей здесь допустим явный null.
 		in.answer = root.fields["answer"]

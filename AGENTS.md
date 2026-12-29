@@ -46,7 +46,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_snapshot.go`, `api/test_snapshot_read.go`, `api/test_snapshot_validation.go` | Формат снимка, блокировки, редакции и проверка готовности |
 | `api/test_publish.go`, `api/test_versions.go`, `api/test_restore.go` | Выпуск, история, чтение и восстановление версий |
 | `api/test_variant.go`, `api/test_grading.go`, `api/test_result.go` | Формирование варианта, проверка ответов и расчёт результата |
-| `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и временные состояния предпросмотра |
+| `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go`, `api/test_preview_attempt.go` | Выдача проигрывателю, API, состояния предпросмотра и попытки ответа |
 | `api/go.mod`, `api/go.sum` | Go-модуль `corporate-lms/api`, зависимости pgx v5 |
 | `api/Dockerfile` | Сборка Go в `golang:1.24-alpine`, запуск бинарника непривилегированным пользователем в Alpine |
 | `postgres/schema.sql` | Полная актуальная схема для пустой БД; комментарии и примеры SQL-запросов |
@@ -672,8 +672,8 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
   Страница содержит показатели `v_tests`. `testVersionInfo.details` берёт
   из снимка исторические настройки и формулировки без эталонов.
 - `registerTestPreview` обслуживает `POST /preview`. В `start` передай
-  редакции теста и вопросов. Для `state` нужен `preview_id`, для `move`,
-  `finish` и `close` ещё и `state_version`. См. [пробное прохождение](README.md#пробное-прохождение).
+  редакции теста и вопросов. Для `state` нужен `preview_id`, для `attempt`,
+  `move`, `finish` и `close` ещё и `state_version`. См. [пробное прохождение](README.md#пробное-прохождение).
 
 Для выпуска и восстановления нужен `Idempotency-Key`. `withLockedTest` задаёт
 локальный `lms.actor_login` и берёт `tests FOR UPDATE`. Проверь повтор по
@@ -706,6 +706,12 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 типов. `calculateTestResult` сравнивает пороги до округления. Для выдачи
 используй `stateForPlayer` и `resultForPlayer`. Эталоны и обратную связь
 разрешай только в результате по настройкам показа.
+
+При `max_attempts > 1` отправляй ответ через `attempt` с текущим `item_id`.
+Для `move` и `finish` передавай тот же `item_id` и `answer: null`.
+В `previewSession.answers` по UUID размещения хранится последняя оценка
+со счётчиком отправок и блокировкой после правильного ответа или исчерпания
+попыток. При одной попытке ответ по-прежнему сохраняется при переходе.
 
 `previewSessions` хранит до 32 прохождений в одном процессе. Привязка —
 UUID теста и администратора, хеш сессии. Для каждого `gap_fill` предусмотрено

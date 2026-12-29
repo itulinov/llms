@@ -144,13 +144,14 @@ func (s *previewSessions) apply(owner previewOwner, in previewRequest) (*preview
 	case "close":
 		s.remove(in.id, p)
 		return nil, nil
-	case "move", "finish":
+	case "attempt", "move", "finish":
 		if p.result != nil {
 			return nil, errPreviewConflict
 		}
 		if problem := p.submit(in, now); problem != nil {
 			return nil, problem
 		}
+		p.version++
 	}
 	p.lastActivity = now
 	return p.response(in.id, now), nil
@@ -256,38 +257,15 @@ func (p *previewSession) response(id string, now time.Time) *previewResponse {
 	return out
 }
 
-// Для каждого вопроса оставляем место под самый длинный эталон, даже
-// если предыдущие ответы уже исчерпали общий запас. Сумма таких резервов
-// не больше размера снимка. Место занимаем только при приёме ответа.
-func previewExtraTextBytes(item *variantItem, answer *testAnswer) int {
-	if answer == nil || item.source.Question.Type != questionGapFill {
-		return 0
-	}
-	reserved := 0
-	for _, option := range item.source.Question.Data.Answers {
-		reserved = max(reserved, len(option.(*textCondition).Text))
-	}
-	return max(0, len(answer.Text)-reserved)
-}
-
 func (p *previewSession) submit(in previewRequest, now time.Time) *testError {
 	section := &p.variant.sections[p.section]
 	item := &section.items[p.position]
-	grade, problem := gradeTestAnswer(item, in.itemID, in.answer)
-	if problem != nil {
+	if in.action == "attempt" {
+		return p.attempt(item, in)
+	}
+	if problem := p.answerBeforeMove(section, item, in); problem != nil {
 		return problem
 	}
-	if problem := p.checkMove(section, in, grade.answer == nil); problem != nil {
-		return problem
-	}
-	previous := p.answers[item.source.ID].answer
-	extra := p.extraTextBytes - previewExtraTextBytes(item, previous) + previewExtraTextBytes(item, grade.answer)
-	if extra > maxPreviewExtraTextBytes {
-		return invalidTestField("answer.text", "Превышен лимит дополнительного текста на прохождение (4 МиБ). Сократите ответ")
-	}
-	p.extraTextBytes = extra
-	p.answers[item.source.ID] = *grade
-	p.version++
 	switch {
 	case in.action == "finish":
 		p.complete(now)

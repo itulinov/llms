@@ -145,6 +145,45 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		unchanged()
 	})
 
+	t.Run("Attempts", func(t *testing.T) {
+		current, q := singleSnapshotTest(t, ctx, store, author)
+		q.Data = validationInputV2(questionGapFill, `{"id":"`+answerID1+`","text":"книг","operator":"contains"}`,
+			`,"settings":{"max_attempts":3}`).Data
+		author.save(t, ctx, q)
+		saved := getBuilderCard(t, ctx, author, current.ID)
+		post := requests(saved.ID)
+		before := previewDatabaseState(t, ctx, pool)
+		out := read(t, start(t, &saved))
+		checkAttempts(t, out, 3, 0, false)
+		body := previewSubmit(out, "attempt", `{"text":"журнал"}`)
+		checkQuestionHTTPError(t, post(editor, body), 410, "test_preview_expired", "preview_id")
+
+		// После потери HTTP-ответа повтор со старой версией отклоняется.
+		// Клиент может узнать принятый ответ и остаток попыток через state.
+		if w := post(author, body); w.Code != 200 {
+			t.Fatalf("первая отправка отклонена, HTTP %d", w.Code)
+		}
+		checkQuestionHTTPError(t, post(author, body), 409, "test_preview_state_conflict", "state_version")
+		state := previewState(out.PreviewID)
+		out = read(t, post(author, state))
+		checkAttempts(t, out, 3, 1, false)
+		if out.StateVersion != 2 || out.State.Answer.Text != "журнал" {
+			t.Fatal("потеряна первая попытка")
+		}
+		const answer = `{"text":"Мои КНИГИ"}`
+		checkQuestionHTTPError(t, post(author, previewSubmit(out, "finish", answer)), 400, "test_validation_failed", "answer")
+		out = read(t, post(author, previewSubmit(out, "attempt", answer)))
+		checkAttempts(t, out, 3, 2, true)
+		checkQuestionHTTPError(t, post(author, previewSubmit(out, "attempt", answer)), 400, "test_validation_failed", "answer")
+		done := read(t, post(author, previewSubmit(out, "finish", "null")))
+		if done.Result.Score != "9.8765" || done.Result.Score != done.Result.MaxScore || !*done.Result.IsPassed {
+			t.Fatal("повторная попытка не засчитана по стоимости размещения")
+		}
+		if before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("отправка попыток изменила данные в PostgreSQL")
+		}
+	})
+
 	t.Run("AdminSession", func(t *testing.T) {
 		current, _ := singleSnapshotTest(t, ctx, store, author)
 		post := requests(current.ID)
@@ -165,6 +204,8 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		other := author
 		other.cookie = &http.Cookie{Name: author.cookie.Name, Value: base64.RawURLEncoding.EncodeToString(token[:])}
 		checkQuestionHTTPError(t, post(other, previewClose(out)), 410, "test_preview_expired", "preview_id")
+		attempt := previewSubmit(out, "attempt", `{"text":"текст"}`)
+		checkQuestionHTTPError(t, post(other, attempt), 410, "test_preview_expired", "preview_id")
 		read(t, post(author, state))
 		if _, err := pool.Exec(ctx, `UPDATE auth_sessions SET created_at=now()-interval '2 hours',
 			expires_at=now()-interval '1 hour' WHERE account_id=$1`, id); err != nil {

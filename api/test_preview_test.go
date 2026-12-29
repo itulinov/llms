@@ -120,12 +120,13 @@ func previewClose(out previewOutput) string {
 	return fmt.Sprintf(`{"action":"close","preview_id":%q,"state_version":%d}`, out.PreviewID, out.StateVersion)
 }
 
-// Цель "finish" завершает тест, "next" — текущий раздел, число — позиция.
+// "attempt" оставляет вопрос открытым, "finish" завершает тест,
+// "next" — текущий раздел, число задаёт позицию.
 func previewSubmit(out previewOutput, target, answer string) string {
 	action, field := "move", `,"position":`+target
 	switch target {
-	case "finish":
-		action, field = "finish", ""
+	case "attempt", "finish":
+		action, field = target, ""
 	case "next":
 		field = `,"next_section":true`
 	}
@@ -248,6 +249,12 @@ func TestPreviewHTTP(t *testing.T) {
 		{`{"action":"state","preview_id":"x","score":1}`, "score"},
 		{`{"action":"close","preview_id":"x"}`, "state_version"},
 		{`{"action":"close","preview_id":"x","state_version":0}`, "state_version"},
+		{`{"action":"attempt"}`, "preview_id"},
+		{`{"action":"attempt","preview_id":"x"}`, "state_version"},
+		{`{"action":"attempt","preview_id":"x","state_version":1}`, "item_id"},
+		{`{"action":"attempt","preview_id":"x","state_version":1,"item_id":"x"}`, "answer"},
+		{`{"action":"attempt","preview_id":"x","state_version":1,"item_id":"x","answer":null}`, "answer"},
+		{`{"action":"attempt","preview_id":"x","state_version":1,"item_id":"x","answer":{},"position":2}`, "position"},
 		{`{"action":"finish","preview_id":"x","state_version":1,"item_id":"x"}`, "answer"},
 		{`{"action":"move","preview_id":"x","state_version":1,"item_id":"x","answer":null}`, "position"},
 		{`{"action":"move","preview_id":"x","state_version":1,"item_id":"x","answer":null,"position":2,"next_section":true}`, "position"},

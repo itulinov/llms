@@ -8,13 +8,14 @@ import (
 // До завершения выдаём только формулировку, подготовленные элементы
 // варианта и ограничение ввода. У textAnswer есть только id и text.
 type playerQuestion struct {
-	ItemID     string       `json:"item_id"`
-	Type       questionType `json:"type"`
-	Content    string       `json:"content"`
-	Options    []textAnswer `json:"options,omitempty"`
-	Left       []textAnswer `json:"left,omitempty"`
-	Right      []textAnswer `json:"right,omitempty"`
-	MaxChoices *int         `json:"max_choices,omitempty"`
+	ItemID      string       `json:"item_id"`
+	Type        questionType `json:"type"`
+	Content     string       `json:"content"`
+	Options     []textAnswer `json:"options,omitempty"`
+	Left        []textAnswer `json:"left,omitempty"`
+	Right       []textAnswer `json:"right,omitempty"`
+	MaxChoices  *int         `json:"max_choices,omitempty"`
+	MaxAttempts int          `json:"max_attempts,omitempty"`
 }
 
 func questionForPlayer(item *variantItem) playerQuestion {
@@ -46,12 +47,16 @@ type playerState struct {
 	AnsweredCount       int            `json:"answered_count"`
 	Question            playerQuestion `json:"question"`
 	Answer              *testAnswer    `json:"answer"`
+	AttemptsUsed        *int           `json:"attempts_used,omitempty"`
+	AttemptsRemaining   *int           `json:"attempts_remaining,omitempty"`
+	AnswerLocked        *bool          `json:"answer_locked,omitempty"`
 }
 
 func stateForPlayer(v *testVariant, answers testAnswers, sectionIndex, itemIndex int) playerState {
 	test := &v.snapshot.Test
 	section := &v.sections[sectionIndex]
 	item := &section.items[itemIndex]
+	grade := answers[item.source.ID]
 	state := playerState{
 		Name:                test.Name,
 		Display:             test.Data.Display,
@@ -63,7 +68,14 @@ func stateForPlayer(v *testVariant, answers testAnswers, sectionIndex, itemIndex
 		SectionAnswered:     make([]bool, len(section.items)),
 		QuestionNumber:      itemIndex + 1,
 		Question:            questionForPlayer(item),
-		Answer:              answers[item.source.ID].answer,
+		Answer:              grade.answer,
+	}
+	if limit := item.maxAttempts(); limit > 1 {
+		remaining := limit - grade.attemptsUsed
+		state.Question.MaxAttempts = limit
+		state.AttemptsUsed = &grade.attemptsUsed
+		state.AttemptsRemaining = &remaining
+		state.AnswerLocked = &grade.answerLocked
 	}
 	if state.Display.ShowSectionName {
 		state.SectionName = section.source.Name

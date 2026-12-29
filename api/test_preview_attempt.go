@@ -1,0 +1,80 @@
+package main
+
+import "bytes"
+
+func (item *variantItem) maxAttempts() int {
+	settings := item.source.Question.Data.Settings.attemptSettings
+	if settings == nil {
+		return 1
+	}
+	return settings.MaxAttempts
+}
+
+func (p *previewSession) attempt(item *variantItem, in previewRequest) *testError {
+	limit := item.maxAttempts()
+	if limit == 1 {
+		return invalidTestField("action", "Для этого вопроса ответ сохраняется при переходе")
+	}
+	previous := p.answers[item.source.ID]
+	if previous.answerLocked {
+		return invalidTestField("answer", "Ответ на этот вопрос уже заблокирован")
+	}
+	grade, problem := gradeTestAnswer(item, in.itemID, in.answer)
+	if problem != nil {
+		return problem
+	}
+	if grade.answer == nil {
+		return invalidTestField("answer", "Для попытки нужен ответ")
+	}
+	grade.attemptsUsed = previous.attemptsUsed + 1
+	grade.answerLocked = *grade.correct || grade.attemptsUsed >= limit
+	return p.saveAnswer(item, grade)
+}
+
+// При нескольких попытках null означает переход с текущим результатом.
+// При одной попытке он по-прежнему заменяет прежний ответ пропуском.
+func (p *previewSession) answerBeforeMove(section *variantSection, item *variantItem, in previewRequest) *testError {
+	if item.maxAttempts() > 1 {
+		if problem := item.checkItemID(in.itemID); problem != nil {
+			return problem
+		}
+		if !bytes.Equal(bytes.TrimSpace(in.answer), []byte("null")) {
+			return invalidTestField("answer", "Отправьте ответ через attempt, при переходе передайте null")
+		}
+		return p.checkMove(section, in, p.answers[item.source.ID].answer == nil)
+	}
+	grade, problem := gradeTestAnswer(item, in.itemID, in.answer)
+	if problem != nil {
+		return problem
+	}
+	if problem := p.checkMove(section, in, grade.answer == nil); problem != nil {
+		return problem
+	}
+	return p.saveAnswer(item, grade)
+}
+
+// Для каждого вопроса оставляем место под самый длинный эталон, даже
+// если предыдущие ответы уже исчерпали общий запас. Сумма таких резервов
+// не больше размера снимка. Место занимаем только при приёме ответа.
+func previewExtraTextBytes(item *variantItem, answer *testAnswer) int {
+	if answer == nil || item.source.Question.Type != questionGapFill {
+		return 0
+	}
+	reserved := 0
+	for _, option := range item.source.Question.Data.Answers {
+		reserved = max(reserved, len(option.(*textCondition).Text))
+	}
+	return max(0, len(answer.Text)-reserved)
+}
+
+// Заменяем ответ вместе со счётчиком только после всех проверок.
+func (p *previewSession) saveAnswer(item *variantItem, grade *gradedAnswer) *testError {
+	previous := p.answers[item.source.ID].answer
+	extra := p.extraTextBytes - previewExtraTextBytes(item, previous) + previewExtraTextBytes(item, grade.answer)
+	if extra > maxPreviewExtraTextBytes {
+		return invalidTestField("answer.text", "Превышен лимит дополнительного текста на прохождение (4 МиБ). Сократите ответ")
+	}
+	p.extraTextBytes = extra
+	p.answers[item.source.ID] = *grade
+	return nil
+}
