@@ -1,0 +1,15 @@
+.section {
+    margin-top: 24px;
+}
+
+.section h3 {
+    padding: 10px 12px;
+    background: #edf3ff;
+    border-left: 3px solid #315cff;
+    font-size: 15px;
+}
+
+.section ol {
+    padding-left: 24px;
+    margin-bottom: 0;
+}

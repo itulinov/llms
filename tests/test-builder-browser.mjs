@@ -17,7 +17,7 @@ const publishedLabel = 'Версия 4 от 22.12.2026'
 const title = 'Охрана труда'
 const pages = [
     'Общие сведения', 'Отображение', 'Разделы', 'Основной',
-    'Структура теста', 'Шкалы', 'Описание'
+    'Структура теста', 'Шкалы', 'Описание', 'Публикации'
 ]
 
 function fixture() {
@@ -252,6 +252,8 @@ async function checkCreate(browser) {
             assert.ok(await control.isEnabled())
         }
     }
+    const hint = 'Сохраните тест, чтобы увидеть историю публикаций.'
+    await card.getByText(hint).waitFor()
     await checkGuard(page, false)
     await finish.click()
     await checkError(card, 'Название', /Заполните название/)

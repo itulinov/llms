@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createElement } from '../admin/node_modules/react/index.js'
+import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
 import { getTestState, newTest } from '../admin/src/Tests/helpers.js'
 import {
     closePreview,
     createPublisher,
+    createRestorer,
+    getVersionPageInfo,
+    readVersion,
+    runRestore,
     runTestAction
 } from '../admin/src/Tests/publication.js'
 import {
@@ -12,10 +18,24 @@ import {
 } from '../admin/src/Tests/testResponse.js'
 import { createTestRequests } from '../admin/src/Tests/testSave.js'
 import {
+    useVersionDetails
+} from
+    '../admin/src/Tests/TestCard/Publications/VersionDetails/useVersionDetails.js'
+import {
+    getQuestionFields,
+    getSectionFields,
+    getSettingsFields,
+    getVersionFields
+} from '../admin/src/Tests/TestCard/Publications/VersionDetails/helpers.js'
+import {
+    history,
     preview,
     publication,
     publishedTest,
-    savedTest
+    restoredVersion,
+    savedTest,
+    versionDetails,
+    versionPage
 } from './test-publication-fixtures.mjs'
 
 function setup(t, saved = savedTest()) {
@@ -32,6 +52,7 @@ function setup(t, saved = savedTest()) {
     const params = {
         saved, card: original, questions, dirty: false,
         publish: createPublisher(),
+        restore: createRestorer(),
         ask(prompt) {
             prompts.push(prompt)
             return true
@@ -56,9 +77,10 @@ function setup(t, saved = savedTest()) {
     })
     t.after(requests.abort)
     const run = action => requests.run({ ...params, action }, runTestAction)
+    const restore = source => requests.run({ ...params, source }, runRestore)
     return {
         saved, params, calls, prompts, replies, writes, updates, previews,
-        busy, errors, requests, run
+        busy, errors, requests, run, restore
     }
 }
 
@@ -390,4 +412,204 @@ test('Потеря сессии после выпуска сохраняет п�
     assert.equal(await run('publish'), false)
     assert.equal(errors[0].status, 401)
     assert.equal(updates[0].record.published_version, 1)
+})
+
+test('История проверяет тест, порядок, источник и сводку каждой страницы', () => {
+    const saved = publishedTest(savedTest(), 53)
+    const rows = history(saved, 53)
+    const path = 'tests/' + saved.id + '/versions'
+    const page = versionPage(saved, rows)
+    const info = getVersionPageInfo(page, path, 0)
+    assert.equal(info.published_version, 53)
+    assert.equal(info.has_changed_questions, false)
+    assert.ok(!Object.hasOwn(info, 'items'))
+    const last = versionPage(saved, rows, 50)
+    assert.deepEqual(getVersionPageInfo(last, path, 50), info)
+    const empty = versionPage(savedTest(), [])
+    assert.equal(getVersionPageInfo(empty, path, 0).published_version, null)
+    for (const patch of [
+        { items: null }, { items: [] }, { total: -1 }, { can_publish: 'да' },
+        { published_version: 52 }, { items: rows.toReversed() }
+    ]) {
+        assert.throws(() => getVersionPageInfo({ ...page, ...patch }, path, 0))
+    }
+    for (const patch of [
+        { test_id: crypto.randomUUID() }, { is_latest: false },
+        { restored_from_version: 1 }, { published_at: null },
+        { restored_from_version: 53, restored_from_version_id: rows[0].id }
+    ]) {
+        const items = [{ ...rows[0], ...patch }]
+        assert.throws(() => getVersionPageInfo({ ...page, items }, path, 0))
+    }
+})
+
+test('Исторические настройки, навигация и точные баллы', async t => {
+    const { saved, requests, calls, replies } = setup(t)
+    const [, , row] = history(saved)
+    const past = versionDetails(savedTest(), row)
+    past.sections[0].items[0].question_title = 'Прежний текст'
+    replies.push(Response.json(past))
+    const record = await readVersion(row, requests.signal)
+    assert.equal(calls[0].url, '/api/admin/tests/' + saved.id + '/versions/1')
+    assert.deepEqual(record, past)
+    const fields = Object.fromEntries(getVersionFields(record))
+    assert.equal(fields['Редакция теста'], 2)
+    assert.match(fields['Шкала'], /От 75 % — Хорошо/)
+    assert.equal(fields['Автор'], 'admin')
+    const settings = Object.fromEntries(getSettingsFields(record))
+    assert.match(settings['Состав результата'], /обратная связь/)
+    assert.match(settings['Политика времени'], /только таймер/)
+    const [main, practice] = record.sections
+    const parent = record.settings.navigation
+    const first = Object.fromEntries(getSectionFields(main, parent))
+    assert.equal(first['Проходной балл'], '60,01 %')
+    assert.match(first['Навигация'], /Возврат запрещён/)
+    const second = Object.fromEntries(getSectionFields(practice, parent))
+    assert.match(second['Навигация'], /Возврат разрешён/)
+    assert.match(second['Выбор вопросов'], /Случайная выборка — 1/)
+    const points = Object.fromEntries(getQuestionFields(practice.items[0]))
+    assert.equal(points['Баллы'], '2,5001')
+    assert.equal(points['Источник баллов'], 'Тест')
+    const regular = Object.fromEntries(getQuestionFields(main.items[0]))
+    assert.equal(regular['Источник баллов'], 'Банк вопросов')
+    assert.equal(saved.sections[0].items[0].question_title, 'Сложение')
+    record.settings.grading_scale.enabled = false
+    const updated = Object.fromEntries(getVersionFields(record))
+    assert.equal(updated['Шкала'], 'Отключена')
+    for (const policy of ['hard', 'require_full_time']) {
+        record.settings.deadline_policy = policy
+        assert.notDeepEqual(getSettingsFields(record), getSettingsFields(past))
+    }
+})
+
+test('Закрытие версии не передаёт событие родительской карточке', () => {
+    const [row] = history(savedTest())
+    const events = []
+    let view
+    function Details() {
+        view = useVersionDetails({ row }, () => events.push('close'))
+        return null
+    }
+
+    const details = createElement(Details)
+    renderToStaticMarkup(details)
+    assert.equal(view.record, null)
+    assert.equal(view.error, '')
+    view.dismiss({
+        preventDefault: () => events.push('prevent'),
+        stopPropagation: () => events.push('stop')
+    })
+    assert.deepEqual(events, ['prevent', 'stop', 'close'])
+})
+
+test('Чужая версия и повреждённое содержимое не открываются', async t => {
+    const { saved, requests, replies } = setup(t)
+    const [row] = history(saved)
+    const past = versionDetails(saved, row)
+    const [section] = past.sections
+    const question = { ...section.items[0], question_content: {} }
+    for (const patch of [
+        { test_id: crypto.randomUUID() }, { id: crypto.randomUUID() },
+        { version: 1 }, { source_revision: 20 }, { settings: {} },
+        { sections: [] }, { sections: [{ ...section, items: [question] }] }
+    ]) {
+        replies.push(Response.json({ ...past, ...patch }))
+        await assert.rejects(readVersion(row, requests.signal), /версию теста/)
+    }
+})
+
+test('Восстановление пропускает запись и оставляет черновик с прежней revision',
+    async t => {
+        const context = setup(t, publishedTest(savedTest(), 3))
+        const { saved, params, calls, prompts, replies, updates } = context
+        const [last, , source] = history(saved)
+        params.card.name = ''
+        params.dirty = true
+        assert.equal(await context.restore(last), false)
+        const other = { ...source, test_id: crypto.randomUUID() }
+        assert.equal(await context.restore(other), false)
+        assert.equal(prompts.length, 0)
+        params.ask = () => false
+        assert.equal(await context.restore(source), false)
+        assert.equal(calls.length, 0)
+        params.ask = prompt => prompts.push(prompt)
+        const result = restoredVersion(saved, source)
+        const latest = {
+            ...publishedTest(saved, 4), name: 'Чужая правка', revision: 22,
+            has_unpublished_changes: true, has_changed_questions: true,
+            changed_questions_count: 2, has_archived_questions: true
+        }
+        const response = Response.json(result, { status: 201 })
+        replies.push(response, Response.json(latest))
+        assert.equal(await context.restore(source), true)
+        assert.equal(prompts.length, 1)
+        assert.match(prompts[0].message, /версия 4 на основе версии 1/)
+        assert.equal(prompts[0].confirm, 'Восстановить')
+        assert.deepEqual(calls.map(call => call.method), ['POST', 'GET'])
+        const root = '/api/admin/tests/' + saved.id
+        assert.equal(calls[0].url, root + '/versions/1/restore')
+        assert.match(calls[0].key, /^[\da-f-]{36}$/)
+        assert.deepEqual(calls[0].body, { expected_published_version: 3 })
+        assert.equal(calls[1].url, root)
+        assert.equal(updates[0].record.revision, saved.revision)
+        assert.equal(updates[0].record.name, saved.name)
+        assert.equal(updates[0].record.published_version, 4)
+        assert.equal(updates[0].record.changed_questions_count, 2)
+        assert.equal(updates[0].record.has_archived_questions, true)
+        assert.match(updates[0].message, /изменён другим администратором/)
+        assert.equal(params.card.name, '')
+        assert.deepEqual(context.writes, [])
+    })
+
+test('Повтор восстановления проверяет источник и сохраняет ключ', async t => {
+    const context = setup(t, publishedTest(savedTest(), 3))
+    const { saved, calls, replies, updates, restore } = context
+    const [, other, source] = history(saved)
+    const result = restoredVersion(saved, source)
+    replies.push(new TypeError(), Response.json(publication(saved, 4)))
+    replies.push(Response.json({ ...result, restored_from_version_id: other.id }))
+    replies.push(Response.json({ ...result, source_revision: 8 }))
+    const latest = publishedTest(saved, 5)
+    replies.push(Response.json(result), Response.json(latest))
+    for (let attempt = 0; attempt < 4; attempt++) {
+        assert.equal(await restore(source), false)
+    }
+    assert.deepEqual(updates, [])
+    assert.equal(await restore(source), true)
+    assert.equal(new Set(calls.slice(0, 5).map(call => call.key)).size, 1)
+    assert.deepEqual(updates[0].record, latest)
+    assert.match(updates[0].message, /Создана версия 4 на основе версии 1/)
+    replies.push(new TypeError(), new TypeError())
+    assert.equal(await restore(source), false)
+    assert.equal(await restore(other), false)
+    assert.notEqual(calls[6].key, calls[0].key)
+    assert.notEqual(calls[7].key, calls[6].key)
+})
+
+test('Конкурирующий выпуск останавливает восстановление до нового согласия',
+    async t => {
+        const context = setup(t, publishedTest(savedTest(), 3))
+        const { saved, prompts, replies, writes, updates, errors } = context
+        const [, source] = history(saved)
+        const latest = { ...publishedTest(saved, 4), revision: 9 }
+        replies.push(conflict('test_published_version_conflict', {
+            message: 'Последняя публикация изменилась'
+        }), Response.json(latest))
+        assert.equal(await context.restore(source), false)
+        assert.equal(prompts.length, 1)
+        assert.equal(context.calls.length, 2)
+        assert.equal(updates[0].record.published_version, 4)
+        assert.equal(updates[0].record.revision, saved.revision)
+        assert.match(errors[0].message, /публикация изменилась.*администратором/)
+        assert.deepEqual(writes, [])
+    })
+
+test('Обрыв чтения после восстановления не отменяет версию', async t => {
+    const context = setup(t, publishedTest(savedTest(), 3))
+    const { saved, replies, updates } = context
+    const [, source] = history(saved)
+    replies.push(Response.json(restoredVersion(saved, source)), new TypeError())
+    assert.equal(await context.restore(source), true)
+    assert.equal(updates[0].record.published_version, 4)
+    assert.match(updates[0].message, /Создана версия 4.*Обновите/)
 })

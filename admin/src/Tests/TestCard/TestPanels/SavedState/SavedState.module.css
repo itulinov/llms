@@ -1,3 +1,19 @@
+.summary {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 12px 20px;
+    margin: 0 0 16px;
+    padding: 14px;
+    background: #f5f8fc;
+    border-radius: 4px;
+}
+
+@container (max-width: 760px) {
+    .summary {
+        grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+    }
+}
+
 .state {
     margin-top: 16px;
     line-height: 1.5;

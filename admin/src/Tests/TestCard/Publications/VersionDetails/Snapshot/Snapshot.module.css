@@ -1,0 +1,23 @@
+.snapshot h2 {
+    font-size: 18px;
+}
+
+.snapshot > dl > :last-child {
+    grid-column: 1 / -1;
+}
+
+.snapshot details {
+    border-block: 1px solid #d5deef;
+}
+
+.snapshot summary {
+    color: #295cb5;
+    cursor: pointer;
+    padding-block: 12px;
+    font-weight: 600;
+}
+
+.snapshot details dl {
+    margin-top: 0;
+    grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+}

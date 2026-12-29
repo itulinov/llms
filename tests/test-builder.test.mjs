@@ -13,9 +13,14 @@ import {
 import { useTest } from '../admin/src/Tests/useTest.js'
 import { usePublication } from '../admin/src/Tests/usePublication.js'
 import {
+    useVersions
+} from '../admin/src/Tests/TestCard/Publications/useVersions.js'
+import {
+    history,
     preview,
     publication,
-    publishedTest
+    publishedTest,
+    restoredVersion
 } from './test-publication-fixtures.mjs'
 import {
     useStructure
@@ -258,7 +263,7 @@ test('Меню и переход к ошибке учитывают текущи
     const pages = getTestPages(card)
     assert.deepEqual(Object.keys(pages), [
         'display', 'sections', extra.id, main.id,
-        'structure', 'scale', 'description'
+        'structure', 'scale', 'description', 'publications'
     ])
     assert.equal(pages[main.id].nested, true)
     assert.equal(pages[extra.id].label, extra.name)
@@ -1996,4 +2001,43 @@ test('Действия конструктора используют общую 
     assert.equal(calls[3].body.revision, 5)
     assert.equal(calls[4].body.action, 'close')
     assert.equal(calls[4].body.preview_id, started.preview_id)
+})
+
+test('История восстанавливает версию без записи конструктора', async t => {
+    const saved = publishedTest(savedTest(), 3)
+    const context = setup(t, saved)
+    const { card, calls, params, requests, replies, busy, results } = context
+    params.dirty = true
+    params.onRefresh = record => {
+        params.saved = record
+    }
+
+    let panel
+    function Publications() {
+        const actions = usePublication({
+            requests: { current: requests },
+            getSaveParams: () => params
+        })
+        panel = useVersions({ ...actions, saved, historyRevision: 0 })
+        return null
+    }
+    const view = createElement(Publications)
+    renderToStaticMarkup(view)
+    assert.ok(panel.list.busy)
+    assert.equal(panel.selection, null)
+    const [, , source] = history(saved)
+    const restored = restoredVersion(saved, source)
+    const latest = publishedTest(saved, 4)
+    latest.revision++
+    latest.name = 'Изменено в соседней карточке'
+    replies.push(Response.json(restored), Response.json(latest))
+    assert.ok(await panel.actions.onRestore(source, {}))
+    assert.deepEqual(busy, [true, false])
+    assert.deepEqual(results, [])
+    assert.equal(params.card, card)
+    assert.equal(params.saved.name, saved.name)
+    assert.equal(params.saved.published_version, 4)
+    assert.equal(getTestBody(card, params.saved).revision, saved.revision)
+    assert.deepEqual(calls.map(call => call.method), ['POST', 'GET'])
+    assert.deepEqual(calls[0].body, { expected_published_version: 3 })
 })

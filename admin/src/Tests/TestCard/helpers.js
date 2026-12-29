@@ -17,7 +17,8 @@ export function getTestPages(card) {
         ...pages,
         structure: { label: 'Структура теста' },
         scale: { label: 'Шкалы' },
-        description: { label: 'Описание' }
+        description: { label: 'Описание' },
+        publications: { label: 'Публикации' }
     }
 }
 

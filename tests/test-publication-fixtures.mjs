@@ -45,3 +45,56 @@ export function preview(record) {
         }
     }
 }
+
+export function history(record, count = 3) {
+    return Array.from({ length: count }, (_, index) => {
+        const version = count - index
+        return {
+            ...publication(record, version),
+            source_revision: version + 1,
+            restored_from_version: null,
+            is_latest: index === 0
+        }
+    })
+}
+
+export function versionPage(record, rows, offset = 0, limit = 50) {
+    const latest = rows[0]
+    return {
+        items: rows.slice(offset, offset + limit),
+        total: rows.length,
+        published_version: latest?.version ?? null,
+        published_at: latest?.published_at ?? null,
+        has_unpublished_changes: record.has_unpublished_changes,
+        has_changed_questions: record.has_changed_questions,
+        changed_questions_count: record.changed_questions_count,
+        has_archived_questions: record.has_archived_questions,
+        can_publish: record.can_publish
+    }
+}
+
+export function versionDetails(record, row) {
+    const { data, sections, name, status, code, access_mode } = record
+    return {
+        ...row, name, status, code, access_mode,
+        completion_period_days: record.completion_period_days,
+        result_validity_days: record.result_validity_days,
+        time_limit_seconds: record.time_limit_seconds,
+        passing_percent: record.passing_percent,
+        settings: data,
+        sections: sections.map(({ data, items, ...section }) => ({
+            ...section, settings: data,
+            items: items.map(({ data, ...item }) => ({
+                ...item, question_content: 'Задание — ' + item.question_title
+            }))
+        }))
+    }
+}
+
+export function restoredVersion(record, source, number = 4) {
+    return {
+        ...publication(record, number),
+        source_revision: source.source_revision,
+        restored_from_version_id: source.id
+    }
+}

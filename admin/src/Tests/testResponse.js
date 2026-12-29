@@ -44,25 +44,30 @@ function isPoints(value) {
     return isDecimal(value, 4) && value >= 0.0001 && value <= 99999999.9999
 }
 
-function hasMetadata(record) {
-    const { published_version, published_at, warnings } = record
+function hasPublicationState(record) {
+    const { published_version, published_at } = record
     const publication = published_version === null && published_at === null ||
         isTestInteger(published_version) && isTimestamp(published_at)
-    const messages = warnings === undefined || Array.isArray(warnings) &&
-        warnings.every(row => isText(row?.field) && isText(row.message))
-    return publication && messages && isRevision(record.revision) &&
-        isTimestamp(record.created_at) && isTimestamp(record.updated_at) &&
-        (record.created_by === null || isText(record.created_by)) &&
-        (record.updated_by === null || isText(record.updated_by)) &&
-        isFlag(record.has_unpublished_changes) && isFlag(record.can_publish) &&
-        isFlag(record.has_changed_questions) &&
+    return publication && isFlag(record.has_unpublished_changes) &&
+        isFlag(record.can_publish) && isFlag(record.has_changed_questions) &&
         isFlag(record.has_archived_questions) &&
         Number.isSafeInteger(record.changed_questions_count) &&
         record.changed_questions_count >= 0
 }
 
-function hasFields(row) {
-    const { name, code, passing_percent, time_limit_seconds, data } = row
+function hasMetadata(record) {
+    const { warnings } = record
+    const messages = warnings === undefined || Array.isArray(warnings) &&
+        warnings.every(row => isText(row?.field) && isText(row.message))
+    return hasPublicationState(record) && messages &&
+        isRevision(record.revision) &&
+        isTimestamp(record.created_at) && isTimestamp(record.updated_at) &&
+        (record.created_by === null || isText(record.created_by)) &&
+        (record.updated_by === null || isText(record.updated_by))
+}
+
+function hasFields(row, data) {
+    const { name, code, passing_percent, time_limit_seconds } = row
     return isText(name) && name.trim() && (code === null || isText(code)) &&
         (passing_percent === null || isPercent(passing_percent)) &&
         (time_limit_seconds === null || isTestInteger(time_limit_seconds)) &&
@@ -114,7 +119,7 @@ function hasOrderedRows(rows, ids) {
 
 function hasQuestion(item, types, statuses) {
     const source = item.points === null ? 'question' : 'test'
-    return isTestUUID(item.question_id) && item.data?.schema_version === 1 &&
+    return isTestUUID(item.question_id) &&
         isFlag(item.is_required) &&
         (item.question_code === null || isText(item.question_code)) &&
         isText(item.question_title) && isRevision(item.question_revision) &&
@@ -127,14 +132,13 @@ function hasQuestion(item, types, statuses) {
         item.effective_points === (item.points ?? item.default_points)
 }
 
-function hasStructure(record) {
+function hasStructure(record, historical) {
     const ids = new Set()
     const questions = new Set()
     const types = getQuestionTypeLabels()
     const statuses = getQuestionStatusLabels()
     let selected = 0
-    if (!hasOrderedRows(record.sections, ids) ||
-        record.sections_count !== record.sections.length) {
+    if (!hasOrderedRows(record.sections, ids)) {
         return false
     }
     for (const section of record.sections) {
@@ -142,36 +146,49 @@ function hasStructure(record) {
         const selection = selection_mode === 'all' && selection_count === null ||
             selection_mode === 'random' && isTestInteger(selection_count)
         const order = order_mode === 'sequential' || order_mode === 'random'
-        if (!selection || !order || !hasFields(section) ||
-            !hasNavigation(section.data.navigation, true) ||
+        const data = historical ? section.settings : section.data
+        if (!selection || !order || !hasFields(section, data) ||
+            !hasNavigation(data.navigation, true) ||
             !hasOrderedRows(section.items, ids)) {
             return false
         }
         selected += selection_count ?? section.items.length
         for (const item of section.items) {
-            if (questions.has(item.question_id) ||
+            const content = historical
+                ? isText(item.question_content) || item.question_content === null
+                : item.data?.schema_version === 1
+            if (!content || questions.has(item.question_id) ||
                 !hasQuestion(item, types, statuses)) {
                 return false
             }
             questions.add(item.question_id)
         }
     }
-    return questions.size === record.questions_count &&
+    if (historical) {
+        return questions.size > 0
+    }
+
+    return record.sections_count === record.sections.length &&
+        questions.size === record.questions_count &&
         selected === record.selected_questions_count
 }
 
-export function checkTestResponse(record, expectedId) {
+function hasTestFields(record, data) {
     const statuses = getTestStatusLabels()
-    const period = record?.completion_period_days
-    const validity = record?.result_validity_days
-    const valid = isTestUUID(record?.id) &&
-        (!expectedId || record.id === expectedId) &&
-        isText(record.status) && Object.hasOwn(statuses, record.status) &&
+    const period = record.completion_period_days
+    const validity = record.result_validity_days
+    return isText(record.status) && Object.hasOwn(statuses, record.status) &&
         (record.access_mode === 'assigned' || record.access_mode === 'open') &&
         (period === null || isTestInteger(period)) &&
         (validity === null || isTestInteger(validity)) &&
-        hasMetadata(record) && hasFields(record) &&
-        hasSettings(record.data) && hasStructure(record)
+        hasFields(record, data) && hasSettings(data)
+}
+
+export function checkTestResponse(record, expectedId) {
+    const valid = isTestUUID(record?.id) &&
+        (!expectedId || record.id === expectedId) &&
+        hasMetadata(record) && hasTestFields(record, record.data) &&
+        hasStructure(record, false)
     if (!valid) {
         throw new Error('Не удалось прочитать карточку теста.')
     }
@@ -204,16 +221,62 @@ export function checkTestWrite(record, id, body) {
     }
 }
 
-export function checkPublication(response, record) {
+function hasPublication(row) {
+    return isTestUUID(row?.id) && isTestUUID(row.test_id) &&
+        isTestInteger(row.version) && isRevision(row.source_revision) &&
+        isTimestamp(row.published_at) && isTestUUID(row.published_by) &&
+        isText(row.published_by_login) && row.published_by_login.trim()
+}
+
+export function checkPublication(response, record, source = null) {
     const version = (record.published_version ?? 0) + 1
-    const valid = isTestUUID(response?.id) && response.test_id === record.id &&
-        response.version === version &&
-        response.source_revision === record.revision &&
-        response.restored_from_version_id === null &&
-        isTimestamp(response.published_at) && isTestUUID(response.published_by) &&
-        isText(response.published_by_login) && response.published_by_login.trim()
+    const revision = source?.source_revision ?? record.revision
+    const valid = hasPublication(response) && response.test_id === record.id &&
+        response.version === version && response.source_revision === revision &&
+        response.restored_from_version_id === (source?.id ?? null) &&
+        response.id !== source?.id
     if (!valid) {
         throw new Error('Не удалось подтвердить публикацию теста.')
+    }
+}
+
+function hasVersion(row) {
+    if (!hasPublication(row) || !isFlag(row.is_latest)) {
+        return false
+    }
+    const number = row.restored_from_version
+    const id = row.restored_from_version_id
+    return number === null && id === null ||
+        isTestInteger(number) && number < row.version && isTestUUID(id)
+}
+
+export function checkVersionPage(page, path, offset) {
+    const valid = Array.isArray(page?.items) && hasPublicationState(page) &&
+        Number.isSafeInteger(page.total) && page.total >= 0 &&
+        page.total >= offset + page.items.length &&
+        (page.total === offset || page.items.length > 0) &&
+        (page.published_version === null) === (page.total === 0)
+    if (!valid) {
+        throw new Error('Не удалось прочитать историю публикаций.')
+    }
+    let previous = page.published_version + 1
+    for (const [index, row] of page.items.entries()) {
+        const first = offset + index === 0
+        if (!hasVersion(row) || 'tests/' + row.test_id + '/versions' !== path ||
+            row.version >= previous || row.is_latest !== first ||
+            first !== (row.version === page.published_version)) {
+            throw new Error('Некорректная версия в истории публикаций.')
+        }
+        previous = row.version
+    }
+}
+
+export function checkVersionDetails(record, row) {
+    if (!hasVersion(record) || record.id !== row.id ||
+        record.test_id !== row.test_id || record.version !== row.version ||
+        record.source_revision !== row.source_revision ||
+        !hasTestFields(record, record.settings) || !hasStructure(record, true)) {
+        throw new Error('Не удалось прочитать версию теста.')
     }
 }
 

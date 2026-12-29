@@ -2,7 +2,12 @@ import { newAnswerId as newUUID } from '../Questions/answers.js'
 import { structureApi } from '../structure-api.js'
 import { getMissingNameError } from './TestCard/helpers.js'
 import { getPlacementField, getQuestionRevisions } from './structure.js'
-import { checkPreviewStart, checkPublication } from './testResponse.js'
+import {
+    checkPreviewStart,
+    checkPublication,
+    checkVersionDetails,
+    checkVersionPage
+} from './testResponse.js'
 import {
     getReloadPrompt,
     readTest,
@@ -69,16 +74,10 @@ async function prepareAction(params, signal) {
 
 // После обрыва или нечитаемого ответа повтор с теми же параметрами должен
 // получить результат прежней операции, даже если на сервере уже есть версия.
-export function createPublisher() {
+function createVersionRequest() {
     let pending
 
-    return async function publish(record, revisions, signal) {
-        const path = 'tests/' + record.id + '/publish'
-        const body = {
-            revision: record.revision,
-            question_revisions: revisions,
-            expected_published_version: record.published_version
-        }
+    return async function send({ path, body, record, source }, signal) {
         const signature = path + JSON.stringify(body)
         if (pending?.signature !== signature) {
             const key = newUUID()
@@ -89,7 +88,7 @@ export function createPublisher() {
             const options = { headers }
             const result = await structureApi(path, 'POST', body, signal, options)
             signal.throwIfAborted()
-            checkPublication(result, record)
+            checkPublication(result, record, source)
             pending = null
             return result
         } catch (problem) {
@@ -101,23 +100,92 @@ export function createPublisher() {
     }
 }
 
+export function createPublisher() {
+    const send = createVersionRequest()
+    return function publish(record, revisions, signal) {
+        const path = 'tests/' + record.id + '/publish'
+        const body = {
+            revision: record.revision,
+            question_revisions: revisions,
+            expected_published_version: record.published_version
+        }
+        return send({ path, body, record }, signal)
+    }
+}
+
+export function createRestorer() {
+    const send = createVersionRequest()
+    return function restore(record, source, signal) {
+        const path = 'tests/' + record.id + '/versions/' + source.version +
+            '/restore'
+        const body = { expected_published_version: record.published_version }
+        return send({ path, body, record, source }, signal)
+    }
+}
+
+function publicationState(record) {
+    return {
+        published_version: record.published_version,
+        published_at: record.published_at,
+        has_unpublished_changes: record.has_unpublished_changes,
+        has_changed_questions: record.has_changed_questions,
+        changed_questions_count: record.changed_questions_count,
+        has_archived_questions: record.has_archived_questions,
+        can_publish: record.can_publish
+    }
+}
+
+export function getVersionPageInfo(page, path, offset) {
+    checkVersionPage(page, path, offset)
+    return publicationState(page)
+}
+
+export async function readVersion(row, signal) {
+    const path = 'tests/' + row.test_id + '/versions/' + row.version
+    const record = await structureApi(path, 'GET', undefined, signal)
+    signal.throwIfAborted()
+    checkVersionDetails(record, row)
+    return record
+}
+
+function refreshVersion(params, record, latest, message) {
+    if (latest.revision === record.revision) {
+        params.onRefresh(latest, message)
+        return
+    }
+
+    // У черновика остаётся исходная редакция для проверки при следующем PUT.
+    const state = publicationState(latest)
+    const warning = 'Конструктор изменён другим администратором. ' +
+        'В карточке осталась редакция ' + record.revision +
+        '. Обновите сведения о тесте.'
+    const notice = message ? message + '. ' + warning : warning
+    params.onRefresh({ ...record, ...state }, notice)
+}
+
 async function updatePublication(params, record, publication, signal) {
-    const message = 'Опубликована версия ' + publication.version
+    const source = params.source
+    const message = source
+        ? 'Создана версия ' + publication.version + ' на основе версии ' +
+            source.version
+        : 'Опубликована версия ' + publication.version
     const published = {
         ...record,
         published_version: publication.version,
-        published_at: publication.published_at,
-        has_unpublished_changes: false,
-        has_changed_questions: false,
-        changed_questions_count: 0
+        published_at: publication.published_at
+    }
+    if (!source) {
+        published.has_unpublished_changes = false
+        published.has_changed_questions = false
+        published.changed_questions_count = 0
     }
     // При повторе запроса опубликованная версия может быть уже не последней.
     // Ошибка дополнительного чтения не отменяет подтверждённую публикацию.
     try {
         const latest = await readTest(record.id, signal)
-        if (latest.revision === record.revision &&
+        if (latest.revision >= record.revision &&
             latest.published_version >= publication.version) {
-            params.onRefresh(latest, message)
+            refreshVersion(params, record, latest, message)
             return
         }
     } catch (problem) {
@@ -128,6 +196,45 @@ async function updatePublication(params, record, publication, signal) {
         }
     }
     params.onRefresh(published, message + '. Обновите сведения о тесте.')
+}
+
+export async function runRestore(params, signal) {
+    const { saved, source, ask, restore } = params
+    if (source.test_id !== saved.id || source.is_latest ||
+        !(source.version < saved.published_version)) {
+        throw new Error('Выберите предыдущую версию этого теста.')
+    }
+    const number = saved.published_version + 1
+    const title = 'Восстановить версию ' + source.version + '?'
+    const message = 'Будет создана версия ' + number + ' на основе версии ' +
+        source.version + '. Текущий конструктор и ранее назначенные тесты ' +
+        'останутся без изменений.'
+    const accepted = await ask({ title, message, confirm: 'Восстановить' })
+    if (!accepted || signal.aborted) {
+        return false
+    }
+    try {
+        const result = await restore(saved, source, signal)
+        await updatePublication(params, saved, result, signal)
+        return true
+    } catch (problem) {
+        signal.throwIfAborted()
+        const conflicts = getConflicts()
+        if (problem.status !== 409 || (problem.code !== conflicts.version &&
+            problem.code !== conflicts.operation)) {
+            throw problem
+        }
+        const latest = await readTest(saved.id, signal)
+        if (latest.revision < saved.revision ||
+            latest.published_version < saved.published_version) {
+            throw new Error('Получена устаревшая редакция теста.')
+        }
+        const warning = latest.revision > saved.revision
+            ? ' Конструктор изменён другим администратором.'
+            : ''
+        refreshVersion(params, saved, latest, '')
+        throw new Error(problem.message + warning)
+    }
 }
 
 async function startPreview(params, record, revisions, signal) {

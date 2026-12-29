@@ -51,6 +51,7 @@ export function useTest(props) {
     const [prompt, setPrompt] = useState(null)
     const [picker, setPicker] = useState(null)
     const [notice, setNotice] = useState('')
+    const [historyRevision, refreshHistory] = useState(0)
     const requests = useRef(null)
     const { saved, original, draft, questions } = state
     const card = draft ?? original
@@ -184,6 +185,16 @@ export function useTest(props) {
         return Boolean(issue)
     }
 
+    function onHistory(info) {
+        setState(previous => {
+            if (info.published_version < previous.saved.published_version) {
+                return previous
+            }
+            const saved = { ...previous.saved, ...info }
+            return { ...previous, saved }
+        })
+    }
+
     function getSaveParams(origin) {
         function ask(options) {
             return new Promise(resolve => {
@@ -201,6 +212,7 @@ export function useTest(props) {
             const questions = getTestQuestions(record)
             const incoming = { record, questions }
             setState(previous => refreshTestQuestions(previous, incoming))
+            refreshHistory(value => value + 1)
             setNotice(message)
             onSaved()
         }
@@ -208,6 +220,7 @@ export function useTest(props) {
         function apply(result, changed) {
             const next = getTestState(result, { card, questions })
             setState(next)
+            refreshHistory(value => value + 1)
             const pages = getTestPages(next.draft ?? next.original)
             if (!Object.hasOwn(pages, page)) {
                 setPage('general')
@@ -249,6 +262,7 @@ export function useTest(props) {
 
     return {
         ...actions,
+        historyRevision, onHistory, onUnauthorized,
         saved, card, draft, questions, update, save, busy, dirty,
         picker, openPicker, openQuestion,
         prompt, error, errorId, form, notice, showInvalidField,

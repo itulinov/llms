@@ -1,0 +1,52 @@
+.dialog {
+    composes: picker from '../../../../EntityLookup/ObjectPicker.module.css';
+}
+
+dialog.dialog[open] {
+    grid-template-rows: 48px minmax(0, 1fr);
+    color: #202b3b;
+}
+
+.content {
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: clamp(12px, 3vw, 24px);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.content h2,
+.content h3,
+.content h4,
+.content p {
+    margin: 0;
+    white-space: pre-wrap;
+}
+
+.content :where(dl) {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+    gap: 12px 20px;
+    margin: 12px 0;
+    color: #536884;
+    white-space: pre-wrap;
+}
+
+.content dd {
+    font-weight: 500;
+}
+
+.content [role='alert'] {
+    color: #ac3434;
+}
+
+@media (max-width: 480px) {
+    .content dl {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 12px;
+    }
+
+    .content dl > :last-child:nth-child(odd) {
+        grid-column: 1 / -1;
+    }
+}

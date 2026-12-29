@@ -2,7 +2,9 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import {
     closePreview,
     createPublisher,
+    createRestorer,
     getTestActions,
+    runRestore,
     runTestAction
 } from './publication.js'
 
@@ -17,6 +19,7 @@ async function showPreview(result, path, signal, ask) {
 
 export function usePublication({ requests, getSaveParams, busy, prompt }) {
     const [publish] = useState(createPublisher)
+    const [restore] = useState(createRestorer)
     const origin = useRef(null)
     const actions = getTestActions()
 
@@ -41,7 +44,13 @@ export function usePublication({ requests, getSaveParams, busy, prompt }) {
         return requests.current.run(options, runTestAction)
     }
 
+    function onRestore(source, button) {
+        const params = getSaveParams(button)
+        origin.current = button
+        return requests.current.run({ ...params, source, restore }, runRestore)
+    }
+
     const onPreview = event => run(actions.preview, event.currentTarget)
     const onPublish = event => run(actions.publish, event.currentTarget)
-    return { onPreview, onPublish }
+    return { onPreview, onPublish, onRestore }
 }

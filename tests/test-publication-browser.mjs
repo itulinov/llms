@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
 import { firefox } from '../admin/node_modules/playwright/index.mjs'
+import { newQuestion } from '../admin/src/Questions/helpers.js'
 import { getTestQuestions } from '../admin/src/Tests/helpers.js'
 import { server } from './admin-browser-server.mjs'
 import {
+    history,
     preview,
     publication,
     publishedTest,
-    savedTest
+    restoredVersion,
+    savedTest,
+    versionDetails,
+    versionPage
 } from './test-publication-fixtures.mjs'
 
 const user = { id: crypto.randomUUID(), login: 'admin', role: 'admin' }
@@ -34,7 +39,7 @@ async function focused(control) {
 async function serve(route, context) {
     const { record, calls, errors } = context
     const request = route.request()
-    const { pathname } = new URL(request.url())
+    const { pathname, searchParams } = new URL(request.url())
     const method = request.method()
     if (pathname === '/api/auth/me') {
         return route.fulfill({ json: user })
@@ -55,6 +60,21 @@ async function serve(route, context) {
     const path = root + '/' + record.id
     if (pathname === path && method === 'GET') {
         return route.fulfill({ json: record })
+    }
+    if (pathname === path + '/versions' && method === 'GET') {
+        const offset = Number(searchParams.get('offset'))
+        const limit = Number(searchParams.get('limit'))
+        context.reads.push([offset, limit])
+        const json = versionPage(record, context.rows, offset, limit)
+        return route.fulfill({ json })
+    }
+    if (pathname.startsWith(path + '/versions/') && method === 'GET') {
+        const row = context.rows.find(item => {
+            return pathname.endsWith('/' + item.version)
+        })
+        const json = versionDetails(savedTest(), row)
+        json.name = 'Историческое название'
+        return route.fulfill({ json })
     }
     const body = request.postDataJSON()
     const key = request.headers()['idempotency-key']
@@ -84,7 +104,19 @@ async function serve(route, context) {
     if (pathname === path + '/publish') {
         const number = (record.published_version ?? 0) + 1
         const json = publication(record, number)
-        context.record = publishedTest(record, number)
+        addVersion(context, json)
+        return route.fulfill({ status: 201, json })
+    }
+    const restore = context.rows.find(row =>
+        pathname === path + '/versions/' + row.version + '/restore')
+    if (restore && method === 'POST') {
+        const number = record.published_version + 1
+        const json = restoredVersion(record, restore, number)
+        addVersion(context, json, restore.version)
+        context.record.has_unpublished_changes = true
+        context.record.has_changed_questions = true
+        context.record.changed_questions_count = 2
+        context.record.has_archived_questions = true
         return route.fulfill({ status: 201, json })
     }
     if (pathname === path + '/preview') {
@@ -97,13 +129,25 @@ async function serve(route, context) {
     return route.fulfill({ status: 404 })
 }
 
-async function open(browser, fresh = false) {
+function addVersion(context, json, source = null) {
+    if (context.rows.length) {
+        context.rows[0].is_latest = false
+    }
+    const row = { ...json, restored_from_version: source, is_latest: true }
+    context.rows.unshift(row)
+    context.record = publishedTest(context.record, json.version)
+}
+
+async function open(browser, fresh = false, count = 0) {
     const page = await browser.newPage({ timezoneId: 'Europe/Moscow' })
     page.setDefaultTimeout(5000)
     const card = page.locator('dialog[open]').first()
-    const record = savedTest()
+    const record = count ? publishedTest(savedTest(), count) : savedTest()
+    const rows = history(record, count)
     const errors = []
-    const context = { page, card, record, errors, calls: [], lists: 0 }
+    const context = {
+        page, card, record, rows, errors, reads: [], calls: [], lists: 0
+    }
     page.on('pageerror', error => errors.push(error.message))
     await page.route('**/api/**', route => serve(route, context))
     await page.goto('http://127.0.0.1:' + server.address().port)
@@ -341,10 +385,303 @@ async function checkRetry(browser) {
     await close(context)
 }
 
+function versionTable(card) {
+    return card.getByRole('table', { name: 'История публикаций' })
+}
+
+function versionRow(card, number) {
+    const title = new RegExp('^' + number + '$')
+    const has = card.page().locator('strong', { hasText: title })
+    return versionTable(card).locator('tbody tr').filter({ has })
+}
+
+async function checkEmptyHistory(browser) {
+    const context = await open(browser)
+    const { card, page, publish, reads } = context
+    assert.deepEqual(reads, [])
+    const gate = Promise.withResolvers()
+    await page.route('**/versions?*', async route => {
+        await gate.promise
+        await route.fulfill({ status: 500, json: { message: 'Ошибка истории' } })
+    }, { times: 1 })
+    await button(card, 'Публикации').click()
+    const empty = card.getByText('Тест ещё не публиковался')
+    try {
+        await card.getByText('Загрузка…').waitFor()
+        assert.ok(!await empty.isVisible())
+    } finally {
+        gate.resolve()
+    }
+    await card.getByRole('alert').filter({ hasText: 'Ошибка истории' }).waitFor()
+    assert.ok(!await empty.isVisible())
+    await button(card, 'Повторить').click()
+    await empty.waitFor()
+    assert.deepEqual(reads, [[0, 50]])
+    await publish.click()
+    await confirm(page)
+    const latest = versionRow(card, 1)
+    await latest.waitFor()
+    assert.equal(await latest.getAttribute('aria-current'), 'true')
+    assert.ok(!await empty.isVisible())
+    assert.equal(await button(latest, 'Восстановить').count(), 0)
+    assert.deepEqual(reads, [[0, 50], [0, 50]])
+    await close(context)
+}
+
+async function checkHistory(browser) {
+    const context = await open(browser, false, 53)
+    const { page, card, calls, reads } = context
+    await button(card, 'Публикации').click()
+    const table = versionTable(card)
+    await table.waitFor()
+    assert.deepEqual(await table.getByRole('columnheader').allTextContents(), [
+        'Версия', 'Дата публикации', 'Автор', 'Редакция теста',
+        'Восстановлена из версии', 'Действия'
+    ])
+    const rows = table.locator('tbody tr')
+    assert.equal(await rows.count(), 50)
+    const latest = rows.first()
+    assert.equal(await latest.getAttribute('aria-current'), 'true')
+    await latest.getByText('29.12.2026, 13:00').waitFor()
+    assert.equal(await button(latest, 'Восстановить').count(), 0)
+    assert.equal(await button(table, 'Восстановить').count(), 49)
+    const scroll = card.locator('[data-page=publications] [data-list-scroll]')
+    await scroll.evaluate(node => { node.scrollTop = node.scrollHeight })
+    const view = button(versionRow(card, 1), 'Просмотр')
+    await view.waitFor()
+    assert.deepEqual(reads, [[0, 50], [50, 50]])
+    assert.equal(await rows.count(), 53)
+    await page.route('**/versions/1', route => route.fulfill({
+        status: 400, json: { message: 'Повреждён снимок' }
+    }), { times: 1 })
+    await view.click()
+    const details = dialog(page, 'Версия 1')
+    await details.getByRole('alert').filter({ hasText: 'Повреждён' }).waitFor()
+    await button(details, 'Повторить').click()
+    await details.getByText('Историческое название').waitFor()
+    const height = await details.evaluate(node => {
+        const content = node.querySelector('article').parentElement
+        return node.clientHeight - content.clientHeight
+    })
+    assert.ok(height <= 60, 'Область просмотра заполняет диалог под заголовком')
+    await details.getByText('Задание — Сложение').waitFor()
+    await details.getByText('Цифровой ввод').waitFor()
+    await details.getByText('2,5001').waitFor()
+    await details.getByText('Настройки прохождения и описание').click()
+    await details.getByText('Выполните задания без калькулятора.').waitFor()
+    assert.equal(await details.locator('input, textarea, select').count(), 0)
+    assert.equal(await details.getByRole('button').count(), 1)
+    await page.keyboard.press('Escape')
+    await details.waitFor({ state: 'hidden' })
+    await focused(view)
+    const gate = Promise.withResolvers()
+    await page.route('**/versions/1', async route => {
+        await gate.promise
+        await route.fallback()
+    }, { times: 1 })
+    try {
+        await view.click()
+        await details.getByText('Загрузка версии…').waitFor()
+        await button(details, 'Закрыть версию').click()
+        await focused(view)
+        await button(versionRow(card, 2), 'Просмотр').click()
+    } finally {
+        gate.resolve()
+    }
+    const second = dialog(page, 'Версия 2')
+    await second.getByText('Историческое название').waitFor()
+    await page.setViewportSize({ width: 360, height: 640 })
+    assert.ok(await second.evaluate(node => node.scrollWidth <= node.clientWidth))
+    await page.keyboard.press('Escape')
+    await second.waitFor({ state: 'hidden' })
+    assert.ok(await scroll.evaluate(node => node.scrollWidth <= node.clientWidth))
+    assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth))
+    assert.deepEqual(calls, [])
+    await close(context)
+}
+
+async function checkHistoryChange(browser) {
+    const context = await open(browser, false, 53)
+    const { card, record, reads } = context
+    await button(card, 'Публикации').click()
+    const table = versionTable(card)
+    await versionRow(card, 53).waitFor()
+    addVersion(context, publication(record, 54))
+    await table.evaluate(node => {
+        node.parentElement.scrollTop = node.scrollHeight
+    })
+    await versionRow(card, 54).waitFor()
+    await versionRow(card, 1).waitFor()
+    assert.deepEqual(reads, [[0, 50], [50, 50], [0, 50], [50, 50]])
+    const numbers = await table.locator('tbody strong').allTextContents()
+    assert.deepEqual(numbers, context.rows.map(row => String(row.version)))
+    assert.equal(await table.locator('[aria-current=true]').count(), 1)
+    await button(card, 'Общие сведения').click()
+    await card.getByText('Версия 54 от 29.12.2026').waitFor()
+    await close(context)
+}
+
+async function checkRestore(browser) {
+    const context = await open(browser, false, 3)
+    const { page, card, calls, record, reads } = context
+    const name = field(card, 'Название')
+    await name.fill('Мой черновик')
+    await button(card, 'Описание').click()
+    await field(card, 'Описание теста').fill('Локальное описание')
+    const tab = button(card, 'Публикации')
+    await tab.click()
+    const restore = button(versionRow(card, 1), 'Восстановить')
+    await restore.click()
+    const prompt = dialog(page, 'Восстановить версию 1?')
+    await prompt.getByText(/версия 4 на основе версии 1/).waitFor()
+    await button(prompt, 'Отмена').click()
+    await focused(restore)
+    assert.equal(calls.length, 0)
+    await restore.click()
+    const initialRevision = record.revision
+    record.revision++
+    record.name = 'Внешняя правка'
+    await button(prompt, 'Восстановить').click()
+    const notice = card.getByRole('status')
+    const warning = /Создана версия 4.*изменён другим администратором/
+    await notice.filter({ hasText: warning }).waitFor()
+    const latest = versionRow(card, 4)
+    await latest.waitFor()
+    await focused(restore)
+    assert.equal(await latest.getAttribute('aria-current'), 'true')
+    assert.equal(await latest.locator('td').nth(4).textContent(), '1')
+    assert.equal(await latest.locator('td').nth(3).textContent(), '2')
+    const summary = card.locator('dl[aria-label="Сведения о публикации"]')
+    assert.deepEqual(await summary.locator('dd').allTextContents(), [
+        '4', '29.12.2026, 13:00', 'admin', 'Есть неопубликованные изменения',
+        '2', 'Есть'
+    ])
+    assert.deepEqual(reads, [[0, 50], [0, 50]])
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].method, 'POST')
+    assert.match(calls[0].pathname, /\/versions\/1\/restore$/)
+    assert.deepEqual(calls[0].body, { expected_published_version: 3 })
+    assert.equal(await tab.getAttribute('aria-current'), 'page')
+    await button(card, 'Описание').click()
+    const description = field(card, 'Описание теста')
+    assert.equal(await description.inputValue(), 'Локальное описание')
+    await button(card, 'Общие сведения').click()
+    await card.getByText('Версия 4 от 29.12.2026').waitFor()
+    assert.equal(await name.inputValue(), 'Мой черновик')
+    context.next = route => route.fulfill({
+        status: 409, json: { error: 'test_revision_conflict' }
+    })
+    await button(card, 'Сохранить').click()
+    await button(page, 'Вернуться к редактированию').click()
+    assert.equal(calls[1].body.revision, initialRevision)
+    assert.equal(await name.inputValue(), 'Мой черновик')
+    assert.ok(context.lists >= 2)
+    await close(context)
+}
+
+async function checkRestoreConflict(browser) {
+    const context = await open(browser, false, 3)
+    const { card, page, calls, record } = context
+    await field(card, 'Название').fill('Не потерять')
+    await button(card, 'Публикации').click()
+    const restore = button(versionRow(card, 2), 'Восстановить')
+    await restore.click()
+    const prompt = dialog(page, 'Восстановить версию 2?')
+    addVersion(context, publication(record, 4))
+    context.next = route => route.fulfill({
+        status: 409, json: {
+            error: 'test_published_version_conflict',
+            field: 'expected_published_version',
+            message: 'Последняя публикация изменилась'
+        }
+    })
+    await button(prompt, 'Восстановить').click()
+    const alert = card.getByRole('alert')
+    await alert.filter({ hasText: /публикация изменилась/ }).waitFor()
+    await versionRow(card, 4).waitFor()
+    assert.equal(calls.length, 1)
+    await restore.click()
+    await prompt.getByText(/версия 5 на основе версии 2/).waitFor()
+    await button(prompt, 'Восстановить').click()
+    await versionRow(card, 5).waitFor()
+    assert.equal(calls.length, 2)
+    assert.notEqual(calls[0].key, calls[1].key)
+    assert.equal(calls[1].body.expected_published_version, 4)
+    await button(card, 'Общие сведения').click()
+    assert.equal(await field(card, 'Название').inputValue(), 'Не потерять')
+    await close(context)
+}
+
+async function checkNestedHistory(browser) {
+    const context = await open(browser, false, 3)
+    const { card, page, calls, record } = context
+    const [option] = Object.values(getTestQuestions(record))
+    const json = {
+        ...newQuestion(), ...option, tests_count: 1, answers_count: 0,
+        created_at: record.created_at, updated_at: record.updated_at,
+        created_by: null, updated_by: null
+    }
+    const path = '**/api/admin/questions/' + option.id
+    await page.route(path, route => route.fulfill({ json }))
+    const item = {
+        ...record, section_name: 'Основной', points: 2, points_source: 'question'
+    }
+    let reads = 0
+    await page.route(path + '/tests?*', route => {
+        reads++
+        return route.fulfill({ json: { items: [item], total: 1 } })
+    })
+    await field(card, 'Название').fill('Родительский черновик')
+    await button(card, 'Структура теста').click()
+    const questionLink = button(card, option.title)
+    await questionLink.click()
+    const question = dialog(page, option.title + ' — Вопрос')
+    await button(question, 'Используется в тестах').click()
+    const link = button(question, record.name)
+    await link.click()
+    const nested = page.locator('dialog[open]').nth(2)
+    await button(nested, 'Публикации').click()
+    const row = versionRow(nested, 1)
+    const view = button(row, 'Просмотр')
+    await view.click()
+    await dialog(page, 'Версия 1').getByText('Историческое название').waitFor()
+    await page.keyboard.press('Escape')
+    await focused(view)
+    await button(row, 'Восстановить').click()
+    const prompt = dialog(page, 'Восстановить версию 1?')
+    await button(prompt, 'Восстановить').click()
+    await versionRow(nested, 4).waitFor()
+    await page.keyboard.press('Escape')
+    await nested.waitFor({ state: 'hidden' })
+    await focused(link)
+    await page.keyboard.press('Escape')
+    await question.waitFor({ state: 'hidden' })
+    await focused(questionLink)
+    await card.getByText('Версия 4 от 29.12.2026').waitFor()
+    await button(card, 'Общие сведения').click()
+    const name = field(card, 'Название')
+    assert.equal(await name.inputValue(), 'Родительский черновик')
+    assert.equal(calls.length, 1)
+    assert.equal(reads, 2)
+    await close(context)
+}
+
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 let browser
 try {
     browser = await firefox.launch()
+    await checkEmptyHistory(browser)
+    console.log('PASS Firefox: загрузка, ошибка, повтор и первая публикация')
+    await checkHistory(browser)
+    console.log('PASS Firefox: пагинация и историческая версия только для чтения')
+    await checkHistoryChange(browser)
+    console.log('PASS Firefox: конкурирующая публикация между страницами истории')
+    await checkRestore(browser)
+    console.log('PASS Firefox: восстановление, смена редакции и локальные правки')
+    await checkRestoreConflict(browser)
+    console.log('PASS Firefox: подтверждение после конкурирующего выпуска')
+    await checkNestedHistory(browser)
+    console.log('PASS Firefox: история и восстановление во вложенной карточке')
     await checkPublishing(browser)
     console.log('PASS Firefox: запись, отмена, публикация и обновление списка')
     await checkNewPreview(browser)
