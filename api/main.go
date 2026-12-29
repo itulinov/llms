@@ -45,7 +45,9 @@ func main() {
 	registerEmployees(mux, auth, pool)
 	registerStructure(mux, auth, pool)
 	registerQuestions(mux, auth, pgQuestionStore{pool})
-	registerTests(mux, auth, pgTestStore{pool})
+	tests := pgTestStore{pool}
+	registerTests(mux, auth, tests)
+	registerTestPublish(mux, auth, tests)
 
 	// Проверка API и PostgreSQL
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
