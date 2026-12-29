@@ -45,4 +45,4 @@ node --test --experimental-test-coverage --test-coverage-lines=80 \
     --test-coverage-include='admin/src/App/useCardSession.js' \
     --test-coverage-include='admin/src/Questions/useQuestionUsage.js' \
     --test-coverage-include='admin/src/RecordCard/useCardError.js' \
-    tests/test-builder.test.mjs
+    tests/test-builder.test.mjs tests/test-publication.test.mjs tests/test-preview.test.mjs
