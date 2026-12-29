@@ -1,0 +1,198 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	author, editor := questionAdmins(t, ctx, pool)
+	store := pgTestStore{pool}
+	auth := &authService{store: pgAuthStore{pool}, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
+	mux := http.NewServeMux()
+	registerQuestions(mux, auth, pgQuestionStore{pool})
+	registerTests(mux, auth, store)
+	registerTestPublish(mux, auth, store)
+	now := time.Now()
+	sessions := newPreviewSessions(func() time.Time { return now })
+	registerTestPreview(mux, auth, store, sessions)
+	author.handler, editor.handler = auth.csrf(mux), auth.csrf(mux)
+
+	start := func(t *testing.T, c *testCard) *httptest.ResponseRecorder {
+		t.Helper()
+		return author.request(ctx, "POST", testsPath+"/"+c.ID+"/preview", builderJSON(t, struct {
+			Action string `json:"action"`
+			snapshotRevisions
+		}{"start", expectedSnapshot(c)}))
+	}
+	requests := func(id string) func(questionAdmin, string) *httptest.ResponseRecorder {
+		return func(admin questionAdmin, body string) *httptest.ResponseRecorder {
+			return admin.request(ctx, "POST", testsPath+"/"+id+"/preview", []byte(body))
+		}
+	}
+	read := func(t *testing.T, w *httptest.ResponseRecorder) previewOutput {
+		t.Helper()
+		// В этой карточке разбор и обратная связь выключены.
+		checkPlayerSecrets(t, w.Body.Bytes(), false, false)
+		return questionResult[previewOutput](t, w, 200)
+	}
+
+	t.Run("Snapshot", func(t *testing.T) {
+		card, q := singleSnapshotTest(t, ctx, store, author)
+		post := requests(card.ID)
+		before := previewDatabaseState(t, ctx, pool)
+		out := read(t, start(t, card))
+		if out.State.Question.Content != *q.Content || before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("запуск до первой публикации изменил данные или формулировку")
+		}
+		// После запуска блокировки отпущены, новые редакции видны
+		// только при создании следующего варианта.
+		q.Content, q.DefaultPoints = ptr("Новый вопрос"), "2.0000"
+		q.Data = validationInput(questionGapFill, textElement(answerID1, "Другой ответ"), "").Data
+		q = editor.save(t, ctx, q)
+		w := start(t, card)
+		checkQuestionHTTPError(t, w, 409, "test_question_revision_conflict", "question_revisions")
+		checkBuilderJSON(t, questionResult[testConflict](t, w, 409), w.Body.String())
+		updated := getBuilderCard(t, ctx, editor, card.ID)
+		updated.Name = "Новая редакция теста"
+		updated = putBuilderCard(t, ctx, editor, updated)
+		checkQuestionHTTPError(t, start(t, card), 409, "test_revision_conflict", "revision")
+		before = previewDatabaseState(t, ctx, pool)
+		got := read(t, post(author, previewState(out.PreviewID)))
+		if !reflect.DeepEqual(got.State, out.State) {
+			t.Fatal("изменился запущенный вариант")
+		}
+		done := read(t, post(author, previewSubmit(got, "finish", `{"text":"  Эталон  с пробелами "}`)))
+		if done.Result.Score != "9.8765" || !*done.Result.IsPassed {
+			t.Fatal("при проверке использованы новые эталон или баллы")
+		}
+		next := read(t, start(t, &updated))
+		if next.PreviewID == out.PreviewID || next.State.Name != updated.Name || next.State.Question.Content != *q.Content {
+			t.Fatal("повторный запуск не использовал текущую редакцию")
+		}
+		if before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("предпросмотр до публикации изменил БД")
+		}
+	})
+
+	t.Run("ReadOnly", func(t *testing.T) {
+		current, _ := singleSnapshotTest(t, ctx, store, author)
+		post := requests(current.ID)
+		seconds := 5
+		current.TimeLimitSeconds = &seconds
+		saved := putBuilderCard(t, ctx, author, *current)
+		for _, key := range []string{answerID1, answerID2, answerID3} {
+			publishForRestore(t, ctx, author, &saved, key)
+			saved = getBuilderCard(t, ctx, author, current.ID)
+		}
+		seedRestoreAssignments(t, ctx, pool, current.ID)
+		// Сверяем в том числе непустые результаты и статистику.
+		restoreState(t, ctx, pool, current.ID)
+		choice := author.create(t, ctx, questionSamples()[0])
+		if _, err := pool.Exec(ctx, `INSERT INTO test_questions(test_id,section_id,question_id,sort_order)
+			VALUES ($1,$2,$3,2)`, saved.ID, saved.Sections[0].ID, choice.ID); err != nil {
+			t.Fatal(err)
+		}
+		saved = getBuilderCard(t, ctx, author, saved.ID)
+		before := previewDatabaseState(t, ctx, pool)
+		unchanged := func() {
+			t.Helper()
+			if before != previewDatabaseState(t, ctx, pool) {
+				t.Fatal("предпросмотр изменил учебные данные")
+			}
+		}
+		out := read(t, start(t, &saved))
+		unchanged()
+		if w := post(author, previewClose(out)); w.Code != 204 {
+			t.Fatal("ошибка отмены предпросмотра", w.Code)
+		}
+		checkQuestionHTTPError(t, post(author, previewState(out.PreviewID)), 410, "test_preview_expired", "preview_id")
+		unchanged()
+		out = read(t, start(t, &saved))
+		out = read(t, post(author, previewSubmit(out, "2", `{"text":"  Эталон  с пробелами "}`)))
+		if out.State.AnsweredCount != 1 || out.State.Question.Type != questionMultipleChoice {
+			t.Fatal("не принят промежуточный ответ")
+		}
+		unchanged()
+		finish := previewSubmit(out, "finish", `{"option_id":"`+answerID1+`"}`)
+		done := read(t, post(author, finish))
+		if done.Result.Score != "19.7530" || !*done.Result.IsPassed {
+			t.Fatal("неверный результат")
+		}
+		checkQuestionHTTPError(t, post(author, finish), 409, "test_preview_state_conflict", "state_version")
+		if !reflect.DeepEqual(done.Result, read(t, post(author, previewState(out.PreviewID))).Result) {
+			t.Fatal("потерян результат")
+		}
+		unchanged()
+		out = read(t, start(t, &saved))
+		now = now.Add(5 * time.Second)
+		done = read(t, post(author, previewState(out.PreviewID)))
+		if done.Result.Score != "0.0000" || *done.Result.IsPassed {
+			t.Fatal("неверный результат при истечении времени")
+		}
+		unchanged()
+		now = now.Add(previewResultLifetime)
+		sessions.cleanup()
+		checkQuestionHTTPError(t, post(author, previewState(out.PreviewID)), 410, "test_preview_expired", "preview_id")
+		unchanged()
+	})
+
+	t.Run("AdminSession", func(t *testing.T) {
+		current, _ := singleSnapshotTest(t, ctx, store, author)
+		post := requests(current.ID)
+		out := read(t, start(t, current))
+		state := previewState(out.PreviewID)
+		checkQuestionHTTPError(t, post(editor, state), 410, "test_preview_expired", "preview_id")
+		var id string
+		if err := pool.QueryRow(ctx, "SELECT id::text FROM accounts WHERE login=$1", author.login).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		var token [32]byte
+		if _, err := rand.Read(token[:]); err != nil {
+			t.Fatal(err)
+		}
+		if err := auth.store.create(ctx, id, token[:], time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		other := author
+		other.cookie = &http.Cookie{Name: author.cookie.Name, Value: base64.RawURLEncoding.EncodeToString(token[:])}
+		checkQuestionHTTPError(t, post(other, previewClose(out)), 410, "test_preview_expired", "preview_id")
+		read(t, post(author, state))
+		if _, err := pool.Exec(ctx, `UPDATE auth_sessions SET created_at=now()-interval '2 hours',
+			expires_at=now()-interval '1 hour' WHERE account_id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		if w := post(author, state); w.Code != 401 {
+			t.Fatal("предпросмотр доступен после истечения сессии", w.Code)
+		}
+	})
+}
+
+func previewDatabaseState(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
+	t.Helper()
+	var state string
+	err := pool.QueryRow(ctx, `SELECT jsonb_build_array(
+		(SELECT jsonb_agg(t ORDER BY id) FROM tests t),
+		(SELECT jsonb_agg(s ORDER BY id) FROM test_sections s),
+		(SELECT jsonb_agg(i ORDER BY id) FROM test_questions i),
+		(SELECT jsonb_agg(q ORDER BY id) FROM questions q),
+		(SELECT jsonb_agg(v ORDER BY id) FROM test_versions v),
+		(SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a),
+		(SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
+		(SELECT jsonb_agg(a ORDER BY id) FROM v_test_assignments a),
+		(SELECT jsonb_agg(r ORDER BY id) FROM v_test_results r),
+		(SELECT jsonb_agg(q ORDER BY question_id, question_revision) FROM v_test_question_statistics q)
+	)::text`).Scan(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}

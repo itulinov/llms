@@ -1,0 +1,470 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const previewPath = testsPath + "/" + snapshotTestID + "/preview"
+const previewStart = `{"action":"start","revision":9007199254740993,"question_revisions":[{"question_id":"` + answerID1 + `","revision":7}]}`
+
+// Клиент читает разбор как плоские поля JSON. В серверном playerReview
+// они сгруппированы в необязательный внутренний *playerSolution.
+type previewOutput struct {
+	PreviewID       string       `json:"preview_id"`
+	StateVersion    int64        `json:"state_version"`
+	ServerTime      time.Time    `json:"server_time"`
+	TestDeadline    *time.Time   `json:"test_deadline"`
+	SectionDeadline *time.Time   `json:"section_deadline"`
+	State           *playerState `json:"state"`
+	Result          *struct {
+		playerScore
+		Sections []struct {
+			Review []struct {
+				playerSolution
+				Feedback string `json:"feedback"`
+			} `json:"review"`
+		} `json:"sections"`
+	} `json:"result"`
+}
+
+type previewFixture struct {
+	now      time.Time
+	auth     *fakeStore
+	snapshot *testSnapshot
+	sessions *previewSessions
+	handler  http.Handler
+	err      error
+}
+
+func (f *previewFixture) previewSnapshot(_ context.Context, id string, in snapshotRevisions) (*testSnapshot, error) {
+	if id != snapshotTestID || in.Revision != f.snapshot.Test.Revision ||
+		!reflect.DeepEqual(in.QuestionRevisions, []testQuestionRevision{{answerID1, 7}}) {
+		return nil, errors.New("потеряны параметры запуска")
+	}
+	return f.snapshot, f.err
+}
+
+func newPreviewFixture(t *testing.T) *previewFixture {
+	t.Helper()
+	f := &previewFixture{
+		now:      time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC),
+		auth:     &fakeStore{u: user{ID: answerID1, Role: "admin"}},
+		snapshot: playerVariant(t).snapshot,
+	}
+	f.sessions = newPreviewSessions(func() time.Time { return f.now })
+	a := &authService{store: f.auth, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
+	mux := http.NewServeMux()
+	registerTestPreview(mux, a, f, f.sessions)
+	f.handler = a.csrf(mux)
+	return f
+}
+
+func (f *previewFixture) post(body string) *httptest.ResponseRecorder {
+	return questionRequest(f.handler, "POST", previewPath, body)
+}
+
+func (f *previewFixture) ok(t *testing.T, body string) previewOutput {
+	t.Helper()
+	w := f.post(body)
+	out := questionResult[previewOutput](t, w, 200)
+	if w.Header().Get("Cache-Control") != "no-store" || out.ServerTime != f.now ||
+		(out.State == nil) == (out.Result == nil) {
+		t.Fatalf("неверное состояние проигрывателя: %s", w.Body)
+	}
+	if out.State != nil {
+		checkPlayerSecrets(t, w.Body.Bytes(), false, false)
+	}
+	return out
+}
+
+func previewState(id string) string {
+	return fmt.Sprintf(`{"action":"state","preview_id":%q}`, id)
+}
+
+func previewClose(out previewOutput) string {
+	return fmt.Sprintf(`{"action":"close","preview_id":%q,"state_version":%d}`, out.PreviewID, out.StateVersion)
+}
+
+// Цель "finish" завершает тест, "next" — текущий раздел, число — позиция.
+func previewSubmit(out previewOutput, target, answer string) string {
+	action, field := "move", `,"position":`+target
+	switch target {
+	case "finish":
+		action, field = "finish", ""
+	case "next":
+		field = `,"next_section":true`
+	}
+	return fmt.Sprintf(`{"action":%q,"preview_id":%q,"state_version":%d,"item_id":%q,"answer":%s%s}`,
+		action, out.PreviewID, out.StateVersion, out.State.Question.ItemID, answer, field)
+}
+
+func TestPreviewHTTP(t *testing.T) {
+	f := newPreviewFixture(t)
+	for _, tc := range []struct{ body, field string }{
+		{"", "body"}, {"[]", "body"}, {previewStart + "{}", "body"}, {"{}", "action"},
+		{`{"action":"other"}`, "action"}, {`{"action":"state","action":"close"}`, "action"},
+		{`{"action":"start","revision":1}`, "question_revisions"},
+		{`{"action":"state","preview_id":""}`, "preview_id"},
+		{`{"action":"state","preview_id":"x","score":1}`, "score"},
+		{`{"action":"close","preview_id":"x"}`, "state_version"},
+		{`{"action":"close","preview_id":"x","state_version":0}`, "state_version"},
+		{`{"action":"finish","preview_id":"x","state_version":1,"item_id":"x"}`, "answer"},
+		{`{"action":"move","preview_id":"x","state_version":1,"item_id":"x","answer":null}`, "position"},
+		{`{"action":"move","preview_id":"x","state_version":1,"item_id":"x","answer":null,"position":2,"next_section":true}`, "position"},
+	} {
+		checkQuestionHTTPError(t, f.post(tc.body), 400, "test_validation_failed", tc.field)
+	}
+	checkQuestionHTTPError(t, questionRequest(f.handler, "POST", testsPath+"/bad/preview", previewStart), 400, "test_validation_failed", "id")
+	f.err = pgx.ErrNoRows
+	checkQuestionHTTPError(t, f.post(previewStart), 404, "test_not_found", "id")
+	f.err = errors.New("внутреннее сообщение")
+	checkQuestionResponse(t, f.post(previewStart), 500, `{"error":"Internal Server Error"}`)
+	if len(f.sessions.entries) != 0 || f.sessions.starting != 0 {
+		t.Fatal("неудачный запуск занял место")
+	}
+}
+
+func TestPreviewPermissions(t *testing.T) {
+	f := newPreviewFixture(t)
+	for _, cookie := range []string{"", "lms_portal_session"} {
+		r := publishRequest(previewPath, previewStart)
+		if cookie != "" {
+			r.AddCookie(&http.Cookie{Name: cookie, Value: strings.Repeat("A", 43)})
+		}
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		if w.Code != 401 {
+			t.Fatal("доступ без сессии Admin", w.Code)
+		}
+	}
+	f.auth.u.Role = "employee"
+	if w := f.post(previewStart); w.Code != 403 {
+		t.Fatal("доступ сотрудника", w.Code)
+	}
+	f.auth.u.Role = "admin"
+	out := f.ok(t, previewStart)
+	if id, err := base64.RawURLEncoding.DecodeString(out.PreviewID); err != nil || len(id) != 32 || out.StateVersion != 1 {
+		t.Fatal("неверный идентификатор или версия")
+	}
+	state := previewState(out.PreviewID)
+	denied := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		checkQuestionHTTPError(t, w, 410, "test_preview_expired", "preview_id")
+	}
+	denied(questionRequest(f.handler, "POST", builderCardPath+"/preview", state))
+	f.auth.u.ID = answerID2
+	denied(f.post(previewClose(out)))
+	f.auth.u.ID = answerID1
+	r := publishRequest(previewPath, state)
+	r.AddCookie(&http.Cookie{Name: "lms_session", Value: strings.Repeat("B", 42) + "A"})
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, r)
+	denied(w)
+	f.auth.err = pgx.ErrNoRows
+	if w := f.post(state); w.Code != 401 {
+		t.Fatal("истекла административная сессия", w.Code)
+	}
+	f.auth.err = nil
+	if !reflect.DeepEqual(out, f.ok(t, state)) {
+		t.Fatal("чужой запрос изменил состояние")
+	}
+	if w := f.post(previewClose(out)); w.Code != 204 || w.Body.Len() != 0 {
+		t.Fatal("ошибка закрытия предпросмотра", w.Code)
+	}
+	denied(f.post(state))
+}
+
+func TestPreviewAllQuestions(t *testing.T) {
+	f := newPreviewFixture(t)
+	first := f.ok(t, previewStart)
+	out := first
+	var finish string
+	for i, section := range f.snapshot.Sections {
+		for j, item := range section.Items {
+			state := out.State
+			if state.SectionNumber != i+1 || state.Position != j+1 || state.Question.ItemID != item.ID ||
+				state.AnsweredCount != i*3+j || state.QuestionsCount != 6 || state.Answer != nil ||
+				out.PreviewID != first.PreviewID || out.StateVersion != int64(state.QuestionNumber) {
+				t.Fatal("нарушен порядок выдачи или прогресс", state)
+			}
+			target := fmt.Sprint(j + 2)
+			if j == 2 {
+				target = []string{"next", "finish"}[i]
+			}
+			answer := correctTestAnswers(&item.Question)[0]
+			command := previewSubmit(out, target, string(builderJSON(t, answer)))
+			out = f.ok(t, command)
+			if target == "finish" {
+				finish = command
+			}
+		}
+	}
+	if out.StateVersion != 7 || out.Result == nil || !*out.Result.IsPassed ||
+		out.Result.Score != out.Result.MaxScore || out.Result.ScorePercent != "100.00" {
+		t.Fatalf("неверный результат: %+v", out.Result)
+	}
+	for _, section := range out.Result.Sections {
+		for _, review := range section.Review {
+			if review.IsCorrect == nil || !*review.IsCorrect || review.Feedback != "Верно!" {
+				t.Fatal("потерян ответ", review)
+			}
+		}
+	}
+	for _, command := range []string{finish, strings.Replace(finish, `"state_version":6`, `"state_version":7`, 1), previewClose(first)} {
+		checkQuestionHTTPError(t, f.post(command), 409, "test_preview_state_conflict", "state_version")
+	}
+	f.now = f.now.Add(previewResultLifetime - time.Nanosecond)
+	if !reflect.DeepEqual(out.Result, f.ok(t, previewState(out.PreviewID)).Result) {
+		t.Fatal("результат изменился при повторном чтении")
+	}
+	f.now = f.now.Add(time.Nanosecond)
+	checkQuestionHTTPError(t, f.post(previewState(out.PreviewID)), 410, "test_preview_expired", "preview_id")
+}
+
+func TestPreviewNavigation(t *testing.T) {
+	f := newPreviewFixture(t)
+	first := &f.snapshot.Sections[0]
+	first.Data.Navigation.AllowSkip = new(bool)
+	out := f.ok(t, previewStart)
+	deny := func(body, field string) {
+		t.Helper()
+		checkQuestionHTTPError(t, f.post(body), 400, "test_validation_failed", field)
+		if !reflect.DeepEqual(out, f.ok(t, previewState(out.PreviewID))) {
+			t.Fatal("отклонённый запрос изменил состояние")
+		}
+	}
+	choice := `{"option_id":"` + answerID1 + `"}`
+	deny(previewSubmit(out, "2", "null"), "answer")
+	deny(previewSubmit(out, "2", `{"value":1}`), "answer.option_id")
+	deny(previewSubmit(out, "2", `{"option_id":"`+answerID1+`","score":100}`), "answer.score")
+	deny(strings.Replace(previewSubmit(out, "2", choice), out.State.Question.ItemID, answerID2, 1), "item_id")
+	for _, target := range []string{"0", "1", "3", "4", "next"} {
+		deny(previewSubmit(out, target, choice), "position")
+	}
+	deny(previewSubmit(out, "finish", choice), "action")
+	old := out
+	out = f.ok(t, previewSubmit(out, "2", choice))
+	checkQuestionHTTPError(t, f.post(previewSubmit(old, "2", choice)), 409, "test_preview_state_conflict", "state_version")
+	multi := answerIDs("option_ids", answerID1)
+	deny(previewSubmit(out, "1", multi), "position")
+	out = f.ok(t, previewSubmit(out, "3", multi))
+	deny(previewSubmit(out, "next", "null"), "answer")
+	out = f.ok(t, previewSubmit(out, "next", `{"text":"неверный"}`))
+	deny(previewSubmit(out, "next", "null"), "action")
+	deny(previewSubmit(out, "0", "null"), "position")
+	deny(previewSubmit(out, "2", `{"text":"чужой тип"}`), "answer.value")
+	out = f.ok(t, previewSubmit(out, "3", `{"value":0}`))
+	out = f.ok(t, previewSubmit(out, "1", "null"))
+	if out.State.SectionNumber != 2 || out.State.Answer == nil || out.State.Answer.Value == nil ||
+		*out.State.Answer.Value != 0 || out.State.AnsweredCount != 4 ||
+		!reflect.DeepEqual(out.State.SectionAnswered, []bool{true, false, false}) {
+		t.Fatalf("ответ не восстановлен: %+v", out.State)
+	}
+	out = f.ok(t, previewSubmit(out, "finish", "null"))
+	if out.Result.Score != "99999999.9999" || out.Result.Sections[1].Review[0].IsCorrect != nil {
+		t.Fatal("замена ответа пропуском не учтена")
+	}
+}
+
+func TestPreviewSequential(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.snapshot.Test.Data.Navigation = testNavigation{Mode: "sequential", AllowBack: true}
+	f.snapshot.Sections = f.snapshot.Sections[:1]
+	f.snapshot.Sections[0].Data.Navigation = testNavigationOverrides{}
+	out := f.ok(t, previewStart)
+	choice := `{"option_id":"` + answerID2 + `"}`
+	for _, target := range []string{"3", "finish"} {
+		checkQuestionHTTPError(t, f.post(previewSubmit(out, target, choice)), 400, "test_validation_failed", "position")
+	}
+	out = f.ok(t, previewSubmit(out, "2", choice))
+	out = f.ok(t, previewSubmit(out, "1", answerIDs("option_ids", answerID1)))
+	if out.State.Answer.OptionID != answerID2 {
+		t.Fatal("потерян ответ при возврате")
+	}
+}
+
+func TestPreviewDeadlines(t *testing.T) {
+	f := newPreviewFixture(t)
+	started := f.now
+	out := f.ok(t, previewStart)
+	if !out.TestDeadline.Equal(started.Add(90*time.Second)) || !out.SectionDeadline.Equal(started.Add(30*time.Second)) {
+		t.Fatal("не выданы серверные границы времени")
+	}
+	state := previewState(out.PreviewID)
+	f.now = out.SectionDeadline.Add(-time.Nanosecond)
+	out = f.ok(t, previewSubmit(out, "2", `{"option_id":"`+answerID1+`"}`))
+	f.now = *out.SectionDeadline
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "3", answerIDs("option_ids", answerID1, answerID2))),
+		409, "test_preview_state_conflict", "state_version")
+	out = f.ok(t, state)
+	if out.StateVersion != 3 || out.State.SectionNumber != 2 || out.State.Position != 1 ||
+		out.State.AnsweredCount != 1 || out.SectionDeadline != nil {
+		t.Fatal("неверный переход на границе раздела")
+	}
+	f.now = *out.TestDeadline
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "finish", `{"value":0}`)),
+		409, "test_preview_state_conflict", "state_version")
+	out = f.ok(t, state)
+	if out.StateVersion != 4 || out.Result.Score != "99999999.9999" || out.TestDeadline != nil ||
+		out.Result.Sections[0].Review[1].Answer != nil || out.Result.Sections[1].Review[0].Answer != nil {
+		t.Fatal("учтён просроченный ответ или потерян принятый ответ")
+	}
+}
+
+func TestPreviewElapsedSections(t *testing.T) {
+	for _, limit := range []int{0, 30, 40, 90} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			f := newPreviewFixture(t)
+			started := f.now
+			s := f.snapshot
+			s.Test.TimeLimitSeconds = nil
+			if limit != 0 {
+				s.Test.TimeLimitSeconds = &limit
+			}
+			// Три раздела по одному вопросу с границами 30, 45, 70.
+			src := s.Sections[0]
+			s.Sections = nil
+			for i, seconds := range []int{30, 15, 25} {
+				part := src
+				part.Items = src.Items[i : i+1]
+				part.SortOrder = i + 1
+				part.TimeLimitSeconds = &seconds
+				s.Sections = append(s.Sections, part)
+			}
+			out := f.ok(t, previewStart)
+			state := previewState(out.PreviewID)
+			f.now = started.Add(60 * time.Second)
+			out = f.ok(t, state)
+			end := limit
+			if limit == 0 || limit == 90 {
+				end = 70
+				if out.StateVersion != 3 || out.State.SectionNumber != 3 ||
+					!out.SectionDeadline.Equal(started.Add(70*time.Second)) || out.State.AnsweredCount != 0 {
+					t.Fatal("пропущены границы разделов")
+				}
+				f.now = started.Add(70 * time.Second)
+				out = f.ok(t, state)
+			}
+			if out.Result == nil || out.Result.Score != "0.0000" || out.StateVersion != map[int]int64{30: 2, 40: 3, 70: 4}[end] {
+				t.Fatal("неверное завершение по времени")
+			}
+			f.now = started.Add(time.Duration(end)*time.Second + previewResultLifetime)
+			checkQuestionHTTPError(t, f.post(state), 410, "test_preview_expired", "preview_id")
+		})
+	}
+}
+
+func TestPreviewCleanup(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.snapshot.Test.TimeLimitSeconds = nil
+	f.snapshot.Sections[0].TimeLimitSeconds = nil
+	start := f.now
+	out := f.ok(t, previewStart)
+	if out.TestDeadline != nil || out.SectionDeadline != nil {
+		t.Fatal("неожиданный лимит")
+	}
+	state := previewState(out.PreviewID)
+	ids := map[string]bool{out.PreviewID: true}
+	for _, w := range f.concurrentRequests(previewStart, maxPreviews+4) {
+		if w.Code == 429 {
+			checkQuestionHTTPError(t, w, 429, "test_preview_limit", "action")
+			continue
+		}
+		id := questionResult[previewOutput](t, w, 200).PreviewID
+		if ids[id] {
+			t.Fatal("повтор идентификатора")
+		}
+		ids[id] = true
+	}
+	if len(ids) != maxPreviews || len(f.sessions.entries) != maxPreviews {
+		t.Fatal("нарушен предел одновременных запусков")
+	}
+	f.now = start.Add(previewIdle - time.Second)
+	f.ok(t, state)
+	f.now = start.Add(previewIdle)
+	f.ok(t, previewStart)
+	if len(f.sessions.entries) != 2 || f.sessions.entries[out.PreviewID] == nil {
+		t.Fatal("новый запуск должен освободить только неактивные записи")
+	}
+	f.now = f.now.Add(previewIdle - time.Second)
+	checkQuestionHTTPError(t, f.post(state), 410, "test_preview_expired", "preview_id")
+	out = f.ok(t, previewStart)
+	f.now = f.now.Add(previewLifetime)
+	checkQuestionHTTPError(t, f.post(previewState(out.PreviewID)), 410, "test_preview_expired", "preview_id")
+	f.ok(t, previewStart)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f.sessions.run(ctx)
+	if len(f.sessions.entries) != 0 {
+		t.Fatal("состояние осталось после остановки API")
+	}
+}
+
+func TestPreviewSizeLimits(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.snapshot.Test.Data.Description = strings.Repeat("x", maxPreviewSnapshotBytes)
+	checkQuestionHTTPError(t, f.post(previewStart), 400, "test_validation_failed", "sections")
+	f.snapshot.Test.Data.Description = ""
+	out := f.ok(t, previewStart)
+	out = f.ok(t, previewSubmit(out, "3", "null"))
+	p := f.sessions.entries[out.PreviewID]
+	p.textBytes = maxPreviewTextBytes - 1
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "next", `{"text":"аб"}`)), 400, "test_validation_failed", "answer.text")
+	out = f.ok(t, previewSubmit(out, "next", `{"text":"a"}`))
+	if p.textBytes != maxPreviewTextBytes || out.State.AnsweredCount != 1 {
+		t.Fatal("ошибка учёта размера ответов")
+	}
+}
+
+func (f *previewFixture) concurrentRequests(command string, workers int) []*httptest.ResponseRecorder {
+	replies := make([]*httptest.ResponseRecorder, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range replies {
+		go func() {
+			defer wg.Done()
+			<-start
+			replies[i] = f.post(command)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	return replies
+}
+
+func TestPreviewConcurrent(t *testing.T) {
+	f := newPreviewFixture(t)
+	out := f.ok(t, previewStart)
+	for _, target := range []string{"2", "next", "finish"} {
+		command := previewSubmit(out, target, "null")
+		success := 0
+		for _, w := range f.concurrentRequests(command, 12) {
+			if w.Code == 200 {
+				success++
+			} else {
+				checkQuestionHTTPError(t, w, 409, "test_preview_state_conflict", "state_version")
+			}
+		}
+		next := f.ok(t, previewState(out.PreviewID))
+		if success != 1 || next.StateVersion != out.StateVersion+1 {
+			t.Fatal("повторное применение перехода", success, next.StateVersion)
+		}
+		out = next
+	}
+	if out.Result == nil {
+		t.Fatal("потерян результат")
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -49,6 +51,8 @@ func main() {
 	registerTests(mux, auth, tests)
 	registerTestPublish(mux, auth, tests)
 	registerTestVersions(mux, auth, tests)
+	previews := newPreviewSessions(time.Now)
+	registerTestPreview(mux, auth, tests, previews)
 
 	// Проверка API и PostgreSQL
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +88,19 @@ func main() {
 		})
 	})
 
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	server := &http.Server{Addr: ":8080", Handler: auth.csrf(mux)}
 	log.Println("Go API listening on :8080")
-	log.Fatal(http.ListenAndServe(":8080", auth.csrf(mux)))
+	go func() {
+		if err := server.ListenAndServe(); err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
+	previews.run(ctx)
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdown); err != nil {
+		log.Print(err)
+	}
 }
