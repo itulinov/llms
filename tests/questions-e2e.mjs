@@ -195,6 +195,71 @@ async function checkConcurrentEdit(page, ui, sql, expected) {
     assert.deepEqual(readQuestion(sql), expected)
 }
 
+async function checkAdditionalSettings(ui, sql, expected) {
+    const { card, field, save, saved, finish } = ui
+    const additional = button(card, 'Дополнительно')
+    const shuffle = card.getByRole('checkbox', { name: 'Перемешивать варианты' })
+    const time = field('Ограничение времени ответа в секундах')
+    const hint = '  Вспомните название реки.\n\nОна протекает через город.  '
+    const feedback = {
+        correct: 'Верно!\nЭто Москва.',
+        incorrect: 'Посмотрите на карту.',
+        explanation: '  Москва — столица России.\n\nГород стоит на Москве-реке.  '
+    }
+    const comment = 'Для методиста\nПроверить перед публикацией'
+    const values = [
+        ['Количество попыток ответа', '3'],
+        ['Подсказка', hint],
+        ['Обратная связь при правильном ответе', feedback.correct],
+        ['Обратная связь при неправильном ответе', feedback.incorrect],
+        ['Объяснение правильного ответа', feedback.explanation],
+        ['Комментарий', comment]
+    ]
+
+    const updatedContent = 'Назовите столицу России.\nВыберите один вариант.'
+    await field('Вопрос').fill(updatedContent)
+    await additional.click()
+    await shuffle.check()
+    await time.fill('75')
+    for (const [label, value] of values) {
+        await field(label).fill(value)
+    }
+    await save.click()
+    await saved.waitFor()
+    expected.revision++
+    expected.content = updatedContent
+    expected.data = {
+        ...expected.data, schema_version: 2, hint, feedback, comment,
+        settings: {
+            shuffle_answers: true, max_attempts: 3, time_limit_seconds: 75
+        }
+    }
+    assert.deepEqual(readQuestion(sql), expected)
+    await button(card, 'Закрыть карточку').click()
+    await card.waitFor({ state: 'hidden' })
+    await findQuestion(ui, 'название реки', 'Черновик', expected.id)
+    await reopen(ui, expected)
+    await additional.click()
+    assert.ok(await shuffle.isChecked())
+    assert.equal(await time.inputValue(), '75')
+    for (const [label, value] of values) {
+        assert.equal(await field(label).inputValue(), value, label)
+    }
+    assert.deepEqual(readQuestion(sql), expected)
+
+    await time.fill('')
+    await button(card, 'Общие сведения').click()
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    expected.revision++
+    expected.data.settings.time_limit_seconds = null
+    assert.deepEqual(readQuestion(sql), expected)
+    await reopen(ui, expected)
+    await additional.click()
+    assert.equal(await time.inputValue(), '')
+    assert.deepEqual(readQuestion(sql), expected)
+}
+
 async function checkStatusChanges(page, ui, sql, expected) {
     const { field, save, saved, finish, card, row, search, empty } = ui
     const status = field('Статус')
@@ -268,6 +333,8 @@ await runAdminE2E(async ({ page, sql }) => {
     console.log('Проверены активация, баллы и конфликт редакций в двух вкладках')
     await checkStatusChanges(page, ui, sql, expected)
     console.log('Проверены повторное подтверждение и оба источника баллов')
+    await checkAdditionalSettings(ui, sql, expected)
+    console.log('Проверены настройки обеих вкладок и снятие лимита времени')
 })
 if (!process.exitCode) {
     console.log('PASS Firefox E2E: черновик, активация, архив, восстановление и возврат в черновик')

@@ -1,0 +1,8 @@
+.root {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+}
+.help {
+    composes: help from '../QuestionSettings.module.css';
+}

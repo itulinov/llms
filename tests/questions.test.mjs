@@ -693,6 +693,53 @@ test('Для попыток нужен целый лимит, время мож�
     }
 })
 
+test('После восстановления незавершённые настройки блокируют PUT', async t => {
+    const { params, calls, replies } = setupSave(t)
+    const { saved, card } = params
+    card.status = saved.status
+    card.content = 'Правка на первой вкладке'
+    card.data.settings.max_attempts = ''
+    card.data.settings.time_limit_seconds = '12,'
+    card.data.hint = '  Строка 1\n\nСтрока 2  '
+    card.data.feedback.explanation = '  Разбор\nШаг 1\n'
+
+    const snapshot = structuredClone(card)
+    const { draft } = getQuestionState(saved, snapshot)
+    assert.deepEqual(draft, card)
+    const restored = { ...params, card: draft }
+    await assert.rejects(saveQuestion(restored), {
+        field: 'data.settings.max_attempts'
+    })
+    draft.data.settings.max_attempts = '3'
+    await assert.rejects(saveQuestion(restored), {
+        field: 'data.settings.time_limit_seconds'
+    })
+    assert.deepEqual(calls, [])
+
+    draft.data.settings.time_limit_seconds = ''
+    const expected = {
+        ...card.data, schema_version: 2,
+        settings: {
+            shuffle_answers: false, max_attempts: 3, time_limit_seconds: null
+        }
+    }
+    replies.push(Response.json({
+        ...saved, revision: 8, content: card.content, data: expected
+    }))
+    const { record } = await saveQuestion(restored)
+    assert.equal(calls.length, 1)
+    const [{ method, body }] = calls
+    assert.equal(method, 'PUT')
+    assert.equal(body.revision, saved.revision)
+    assert.equal(body.content, card.content)
+    assert.deepEqual(body.data, expected)
+    const reopened = getQuestionState(record)
+    assert.equal(reopened.draft, null)
+    assert.equal(reopened.original.data.settings.time_limit_seconds, '')
+    assert.equal(reopened.original.data.hint, card.data.hint)
+    assert.deepEqual(reopened.original.data.feedback, card.data.feedback)
+})
+
 test('Изменение настроек переводит все старые эталоны без потерь', () => {
     const first = newAnswerId()
     const second = newAnswerId()

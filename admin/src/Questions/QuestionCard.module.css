@@ -2,22 +2,31 @@
     color: #536884;
     font-size: 13px;
 }
+.form input[inputmode],
+.form textarea {
+    margin-top: 4px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    color: #202b3b;
+    background: #fff;
+}
+.form input[inputmode] {
+    padding: 4px 6px;
+    min-height: 28px;
+}
 .form textarea {
     display: block;
     width: 100%;
     min-height: 72px;
-    margin-top: 4px;
     padding: 6px;
     resize: vertical;
-    border: 1px solid #bac8db;
-    border-radius: 2px;
     font: inherit;
     line-height: 1.5;
-    color: #202b3b;
-    background: #fff;
 }
+.form input:where([inputmode]):focus-visible,
 .form textarea:focus-visible {
     outline: none;
+    border-color: #5273a6;
     background: #eef0f2;
 }
 .form :is(input, select, textarea, button)[aria-invalid='true'] {

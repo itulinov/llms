@@ -591,6 +591,11 @@ const feedback = {
     incorrect: '  Повторите\n**материал**  '
 }
 const adminComment = 'Для автора\nВторая строка'
+const attemptsLabel = 'Количество попыток ответа'
+const timeLabel = 'Ограничение времени ответа в секундах'
+const explanationLabel = 'Объяснение правильного ответа'
+const hint = '  Вспомните\n\nназвание города.  '
+const explanation = '  Разбор решения\nПервый шаг\n\nВторой шаг  '
 
 function textField(scope, name) {
     return scope.getByRole('textbox', { name, exact: true })
@@ -598,6 +603,22 @@ function textField(scope, name) {
 
 async function checkFocus(field) {
     assert.ok(await field.evaluate(node => node === document.activeElement))
+}
+
+async function checkCommonFields(card, edit = false) {
+    for (const [label, initial, value] of [
+        [attemptsLabel, '1', '3'],
+        [timeLabel, '', '90'],
+        ['Подсказка', '', hint],
+        [explanationLabel, '', explanation]
+    ]) {
+        const field = textField(card, label)
+        if (edit) {
+            assert.equal(await field.inputValue(), initial, label)
+            await field.fill(value)
+        }
+        assert.equal(await field.inputValue(), value, label)
+    }
 }
 
 async function checkSettings(card, type, edit) {
@@ -620,6 +641,13 @@ async function checkSettings(card, type, edit) {
         }
         assert.equal(await field.isChecked(), !initial)
     }
+    const inputs = await card.getByRole('textbox').evaluateAll(nodes =>
+        nodes.map(node => node.name)
+    )
+    assert.deepEqual(inputs, [
+        'max_attempts', 'time_limit_seconds', 'hint', 'correct', 'incorrect',
+        'explanation', 'comment'
+    ])
     for (const [name, value] of [
         ['Обратная связь при правильном ответе', feedback.correct],
         ['Обратная связь при неправильном ответе', feedback.incorrect],
@@ -887,6 +915,26 @@ async function checkAnswerEditor(browser, type, title) {
         assert.equal(await input(2).inputValue(), expected)
         await checkGuard(page, false)
     }
+
+    await button(card, 'Дополнительно').click()
+    await checkCommonFields(card, true)
+    await checkGuard(page, true)
+    await button(card, 'Используется в тестах').click()
+    await button(card, 'Сохранить и закрыть').click()
+    await card.waitFor({ state: 'hidden' })
+    const extended = writes.at(-1).body.data
+    assert.equal(extended.schema_version, 2)
+    assert.deepEqual(extended.settings, {
+        ...saved.settings, max_attempts: 3, time_limit_seconds: 90
+    })
+    assert.equal(extended.hint, hint)
+    assert.deepEqual(extended.feedback, { ...feedback, explanation })
+    assert.equal(extended.comment, adminComment)
+    await question.dblclick()
+    await button(card, 'Дополнительно').click()
+    await checkCommonFields(card)
+    await button(card, 'Общие сведения').click()
+    await checkGuard(page, false)
 
     await remove(2).click()
     await checkFocus(input(1))
@@ -1512,6 +1560,7 @@ async function checkRevisionConflict(browser) {
     await answers.last().fill('Правка второго ответа')
     await button(card, 'Дополнительно').click()
     const comment = textField(card, 'Комментарий')
+    await checkCommonFields(card, true)
     await comment.fill(adminComment)
     record.revision = 9
     record.title = 'Новая редакция вопроса'
@@ -1537,6 +1586,7 @@ async function checkRevisionConflict(browser) {
         await checkFocus(finish)
         await checkGuard(page, true)
         assert.equal(await comment.inputValue(), adminComment)
+        await checkCommonFields(card)
         assert.deepEqual(reads, ['q6'])
     }
 
@@ -1602,6 +1652,10 @@ async function checkRevisionConflict(browser) {
     }
     await button(card, 'Дополнительно').click()
     assert.equal(await comment.inputValue(), record.data.comment)
+    assert.equal(await textField(card, attemptsLabel).inputValue(), '1')
+    for (const label of [timeLabel, 'Подсказка', explanationLabel]) {
+        assert.equal(await textField(card, label).inputValue(), '')
+    }
     assert.equal(await card.getByText('Вопрос сохранён').count(), 0)
     await button(card, 'Закрыть карточку').click()
     await card.waitFor({ state: 'hidden' })
@@ -1615,6 +1669,54 @@ async function checkRevisionConflict(browser) {
     await finish.click()
     await card.waitFor({ state: 'hidden' })
     assert.equal(writes[5].body.revision, 9)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkAttemptSettings(browser) {
+    const { page, card, writes, errors } = await openActiveQuestion(browser)
+    const alert = card.getByRole('alert')
+    const attempts = textField(card, attemptsLabel)
+    const time = textField(card, timeLabel)
+    await textField(card, 'Вопрос').fill('Новая формулировка')
+    await button(card, 'Дополнительно').click()
+    await checkCommonFields(card, true)
+    for (const [field, help] of [
+        [attempts, /расходует одну попытку/],
+        [time, /общее для всех попыток/],
+        [textField(card, explanationLabel), /правильных ответов и обратной связи/]
+    ]) {
+        const description = await field.getAttribute('aria-description')
+        assert.match(description, help)
+        await card.getByText(description, { exact: true }).waitFor()
+    }
+
+    await attempts.fill('')
+    await time.fill('1.5')
+    await button(card, 'Общие сведения').click()
+    await button(card, 'Сохранить').click()
+    await alert.filter({ hasText: 'Укажите количество попыток ответа' }).waitFor()
+    await checkFocus(attempts)
+    assert.equal(await attempts.getAttribute('aria-invalid'), 'true')
+    await attempts.fill('2')
+    await button(card, 'Используется в тестах').click()
+    await button(card, 'Сохранить и закрыть').click()
+    await alert.filter({ hasText: /целое число от 1 до 2147483647/ }).waitFor()
+    await checkFocus(time)
+    assert.equal(await time.inputValue(), '1.5')
+    assert.equal(await time.getAttribute('aria-invalid'), 'true')
+    assert.deepEqual(writes, [])
+
+    await time.fill('')
+    assert.equal(await alert.count(), 0)
+    await checkSavePrompt(page, card)
+    assert.equal(writes.length, 1)
+    const { body } = writes[0]
+    assert.equal(body.content, 'Новая формулировка')
+    assert.equal(body.data.settings.max_attempts, 2)
+    assert.equal(body.data.settings.time_limit_seconds, null)
+    assert.equal(body.data.hint, hint)
+    assert.equal(body.data.feedback.explanation, explanation)
     assert.deepEqual(errors, [])
     await page.close()
 }
@@ -1670,6 +1772,17 @@ async function checkFieldErrors(browser) {
     await rejectField('data.feedback.incorrect', feedback)
     assert.equal(await additional.getAttribute('aria-current'), 'page')
     await feedback.fill('Локальный комментарий')
+    await checkCommonFields(card, true)
+    for (const [path, label] of [
+        ['data.settings.max_attempts', attemptsLabel],
+        ['data.settings.time_limit_seconds', timeLabel],
+        ['data.hint', 'Подсказка'],
+        ['data.feedback.explanation', explanationLabel]
+    ]) {
+        await general.click()
+        await rejectField(path, textField(card, label))
+        assert.equal(await additional.getAttribute('aria-current'), 'page')
+    }
     await rejectField('title', title)
     assert.equal(await title.inputValue(), 'Исправленный вопрос')
     assert.equal(await last.inputValue(), 'Новый ответ')
@@ -1685,6 +1798,7 @@ async function checkFieldErrors(browser) {
     await button(card, 'Добавить пару').click()
     await additional.click()
     assert.equal(await feedback.inputValue(), 'Локальный комментарий')
+    await checkCommonFields(card)
     const right = textField(card, 'Правый элемент').last()
     await rejectField('data.answers[1].right.text', right)
 
@@ -1877,6 +1991,7 @@ async function checkExpiredCreate(browser) {
     await button(card, 'Дополнительно').click()
     const comment = textField(card, 'Комментарий')
     await comment.fill(adminComment)
+    await checkCommonFields(card, true)
     const requests = []
     await page.route('**/api/auth/me', unauthorized, { times: 1 })
     await page.route('**/api/admin/questions', route => {
@@ -1895,6 +2010,7 @@ async function checkExpiredCreate(browser) {
     const current = page.locator('aside [aria-current="page"]')
     assert.equal(await current.textContent(), 'База вопросов')
     assert.equal(await comment.inputValue(), adminComment)
+    await checkCommonFields(card)
     await button(card, 'Общие сведения').click()
     assert.equal(await title.inputValue(), 'Несохранённый вопрос')
     assert.equal(requests.length, 1)
@@ -1906,6 +2022,8 @@ async function checkExpiredCreate(browser) {
     assert.match(keys[0], /^[a-f\d-]{36}$/)
     assert.equal(keys[1], keys[0])
     assert.deepEqual(requests[0].postDataJSON(), writes[0].body)
+    assert.equal(writes[0].body.data.hint, hint)
+    assert.equal(writes[0].body.data.feedback.explanation, explanation)
     await checkGuard(page, false)
     await expireOnFocus(page)
     await signInAgain(page)
@@ -2103,6 +2221,12 @@ async function checkTouch(browser) {
     assert.equal(await left.inputValue(), 'Москва')
     assert.ok(await draft.evaluate(el => el.scrollWidth <= el.clientWidth))
     assert.ok(await pair.evaluate(el => el.scrollWidth <= el.clientWidth))
+    await button(draft, 'Дополнительно').tap()
+    const attempts = await textField(draft, attemptsLabel).boundingBox()
+    const time = await textField(draft, timeLabel).boundingBox()
+    assert.ok(time.y >= attempts.y + attempts.height)
+    await checkCommonFields(draft, true)
+    assert.ok(await draft.evaluate(el => el.scrollWidth <= el.clientWidth))
     await button(draft, 'Сохранить и закрыть').tap()
     await draft.waitFor({ state: 'hidden' })
     assert.equal(writes.length, 1)
@@ -2140,6 +2264,8 @@ try {
     console.log('PASS Firefox: отмена и повторное подтверждение статуса')
     await checkRevisionConflict(browser)
     console.log('PASS Firefox: конфликт редакций и защита черновика')
+    await checkAttemptSettings(browser)
+    console.log('PASS Firefox: попытки, время и запись обеих вкладок через Esc')
     await checkFieldErrors(browser)
     console.log('PASS Firefox: раздел, сообщение, фокус и выделение поля')
     await checkTypeChanges(browser)
