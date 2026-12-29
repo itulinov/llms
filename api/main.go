@@ -48,6 +48,7 @@ func main() {
 	tests := pgTestStore{pool}
 	registerTests(mux, auth, tests)
 	registerTestPublish(mux, auth, tests)
+	registerTestVersions(mux, auth, tests)
 
 	// Проверка API и PostgreSQL
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
