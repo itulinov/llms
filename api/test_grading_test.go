@@ -184,6 +184,8 @@ func TestGradingTextConditionsV2(t *testing.T) {
 		}
 	}
 	checkInvalidAnswer(t, item, item.source.ID, `{"text":" \n\t "}`, "answer.text")
+	checkInvalidAnswer(t, item, item.source.ID, `{"text":"\u0085"}`, "answer.text")
+	checkTestGrade(t, item, `{"text":"\ufeff"}`, false)
 	checkInvalidAnswer(t, item, item.source.ID, `{"text":"Книга","operator":"eq"}`, "answer.operator")
 }
 

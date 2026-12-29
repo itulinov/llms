@@ -1682,7 +1682,7 @@ async function checkAttemptSettings(browser) {
     await button(card, 'Дополнительно').click()
     await checkCommonFields(card, true)
     for (const [field, help] of [
-        [attempts, /расходует одну попытку/],
+        [attempts, /при возврате.*«Ответить».*расходует одну попытку/],
         [time, /общее для всех попыток/],
         [textField(card, explanationLabel), /правильных ответов и обратной связи/]
     ]) {

@@ -1,11 +1,12 @@
 import React from "react"
 import Button from '../../../../../Button'
+import { hasQuestionText } from '../../../../../Questions/conditions'
 import styles from './Hint.module.css'
 
 export default function Hint({ text }) {
     const id = React.useId()
     const [expanded, setExpanded] = React.useState(false)
-    if (!text?.trim()) {
+    if (!hasQuestionText(text)) {
         return null
     }
 

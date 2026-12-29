@@ -414,7 +414,11 @@ func TestQuestionValidationConditionFields(t *testing.T) {
 		{questionGapFill, `"operator":"eq","text":"А"`, "", ""},
 		{questionGapFill, `"operator":"contains"`, "text", "Заполните текст ответа"},
 		{questionGapFill, `"operator":"eq","text":" \u00a0\n"`, "text", "Заполните текст ответа"},
+		{questionGapFill, `"operator":"eq","text":"\u0085"`, "text", "Заполните текст ответа"},
+		{questionGapFill, `"operator":"eq","text":"\ufeff"`, "", ""},
 		{questionNumerical, `"operator":"gte","value":0`, "", ""},
+		{questionNumerical, `"operator":"gt","value":999999999.999999`, "value", "Нет выполнимых условий в допустимом диапазоне чисел"},
+		{questionNumerical, `"operator":"lt","value":-999999999.999999`, "value", "Нет выполнимых условий в допустимом диапазоне чисел"},
 		{questionNumerical, `"operator":"eq"`, "value", "Заполните числовое значение"},
 		{questionNumerical, `"operator":"gt","value":null`, "value", "Заполните числовое значение"},
 		{questionNumerical, `"operator":"lt","value":null`, "value", "Заполните числовое значение"},
@@ -440,6 +444,22 @@ func TestQuestionValidationConditionFields(t *testing.T) {
 				t.Fatal("изменились версия документа или UUID эталона")
 			}
 		}
+	}
+}
+
+func TestQuestionNumericalAlternatives(t *testing.T) {
+	const impossible = `{"id":"` + answerID1 + `","operator":"gt","value":999999999.999999},
+		{"id":"` + answerID2 + `","operator":"lt","value":-999999999.999999}`
+	in := validationInputV2(questionNumerical, impossible, "")
+	checkQuestionValidation(t, in, "data.answers[0].value", "Нет выполнимых условий в допустимом диапазоне чисел")
+	for _, condition := range []string{
+		`"operator":"gt","value":999999999.999998`,
+		`"operator":"lt","value":-999999999.999998`,
+		`"operator":"gte","value":999999999.999999`,
+		`"operator":"lte","value":-999999999.999999`,
+	} {
+		answers := impossible + `,{"id":"` + answerID3 + `",` + condition + `}`
+		checkQuestionValidation(t, validationInputV2(questionNumerical, answers, ""), "", "")
 	}
 }
 

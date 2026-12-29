@@ -266,7 +266,7 @@ func scanQuestion(row pgx.Row) (*questionCard, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, problem := parseQuestionData(card.Type, raw)
+	data, problem := readStoredQuestionData(card.Type, card.Status, raw)
 	if problem != nil {
 		return nil, problem
 	}
@@ -351,7 +351,7 @@ func (current lockedQuestion) prepareUpdate(in questionUpdateInput, lockTests fu
 		return nil, errQuestionRevisionConflict
 	}
 	// Проверяем сохранённый документ по прежнему типу даже при смене типа.
-	saved, problem := parseQuestionData(current.Type, current.Data)
+	saved, problem := readStoredQuestionData(current.Type, current.Status, current.Data)
 	if problem != nil {
 		return nil, problem
 	}

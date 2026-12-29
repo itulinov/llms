@@ -168,11 +168,17 @@ export function getNavigation(state, input) {
     }
 }
 
-// Задержавшийся ответ не продлевает отсчёт других таймеров. Если сервер
-// ещё не подтвердил истечение срока, сверяем часы с ним заново.
-export function getTimerOrigin(previous, response, receivedAt) {
-    if (!previous?.state || !response.state ||
-        previous.state_version === response.state_version) {
+// Запоздалый state после обрыва не продлевает срок даже при прежней версии.
+// Сверяем часы заново, если сервер не подтвердил уже наступивший при
+// отправке запроса тайм-аут. Иначе тот же срок запустит ещё один запрос.
+export function getTimerOrigin(previous, response, sentAt, receivedAt) {
+    if (!previous?.state || !response.state) {
+        return receivedAt
+    }
+
+    const sameVersion = previous.state_version === response.state_version
+    const beforeRequest = getRemaining(previous, sentAt - previous.timerOrigin)
+    if (beforeRequest.expired && sameVersion) {
         return receivedAt
     }
 

@@ -1,3 +1,8 @@
+// Как strings.TrimSpace в Go, считаем U+0085 пробелом, а U+FEFF частью текста.
+export function hasQuestionText(value) {
+    return typeof value === 'string' && /\P{White_Space}/u.test(value)
+}
+
 export function getConditionOperators() {
     return {
         eq: 'eq',

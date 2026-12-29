@@ -10,7 +10,8 @@ import { getQuestionTypes } from '../Questions/answers.js'
 import {
     getConditionOperators,
     getNumericOperatorLabels,
-    getTextOperatorLabels
+    getTextOperatorLabels,
+    hasQuestionText
 } from '../Questions/conditions.js'
 
 export function isTestUUID(value) {
@@ -323,7 +324,7 @@ function getValidAnswerByType(question, answer) {
     const types = getQuestionTypes()
     const { type } = question
     if (type === types.gap) {
-        return isText(answer.text)
+        return hasQuestionText(answer.text)
     }
 
     if (type === types.numerical) {
@@ -450,7 +451,7 @@ function getValidConditionByType(type, condition) {
     if (type === types.gap) {
         const labels = getTextOperatorLabels()
         return keys.length === 2 && Object.hasOwn(labels, operator) &&
-            isText(text) && text.trim() !== ''
+            hasQuestionText(text)
     }
 
     const labels = getNumericOperatorLabels()

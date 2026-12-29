@@ -187,6 +187,31 @@ test('Текст сохраняет пробелы, числовой ввод о
     assert.throws(() => getAnswerByType(numeric, { value: '-' }))
 })
 
+test('Ввод и разбор используют тот же набор пробельных символов, что Go', () => {
+    const type = 'gap_fill'
+    const question = { item_id: 'text', content: 'Текст', type }
+    for (const [text, empty] of [['\u0085', true], ['\ufeff', false]]) {
+        const draft = { text }
+        assert.equal(hasInput(draft), !empty)
+        assert.equal(getAnswerByType(question, draft), empty ? null : draft)
+        const solution = reviewResult({
+            ...question, answer: null, is_correct: null,
+            correct_conditions: [{ operator: 'eq', text }]
+        })
+        const submitted = reviewResult({
+            ...question, answer: draft, is_correct: false,
+            correct_conditions: [{ operator: 'eq', text: 'пример' }]
+        })
+        if (empty) {
+            assert.throws(() => checkPreviewResult(solution), /результат/)
+            assert.throws(() => checkPreviewResult(submitted), /результат/)
+        } else {
+            checkPreviewResult(solution)
+            checkPreviewResult(submitted)
+        }
+    }
+})
+
 test('Повторяющийся текст соответствий не заменяет идентификаторы', () => {
     const match = { type: 'match_item', left, right }
     assert.equal(getEditorByType(match, {}, {}).rows, left)
@@ -496,16 +521,19 @@ test('Истёкший вопрос не перезапускает запрос
 test('Запоздавший ответ не продлевает индивидуальный срок', () => {
     const first = preview(savedTest())
     first.question_deadline = '2026-12-29T10:00:03Z'
-    first.timerOrigin = getTimerOrigin(null, first, 1200)
+    first.timerOrigin = getTimerOrigin(null, first, 1000, 1200)
     const accepted = {
         ...first, state_version: 2, server_time: '2026-12-29T10:00:01Z'
     }
-    const origin = getTimerOrigin(first, accepted, 4200)
+    const origin = getTimerOrigin(first, accepted, 2000, 4200)
     assert.equal(origin, 2200)
     assert.ok(getRemaining(accepted, 4200 - origin).expired)
-    assert.equal(getTimerOrigin(first, accepted, 2100), 2100)
-    assert.equal(getTimerOrigin(first, first, 4200), 4200)
-    assert.equal(getTimerOrigin(first, { result: {} }, 4500), 4500)
+    assert.equal(getTimerOrigin(first, accepted, 2000, 2100), 2100)
+    const unchanged = { ...accepted, state_version: first.state_version }
+    assert.equal(getTimerOrigin(first, unchanged, 2000, 4200), 2200)
+    // Сверяем отсчёт, только если запрос ушёл уже на границе срока.
+    assert.equal(getTimerOrigin(first, unchanged, 4200, 4300), 4300)
+    assert.equal(getTimerOrigin(first, { result: {} }, 4200, 4500), 4500)
 })
 
 test('Выдача проверяет подсказку и согласованность срока с блокировкой', () => {

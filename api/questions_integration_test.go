@@ -84,6 +84,7 @@ func testPostgresQuestions(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		testQuestionSearchV2(t, ctx, searchDB, author)
 	})
 	t.Run("StoredDocument", func(t *testing.T) { testStoredQuestion(t, ctx, pool, editor) })
+	t.Run("StoredConditions", func(t *testing.T) { testStoredConditions(t, ctx, pool, editor) })
 	t.Run("Usage", func(t *testing.T) { testQuestionUsage(t, ctx, pool, author) })
 	t.Run("ConcurrentEditors", func(t *testing.T) { testQuestionEditors(t, ctx, pool, author, editor) })
 	t.Run("ConcurrentPlacements", func(t *testing.T) { testQuestionPlacements(t, ctx, pool, author) })
@@ -356,6 +357,39 @@ func testStoredQuestion(t *testing.T, ctx context.Context, pool *pgxpool.Pool, e
 		checkQuestionHTTPError(t, editor.request(ctx, "GET", path, nil), 404, "question_not_found", "id")
 	}
 	checkQuestionHTTPError(t, editor.request(ctx, "PUT", questionURL, body), 404, "question_not_found", "id")
+}
+
+func testStoredConditions(t *testing.T, ctx context.Context, pool *pgxpool.Pool, editor questionAdmin) {
+	for _, tc := range []struct {
+		kind                 questionType
+		document, key, field string
+	}{
+		{questionNumerical, numericDocumentV2, "upper_bound", "data.answers[0].upper_bound"},
+		{questionGapFill, gapDocumentV2, "text", "data.answers[0].text"},
+	} {
+		q := editor.create(t, ctx, questionWithData(tc.kind, tc.document))
+		var damaged json.RawMessage
+		err := pool.QueryRow(ctx, `UPDATE questions SET data = data #- ARRAY['answers','0',$2]
+			WHERE id=$1 RETURNING revision, data`, q.ID, tc.key).Scan(&q.Revision, &damaged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkQuestionHTTPError(t, editor.request(ctx, "GET", q.path(), nil), 400, "question_validation_failed", tc.field)
+		// Входной документ корректен. Даже смена статуса не должна позволить
+		// перезаписать повреждённые условия сохранённой активной редакции.
+		q.Status = questionDraft
+		body := questionBody(t, q.questionUpdateInput)
+		checkQuestionHTTPError(t, editor.request(ctx, "PUT", q.path(), body), 400, "question_validation_failed", tc.field)
+		var unchanged bool
+		err = pool.QueryRow(ctx, `SELECT data=$2::jsonb AND revision=$3 AND status='active'
+			FROM questions WHERE id=$1`, q.ID, damaged, q.Revision).Scan(&unchanged)
+		if err != nil || !unchanged {
+			t.Fatalf("изменился повреждённый документ: %v", err)
+		}
+		q.Data = damaged
+		draft := editor.create(t, ctx, q.questionInput)
+		editor.save(t, ctx, editor.read(t, ctx, draft.ID))
+	}
 }
 
 func testQuestionSearch(t *testing.T, ctx context.Context, author, editor questionAdmin) {

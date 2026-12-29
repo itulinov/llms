@@ -840,6 +840,41 @@ async function delayedAttempt(browser) {
     await close(context)
 }
 
+async function delayedRecovery(browser) {
+    const context = await open(browser)
+    const { view, page, calls, replies } = context
+    function state(version, now) {
+        const data = attemptStep(context, version, 2, [])
+        return withClock(data, 3, now)
+    }
+    await pauseClock(page)
+    await go(context, 'Начать', state(1, 0))
+    const input = view.getByRole('textbox')
+    await input.fill(gap.text)
+    const pending = Promise.withResolvers()
+    replies.push('offline', pending.promise, state(2, 4))
+    const reading = page.waitForRequest(request => {
+        const url = request.url()
+        return url.endsWith('/preview') && request.postDataJSON().action === 'state'
+    })
+    await button(view, 'Ответить').click()
+    await reading
+    await page.clock.fastForward(4000)
+    assert.ok(await input.isDisabled())
+    // Сервер не принял попытку и отправил прежнюю версию ещё до истечения срока.
+    pending.resolve(state(1, 1))
+    await view.getByText('Время ответа истекло').waitFor()
+    assert.ok(await input.isDisabled())
+    assert.equal(await input.inputValue(), '')
+    assert.deepEqual(calls.map(call => call.action), [
+        'start', 'attempt', 'state', 'state'
+    ])
+    await page.clock.resume()
+    await page.keyboard.press('Escape')
+    await button(dialog(page, 'Закрыть предпросмотр?'), 'Закрыть').click()
+    await close(context)
+}
+
 async function delayedState(browser) {
     const context = await open(browser)
     const { view, page, calls, replies } = context
@@ -1085,6 +1120,8 @@ try {
     console.log('PASS Firefox: скрытый таймер при возврате на вкладку')
     await delayedAttempt(browser)
     console.log('PASS Firefox: истечение времени во время отправки попытки')
+    await delayedRecovery(browser)
+    console.log('PASS Firefox: задержка state после потери попытки')
     await delayedState(browser)
     console.log('PASS Firefox: срок раздела во время чтения state и ошибка связи')
     await reviewModes(browser)

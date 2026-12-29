@@ -240,7 +240,7 @@ function readableNumericCondition(item, operator) {
 
 // API возвращает заполненную структуру даже для неполных черновиков.
 // Не открываем повреждённый ответ сервера как набор пустых полей.
-export function canEditAnswers(type, answers, version = 1) {
+export function canEditAnswers(type, answers, version) {
     const types = getQuestionTypes()
     const implicit = getDefaultOperatorByType(type)
     const labels = version === 2 ? getOperatorLabelsByType(type) : null

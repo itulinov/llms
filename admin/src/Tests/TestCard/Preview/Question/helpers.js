@@ -2,6 +2,7 @@ import {
     getQuestionTypes,
     parseAnswerNumber
 } from '../../../../Questions/answers.js'
+import { hasQuestionText } from '../../../../Questions/conditions.js'
 
 export function getDraftByType(state) {
     const types = getQuestionTypes()
@@ -27,7 +28,7 @@ export function getAnswerByType(question, draft) {
     }
 
     if (question.type === types.gap) {
-        return draft.text?.trim() ? draft : null
+        return hasQuestionText(draft.text) ? draft : null
     }
 
     if (question.type === types.match) {
@@ -48,9 +49,9 @@ export function getAnswerByType(question, draft) {
 }
 
 export function hasInput(draft) {
+    const text = hasQuestionText(draft.text)
     return Boolean(draft.option_id || draft.option_ids?.length ||
-        draft.ordered_ids || draft.pairs?.length || draft.text?.trim() ||
-        draft.value?.trim())
+        draft.ordered_ids || draft.pairs?.length || text || draft.value?.trim())
 }
 
 export function getAttemptMessageByState(state) {

@@ -46,6 +46,7 @@ export function usePreview(session) {
             return
         }
         pending.current = true
+        const sentAt = performance.now()
         setBusy(true)
         setError('')
         setPrompt(null)
@@ -71,8 +72,8 @@ export function usePreview(session) {
                 const answer = current ? getDraftByType(current) : null
                 setDraft(answer)
             }
-            const receivedAt = performance.now()
-            const timerOrigin = getTimerOrigin(response, data, receivedAt)
+            const now = performance.now()
+            const timerOrigin = getTimerOrigin(response, data, sentAt, now)
             setResponse({ ...data, timerOrigin })
         } catch (problem) {
             if (signal.aborted) {

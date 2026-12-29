@@ -18,7 +18,7 @@ export default function Attempts({ player }) {
 
     const { attempts_used, attempts_remaining, answer_locked } = state
     const number = answer_locked ? attempts_used : attempts_used + 1
-    const title = number ? 'Попытка ' + number + ' из ' + limit : ''
+    const title = 'Попытка ' + number + ' из ' + limit
     const message = getAttemptMessageByState(state)
     const blocked = disabled || answer_locked || !hasInput(draft)
 
