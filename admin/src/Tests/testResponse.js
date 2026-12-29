@@ -345,6 +345,46 @@ function getValidAnswerByType(question, answer) {
         ids.every(id => issued.delete(id))
 }
 
+function hasAttemptState(state) {
+    const {
+        answer_locked,
+        attempts_used,
+        attempts_remaining,
+        section_expired,
+        time_expired
+    } = state
+    const limit = state.question.max_attempts
+    const index = state.position - 1
+    if (section_expired !== undefined && (!Array.isArray(section_expired) ||
+        section_expired.length !== state.section_answered.length ||
+        !section_expired.every(isFlag))) {
+        return false
+    }
+    if (time_expired !== undefined && !isFlag(time_expired)) {
+        return false
+    }
+    const expired = Boolean(time_expired)
+    if (Boolean(section_expired?.[index]) !== expired ||
+        expired && answer_locked !== true) {
+        return false
+    }
+
+    if (limit === undefined || limit === 1) {
+        const validLock = answer_locked === undefined || answer_locked === expired
+        return attempts_used === undefined && attempts_remaining === undefined &&
+            validLock
+    }
+
+    const answered = attempts_used > 0
+    return isTestInteger(limit) &&
+        Number.isInteger(attempts_used) && attempts_used >= 0 &&
+        attempts_used <= limit && attempts_remaining === limit - attempts_used &&
+        answered === (state.answer !== null) &&
+        answered === state.section_answered[index] &&
+        isFlag(answer_locked) && (attempts_remaining > 0 || answer_locked) &&
+        (!answer_locked || answered || expired)
+}
+
 export function checkPreviewStart(response, record, questions) {
     const state = response?.state
     const question = state?.question
@@ -369,6 +409,7 @@ export function checkPreviewStart(response, record, questions) {
         isTestInteger(state.question_number) &&
         Number.isSafeInteger(state.answered_count) &&
         item && type === question.type && getValidOptionsByType(question) &&
+        hasAttemptState(state) &&
         (state.answer === null || getValidAnswerByType(question, state.answer))
     if (!valid) {
         throw new Error('Не удалось прочитать данные предпросмотра.')

@@ -53,6 +53,44 @@ export function hasInput(draft) {
         draft.value?.trim())
 }
 
+export function getAttemptMessageByState(state) {
+    if (!state.attempts_remaining) {
+        return 'Попытки исчерпаны.'
+    }
+
+    if (state.answer_locked) {
+        return 'Ответ изменить нельзя.'
+    }
+
+    return state.attempts_used ? 'Можно ответить ещё раз.' : ''
+}
+
+// Сравниваем сам ввод, включая незавершённое число и неполные пары.
+// Порядок выбора важен только для ранжирования.
+export function hasDraftChanges(state, draft) {
+    const saved = getDraftByType(state)
+    if (draft.ordered_ids) {
+        return draft.ordered_ids.some((id, i) => id !== saved.ordered_ids[i])
+    }
+
+    if (draft.option_ids) {
+        const selected = new Set(saved.option_ids)
+        return draft.option_ids.length !== selected.size ||
+            draft.option_ids.some(id => !selected.has(id))
+    }
+
+    if (draft.pairs) {
+        const pairs = saved.pairs ?? []
+        const entries = pairs.map(pair => [pair.left_id, pair.right_id])
+        const selected = new Map(entries)
+        return draft.pairs.length !== selected.size ||
+            draft.pairs.some(pair => selected.get(pair.left_id) !== pair.right_id)
+    }
+
+    return draft.option_id !== saved.option_id ||
+        draft.value !== saved.value || (draft.text ?? '') !== (saved.text ?? '')
+}
+
 export function toggleOption(ids, id) {
     const option_ids = ids.includes(id)
         ? ids.filter(value => value !== id)

@@ -1,6 +1,7 @@
 import React from "react"
 import Navigation from '../Navigation'
 import Timing from '../Timing'
+import Attempts from './Attempts'
 import Choice from './Choice'
 import Match from './Match'
 import Ranking from './Ranking'
@@ -27,6 +28,7 @@ export default function Question({ player }) {
     const editor = getEditorByType(question, draft, editors)
     const { Editor, rows, hint, match } = editor
     const props = { question, draft, change, match }
+    const readOnly = disabled || state.answer_locked
 
     return (
         <section className={styles.question}>
@@ -41,12 +43,13 @@ export default function Question({ player }) {
                     <p className={styles.number}>{number}</p>
                     <h2 tabIndex="-1" id={title}>{question.content}</h2>
                 </div>
-                <fieldset disabled={disabled} aria-labelledby={title}>
+                <fieldset disabled={readOnly} aria-labelledby={title}>
                     <p className={styles.hint}>{hint}</p>
                     {rows.map((row, index) => (
                         <Editor key={row.id} {...props} row={row} index={index} />
                     ))}
                 </fieldset>
+                <Attempts player={player} />
                 <Navigation player={player} />
             </div>
         </section>

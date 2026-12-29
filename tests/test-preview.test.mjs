@@ -4,6 +4,7 @@ import { createElement } from '../admin/node_modules/react/index.js'
 import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
 import {
     formatTime,
+    getAttempt,
     getNavigation,
     getRemaining,
     getTransition,
@@ -14,8 +15,10 @@ import { checkPreviewStart } from '../admin/src/Tests/testResponse.js'
 import {
     changePair,
     getAnswerByType,
+    getAttemptMessageByState,
     getDraftByType,
     getEditorByType,
+    hasDraftChanges,
     hasInput,
     moveOption,
     toggleOption
@@ -168,6 +171,143 @@ test('Ранжирование сохраняет выданный порядо�
     const editor = getEditorByType(question, restored, {})
     assert.deepEqual(editor.rows, [options[1], options[0]])
     assert.equal(getAnswerTextByType(question, answer), 'Б → А')
+})
+
+function withAttempts(data, used = 0, locked = used === 3) {
+    const { state } = data
+    return {
+        ...data,
+        state_version: data.state_version + used,
+        state: {
+            ...state,
+            question: { ...state.question, max_attempts: 3 },
+            attempts_used: used, attempts_remaining: 3 - used,
+            answer_locked: locked, answer: used ? { option_id: 'one' } : null,
+            section_answered: [used > 0], answered_count: used ? 1 : 0
+        }
+    }
+}
+
+test('Счётчики попыток, блокировка и принятый ответ согласованы', () => {
+    const record = savedTest()
+    const data = preview(record)
+    const single = { option_id: 'one' }
+    assert.throws(() => getAttempt(data, single), /недоступна/)
+    const start = withAttempts(data)
+    const retry = withAttempts(data, 1)
+    const locked = withAttempts(data, 2, true)
+    const exhausted = withAttempts(data, 3)
+    for (const response of [start, retry, locked, exhausted]) {
+        checkPreviewStart(response, record)
+    }
+    assert.equal(getAttemptMessageByState(start.state), '')
+    assert.match(getAttemptMessageByState(retry.state), /ещё раз/)
+    assert.match(getAttemptMessageByState(locked.state), /изменить нельзя/)
+    assert.match(getAttemptMessageByState(exhausted.state), /исчерпаны/)
+    assert.throws(() => getAttempt(start, null), /укажите ответ/)
+    assert.throws(() => getAttempt(locked, single), /недоступна/)
+    assert.throws(() => getAttempt(exhausted, single), /недоступна/)
+    const { state } = retry
+    for (const patch of [
+        { attempts_used: undefined }, { attempts_remaining: null },
+        { attempts_remaining: 3 }, { attempts_used: -1, attempts_remaining: 4 },
+        { attempts_used: 1.5, attempts_remaining: 1.5 },
+        { attempts_used: 4, attempts_remaining: -1, answer_locked: true },
+        { answer_locked: 1 }, { answer_locked: undefined }, { answer: null },
+        { section_answered: [false] }, { section_expired: [] },
+        { section_expired: ['нет'] }, { time_expired: 'нет' },
+        { time_expired: true, section_expired: [true] },
+        { question: data.state.question },
+        { question: { ...state.question, max_attempts: 2147483648 } },
+        { ...start.state, answer_locked: true },
+        { ...exhausted.state, answer_locked: false }
+    ]) {
+        const invalid = { ...retry, state: { ...state, ...patch } }
+        assert.throws(() => checkPreviewStart(invalid, record), /предпросмотра/)
+    }
+})
+
+test('Правки сравниваются с выданным порядком и последним ответом', () => {
+    const { preview: examples } = readmeExamples()
+    for (const [type, answer] of Object.entries(examples.answers)) {
+        const state = { question: { type, options }, answer }
+        const draft = getDraftByType(state)
+        assert.equal(hasDraftChanges(state, draft), false, type)
+        const empty = { ...state, answer: null }
+        const initial = getDraftByType(empty)
+        assert.equal(hasDraftChanges(empty, initial), false, type)
+        assert.equal(hasDraftChanges(empty, draft), true, type)
+    }
+    const multi = { question: {}, answer: { option_ids: ['a', 'b'] } }
+    assert.equal(hasDraftChanges(multi, { option_ids: ['b', 'a'] }), false)
+    assert.equal(hasDraftChanges(multi, { option_ids: ['b', 'c'] }), true)
+    const pairs = [
+        { left_id: 'x', right_id: 'a' }, { left_id: 'y', right_id: 'b' }
+    ]
+    const match = { question: {}, answer: { pairs } }
+    assert.equal(hasDraftChanges(match, { pairs: pairs.toReversed() }), false)
+    assert.ok(hasDraftChanges(match, changePair(pairs, 'x', '')))
+    const numeric = { question: { type: 'numerical_fill_in_blank' } }
+    assert.ok(hasDraftChanges(numeric, { value: '-' }))
+    const order = { question: { type: 'order', options } }
+    assert.ok(hasDraftChanges(order, { ordered_ids: ['b', 'a'] }))
+})
+
+test('Отдельная отправка сохраняет ответ при переходе и завершении', () => {
+    const data = preview(savedTest())
+    const initial = withAttempts(data)
+    const draft = { option_id: 'two' }
+    const { preview_id, state_version } = initial
+    const item_id = initial.state.question.item_id
+    const current = { preview_id, state_version, item_id }
+    assert.deepEqual(getAttempt(initial, draft), {
+        ...current, action: 'attempt', answer: draft
+    })
+    const jump = getTransition(initial, draft, 2, true)
+    assert.match(jump.prompt.message, /потеряны/)
+    assert.deepEqual(jump.body, {
+        ...current, action: 'move', position: 2, answer: null
+    })
+    const skip = getTransition(initial, null, null, true)
+    assert.match(skip.prompt.message, /потеряны.*без ответа — 1/)
+    assert.deepEqual(skip.body, {
+        ...current, action: 'move', next_section: true, answer: null
+    })
+    const accepted = withAttempts(data, 1)
+    assert.equal(getTransition(accepted, null, null).prompt, undefined)
+    Object.assign(accepted.state, { section_number: 2, answered_count: 2 })
+    const last = getTransition(accepted, draft, null, true)
+    assert.match(last.prompt.message, /потеряны/)
+    assert.doesNotMatch(last.prompt.message, /без ответа/)
+    assert.deepEqual(last.body, {
+        preview_id, state_version: 2, item_id, action: 'finish', answer: null
+    })
+    assert.equal(getTransition(accepted, null, null).prompt, undefined)
+})
+
+test('Запрет пропуска учитывает принятые попытки и истёкшие позиции', () => {
+    const data = withAttempts(preview(savedTest()))
+    const { state } = data
+    state.navigation = { mode: 'free', allow_skip: false, allow_back: true }
+    state.section_answered = [false, false, false]
+    state.section_expired = [true, false, false]
+    state.position = 2
+    const draft = getNavigation(state, true)
+    assert.ok(draft.blocked && draft.positions.every(row => row.disabled))
+    assert.ok(!draft.canSkip && !draft.canAdvance && !draft.canFinish)
+    state.section_answered[1] = true
+    const retry = getNavigation(state, false)
+    assert.equal(retry.canAdvance, true)
+    const disabled = retry.positions.map(row => row.disabled)
+    assert.deepEqual(disabled, [false, true, false])
+    state.section_answered = [false, false, true]
+    state.section_expired[1] = true
+    state.time_expired = true
+    state.answer_locked = true
+    const after = getNavigation(state, false)
+    assert.ok(after.canFinish && after.canAdvance && !after.blocked)
+    assert.ok(after.positions[0].timedOut && !after.positions[0].answered)
+    assert.equal(getTransition(data, { option_id: 'two' }, 3).body.answer, null)
 })
 
 test('Свободное перемещение не обходит запрет пропуска и возврата', () => {
@@ -379,13 +519,39 @@ test('Обрыв, конфликт и неверный ответ приводя
     assert.deepEqual(calls, [body])
 })
 
+test('Сбой attempt вызывает чтение состояния без повтора попытки', async t => {
+    const { previous, session, calls, replies } = setup(t)
+    const initial = withAttempts(previous)
+    const accepted = withAttempts(previous, 1)
+    const body = getAttempt(initial, accepted.state.answer)
+    const state = { action: 'state', preview_id: previous.preview_id }
+    const stale = { ...initial, state_version: 2 }
+    const broken = { ...accepted.state, attempts_remaining: 3 }
+    for (const response of [
+        new TypeError(), Response.json({}, { status: 409 }),
+        Response.json(stale), Response.json({ ...accepted, state: broken })
+    ]) {
+        replies.push(response, Response.json(accepted))
+        assert.deepEqual(await submitPreview(session, initial, body), accepted)
+        assert.deepEqual(calls.splice(0), [body, state])
+    }
+    replies.push(Response.json(accepted))
+    assert.deepEqual(await submitPreview(session, initial, body), accepted)
+    assert.deepEqual(calls, [body])
+})
+
 test('Истечение сессии, отказ и ошибки ввода не повторяют запрос', async t => {
     const { previous, session, calls, replies, controller } = setup(t)
     const { body } = getTransition(previous, null, null)
+    const initial = withAttempts(previous)
+    const attempt = getAttempt(initial, { option_id: 'two' })
     for (const status of [400, 401, 403, 410, 413]) {
-        replies.push(Response.json({}, { status }))
-        await assert.rejects(submitPreview(session, previous, body), { status })
-        assert.deepEqual(calls.splice(0), [body])
+        for (const [before, action] of [[previous, body], [initial, attempt]]) {
+            replies.push(Response.json({}, { status }))
+            const sent = submitPreview(session, before, action)
+            await assert.rejects(sent, { status })
+            assert.deepEqual(calls.splice(0), [action])
+        }
     }
     replies.push(Response.json(previous))
     assert.deepEqual(await readPreview(session, previous), previous)

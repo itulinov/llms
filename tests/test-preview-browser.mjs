@@ -170,6 +170,40 @@ function step(context, version, index, answers = [], extra = {}) {
     }
 }
 
+function attemptStep(context, version, index, answers, used = 0, locked = false) {
+    const question = { ...issued(context.record, index), max_attempts: 2 }
+    return step(context, version, index, answers, {
+        question, attempts_used: used, attempts_remaining: 2 - used,
+        answer_locked: locked
+    })
+}
+
+async function submitAttempt(context, next, double = false) {
+    const { view, replies, calls } = context
+    const { question, answer, attempts_remaining, answer_locked } = next.state
+    const before = calls.length
+    replies.push(next)
+    const submit = button(view, 'Ответить')
+    if (double) {
+        await submit.dblclick()
+    } else {
+        await submit.click()
+    }
+    await view.getByText('Осталось попыток — ' + attempts_remaining).waitFor()
+    assert.deepEqual(calls.slice(before), [{
+        action: 'attempt', preview_id: next.preview_id,
+        state_version: next.state_version - 1, item_id: question.item_id, answer
+    }])
+    assert.equal(await submit.isDisabled(), answer_locked)
+    const fields = view.locator('fieldset')
+    const disabled = await fields.evaluate(node => node.disabled)
+    assert.equal(disabled, answer_locked)
+    if (answer_locked) {
+        const controls = 'fieldset :is(input, select, textarea, button):enabled'
+        assert.equal(await view.locator(controls).count(), 0, question.type)
+    }
+}
+
 async function fit(view) {
     const fits = await view.evaluate(node => {
         return node.scrollWidth <= node.clientWidth &&
@@ -332,6 +366,221 @@ async function walkthrough(browser) {
     assert.deepEqual(calls.at(-1), {
         action: 'close', preview_id: 'second', state_version: 1
     })
+}
+
+async function attemptEditors(browser) {
+    const context = await open(browser)
+    const { view, page, calls } = context
+    const submit = button(view, 'Ответить')
+    const choices = view.getByRole('checkbox')
+    const input = view.getByRole('textbox')
+    const alert = view.getByRole('alert')
+    const editors = [
+        () => view.getByRole('radio').first().check(),
+        async () => {
+            await choices.first().check()
+            await choices.last().check()
+        },
+        () => input.fill(gap.text),
+        async () => {
+            await input.fill('0.0000001')
+            await submit.click()
+            await alert.filter({ hasText: /6 знаков/ }).waitFor()
+            await input.fill('0,5')
+        },
+        async () => {
+            await view.getByRole('combobox', { name: 'Три' }).selectOption('m')
+            await submit.click()
+            await alert.filter({ hasText: /все пары/ }).waitFor()
+            await view.getByRole('combobox', { name: 'Семь' }).selectOption('n')
+        },
+        () => button(view, 'Переместить вверх «Пять»').click()
+    ]
+    const expected = [single, multiple, gap, number, match, order]
+    const answers = []
+    let version = 1
+    let current = attemptStep(context, version, 0, answers)
+    await go(context, 'Начать', current)
+    await page.setViewportSize({ width: 340, height: 640 })
+    for (const [index, edit] of editors.entries()) {
+        await view.getByText('Попытка 1 из 2').waitFor()
+        await view.getByText('Осталось попыток — 2').waitFor()
+        assert.equal(await submit.isDisabled(), index !== 5)
+        await edit()
+        assert.equal(calls.length, version)
+        await fit(view)
+        answers.push(expected[index])
+        const locked = attemptStep(context, ++version, index, answers, 1, true)
+        await submitAttempt(context, locked)
+        await view.getByText('Ответ изменить нельзя.').waitFor()
+        await view.getByText('Отвечено ' + answers.length + ' из 6').waitFor()
+        assert.ok(!await button(view, 'Пропустить').isVisible())
+        assert.doesNotMatch(await view.innerText(), /Верно|Неверно|Правильный/)
+        const item_id = current.state.question.item_id
+        const finish = index === 5
+        const label = finish ? 'Завершить тест' : 'Завершить раздел'
+        const action = index % 3 === 2 ? label : 'Далее'
+        const result = { completion_message: 'Готово' }
+        version++
+        current = finish
+            ? { ...response(version), result }
+            : attemptStep(context, version, index + 1, answers)
+        const sent = await go(context, action, current)
+        assert.equal(sent.action, finish ? 'finish' : 'move')
+        assert.equal(sent.state_version, version - 1)
+        assert.equal(sent.item_id, item_id)
+        assert.equal(sent.answer, null)
+    }
+    await button(view, 'Закрыть').click()
+    await close(context)
+}
+
+async function attemptLimits(browser) {
+    const context = await open(browser)
+    const { view, page, calls } = context
+    const navigation = { ...nav, allow_skip: false, allow_back: false }
+    const first = attemptStep(context, 1, 0, [])
+    first.state.navigation = navigation
+    await go(context, 'Начать', first)
+    const radios = view.getByRole('radio')
+    const next = button(view, 'Далее')
+    const second = button(view, 'Позиция 2, без ответа')
+    await radios.last().check()
+    assert.ok(await next.isDisabled() && await second.isDisabled())
+    assert.ok(!await button(view, 'Пропустить').isVisible())
+    assert.ok(!await button(view, 'Завершить раздел').isVisible())
+    const retry = attemptStep(context, 2, 0, [{ option_id: 'c' }], 1)
+    retry.state.navigation = navigation
+    await submitAttempt(context, retry, true)
+    await view.getByText('Попытка 2 из 2').waitFor()
+    await view.getByText('Можно ответить ещё раз.').waitFor()
+    assert.ok(await next.isEnabled() && await second.isEnabled())
+    assert.ok(await button(view, 'Позиция 3, без ответа').isDisabled())
+    await radios.nth(1).check()
+    const answers = [{ option_id: 'b' }]
+    const exhausted = attemptStep(context, 3, 0, answers, 2, true)
+    exhausted.state.navigation = navigation
+    await submitAttempt(context, exhausted)
+    await view.getByText('Попытки исчерпаны.').waitFor()
+    await view.getByText('Отвечено 1 из 6').waitFor()
+    assert.ok(await radios.nth(1).isChecked())
+    const moved = step(context, 4, 1, answers, { navigation })
+    const sent = await go(context, 'Далее', moved)
+    assert.equal(sent.answer, null)
+    assert.ok(!await button(view, 'Ответить').isVisible())
+    await view.getByRole('checkbox').first().check()
+    assert.ok(!await button(view, 'Назад').isVisible())
+    assert.ok(await button(view, 'Позиция 1, есть ответ').isDisabled())
+    assert.equal(calls.length, 4)
+    await page.keyboard.press('Escape')
+    await button(dialog(page, 'Закрыть предпросмотр?'), 'Закрыть').click()
+    await close(context)
+}
+
+async function attemptNavigation(browser) {
+    const context = await open(browser)
+    const { view, page, calls, replies } = context
+    const first = attemptStep(context, 1, 0, [])
+    await go(context, 'Начать', first)
+    const radio = view.getByRole('radio').first()
+    await radio.check()
+    assert.ok(await button(view, 'Далее').isDisabled())
+    const prompt = dialog(page, 'Перейти без отправки ответа?')
+    await button(view, 'Пропустить').click()
+    await prompt.getByText(/изменения ответа будут потеряны/).waitFor()
+    await button(prompt, 'Отмена').click()
+    assert.ok(await radio.isChecked())
+    assert.equal(calls.length, 1)
+    await button(view, 'Позиция 2, без ответа').click()
+    replies.push(attemptStep(context, 2, 1, []))
+    await button(prompt, 'Перейти').click()
+    await view.getByText('Чётные числа').waitFor()
+    assert.deepEqual(calls.at(-1), {
+        preview_id: 'first', state_version: 1, action: 'move', position: 2,
+        item_id: first.state.question.item_id, answer: null
+    })
+    const skip = await go(context, 'Пропустить', attemptStep(context, 3, 2, []))
+    assert.equal(skip.answer, null)
+    await view.getByText('Отвечено 0 из 6').waitFor()
+    const input = view.getByRole('textbox')
+    const answers = [null, null, gap]
+    await input.fill(gap.text)
+    await submitAttempt(context, attemptStep(context, 4, 2, answers, 1))
+    await input.fill('Не отправлено')
+    await button(view, 'Завершить раздел').click()
+    const end = dialog(page, 'Завершить раздел?')
+    await end.getByText(/потеряны.*без ответа — 2/).waitFor()
+    await page.keyboard.press('Escape')
+    await end.waitFor({ state: 'hidden' })
+    assert.equal(await input.inputValue(), 'Не отправлено')
+    await button(view, 'Позиция 1, без ответа').click()
+    replies.push(attemptStep(context, 5, 0, answers))
+    await button(prompt, 'Перейти').click()
+    await view.getByText('Попытка 1 из 2').waitFor()
+    assert.ok(!await radio.isChecked())
+    assert.equal(calls.at(-1).answer, null)
+    const back = attemptStep(context, 6, 2, answers, 1)
+    await go(context, 'Позиция 3, есть ответ', back)
+    await view.getByText('Попытка 2 из 2').waitFor()
+    assert.equal(await input.inputValue(), gap.text)
+    assert.ok(await input.isEditable())
+    const sent = await go(context, 'Назад', attemptStep(context, 7, 1, answers))
+    assert.equal(sent.answer, null)
+    assert.equal(calls.length, 7)
+    await page.keyboard.press('Escape')
+    await button(dialog(page, 'Закрыть предпросмотр?'), 'Закрыть').click()
+    await close(context)
+}
+
+async function attemptRecovery(browser) {
+    const context = await open(browser)
+    const { view, page, calls, replies } = context
+    const first = attemptStep(context, 1, 3, [])
+    await go(context, 'Начать', first)
+    const input = view.getByRole('textbox')
+    const submit = button(view, 'Ответить')
+    const alert = view.getByRole('alert')
+    await input.fill('0,5')
+    replies.push({ status: 400, json: { message: 'Исправьте ответ' } })
+    await submit.click()
+    await alert.filter({ hasText: /Исправьте ответ/ }).waitFor()
+    replies.push({ status: 413, body: '' })
+    await submit.click()
+    await alert.filter({ hasText: /Размер запроса/ }).waitFor()
+    const conflict = {
+        status: 409, json: { error: 'test_preview_state_conflict' }
+    }
+    replies.push(conflict, attemptStep(context, 2, 3, []))
+    await submit.click()
+    await alert.filter({ hasText: /не выполнен/ }).waitFor()
+    assert.equal(await input.inputValue(), '0,5')
+    await view.getByText('Попытка 1 из 2').waitFor()
+    const answers = [null, null, null, number]
+    replies.push('offline', attemptStep(context, 3, 3, answers, 1))
+    await submit.click()
+    await view.getByText('Попытка 2 из 2').waitFor()
+    assert.ok(await input.isEditable())
+    assert.equal(calls.at(-2).state_version, 2)
+    assert.deepEqual(calls.at(-2).answer, number)
+    await input.fill('0')
+    replies.push('offline', 'offline')
+    await submit.click()
+    await alert.filter({ hasText: /соединение/ }).waitFor()
+    assert.ok(await submit.isDisabled() && await input.isDisabled())
+    answers[3] = { value: 0 }
+    replies.push(attemptStep(context, 4, 3, answers, 2, true))
+    await button(view, 'Обновить состояние').click()
+    await view.getByText('Попытки исчерпаны.').waitFor()
+    assert.ok(await submit.isDisabled() && await input.isDisabled())
+    assert.equal(await input.inputValue(), '0')
+    assert.ok(await button(view, 'Далее').isEnabled())
+    assert.deepEqual(calls.map(call => call.action), [
+        'start', 'attempt', 'attempt', 'attempt', 'state',
+        'attempt', 'state', 'attempt', 'state', 'state'
+    ])
+    await page.keyboard.press('Escape')
+    await button(dialog(page, 'Закрыть предпросмотр?'), 'Закрыть').click()
+    await close(context)
 }
 
 async function largeMatch(browser) {
@@ -503,6 +752,14 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 let browser
 try {
     browser = await firefox.launch()
+    await attemptEditors(browser)
+    console.log('PASS Firefox: отправка и блокировка всех шести редакторов')
+    await attemptLimits(browser)
+    console.log('PASS Firefox: двойное нажатие, лимит попыток и запрет перехода')
+    await attemptNavigation(browser)
+    console.log('PASS Firefox: пропуск, потеря правок и возврат к попытке')
+    await attemptRecovery(browser)
+    console.log('PASS Firefox: конфликт и обрыв без повторной отправки попытки')
     await largeMatch(browser)
     console.log('PASS Firefox: большой список пар, фокус и повторный выбор')
     await skips(browser)

@@ -7,15 +7,15 @@ import styles from './Navigation.module.css'
 
 export default function Navigation({ player }) {
     const { state, draft, move, disabled } = player
-    const answered = hasInput(draft)
-    const nav = getNavigation(state, answered)
+    const input = hasInput(draft)
+    const nav = getNavigation(state, input)
     const { back, next, label, positions } = nav
     const blocked = disabled || nav.blocked
-    const hideSkip = !nav.allow_skip
+    const hideSkip = !nav.canSkip
     const hideBack = !back
     const hideNext = !next
     const hideFinish = !nav.canFinish
-    const noAnswer = disabled || !answered
+    const noAnswer = disabled || !nav.canAdvance
     const finishStyle = next ? styles.secondary : styles.primary
     const previous = () => move(back)
     const forward = () => move(next)

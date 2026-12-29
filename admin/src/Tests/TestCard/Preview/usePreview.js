@@ -1,7 +1,17 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { closePreview } from '../../publication.js'
-import { getTransition, readPreview, submitPreview } from '../../preview.js'
-import { getAnswerByType, getDraftByType } from './Question/helpers.js'
+import {
+    getAttempt,
+    getTransition,
+    readPreview,
+    savesOnMove,
+    submitPreview
+} from '../../preview.js'
+import {
+    getAnswerByType,
+    getDraftByType,
+    hasDraftChanges
+} from './Question/helpers.js'
 
 export function usePreview(session) {
     const { path, signal, start, done, fail } = session
@@ -46,11 +56,16 @@ export function usePreview(session) {
                 return
             }
             setRetry(false)
-            // При неподтверждённом переходе оставляем ввод пользователя.
-            if (state && data.state_version === response.state_version) {
-                setError('Переход не выполнен. Проверьте ответ и повторите.')
+            // Версию мог изменить таймер другого вопроса. Если попытку
+            // не приняли, оставляем ввод до явной повторной отправки.
+            const current = data.state
+            const unchanged = state && item === current?.question.item_id &&
+                state.attempts_used === current.attempts_used &&
+                state.answer_locked === current.answer_locked
+            if (unchanged) {
+                setError('Действие не выполнено. Проверьте ответ и повторите.')
             } else {
-                const answer = data.state ? getDraftByType(data.state) : null
+                const answer = current ? getDraftByType(current) : null
                 setDraft(answer)
             }
             const receivedAt = performance.now()
@@ -100,10 +115,23 @@ export function usePreview(session) {
         setDraft(answer)
     }
 
+    function attempt() {
+        try {
+            const answer = getAnswerByType(state.question, draft)
+            const body = getAttempt(response, answer)
+            return request(() => submitPreview(session, response, body))
+        } catch (problem) {
+            setError(problem.message)
+        }
+    }
+
     function move(position, skip = false) {
         try {
-            const answer = skip ? null : getAnswerByType(state.question, draft)
-            const next = getTransition(response, answer, position)
+            const save = !skip && savesOnMove(state)
+            const answer = save ? getAnswerByType(state.question, draft) : null
+            const discard = !save && !state.answer_locked &&
+                hasDraftChanges(state, draft)
+            const next = getTransition(response, answer, position, discard)
             const submit = () => submitPreview(session, response, next.body)
             const execute = () => request(submit)
             if (next.prompt) {
@@ -154,6 +182,6 @@ export function usePreview(session) {
     const disabled = busy || retry
     return {
         dialog, response, state, result, draft, prompt, busy, disabled, retry,
-        error, begin, change, move, refresh, dismiss
+        error, begin, change, attempt, move, refresh, dismiss
     }
 }
