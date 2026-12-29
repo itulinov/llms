@@ -551,6 +551,20 @@ test('Сроки других позиций действуют только в 
     assert.deepEqual(getOtherDeadlines(third, { result: {} }), [])
 })
 
+test('Задержка запуска учитывается до первой сверки с сервером', () => {
+    const first = preview(savedTest())
+    first.question_deadline = '2026-12-29T10:00:02Z'
+    for (const previous of [null, { result: {} }]) {
+        first.timerOrigin = getTimerOrigin(previous, first, 1000, 4000)
+        assert.ok(getRemaining(first, 4000 - first.timerOrigin).expired)
+        // Если запуск задержала подготовка снимка, сервер ещё разрешает ввод.
+        const actual = { ...first, server_time: '2026-12-29T10:00:00.500Z' }
+        const origin = getTimerOrigin(first, actual, 4000, 4100)
+        assert.equal(getRemaining(actual, 5599 - origin).expired, false)
+        assert.equal(getRemaining(actual, 5600 - origin).expired, true)
+    }
+})
+
 test('Запоздавший ответ не продлевает индивидуальный срок', () => {
     const first = preview(savedTest())
     first.question_deadline = '2026-12-29T10:00:03Z'

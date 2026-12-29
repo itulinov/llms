@@ -6,13 +6,16 @@ export function useTimer(response, refresh, disabled) {
     const expire = useEffectEvent(refresh)
 
     useLayoutEffect(() => {
-        const { test_deadline, section_deadline, question_deadline } = response
+        const { otherDeadlines, ...current } = response
+        const { test_deadline, section_deadline, question_deadline } = current
         const question = response.state.time_expired ? null : question_deadline
         const deadlines = [test_deadline, section_deadline, question]
         const active = deadlines.filter(Boolean)
         const start = Date.parse(response.server_time)
         const limits = active.map(end => Date.parse(end) - start)
-        const other = response.otherDeadlines?.[0]?.deadline
+        // Пока ждём state по другой позиции, продолжаем отсчёт для
+        // текущего вопроса, раздела и теста без параллельных запросов.
+        const other = !disabled && otherDeadlines?.[0]?.deadline
         const refreshAt = other ? Date.parse(other) - start : Infinity
         let timer
 
@@ -24,13 +27,12 @@ export function useTimer(response, refresh, disabled) {
         function tick() {
             clearTimeout(timer)
             const elapsed = performance.now() - response.timerOrigin
-            const next = getRemaining(response, elapsed)
+            const next = getRemaining(current, elapsed)
             setRemaining(next)
-            if (next.expired || (!limits.length && !other)) {
+            const refreshDue = next.expired || elapsed >= refreshAt
+            if (refreshDue || (!limits.length && !other)) {
                 stop()
-                // Пока идёт запрос, поля уже заблокированы. После ответа
-                // проверим сроки снова, не запуская параллельный state.
-                if (next.expired && !disabled) {
+                if (refreshDue && !disabled) {
                     expire()
                 }
                 return

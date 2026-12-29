@@ -193,8 +193,16 @@ export function getOtherDeadlines(previous, response) {
 // Сверяем часы заново, если сервер не подтвердил уже наступивший при
 // отправке запроса тайм-аут. Иначе тот же срок запустит ещё один запрос.
 export function getTimerOrigin(previous, response, sentAt, receivedAt) {
-    if (!previous?.state || !response.state) {
+    if (!response.state) {
         return receivedAt
+    }
+
+    // Время подготовки снимка не входит в лимит. Используем самый ранний
+    // возможный старт только для немедленной сверки state, если за время
+    // запроса уже мог истечь срок вопроса, раздела или теста.
+    if (!previous?.state) {
+        const earliest = getRemaining(response, receivedAt - sentAt)
+        return earliest.expired ? sentAt : receivedAt
     }
 
     const sameVersion = previous.state_version === response.state_version

@@ -1,12 +1,9 @@
 import React from "react"
 import { formatTime } from '../../../preview'
-import { useTimer } from './useTimer'
 import styles from './Timing.module.css'
 
-export default function Timing({ player }) {
-    const { response, refresh, disabled } = player
-    const remaining = useTimer(response, refresh, disabled)
-    if (!response.state.display.show_timer) {
+export default function Timing({ remaining, display }) {
+    if (!display.show_timer) {
         return null
     }
     const test = formatTime(remaining.test)

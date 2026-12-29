@@ -1,6 +1,7 @@
 import React from "react"
 import Navigation from '../Navigation'
 import Timing from '../Timing'
+import { useTimer } from '../Timing/useTimer'
 import Attempts from './Attempts'
 import Choice from './Choice'
 import Hint from './Hint'
@@ -12,7 +13,7 @@ import { getEditorByType } from './helpers'
 import styles from './Question.module.css'
 
 export default function Question({ player }) {
-    const { state, draft, change, disabled } = player
+    const { state, draft, change, editorDisabled } = player
     const { question, display } = state
     const instructions = state.section_instructions
     const title = React.useId()
@@ -24,13 +25,14 @@ export default function Question({ player }) {
     const editor = getEditorByType(question, draft, editors)
     const { Editor, rows, hint, match } = editor
     const props = { question, draft, change, match }
-    const readOnly = disabled || state.answer_locked
+    const remaining = useTimer(player.response, player.refresh, player.disabled)
+    const readOnly = editorDisabled || state.answer_locked || remaining.expired
 
     return (
         <section className={styles.question}>
             <div className={styles.summary}>
                 <Progress state={state} />
-                <Timing player={player} />
+                <Timing remaining={remaining} display={display} />
             </div>
             <div className={styles.panel}>
                 <p className={styles.name}>{name}</p>
