@@ -220,6 +220,9 @@ func (a *lockedAssignment) load(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return err
 	}
+	if a.availableFrom != nil && r.startedAt.Before(*a.availableFrom) {
+		return errAttemptData
+	}
 	a.active, err = r.restore(snapshot, a.timeLimitSeconds, a.effectiveDueAt)
 	if err != nil {
 		return err

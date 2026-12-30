@@ -301,16 +301,25 @@ func (r *attemptRecord) restoreSection(a *testAttempt, rows []attemptQuestionRec
 	}
 	nav := a.variant.sections[i].navigation
 	for j := range rows {
-		// Без возврата текущая позиция не может предшествовать уже открытому вопросу.
-		if active && !nav.AllowBack && j > a.position && rows[j].startedAt != nil {
+		row := &rows[j]
+		if !row.restoreQuestion(a, j, end, r.lastActivityAt, completed) {
 			return false
+		}
+		if active && row.startedAt != nil {
+			// При лимите 1 ответ сохраняется только при уходе с вопроса.
+			// Увидеть такой ответ на текущей позиции можно лишь после возврата.
+			if !nav.AllowBack && (j > a.position || j == a.position && row.maxAttempts == 1 && row.answer != nil) {
+				return false
+			}
+			// Запрет пропуска действует и при движении назад. Фоновое
+			// истечение таймера после последнего действия не разрешает этот переход.
+			if !nav.AllowSkip && j != a.position && !row.canLeaveWithoutSkip(r.lastActivityAt) {
+				return false
+			}
 		}
 		// При сдаче без пропусков правило действует на весь раздел, в том
 		// числе на последний вопрос. Тайм-аут не требует сдачи раздела.
-		if !nav.AllowSkip && part.reason == attemptSubmitted && rows[j].answer == nil && !rows[j].expired {
-			return false
-		}
-		if !rows[j].restoreQuestion(a, j, end, r.lastActivityAt, completed) {
+		if !nav.AllowSkip && part.reason == attemptSubmitted && !row.canLeaveWithoutSkip(part.finishedAt) {
 			return false
 		}
 	}
@@ -352,12 +361,22 @@ func validQuestionOpenings(rows []attemptQuestionRecord, nav testNavigation) boo
 		if !nav.AllowBack && prev.answeredAt != nil && prev.answeredAt.After(*start) {
 			return false
 		}
-		if !nav.AllowSkip && prev.answer == nil && (!prev.expired || prev.deadline.After(*start)) {
+		if !nav.AllowSkip && !prev.canLeaveWithoutSkip(*start) {
 			return false
 		}
 		last = j
 	}
 	return true
+}
+
+// После restoreQuestion известны срок истёкшего вопроса и время принятого
+// ответа. Только при одной расходуемой отправке answeredAt однозначно задаёт
+// время первой отправки. При возврате более поздний ответ мог заменить первый.
+func (r *attemptQuestionRecord) canLeaveWithoutSkip(at time.Time) bool {
+	if r.answer == nil {
+		return r.expired && !r.deadline.After(at)
+	}
+	return r.attemptsUsed != 1 || !r.answeredAt.After(at)
 }
 
 func (r *attemptQuestionRecord) unopened() bool {

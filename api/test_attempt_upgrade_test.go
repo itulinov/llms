@@ -124,6 +124,39 @@ func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		WHERE id=$1`, active); err != nil {
 		t.Fatal(err)
 	}
+	// При лимите 1 записать ответ на текущий вопрос можно только покинув его.
+	if _, err := pool.Exec(ctx, `UPDATE test_assignment_answers SET
+		answer=jsonb_build_object('schema_version',1,'option_id',data#>>'{option_ids,0}'),
+		answered_at=started_at+interval '5 seconds', is_correct=false, score=0
+		WHERE assignment_id=$1 AND position=2`, active); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := migrateAttempts(ctx, pool, string(sql)); applied || err == nil || err.Error() != invalidActive013+active {
+		t.Fatalf("повторный показ вопроса с однократным ответом остался без диагностики UUID: %v", err)
+	}
+	checkTimeoutRows(t, ctx, pool, `SELECT to_regclass('test_assignment_attempts') IS NULL
+		AND NOT EXISTS (SELECT FROM public.schema_migrations)
+		AND answer->>'option_id'=data#>>'{option_ids,0}' AND NOT is_correct AND score=0
+		FROM test_assignment_answers WHERE assignment_id=$1 AND position=2`, active)
+	if _, err := pool.Exec(ctx, `UPDATE test_assignment_answers SET
+		answer=NULL, answered_at=NULL, is_correct=NULL, score=NULL
+		WHERE assignment_id=$1 AND position=2`, active); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE test_assignments SET available_from=started_at+interval '30 minutes'
+		WHERE id=$1`, active); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := migrateAttempts(ctx, pool, string(sql)); applied || err == nil || err.Error() != invalidActive013+active {
+		t.Fatalf("запуск до открытия назначения остался без диагностики UUID: %v", err)
+	}
+	checkTimeoutRows(t, ctx, pool, `SELECT to_regclass('test_assignment_attempts') IS NULL
+		AND NOT EXISTS (SELECT FROM public.schema_migrations) AND available_from=started_at+interval '30 minutes'
+		FROM test_assignments WHERE id=$1`, active)
+	// В момент открытия назначения запуск уже разрешён.
+	if _, err := pool.Exec(ctx, `UPDATE test_assignments SET available_from=started_at WHERE id=$1`, active); err != nil {
+		t.Fatal(err)
+	}
 	for _, first := range []bool{true, false} {
 		if applied, err := migrateAttempts(ctx, pool, string(sql)); err != nil || applied != first {
 			t.Fatalf("применение 013 (первое = %t): %v", first, err)

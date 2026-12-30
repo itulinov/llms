@@ -236,6 +236,55 @@ func TestAttemptRestoreBackNavigation(t *testing.T) {
 	}
 }
 
+func TestAttemptRestoreBackWithoutSkip(t *testing.T) {
+	s := storedSnapshot(t, 2)
+	s.Test.Data.Navigation = testNavigation{Mode: "sequential", AllowBack: true}
+	s.Sections[0].Data.Navigation = testNavigationOverrides{}
+	s.Sections[0].Items[0].Question.Data.Settings.MaxAttempts = 2
+	seconds := 5
+	s.Sections[0].Items[1].Question.Data.Settings.TimeLimitSeconds = &seconds
+	v, _ := storedVariant(t, s)
+	now := attemptStartTime
+	a := newTestAttempt(v, now, s.Test.TimeLimitSeconds, nil)
+	step := func(cmd attemptCommand) {
+		t.Helper()
+		cmd.itemID = a.variant.sections[a.section].items[a.position].source.ID
+		if problem := a.submit(cmd, now); problem != nil {
+			t.Fatal(problem)
+		}
+		a.issueQuestion(now)
+		a = roundTripAttempt(t, a, now, nil, nil)
+	}
+	reject := func(reason string, change func(*attemptRecord)) {
+		t.Helper()
+		r, err := a.record(now, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(r)
+		if _, err := r.restore(s, nil, nil); err != errAttemptData {
+			t.Errorf("восстановлен недопустимый переход (%s): %v", reason, err)
+		}
+	}
+	a.issueQuestion(now)
+	step(answerStep(wrongChoice))
+	step(moveStep(2, "null"))
+	reject("возврат без ответа на второй вопрос", func(r *attemptRecord) {
+		r.currentPosition = 1
+	})
+
+	now = now.Add(5 * time.Second)
+	a.advance(now)
+	step(moveStep(1, "null"))
+	reject("таймер истёк уже после возврата", func(r *attemptRecord) {
+		r.lastActivityAt = now.Add(-time.Microsecond)
+	})
+	step(answerStep(rightChoice))
+	reject("единственная отправка первого ответа после открытия второго вопроса", func(r *attemptRecord) {
+		r.questions[0].attemptsUsed = 1
+	})
+}
+
 func TestAttemptRestoreOpeningOrder(t *testing.T) {
 	s := storedSnapshot(t, 2)
 	s.Test.Data.Navigation = testNavigation{Mode: "free", AllowBack: true, AllowSkip: true}
