@@ -442,6 +442,18 @@ func TestPreviewPreparationTime(t *testing.T) {
 func TestPreviewAssignmentRequests(t *testing.T) {
 	f := newAssignmentFixture(t)
 	out := f.ok(t, previewStart)
+	// Команды постоянного прохождения и предпросмотр используют общий
+	// движок, но ключи журнала и редакция назначения в HTTP не принимаются.
+	for _, body := range []string{previewStart, previewState(out.PreviewID), previewSubmit(out, "finish", wrongChoice)} {
+		for _, field := range []string{"assignment_id", "attempt_id", "request_id", "expected_revision"} {
+			value := `"` + answerID1 + `"`
+			if field == "expected_revision" {
+				value = "1"
+			}
+			request := strings.TrimSuffix(body, "}") + `,"` + field + `":` + value + `}`
+			checkQuestionHTTPError(t, f.post(request), 400, "test_validation_failed", field)
+		}
+	}
 	for _, action := range []string{"next_attempt", "advance_wait", "finalize"} {
 		command := previewAction(out, action)
 		prefix := fmt.Sprintf(`{"action":%q`, action)
