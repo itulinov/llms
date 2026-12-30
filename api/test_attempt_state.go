@@ -46,10 +46,8 @@ func (a *lockedAssignment) fillReceipt(out *assignmentReceipt) {
 	part := active.currentSection()
 	out.testDeadline, out.sectionDeadline = active.testDeadline, part.deadline
 	// Подтверждение само по себе не открывает новый вопрос после смены раздела.
-	if q, issued := active.currentQuestion(); issued {
-		state := stateForPlayer(active.variant, active.answers, active.section, active.position)
-		state.setQuestionTimers(part.questions)
-		out.state, out.questionDeadline = &state, q.deadline
+	if _, issued := active.currentQuestion(); issued {
+		out.state, out.questionDeadline = active.issueState(a.now)
 	}
 }
 

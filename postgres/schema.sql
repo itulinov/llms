@@ -1147,6 +1147,9 @@ BEGIN
         RAISE EXCEPTION 'Недопустимый переход % → %', OLD.status, NEW.status USING ERRCODE = '23514';
     END IF;
 
+    IF OLD.started_at IS NOT NULL AND NEW.time_limit_seconds IS DISTINCT FROM OLD.time_limit_seconds THEN
+        RAISE EXCEPTION 'Лимит времени нельзя изменить после запуска' USING ERRCODE = '23514';
+    END IF;
     IF OLD.status = 'assigned' AND NEW.status = 'in_progress' THEN
         SELECT fullname, position_id, position_name, position_parent_id, position_parent_name, org_id, org_name
         INTO STRICT NEW.collaborator_fullname, NEW.position_id, NEW.position_name,

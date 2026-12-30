@@ -1,9 +1,5 @@
 -- Исходные данные для перехода 012 → 013. Выполнять на пустой схеме 012.
--- В режиме ambiguous теряется только порядок вариантов открытого второго вопроса.
-\if :{?ambiguous}
-\else
-\set ambiguous false
-\endif
+-- Для отрицательных сценариев задайте SET LOCAL lms.fixture_013 перед загрузкой.
 SET LOCAL plpgsql.check_asserts = on;
 SET LOCAL TIME ZONE 'UTC';
 SET LOCAL lms.actor_login = 'examiner';
@@ -26,7 +22,8 @@ INSERT INTO subdivisions(name, org_id) SELECT 'Отдел', id FROM orgs;
 INSERT INTO positions(name, subdivision_id, collaborator_id)
 SELECT 'Инженер', s.id, c.id FROM subdivisions s CROSS JOIN collaborators c;
 
--- Полный снимок 1/1. Вопросы идут по порядку, варианты ответа перемешиваются.
+-- Полный снимок 1/1. У третьего вопроса порядок ответов фиксирован.
+-- В сценарии fixed_order запрещаем перемешивание и у второго вопроса.
 INSERT INTO tests(name, status, passing_percent, time_limit_seconds, result_validity_days, data)
 VALUES ('Аттестация', 'active', 75, 900, 30, '{
     "schema_version":1, "description":"", "instructions":"", "completion_message":"",
@@ -43,7 +40,8 @@ SELECT id, 'Основной', 1, 300, '{"schema_version":1,"instructions":"",
 
 INSERT INTO questions(code, title, status, content, default_points, data)
 SELECT n, 'Вопрос ' || n, 'active', 'Сколько будет ' || n || ' + 1?', points,
-    jsonb_build_object('schema_version', 1, 'settings', '{"shuffle_answers":true}'::jsonb,
+    jsonb_build_object('schema_version', 1, 'settings', jsonb_build_object('shuffle_answers',
+        n <> 3 AND (n <> 2 OR current_setting('lms.fixture_013', true) IS DISTINCT FROM 'fixed_order')),
         'grading', '{}'::jsonb, 'feedback', '{"correct":"","incorrect":""}'::jsonb, 'comment', '',
         'answers', jsonb_build_array(
             jsonb_build_object('id', gen_random_uuid(), 'text', (n+1)::text, 'is_correct', true),
@@ -127,15 +125,18 @@ SELECT v.id AS version_id, (v.data #>> '{sections,0,id}')::uuid AS section_id,
 FROM test_versions v
 CROSS JOIN jsonb_array_elements(v.data #> '{sections,0,items}') WITH ORDINALITY AS issued(item, pos);
 
--- У отменённого прохождения порядок неизвестен. В отрицательном сценарии
--- его нет и у текущего вопроса активного прохождения.
+-- У отменённого прохождения порядок неизвестен. Отрицательные сценарии
+-- затрагивают текущий вопрос активного прохождения.
 INSERT INTO test_assignment_answers(assignment_id, question_id, question_revision, section_id,
     item_id, position, max_score, data)
 SELECT a.id, i.question_id, i.question_revision, i.section_id, i.item_id, i.pos, i.points,
-    CASE WHEN a.assignment_key = 'cancelled_after' OR (:ambiguous AND a.assignment_key = 'active' AND pos = 2)
+    CASE WHEN a.assignment_key = 'cancelled_after' OR
+        (current_setting('lms.fixture_013', true) = 'ambiguous' AND a.assignment_key = 'active' AND pos = 2)
         THEN '{"schema_version":1}'::jsonb
+        WHEN pos = 3 THEN jsonb_build_object('schema_version', 1, 'option_ids', jsonb_build_array(i.right_id, i.wrong_id))
         ELSE jsonb_build_object('schema_version', 1, 'option_ids', jsonb_build_array(i.wrong_id, i.right_id))
-    END
+    END || CASE WHEN current_setting('lms.fixture_013', true) = 'extra_field'
+        AND a.assignment_key = 'active' AND pos = 2 THEN '{"unknown":1}'::jsonb ELSE '{}'::jsonb END
 FROM test_assignments a JOIN items_012 i ON i.version_id = a.test_version_id
 WHERE a.status = 'in_progress';
 
@@ -154,7 +155,8 @@ WITH submitted(key, number, correct) AS (VALUES
     ('invalidated',     1, true)
 )
 UPDATE test_assignment_answers r SET
-    answer = jsonb_build_object('schema_version', 1, 'option_id', CASE WHEN correct THEN i.right_id ELSE i.wrong_id END),
+    answer = jsonb_build_object('schema_version', 1, 'option_id',
+        CASE WHEN key = 'active' THEN upper(i.right_id) WHEN correct THEN i.right_id ELSE i.wrong_id END),
     answered_at = CASE WHEN correct IS NOT NULL THEN r.started_at + interval '10 seconds' END,
     is_correct = correct,
     score = CASE correct WHEN true THEN r.max_score WHEN false THEN 0 END
@@ -196,7 +198,7 @@ CREATE TEMP TABLE before_013_list AS TABLE v_test_assignments;
 CREATE TEMP TABLE before_013_results AS TABLE v_test_results;
 CREATE TEMP TABLE before_013_statistics AS TABLE v_test_question_statistics;
 
-CREATE FUNCTION pg_temp.check_fixtures_012(ambiguous boolean) RETURNS void LANGUAGE plpgsql AS $$
+CREATE FUNCTION pg_temp.check_fixtures_012(scenario text) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
     active before_013_assignments;
     snapshot jsonb;
@@ -267,18 +269,22 @@ BEGIN
           AND r.question_id = (item->>'question_id')::uuid AND r.question_revision = (item->>'question_revision')::bigint
           AND r.item_id = (item->>'id')::uuid AND r.max_score = (item->>'effective_points')::numeric
           AND (r.started_at IS NOT NULL) = (pos <= 2)
-          AND CASE WHEN pos = 1 THEN r.answer->>'option_id' = item #>> '{question,data,answers,0,id}'
+          AND CASE WHEN pos = 1 THEN lower(r.answer->>'option_id') = item #>> '{question,data,answers,0,id}'
               AND r.is_correct AND r.score = r.max_score AND r.answered_at <= active.last_activity_at
               ELSE r.answer IS NULL END
-          AND (item #>> '{question,data,settings,shuffle_answers}')::boolean
-          AND CASE WHEN ambiguous AND pos = 2 THEN NOT r.data ? 'option_ids'
+          AND (item #>> '{question,data,settings,shuffle_answers}')::boolean =
+              (pos <> 3 AND (scenario <> 'fixed_order' OR pos <> 2))
+          AND (r.data ? 'unknown') = (scenario = 'extra_field' AND pos = 2)
+          AND CASE WHEN scenario = 'ambiguous' AND pos = 2 THEN NOT r.data ? 'option_ids'
+              WHEN pos = 3 THEN r.data->'option_ids' = jsonb_build_array(
+                  item #>> '{question,data,answers,0,id}', item #>> '{question,data,answers,1,id}')
               ELSE r.data->'option_ids' = jsonb_build_array(
                   item #>> '{question,data,answers,1,id}', item #>> '{question,data,answers,0,id}') END),
         'Вариант или признак неоднозначности не соответствует сценарию';
 END;
 $$;
 
-SELECT pg_temp.check_fixtures_012(:ambiguous);
+SELECT pg_temp.check_fixtures_012(coalesce(current_setting('lms.fixture_013', true), ''));
 
 -- Проверяем все прежние колонки в обе стороны. Состав старой строки берём
 -- из копии 012, чтобы добавление колонок не скрывало потерь и дубликатов.

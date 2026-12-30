@@ -297,6 +297,7 @@ BEGIN
     PERFORM pg_temp.reject(format('INSERT INTO test_assignment_attempts(assignment_id,attempt_number,started_at,issued_count)
         VALUES (%L,2,now(),1)',aid));
     PERFORM pg_temp.reject(format('UPDATE test_assignments SET effective_due_at=NULL WHERE id=%L',aid));
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET time_limit_seconds=300 WHERE id=%L',aid));
     PERFORM pg_temp.reject(format('UPDATE test_assignments SET org_name=''Замена'' WHERE id=%L',aid));
     PERFORM pg_temp.reject(format('INSERT INTO test_assignment_answers(assignment_id,attempt_id,question_id,
         question_revision,section_id,item_id,position,section_position,max_score,max_answer_attempts)
@@ -336,6 +337,7 @@ BEGIN
         WHERE id=first_id;
     PERFORM pg_temp.reject_deferred('SELECT 1'); -- Нет зачёта.
     UPDATE test_assignments SET credited_attempt_id=first_id,next_attempt_at=at_start+interval '1 minute' WHERE id=aid;
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET time_limit_seconds=600 WHERE id=%L',aid));
     SET CONSTRAINTS ALL IMMEDIATE;
     SET CONSTRAINTS ALL DEFERRED;
     ASSERT (SELECT active_attempt_id IS NULL AND credited_attempt_number=1 AND score IS NULL

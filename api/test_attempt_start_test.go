@@ -92,7 +92,7 @@ func testFirstStart(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	if _, err := store.start(ctx, f.owner, f.id, answerID1, f.revision-1); !errors.Is(err, errAssignmentRevision) {
 		t.Fatalf("запуск с устаревшей редакцией: %v", err)
 	}
-	for _, offset := range []time.Duration{-time.Microsecond, time.Microsecond, time.Minute} {
+	for _, offset := range []time.Duration{-time.Microsecond, time.Microsecond} {
 		earlyOrLate := fixtureStore(pool, offset)
 		var problem *testError
 		want := "due_at"
@@ -151,28 +151,102 @@ func testFirstStart(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	}
 }
 
+func testStartExpired(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	for _, name := range []string{"AtDue", "DuringPreparation"} {
+		t.Run(name, func(t *testing.T) {
+			f := seedAssignment(t, ctx, pool, storedSnapshot(t, 1), false)
+			due := attemptStartTime.Add(time.Second)
+			f.setWindow(t, ctx, pool, attemptStartTime, due, nil)
+			now := due
+			if name == "DuringPreparation" {
+				now = attemptStartTime
+			}
+			store := pgAttemptStore{pool: pool, now: func() time.Time {
+				at := now
+				now = due
+				return at
+			}}
+			out, err := store.start(ctx, f.owner, f.id, answerID1, f.revision)
+			if !errors.Is(err, errAssignmentRevision) || out == nil || out.status != "expired" ||
+				out.acceptedRevision != 0 || out.revision != f.revision+1 {
+				t.Fatalf("не зафиксировано истечение срока при запуске: %+v, %v", out, err)
+			}
+			checkTimeoutRows(t, ctx, pool, `SELECT status='expired' AND revision=$2 AND finished_at=due_at
+				AND finish_reason='deadline' AND started_at IS NULL AND attempts_started=0
+				AND NOT EXISTS (SELECT FROM test_assignment_attempts WHERE assignment_id=$1)
+				AND NOT EXISTS (SELECT FROM test_assignment_commands WHERE assignment_id=$1)
+				FROM test_assignments WHERE id=$1`, f.id, out.revision)
+		})
+	}
+}
+
+func testStartValidity(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Run("Overflow", func(t *testing.T) {
+		s := storedSnapshot(t, 1)
+		days := 2147483647
+		s.Test.ResultValidityDays = &days
+		f := seedAssignment(t, ctx, pool, s, false)
+		out, err := fixtureStore(pool, 0).start(ctx, f.owner, f.id, answerID1, f.revision)
+		var problem *testError
+		if out != nil || !errors.As(err, &problem) || problem.Field != "result_validity_days" {
+			t.Fatalf("разрешён запуск с недопустимым сроком действия: %v", err)
+		}
+		f.checkUnstarted(t, ctx, pool)
+	})
+	t.Run("SectionDeadline", func(t *testing.T) {
+		s := singleQuestionAssignment(t)
+		days, seconds := 1, 30
+		s.Test.CompletionPeriodDays, s.Test.ResultValidityDays = nil, &days
+		s.Test.TimeLimitSeconds, s.Sections[0].TimeLimitSeconds = nil, &seconds
+		f := seedAssignment(t, ctx, pool, s, false)
+		now := time.Date(9999, 12, 30, 23, 59, 30, 0, time.UTC)
+		store := pgAttemptStore{pool: pool, now: func() time.Time { return now }}
+		out, err := store.start(ctx, f.owner, f.id, answerID1, f.revision)
+		var problem *testError
+		if out != nil || !errors.As(err, &problem) || problem.Field != "result_validity_days" {
+			t.Fatalf("не учтено завершение по таймеру последнего раздела: %v", err)
+		}
+		f.checkUnstarted(t, ctx, pool)
+	})
+	t.Run("Repeat", func(t *testing.T) {
+		s := singleQuestionAssignment(t)
+		days, seconds := 1, 30
+		s.Test.CompletionPeriodDays, s.Test.ResultValidityDays = nil, &days
+		s.Test.TimeLimitSeconds, s.Sections[0].TimeLimitSeconds = &seconds, nil
+		f := seedAssignment(t, ctx, pool, s, false)
+		now := time.Date(9999, 12, 30, 23, 59, 29, 0, time.UTC)
+		store := pgAttemptStore{pool: pool, now: func() time.Time { return now }}
+		start, err := store.start(ctx, f.owner, f.id, answerID1, f.revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Second)
+		p := answerSession{ctx, pool, f, start}
+		p.out, err = store.transact(ctx, f.owner, p.request(finishStep(wrongChoice)))
+		if err != nil || !p.out.assignment.CanStartNext {
+			t.Fatalf("не удалось закончить первую попытку: %v", err)
+		}
+		out, err := store.transact(ctx, f.owner, p.between(nextAttempt, answerID2))
+		var problem *testError
+		if out != nil || !errors.As(err, &problem) || problem.Field != "result_validity_days" {
+			t.Fatalf("разрешён повтор с переполнением при тайм-ауте: %v", err)
+		}
+		checkTimeoutRows(t, ctx, pool, `SELECT attempts_started=1 AND revision=$2
+			AND (SELECT count(*) FROM test_assignment_commands WHERE assignment_id=$1)=2
+			FROM test_assignments WHERE id=$1`, f.id, p.out.revision)
+	})
+}
+
 func testStartRollback(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	s := storedSnapshot(t, 1)
 	f := seedAssignment(t, ctx, pool, s, false)
 	start := attemptStartTime
 	f.setWindow(t, ctx, pool, start, start.Add(time.Second), nil)
-	now := start
-	store := pgAttemptStore{pool: pool, now: func() time.Time {
-		at := now
-		now = now.Add(time.Second)
-		return at
-	}}
-	var problem *testError
-	if out, err := store.start(ctx, f.owner, f.id, answerID1, f.revision); out != nil ||
-		!errors.As(err, &problem) || problem.Field != "due_at" {
-		t.Fatalf("не перепроверен срок после подготовки: %v", err)
-	}
-	f.checkUnstarted(t, ctx, pool)
 	if _, err := pool.Exec(ctx, `CREATE TRIGGER fail_issuance BEFORE INSERT ON test_assignment_answers
 		FOR EACH ROW WHEN (NEW.position=4) EXECUTE FUNCTION testing_reject_change()`); err != nil {
 		t.Fatal(err)
 	}
-	store = fixtureStore(pool, 0)
+	store := fixtureStore(pool, 0)
 	out, err := store.start(ctx, f.owner, f.id, answerID1, f.revision)
 	if _, dropErr := pool.Exec(ctx, "DROP TRIGGER fail_issuance ON test_assignment_answers"); dropErr != nil {
 		t.Fatal(dropErr)

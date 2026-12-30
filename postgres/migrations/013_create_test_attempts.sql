@@ -15,18 +15,20 @@ CREATE TEMP TABLE issued_013 (
     deadline timestamptz
 ) ON COMMIT DROP;
 
--- Сравниваем множества UUID, сохраняя именно записанный порядок выдачи.
-CREATE FUNCTION pg_temp.same_ids_013(ids jsonb, options jsonb, side text DEFAULT NULL)
+-- Без перемешивания порядок должен совпасть с публикацией. Как и Go,
+-- допускаем разный регистр UUID, но не альтернативные формы записи PostgreSQL.
+CREATE FUNCTION pg_temp.same_ids_013(ids jsonb, options jsonb, side text DEFAULT NULL, shuffled boolean DEFAULT true)
 RETURNS boolean LANGUAGE sql AS $$
     WITH expected AS (
-        SELECT (CASE WHEN side IS NULL THEN opt->>'id' ELSE opt->side->>'id' END)::uuid AS id
-        FROM jsonb_array_elements(options) opt
+        SELECT lower(CASE WHEN side IS NULL THEN opt->>'id' ELSE opt->side->>'id' END) AS id, pos
+        FROM jsonb_array_elements(options) WITH ORDINALITY AS e(opt, pos)
     ), issued AS (
-        SELECT value::uuid AS id FROM jsonb_array_elements_text(ids)
+        SELECT lower(value) AS id, ordinality AS pos FROM jsonb_array_elements_text(ids) WITH ORDINALITY
     )
     SELECT (SELECT count(*) = count(DISTINCT id) AND count(*) > 0 FROM expected)
        AND (SELECT count(*) = count(DISTINCT id) FROM issued)
-       AND (SELECT array_agg(id ORDER BY id) FROM expected) = (SELECT array_agg(id ORDER BY id) FROM issued)
+       AND (SELECT array_agg(id ORDER BY CASE WHEN NOT shuffled THEN pos END, id) FROM expected)
+         = (SELECT array_agg(id ORDER BY CASE WHEN NOT shuffled THEN pos END, id) FROM issued)
 $$;
 
 -- У 011 нет общего формата состояния. Принимаем только явно известные поля.
@@ -41,12 +43,17 @@ DECLARE
     expiry timestamptz;
     section_start timestamptz;
     section_end timestamptz;
+    section_boundary timestamptz;
     next_timer timestamptz;
     current_id uuid;
     pos integer;
     found_current boolean := false;
     previous_end timestamptz := a.started_at;
+    previous_deadline timestamptz;
+    finish_bound timestamptz;
     previous jsonb;
+    -- Эти метки остаются в JSON и читаются Go как time.Time.
+    timestamp_pattern CONSTANT text := '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6}0{0,3})?(Z|[+-][0-9]{2}:[0-9]{2})$';
     section_number integer := 0;
     section jsonb;
     expected integer;
@@ -56,6 +63,9 @@ DECLARE
     r record;
     kind text;
     options jsonb;
+    order_data jsonb;
+    answer_key text;
+    extra_bytes bigint := 0;
     max_attempts integer;
     used integer;
     locked boolean;
@@ -69,7 +79,8 @@ BEGIN
     expiry := a.started_at + seconds * interval '1 second';
     section_start := (a.data->>'section_started_at')::timestamptz;
     section_end := (a.data->>'section_deadline')::timestamptz;
-    next_timer := least(a.expires_at, section_end);
+    section_boundary := least(a.expires_at, section_end);
+    next_timer := section_boundary;
     current_id := (a.data->>'current_section_id')::uuid;
     pos := (a.data->>'current_position')::integer;
     IF (ver IN (1,2,3) AND snapshot->>'grading_engine_version' = ver::text
@@ -79,6 +90,7 @@ BEGIN
         AND policy IN ('hard','soft','require_full_time')
         AND a.data->>'schema_version' = '1' AND jsonb_typeof(a.data->'current_position') = 'number'
         AND pos > 0 AND section_start >= a.started_at AND a.last_activity_at >= section_start
+        AND (section_boundary IS NULL OR a.last_activity_at < section_boundary)
         AND EXISTS (SELECT FROM test_assignment_answers WHERE assignment_id = a.id
             AND section_id = current_id AND position = pos AND started_at IS NOT NULL)
     ) IS NOT TRUE THEN RETURN false; END IF;
@@ -96,18 +108,28 @@ BEGIN
         section_number := section_number + 1;
         IF (section->>'id')::uuid = current_id THEN
             found_current := true;
+            finish_bound := section_end;
             IF section_end IS DISTINCT FROM section_start + (section->>'time_limit_seconds')::int * interval '1 second'
                OR section_start <> previous_end
+               OR jsonb_array_length(coalesce(a.data->'sections','[]')) <> section_number - 1
             THEN RETURN false; END IF;
         ELSIF NOT found_current THEN
             -- Для пройденных разделов нужны фактические границы и причина.
             previous := a.data->'sections'->(section_number - 1);
-            IF ((previous->>'section_id')::uuid = (section->>'id')::uuid
+            previous_deadline := previous_end + (section->>'time_limit_seconds')::int * interval '1 second';
+            IF (previous - ARRAY['section_id','started_at','finished_at','finish_reason'] = '{}'
+                AND lower(previous->>'section_id') = lower(section->>'id')
+                AND previous->>'started_at' ~ timestamp_pattern AND previous->>'finished_at' ~ timestamp_pattern
                 AND (previous->>'started_at')::timestamptz = previous_end
                 AND (previous->>'finished_at')::timestamptz BETWEEN previous_end AND section_start
-                AND previous->>'finish_reason' IN ('submitted','timeout')
+                AND CASE previous->>'finish_reason'
+                    WHEN 'submitted' THEN previous_deadline IS NULL OR (previous->>'finished_at')::timestamptz < previous_deadline
+                    WHEN 'timeout' THEN (previous->>'finished_at')::timestamptz = previous_deadline
+                    ELSE false END
             ) IS NOT TRUE THEN RETURN false; END IF;
             previous_end := (previous->>'finished_at')::timestamptz;
+        ELSE
+            finish_bound := finish_bound + (section->>'time_limit_seconds')::int * interval '1 second';
         END IF;
         expected := CASE section->>'selection_mode'
             WHEN 'all' THEN jsonb_array_length(section->'items')
@@ -140,29 +162,57 @@ BEGIN
                 AND (r.started_at IS NULL OR CASE WHEN r.section_id = current_id THEN
                     r.started_at BETWEEN section_start AND a.last_activity_at
                     ELSE NOT found_current AND r.started_at BETWEEN (previous->>'started_at')::timestamptz AND previous_end END)
+                AND (found_current OR previous_deadline IS NULL OR
+                    ((r.started_at IS NULL OR r.started_at < previous_deadline)
+                     AND (r.answered_at IS NULL OR r.answered_at < previous_deadline)))
                 AND (r.answer IS NULL AND r.answered_at IS NULL OR
                     r.answer->>'schema_version' = '1' AND r.answered_at <= a.last_activity_at
-                    AND r.score IS NOT NULL AND r.is_correct IS NOT NULL)
+                    AND (found_current OR r.answered_at <= previous_end)
+                    AND r.is_correct IS NOT NULL AND r.score = CASE WHEN r.is_correct THEN r.max_score ELSE 0 END)
             ) IS NOT TRUE THEN RETURN false; END IF;
             prev_order := (r.item->>'sort_order')::integer;
             kind := r.q->>'type';
             options := r.q #> '{data,answers}';
+            -- restoreOrder игнорирует только перенесённые в колонки поля.
+            order_data := r.data - ARRAY['schema_version','attempts_used','answer_locked','question_deadline','time_expired'];
+            answer_key := CASE kind
+                WHEN 'multiple_choice' THEN 'option_id' WHEN 'multiple_response' THEN 'option_ids'
+                WHEN 'order' THEN 'ordered_ids' WHEN 'match_item' THEN 'pairs'
+                WHEN 'gap_fill' THEN 'text' WHEN 'numerical_fill_in_blank' THEN 'value' END;
+            IF r.answer IS NOT NULL AND (answer_key IS NULL OR r.answer - 'schema_version' - answer_key <> '{}')
+                THEN RETURN false; END IF;
             IF (CASE
                 WHEN kind IN ('multiple_choice','multiple_response','order') THEN
-                    pg_temp.same_ids_013(r.data->'option_ids', options)
+                    order_data - 'option_ids' = '{}'
+                    AND pg_temp.same_ids_013(r.data->'option_ids', options, NULL,
+                        kind = 'order' OR coalesce((r.q #>> '{data,settings,shuffle_answers}')::boolean, false))
                     AND (r.answer IS NULL OR CASE kind
-                        WHEN 'multiple_choice' THEN r.data->'option_ids' ? (r.answer->>'option_id')
+                        WHEN 'multiple_choice' THEN lower(r.data->>'option_ids')::jsonb ? lower(r.answer->>'option_id')
                         WHEN 'multiple_response' THEN jsonb_array_length(r.answer->'option_ids') > 0
-                            AND r.data->'option_ids' @> (r.answer->'option_ids')
-                            AND (SELECT count(*) = count(DISTINCT value) FROM jsonb_array_elements(r.answer->'option_ids'))
+                            AND jsonb_array_length(r.answer->'option_ids') <=
+                                coalesce((r.q #>> '{data,settings,max_choices}')::int, jsonb_array_length(options))
+                            AND lower(r.data->>'option_ids')::jsonb @> lower(r.answer->>'option_ids')::jsonb
+                            AND (SELECT count(*) = count(DISTINCT lower(value)) FROM jsonb_array_elements_text(r.answer->'option_ids'))
                         ELSE pg_temp.same_ids_013(r.answer->'ordered_ids', options) END)
-                WHEN kind = 'match_item' THEN pg_temp.same_ids_013(r.data->'left_ids', options, 'left')
+                WHEN kind = 'match_item' THEN order_data - 'left_ids' - 'right_ids' = '{}'
+                    AND pg_temp.same_ids_013(r.data->'left_ids', options, 'left')
                     AND pg_temp.same_ids_013(r.data->'right_ids', options, 'right')
-                    AND (r.answer IS NULL OR (pg_temp.same_ids_013(jsonb_path_query_array(r.answer,'$.pairs[*].left_id'), options, 'left')
+                    AND (r.answer IS NULL OR (jsonb_array_length(r.answer->'pairs') = jsonb_array_length(options)
+                        AND NOT EXISTS (SELECT FROM jsonb_array_elements(r.answer->'pairs') pair
+                            WHERE pair - 'left_id' - 'right_id' <> '{}')
+                        AND pg_temp.same_ids_013(jsonb_path_query_array(r.answer,'$.pairs[*].left_id'), options, 'left')
                         AND pg_temp.same_ids_013(jsonb_path_query_array(r.answer,'$.pairs[*].right_id'), options, 'right')))
-                WHEN kind = 'gap_fill' THEN r.answer IS NULL OR jsonb_typeof(r.answer->'text') = 'string'
-                WHEN kind = 'numerical_fill_in_blank' THEN r.answer IS NULL OR jsonb_typeof(r.answer->'value') = 'number'
+                WHEN kind = 'gap_fill' THEN order_data = '{}' AND (r.answer IS NULL OR
+                    (jsonb_typeof(r.answer->'text') = 'string' AND r.answer->>'text' ~ '[^[:space:]]'))
+                WHEN kind = 'numerical_fill_in_blank' THEN order_data = '{}' AND (r.answer IS NULL OR
+                    (jsonb_typeof(r.answer->'value') = 'number' AND abs((r.answer->>'value')::numeric) < 1000000000
+                        AND min_scale((r.answer->>'value')::numeric) <= 6))
                 ELSE false END) IS NOT TRUE THEN RETURN false; END IF;
+            IF kind = 'gap_fill' AND r.answer IS NOT NULL THEN
+                extra_bytes := extra_bytes + greatest(0, octet_length(r.answer->>'text') -
+                    (SELECT max(octet_length(opt->>'text')) FROM jsonb_array_elements(options) opt));
+                IF extra_bytes > 4194304 THEN RETURN false; END IF;
+            END IF;
 
             max_attempts := CASE WHEN ver = 3 THEN (r.item->>'effective_max_answer_attempts')::int
                 WHEN r.q #>> '{data,schema_version}' = '1' THEN 1
@@ -177,6 +227,12 @@ BEGIN
             IF used = 0 AND NOT expired THEN locked := coalesce(locked, false); END IF;
             IF (max_attempts > 0 AND deadline IS NOT DISTINCT FROM r.started_at + seconds * interval '1 second'
                 AND (NOT expired OR deadline IS NOT NULL)
+                AND CASE WHEN r.section_id = current_id THEN
+                    CASE WHEN expired THEN section_boundary IS NULL OR deadline < section_boundary
+                        ELSE deadline IS NULL OR deadline > a.last_activity_at END
+                    WHEN NOT found_current THEN expired = (deadline IS NOT NULL AND deadline <= previous_end
+                        AND (previous_deadline IS NULL OR deadline < previous_deadline))
+                    ELSE NOT expired END
                 AND (deadline IS NULL OR (deadline > r.started_at AND (r.answered_at IS NULL OR r.answered_at < deadline)))
                 AND (CASE WHEN max_attempts = 1 THEN used = 0
                     ELSE used BETWEEN 0 AND max_attempts AND (used > 0) = (r.answer IS NOT NULL) END)
@@ -188,6 +244,8 @@ BEGIN
         IF expected <> part_count THEN RETURN false; END IF;
     END LOOP;
     IF NOT found_current OR total <> (SELECT count(*) FROM test_assignment_answers WHERE assignment_id = a.id)
+        OR coalesce(least(expiry, finish_bound), a.last_activity_at)
+            + (snapshot #>> '{test,result_validity_days}')::int * interval '24 hours' >= timestamptz '10000-01-01 00:00:00+00'
         OR a.next_timeout_at IS DISTINCT FROM next_timer THEN RETURN false; END IF;
     INSERT INTO active_013 VALUES (a.id, due);
     RETURN true;
@@ -210,7 +268,7 @@ BEGIN
 END;
 $$;
 DROP FUNCTION pg_temp.restore_active_013(test_assignments, jsonb, bigint);
-DROP FUNCTION pg_temp.same_ids_013(jsonb, jsonb, text);
+DROP FUNCTION pg_temp.same_ids_013(jsonb, jsonb, text, boolean);
 
 -- Убираем только обработчики UPDATE двух таблиц на время заполнения новых
 -- колонок под блокировкой. Редакции, updated_at и старые документы не меняем.
@@ -430,6 +488,9 @@ BEGIN
         RAISE EXCEPTION 'Недопустимый переход % → %', OLD.status, NEW.status USING ERRCODE = '23514';
     END IF;
 
+    IF OLD.started_at IS NOT NULL AND NEW.time_limit_seconds IS DISTINCT FROM OLD.time_limit_seconds THEN
+        RAISE EXCEPTION 'Лимит времени нельзя изменить после запуска' USING ERRCODE = '23514';
+    END IF;
     IF OLD.status = 'assigned' AND NEW.status = 'in_progress' THEN
         SELECT fullname, position_id, position_name, position_parent_id, position_parent_name, org_id, org_name
         INTO STRICT NEW.collaborator_fullname, NEW.position_id, NEW.position_name,

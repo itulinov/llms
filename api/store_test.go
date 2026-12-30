@@ -19,7 +19,7 @@ import (
 )
 
 // Создаём отдельную БД для теста, не меняя таблицы служебной БД.
-func newTestDatabase(t *testing.T, ctx context.Context, raw string) *pgxpool.Pool {
+func newEmptyTestDatabase(t *testing.T, ctx context.Context, raw string) *pgxpool.Pool {
 	t.Helper()
 	admin, e := pgx.Connect(ctx, raw)
 	if e != nil {
@@ -54,6 +54,12 @@ func newTestDatabase(t *testing.T, ctx context.Context, raw string) *pgxpool.Poo
 		t.Fatal(e)
 	}
 	t.Cleanup(pool.Close)
+	return pool
+}
+
+func newTestDatabase(t *testing.T, ctx context.Context, raw string) *pgxpool.Pool {
+	t.Helper()
+	pool := newEmptyTestDatabase(t, ctx, raw)
 	schema, e := os.ReadFile("../postgres/schema.sql")
 	if e != nil {
 		t.Fatal(e)
@@ -227,6 +233,9 @@ func TestPostgresSessions(t *testing.T) {
 		testPostgresPreview(t, ctx, newTestDatabase(t, ctx, raw))
 	})
 	t.Run("Attempts", func(t *testing.T) {
+		t.Run("Upgrade013", func(t *testing.T) {
+			testAttemptUpgrade(t, ctx, newEmptyTestDatabase(t, ctx, raw))
+		})
 		testPostgresAttempts(t, ctx, newTestDatabase(t, ctx, raw))
 	})
 }

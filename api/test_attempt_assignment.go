@@ -116,6 +116,18 @@ func (a *lockedAssignment) saveResult(ctx context.Context, tx pgx.Tx) error {
 		a.id, a.revision, a.creditedAttemptID, attemptTimestamp(s.nextAt), attemptTimestamp(s.startBefore), a.lastActivityAt).Scan(&a.revision)
 }
 
+func (a *lockedAssignment) resultValidUntil(finished time.Time) (*time.Time, error) {
+	days := a.snapshot.Test.ResultValidityDays
+	if days == nil {
+		return nil, nil
+	}
+	end, problem := completionPeriodEnd(finished, *days)
+	if problem != nil {
+		return nil, invalidTestField("result_validity_days", "Срок действия результата выходит за допустимый диапазон дат")
+	}
+	return &end, nil
+}
+
 func (a *lockedAssignment) finalize(ctx context.Context, tx pgx.Tx) error {
 	s := &a.series
 	finished := a.now // Явный отказ от оставшихся попыток.
@@ -124,13 +136,9 @@ func (a *lockedAssignment) finalize(ctx context.Context, tx pgx.Tx) error {
 	} else if s.startWindowClosed(a.now) {
 		finished = s.startBefore
 	}
-	var validUntil *time.Time
-	if days := a.snapshot.Test.ResultValidityDays; days != nil {
-		end, problem := completionPeriodEnd(a.creditedFinishedAt, *days)
-		if problem != nil {
-			return invalidTestField("result_validity_days", "Срок действия результата выходит за допустимый диапазон дат")
-		}
-		validUntil = &end
+	validUntil, err := a.resultValidUntil(a.creditedFinishedAt)
+	if err != nil {
+		return err
 	}
 	s.final = true
 	return tx.QueryRow(ctx, `UPDATE test_assignments a SET status='completed', credited_attempt_id=p.id,

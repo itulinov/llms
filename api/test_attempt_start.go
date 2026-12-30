@@ -103,20 +103,43 @@ func (s pgAttemptStore) prepareStart(ctx context.Context, tx pgx.Tx, a *lockedAs
 	if err := s.readTime(ctx, tx, a); err != nil {
 		return err
 	}
+	if a.advance() {
+		return errAssignmentRevision
+	}
 	if first {
 		due, err := a.firstDueAt()
 		if err != nil {
 			return err
 		}
-		a.startedAt, a.effectiveDueAt = &a.now, due
+		a.effectiveDueAt = due
 	} else if a.series.phase(false, a.now) != assignmentReady {
 		return errNextAttemptUnavailable
 	}
+	a.active = newTestAttempt(v, a.now, a.attemptLimit(), attemptDeadlineTime(a.effectiveDueAt))
+	if _, err := a.resultValidUntil(a.active.latestFinish(a.now)); err != nil {
+		return err
+	}
 	a.status, a.lastActivityAt = "in_progress", &a.now
 	a.attemptsStarted++
-	a.active = newTestAttempt(v, a.now, a.attemptLimit(), attemptDeadlineTime(a.effectiveDueAt))
 	a.active.issueQuestion(a.now)
 	return nil
+}
+
+// Если ограничены все разделы, их суммарный срок тоже ограничивает попытку.
+// Для бессрочной попытки до запуска можно проверить только текущий момент.
+func (a *testAttempt) latestFinish(start time.Time) time.Time {
+	end := start
+	for _, section := range a.variant.sections {
+		next := attemptTimeLimit(end, section.source.TimeLimitSeconds)
+		if a.testDeadline != nil && (next == nil || !next.Before(*a.testDeadline)) {
+			return *a.testDeadline
+		}
+		if next == nil {
+			return start
+		}
+		end = *next
+	}
+	return end
 }
 
 func (a *lockedAssignment) insertAttempt(ctx context.Context, tx pgx.Tx, r *attemptRecord) error {

@@ -31,6 +31,8 @@ func testPostgresAttempts(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	t.Run("Time", func(t *testing.T) { testAssignmentTime(t, ctx, pool) })
 	t.Run("Publication", func(t *testing.T) { testAssignmentPublication(t, ctx, pool) })
 	t.Run("Start", func(t *testing.T) { testFirstStart(t, ctx, pool) })
+	t.Run("StartExpired", func(t *testing.T) { testStartExpired(t, ctx, pool) })
+	t.Run("ResultValidity", func(t *testing.T) { testStartValidity(t, ctx, pool) })
 	t.Run("StartRollback", func(t *testing.T) { testStartRollback(t, ctx, pool) })
 	t.Run("Resume", func(t *testing.T) { testResume(t, ctx, pool) })
 	t.Run("ResumeTimers", func(t *testing.T) { testResumeTimers(t, ctx, pool) })
@@ -202,6 +204,10 @@ func seedAssignment(t *testing.T, ctx context.Context, pool *pgxpool.Pool, s *te
 		v, _ := storedVariant(t, s)
 		a := newTestAttempt(v, start, s.Test.TimeLimitSeconds, nil)
 		a.issueQuestion(start)
+		next, err := a.nextTimeout()
+		if err != nil {
+			return err
+		}
 		r, err := a.record(start, false)
 		if err != nil {
 			return err
@@ -209,7 +215,7 @@ func seedAssignment(t *testing.T, ctx context.Context, pool *pgxpool.Pool, s *te
 		f.itemID = r.questions[0].itemID
 		if err := tx.QueryRow(ctx, `UPDATE test_assignments SET status='in_progress', attempts_started=1,
 			started_at=$2, last_activity_at=$2, expires_at=$3, next_timeout_at=$4 WHERE id=$1 RETURNING revision`,
-			f.id, start, r.expiresAt, r.sectionDeadline).Scan(&f.revision); err != nil {
+			f.id, start, r.expiresAt, next).Scan(&f.revision); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO test_assignment_attempts (assignment_id, attempt_number, started_at,
@@ -373,6 +379,8 @@ func testAssignmentTime(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	seconds := 5
 	s.Sections[0].Items[0].Question.Data.Settings.TimeLimitSeconds = &seconds
 	f := seedAssignment(t, ctx, pool, s, true)
+	checkTimeoutRows(t, ctx, pool, "SELECT next_timeout_at=$2 FROM test_assignments WHERE id=$1",
+		f.id, attemptStartTime.Add(5*time.Second))
 	store := fixtureStore(pool, 5*time.Second)
 	cmd := f.command()
 	cmd.action, cmd.position = moveQuestion, 2
@@ -432,6 +440,8 @@ func testReplayAfterTimeout(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	settings := &s.Sections[0].Items[0].Question.Data.Settings
 	settings.MaxAttempts, settings.TimeLimitSeconds = 2, &seconds
 	f := seedAssignment(t, ctx, pool, s, true)
+	checkTimeoutRows(t, ctx, pool, "SELECT next_timeout_at=$2 FROM test_assignments WHERE id=$1",
+		f.id, attemptStartTime.Add(5*time.Second))
 	cmd := f.command()
 	first, err := fixtureStore(pool, time.Second).transact(ctx, f.owner, cmd)
 	if err != nil || *first.state.AnswerLocked {

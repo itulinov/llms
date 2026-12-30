@@ -41,18 +41,18 @@ type lockedAnswer struct {
 // Все данные живут в пределах одной транзакции. Внешняя редакция одна,
 // редакции дочерних строк нужны только для контроля записи.
 type lockedAssignment struct {
-	id, status, versionID, testID                           string
-	revision                                                int64
-	availableFrom, dueAt, effectiveDueAt                    *time.Time
-	timeLimitSeconds                                        *int
-	startedAt, lastActivityAt, nextTimeoutAt, nextAttemptAt *time.Time
-	attemptsStarted                                         int
-	creditedAttemptID                                       string
-	creditedFinishedAt                                      time.Time
-	series                                                  attemptSeries
-	legacySummaryOnly                                       bool
-	snapshot                                                *testSnapshot
-	now                                                     time.Time
+	id, status, versionID, testID                string
+	revision                                     int64
+	availableFrom, dueAt, effectiveDueAt         *time.Time
+	timeLimitSeconds                             *int
+	lastActivityAt, nextTimeoutAt, nextAttemptAt *time.Time
+	attemptsStarted                              int
+	creditedAttemptID                            string
+	creditedFinishedAt                           time.Time
+	series                                       attemptSeries
+	legacySummaryOnly                            bool
+	snapshot                                     *testSnapshot
+	now                                          time.Time
 
 	attemptID       string
 	attemptRevision int64
@@ -87,9 +87,7 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 			return err
 		}
 		// Таймеры действуют и при повторе ранее принятой команды.
-		// До первого запуска start сам проверяет окно дважды и возвращает
-		// ошибку поля due_at. Чтение фиксирует истечение так же, как фон.
-		changed := (a.status != "assigned" || cmd.action == readAttempt) && a.advance()
+		changed := a.advance()
 		if receipt.replayed || cmd.action == readAttempt {
 			// Даже при потере подтверждения возвращаем текущий вопрос,
 			// в том числе после смены раздела за время отсутствия.
@@ -98,7 +96,7 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 			switch cmd.action {
 			case startAttempt, nextAttempt:
 				err = s.prepareStart(ctx, tx, a)
-				if errors.Is(err, errNextAttemptUnavailable) && a.series.startWindowClosed(a.now) {
+				if errors.Is(err, errAssignmentRevision) {
 					// Окно запуска закрылось во время формирования варианта.
 					refusal, err = errAssignmentRevision, nil
 				}
@@ -159,14 +157,14 @@ func (a *lockedAssignment) check(c assignmentCommand, advanced bool) error {
 }
 
 const selectAssignment = `SELECT id::text, status, test_version_id::text, test_id::text, revision,
-		available_from, due_at, effective_due_at, time_limit_seconds, started_at, last_activity_at,
-		next_timeout_at, next_attempt_at, attempts_started, coalesce(credited_attempt_id::text,'')
+		available_from, due_at, effective_due_at, time_limit_seconds, last_activity_at,
+		next_attempt_at, attempts_started, coalesce(credited_attempt_id::text,'')
 		FROM test_assignments `
 
 func (a *lockedAssignment) scan(row pgx.Row) error {
 	return row.Scan(&a.id, &a.status, &a.versionID, &a.testID, &a.revision,
-		&a.availableFrom, &a.dueAt, &a.effectiveDueAt, &a.timeLimitSeconds, &a.startedAt, &a.lastActivityAt,
-		&a.nextTimeoutAt, &a.nextAttemptAt, &a.attemptsStarted, &a.creditedAttemptID)
+		&a.availableFrom, &a.dueAt, &a.effectiveDueAt, &a.timeLimitSeconds, &a.lastActivityAt,
+		&a.nextAttemptAt, &a.attemptsStarted, &a.creditedAttemptID)
 }
 
 func lockAssignment(ctx context.Context, tx pgx.Tx, owner, id string) (*lockedAssignment, error) {

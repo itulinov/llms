@@ -38,26 +38,34 @@ check_rollback() {
 }
 
 check_upgrade_013() {
-    local fixture=postgres/tests/testing_upgrade_013.sql active
+    local fixture=postgres/tests/testing_upgrade_013.sql active scenario
     cat "$fixture" "$migration_013" | psql_db -d "$check_db" -c BEGIN -f - \
         -c 'SELECT pg_temp.check_upgrade_013()' -c ROLLBACK
 
     # Фиксируем данные 012 в отдельной БД, чтобы проверить откат после
     # отказа миграции и сравнить все объекты и строки до и после ошибки.
-    psql_db -d postgres -c "CREATE DATABASE $upgrade_db TEMPLATE $check_db"
-    psql_db -d "$upgrade_db" -v ambiguous=true --single-transaction -f - < "$fixture"
-    active=$(psql_db -d "$upgrade_db" -At -c "SELECT id FROM test_assignments WHERE status='in_progress'")
-    test -n "$active"
-    check_rollback "013: невозможно однозначно восстановить назначения $active"
+    for scenario in ambiguous fixed_order extra_field; do
+        psql_db -d postgres -c "CREATE DATABASE $upgrade_db TEMPLATE $check_db"
+        psql_db -d "$upgrade_db" --single-transaction -c "SET LOCAL lms.fixture_013 = '$scenario'" -f - < "$fixture"
+        active=$(psql_db -d "$upgrade_db" -At -c "SELECT id FROM test_assignments WHERE status='in_progress'")
+        test -n "$active"
+        check_rollback "013: невозможно однозначно восстановить назначения $active"
+        psql_db -d postgres -c "DROP DATABASE $upgrade_db"
+    done
 
     # Старую выдачу менять нельзя. Создаём заново однозначный вариант
     # и имитируем ошибку в самом конце транзакции после установки защиты.
-    psql_db -d postgres -c "DROP DATABASE $upgrade_db" -c "CREATE DATABASE $upgrade_db TEMPLATE $check_db"
+    psql_db -d postgres -c "CREATE DATABASE $upgrade_db TEMPLATE $check_db"
     psql_db -d "$upgrade_db" --single-transaction -f - < "$fixture"
     check_rollback 'rollback_013' -c "DO \$\$ BEGIN RAISE EXCEPTION 'rollback_013'; END; \$\$"
     active=$(psql_db -d "$upgrade_db" -At -c "SELECT id FROM test_assignments WHERE status='in_progress'")
     test -n "$active"
-    psql_db -d "$upgrade_db" -c "UPDATE test_assignments SET next_timeout_at=NULL WHERE status='in_progress'"
+    psql_db -d "$upgrade_db" -c "UPDATE test_assignments SET last_activity_at=next_timeout_at WHERE status='in_progress'"
+    check_rollback "013: невозможно однозначно восстановить назначения $active"
+    psql_db -d "$upgrade_db" -c "UPDATE test_assignments SET last_activity_at=started_at+interval '20 seconds',
+        data=data || '{\"sections\":[{}]}'::jsonb WHERE status='in_progress'"
+    check_rollback "013: невозможно однозначно восстановить назначения $active"
+    psql_db -d "$upgrade_db" -c "UPDATE test_assignments SET data=data-'sections', next_timeout_at=NULL WHERE status='in_progress'"
     check_rollback "013: невозможно однозначно восстановить назначения $active"
     psql_db -d "$upgrade_db" <<'SQL'
 UPDATE test_assignments SET next_timeout_at=(data->>'section_deadline')::timestamptz,
