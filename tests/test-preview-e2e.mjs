@@ -60,7 +60,7 @@ function checkPlayer(response) {
     const { state, result, assignment, credited_result: credit } = response
     if (assignment) {
         onlyFields(assignment, ['attempt_number', 'attempt_limit', 'attempts_remaining',
-            'can_start_next', 'next_attempt_at', 'is_final'])
+            'can_start_next', 'next_attempt_at', 'start_before', 'is_final'])
         assert.equal(result?.sections, undefined)
         if (!assignment.is_final) {
             assert.equal(credit?.sections, undefined)
@@ -326,6 +326,7 @@ async function repeatWalkthrough(page, gap) {
     const ready = await click(view, 'Перейти к следующей доступной попытке', 'advance_wait')
     assert.equal(ready.server_time, nextAt)
     assert.equal(ready.assignment.can_start_next, true)
+    assert.equal(Date.parse(ready.assignment.start_before) - Date.parse(first.server_time), 86400000)
     assert.equal(ready.assignment.attempts_remaining, 2)
     const second = await click(view, 'Следующая попытка', 'next_attempt')
     checkRound(second, gap, 2)

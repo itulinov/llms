@@ -418,6 +418,7 @@ async function checkAttempts(browser) {
     const interval = field(repeat, 'Интервал между попытками')
     const unit = combo(repeat, 'Единица времени')
     const policy = combo(repeat, 'Засчитываемый результат')
+    const warning = repeat.getByText(/может ухудшить результат.*отменит зачёт/)
     const reselect = repeat.getByLabel('Заново выбирать случайные вопросы')
     const options = [improve, interval, unit, policy, reselect]
     const save = button(card, 'Сохранить')
@@ -450,7 +451,9 @@ async function checkAttempts(browser) {
     await limit.press('Tab')
     assert.ok(await improve.evaluate(node => node.matches(':focus')))
     await page.keyboard.press('Space')
+    assert.ok(await warning.isHidden())
     await policy.selectOption('last')
+    await warning.waitFor()
     await reselect.uncheck()
     await unit.selectOption('minutes')
     await interval.fill('0,01')
@@ -505,6 +508,7 @@ async function checkAttempts(browser) {
     await unit.selectOption('days')
     await interval.fill('0.0078125')
     await policy.selectOption('best')
+    assert.ok(await warning.isHidden())
     await save.click()
     await card.getByText('Тест сохранён').waitFor()
     assert.equal(writes.length, 2)
@@ -1639,6 +1643,7 @@ async function checkPlacements(browser) {
     const { page, card, bank, record, writes, errors } = session
     const [original] = Object.values(getTestQuestions(record))
     const [a, b, c, d] = questionOptions(4)
+    delete c.default_max_answer_attempts
     bank.push(original, a, b, c, d)
     await row(page, title).dblclick()
     const structure = button(card, 'Структура теста')
@@ -1678,6 +1683,12 @@ async function checkPlacements(browser) {
         assert.equal(await points(scope).inputValue(), String(value))
     }
     await inherited(first, a.default_points)
+    await third.getByText('Лимит банка неизвестен').waitFor()
+    assert.equal(await attempts(third).inputValue(), '—')
+    await attempts(third).fill('4')
+    await third.getByText('Вернуть лимит из банка').waitFor()
+    await revert(third).click()
+    await third.getByText('Лимит банка неизвестен').waitFor()
     assert.equal(await attempts(second).inputValue(), '2')
     assert.ok(await revert(second).isHidden())
     await attempts(second).fill('0')

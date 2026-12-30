@@ -127,6 +127,12 @@ func (p *previewSession) assignmentForPlayer(now time.Time) *playerAssignment {
 		next := a.nextAt
 		out.NextAttemptAt = &next
 	}
+	if phase == previewReady && a.dueAt != nil {
+		// На этой границе клиент запрашивает итог, даже если кнопка
+		// следующей попытки так и не была нажата.
+		before := a.startBefore
+		out.StartBefore = &before
+	}
 	return out
 }
 

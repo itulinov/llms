@@ -346,6 +346,10 @@ func testBuilderStoredDocuments(t *testing.T, ctx context.Context, pool *pgxpool
 			"sections[0].items[1].data.schema_version", "test_unsupported_schema_version"},
 		{"test_sections", "test_id=$1 AND sort_order=10", `{"schema_version":1,"navigation":{"allow_back":0}}`,
 			"sections[0].data.navigation.allow_back", "test_validation_failed"},
+		{"test_sections", "test_id=$1 AND sort_order=10", `{"schema_version":2,"passing_mode":"percent"}`,
+			"sections[0].data.schema_version", "test_validation_failed"},
+		{"tests", "id=$1", `{"schema_version":2,"passing_mode":"none"}`,
+			"passing_percent", "test_validation_failed"},
 		{"tests", "id=$1", `{"schema_version":3}`,
 			"data.schema_version", "test_unsupported_schema_version"},
 	} {
@@ -373,6 +377,28 @@ func testBuilderStoredDocuments(t *testing.T, ctx context.Context, pool *pgxpool
 			}
 			problem := questionResult[testError](t, w, 400)
 			checkTestProblem(t, &problem, tc.code, tc.field)
+		})
+	}
+	for _, tc := range []struct{ table, column, where, field string }{
+		{"test_questions", "max_answer_attempts", "sort_order=8", "sections[0].items[1].max_answer_attempts"},
+		{"test_sections", "passing_points", "sort_order=30", "sections[1].passing_points"},
+	} {
+		t.Run(tc.column, func(t *testing.T) {
+			card := getBuilderCard(t, ctx, admin, publishedTestID)
+			update := "UPDATE " + tc.table + " SET " + tc.column + "=$2 WHERE test_id=$1 AND " + tc.where
+			if _, err := pool.Exec(ctx, update, card.ID, 5); err != nil {
+				t.Fatal(err)
+			}
+			if err := pool.QueryRow(ctx, "SELECT revision FROM tests WHERE id=$1", card.ID).Scan(&card.Revision); err != nil {
+				t.Fatal(err)
+			}
+			card.Name = "Не записывать"
+			checkQuestionHTTPError(t, admin.request(ctx, "GET", testsPath+"/"+card.ID, nil), 400, "test_validation_failed", tc.field)
+			checkQuestionHTTPError(t, builderEdit(t, admin, card)(ctx), 400, "test_validation_failed", tc.field)
+			tag, err := pool.Exec(ctx, update+" AND "+tc.column+"=5", card.ID, nil)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("изменилось значение %s при отклонённом PUT: %v, %v", tc.column, tag, err)
+			}
 		})
 	}
 }

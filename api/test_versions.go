@@ -207,23 +207,17 @@ func (v testVersionInfo) details(snapshot *testSnapshot) *testVersionDetails {
 	t := snapshot.Test
 	details := &testVersionDetails{
 		testVersionInfo: v, Code: t.Code, Name: t.Name, Status: t.Status, AccessMode: t.AccessMode,
-		PassingPercent: t.PassingPercent, TimeLimitSeconds: t.TimeLimitSeconds,
+		PassingPercent: t.PassingPercent, PassingPoints: t.passingPoints(), TimeLimitSeconds: t.TimeLimitSeconds,
 		CompletionPeriodDays: t.CompletionPeriodDays, ResultValidityDays: t.ResultValidityDays,
 		Settings: t.Data.testData, Sections: make([]testVersionSection, len(snapshot.Sections)),
-	}
-	if t.snapshotThreshold != nil {
-		details.PassingPoints = t.PassingPoints
 	}
 	for i, section := range snapshot.Sections {
 		dst := testVersionSection{
 			ID: section.ID, Code: section.Code, Name: section.Name, SortOrder: section.SortOrder,
 			SelectionMode: section.SelectionMode, SelectionCount: section.SelectionCount,
-			OrderMode: section.OrderMode, PassingPercent: section.PassingPercent,
+			OrderMode: section.OrderMode, PassingPercent: section.PassingPercent, PassingPoints: section.passingPoints(),
 			TimeLimitSeconds: section.TimeLimitSeconds, Settings: section.Data.testSectionData,
 			Items: make([]testVersionItem, len(section.Items)),
-		}
-		if section.snapshotThreshold != nil {
-			dst.PassingPoints = section.PassingPoints
 		}
 		for j, item := range section.Items {
 			q := item.Question

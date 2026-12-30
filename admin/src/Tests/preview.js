@@ -293,7 +293,8 @@ export function getOtherDeadlines(previous, response) {
 // первой сверки берём самое раннее возможное начало, чтобы задержка
 // доставки start не продлила время ввода даже на часть лимита.
 export function getTimerOrigin(previous, response, sentAt, receivedAt) {
-    if (!response.state && !response.assignment?.next_attempt_at) {
+    const { next_attempt_at, start_before } = response.assignment ?? {}
+    if (!response.state && !next_attempt_at && !start_before) {
         return receivedAt
     }
 

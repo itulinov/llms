@@ -133,7 +133,7 @@ export function parseTestInteger(input, field, required = false) {
     return value
 }
 
-export function getIntervalUnits() {
+function getIntervalUnits() {
     return { seconds: 1n, minutes: 60n, hours: 3600n, days: 86400n }
 }
 

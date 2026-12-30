@@ -31,12 +31,21 @@ check_go_coverage() {
     awk -v title="$1" -v files="${server[*]}" -v shared="${shared_server[*]}" '
         BEGIN {
             n = split(files " " shared, names)
-            for (i = 1; i <= n; i++) required["corporate-lms/api/" names[i] ".go"] = 1
+            for (i = 1; i <= n; i++) {
+                file = "corporate-lms/api/" names[i] ".go"
+                tracked[file] = required[file] = 1
+            }
             n = split(files, names)
             for (i = 1; i <= n; i++) stage["corporate-lms/api/" names[i] ".go"] = 1
         }
         {
             split($1, path, ":")
+            if (!(path[1] in tracked)) next
+            if (NF != 3 || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) {
+                print "Некорректные счётчики Go для " path[1] > "/dev/stderr"
+                invalid = 1
+                next
+            }
             if ($2 > 0) delete required[path[1]]
             if (path[1] in stage) {
                 total += $2
@@ -45,7 +54,7 @@ check_go_coverage() {
         }
         END {
             for (file in required) print "В профиле отсутствует " file > "/dev/stderr"
-            if (length(required) || !total) exit 1
+            if (invalid || length(required) || !total) exit 1
             printf "%s Go: %d из %d операторов (%.2f%%)\n", title, covered, total, 100 * covered / total
             if (100 * covered < 80 * total) exit 1
         }

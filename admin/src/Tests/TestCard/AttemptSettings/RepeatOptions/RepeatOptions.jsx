@@ -11,6 +11,7 @@ export default function RepeatOptions({ data, updateData, update }) {
     const flags = { group: 'attempts', data, updateData }
     const unit = attempts.interval_unit ?? 'seconds'
     const policies = getResultPolicies()
+    const hideWarning = disabled || attempts.result_policy !== policies.last
 
     function change(event) {
         update(event.target.name, event.target.value)
@@ -42,6 +43,10 @@ export default function RepeatOptions({ data, updateData, update }) {
                     </Select>
                 </label>
             </div>
+            <p className={styles.warning} hidden={hideWarning}>
+                Последняя попытка может ухудшить результат. Если разрешено
+                улучшение после успеха, неудачная пересдача отменит зачёт.
+            </p>
             <Flag {...flags} name="reselect_questions"
                 label="Заново выбирать случайные вопросы" />
         </fieldset>

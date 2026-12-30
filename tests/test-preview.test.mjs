@@ -907,7 +907,14 @@ function assignmentSetup(t) {
     const context = setup(t, record)
     const { previous, result } = context
     const next_attempt_at = '2026-12-29T10:01:00Z'
-    const score = { score: 1, max_score: 2, score_percent: 50, is_passed: false }
+    const score = {
+        score: 1, max_score: 2, score_percent: 50, is_passed: false,
+        grade: 'Неудовлетворительно'
+    }
+    const sections = [
+        { score: 0, max_score: 1, score_percent: 0, is_passed: false },
+        { score: 1, max_score: 1, score_percent: 100 }
+    ]
     const waiting = {
         ...result, assignment: { ...previous.assignment, next_attempt_at },
         result: { ...result.result, ...score },
@@ -915,7 +922,10 @@ function assignmentSetup(t) {
     }
     const ready = {
         ...waiting, state_version: 3, server_time: next_attempt_at,
-        assignment: { ...previous.assignment, can_start_next: true }
+        assignment: {
+            ...previous.assignment, can_start_next: true,
+            start_before: '2027-01-05T10:00:00Z'
+        }
     }
     const second = {
         ...previous, state_version: 4, server_time: next_attempt_at,
@@ -929,7 +939,7 @@ function assignmentSetup(t) {
         assignment: {
             ...second.assignment, attempts_remaining: 0, is_final: true
         },
-        credited_result: { ...ready.credited_result, sections: [{}, {}] }
+        credited_result: { ...ready.credited_result, sections }
     }
     return { ...context, waiting, ready, second, final }
 }
@@ -1089,9 +1099,85 @@ test('Счётчики назначения и попыток ответа не�
         }
     })
 
+test('Граница запуска нужна только при доступном повторе в пределах срока',
+    async t => {
+        const { session, replies, previous, ready, waiting } = assignmentSetup(t)
+        const { start_before, ...assignment } = ready.assignment
+        for (const invalid of [undefined, null, 'завтра', previous.server_time]) {
+            const wrong = { ...assignment, start_before: invalid }
+            replies.push(Response.json({ ...ready, assignment: wrong }))
+            await assert.rejects(readPreview(session, waiting))
+        }
+        const early = { ...waiting.assignment, start_before }
+        replies.push(Response.json({ ...waiting, assignment: early }))
+        await assert.rejects(readPreview(session, previous))
+        session.record.completion_period_days = null
+        replies.push(Response.json(ready))
+        await assert.rejects(readPreview(session, waiting))
+        const unlimited = { ...ready, assignment }
+        replies.push(Response.json(unlimited))
+        assert.deepEqual(await readPreview(session, waiting), unlimited)
+    })
+
+test('Одна попытка имеет полные и одинаковые показатели в обеих сводках',
+    async t => {
+        const { session, replies, previous, waiting, final } = assignmentSetup(t)
+        const changed = {
+            is_passed: true, score: 2, max_score: 3, score_percent: 49,
+            grade: 'Хорошо'
+        }
+        for (const [field, value] of Object.entries(changed)) {
+            for (const key of ['result', 'credited_result']) {
+                const missing = structuredClone(waiting)
+                delete missing[key][field]
+                replies.push(Response.json(missing))
+                await assert.rejects(readPreview(session, previous))
+            }
+            const wrong = structuredClone(waiting)
+            wrong.credited_result[field] = value
+            replies.push(Response.json(wrong))
+            await assert.rejects(readPreview(session, previous))
+        }
+        const incomplete = structuredClone(final)
+        delete incomplete.credited_result.sections[0].is_passed
+        replies.push(Response.json(incomplete))
+        await assert.rejects(readPreview(session, previous))
+        const precise = '12345678901234.0001'
+        for (const row of [waiting.result, waiting.credited_result]) {
+            row.score = JSON.rawJSON(precise)
+            row.max_score = JSON.rawJSON('24691357802468.0002')
+        }
+        replies.push(Response.json(waiting))
+        const read = await readPreview(session, previous)
+        assert.equal(read.credited_result.score.rawJSON, precise)
+        waiting.result.score = JSON.rawJSON('12345678901234.0002')
+        replies.push(Response.json(waiting))
+        await assert.rejects(readPreview(session, previous))
+    })
+
+test('Статус успешности учитывает нулевой порог раздела и диагностику', async t => {
+    const { session, replies, previous, waiting } = assignmentSetup(t)
+    const { record } = session
+    record.passing_percent = null
+    record.data.passing_mode = 'none'
+    record.sections[0].passing_percent = 0
+    for (const row of [waiting.result, waiting.credited_result]) {
+        delete row.is_passed
+    }
+    replies.push(Response.json(waiting))
+    await assert.rejects(readPreview(session, previous))
+    record.data.require_all_sections = false
+    replies.push(Response.json(waiting))
+    assert.deepEqual(await readPreview(session, previous), waiting)
+    waiting.result.is_passed = waiting.credited_result.is_passed = false
+    replies.push(Response.json(waiting))
+    await assert.rejects(readPreview(session, previous))
+})
+
 test('Засчитанная попытка учитывает политику и настройки показа', async t => {
     const { session, replies, second, final } = assignmentSetup(t)
-    const sections = [{ review: [null] }, {}]
+    const sections = structuredClone(final.credited_result.sections)
+    sections[0].review = [null]
     const invalidReview = { ...final.credited_result, sections }
     replies.push(Response.json({ ...final, credited_result: invalidReview }))
     await assert.rejects(readPreview(session, second))
@@ -1128,7 +1214,10 @@ test('После обрыва и 409 сверяется только state, вк
         const state = { action: 'state', preview_id: waiting.preview_id }
         const done = {
             ...ready, state_version: 5,
-            assignment: { ...second.assignment, can_start_next: true }
+            assignment: {
+                ...second.assignment, can_start_next: true,
+                start_before: ready.assignment.start_before
+            }
         }
         for (const [before, action, after] of [
             [waiting, 'advance_wait', ready], [ready, 'next_attempt', second],
@@ -1476,10 +1565,10 @@ test('Пропуск ожидания, отказ от попыток и зап�
     assert.match(player().prompt.title, /Завершить назначение/)
     assert.equal(calls.length, 2)
     const assignment = {
-        ...ready.assignment, can_start_next: false,
+        ...previous.assignment, can_start_next: false,
         is_final: true, attempts_remaining: 0
     }
-    const credited_result = { ...ready.credited_result, sections: [{}, {}] }
+    const { credited_result } = context.final
     const final = { ...ready, state_version: 4, assignment, credited_result }
     replies.push(Response.json(final))
     await act(async () => player().prompt.answer(true))
@@ -1595,5 +1684,26 @@ test('При возврате к ожиданию сервер уточняет 
             document.dispatchEvent(new Event('visibilitychange'))
         })
         assert.equal(player().remaining.wait, 13)
+        assert.deepEqual(calls.map(row => row.action), ['state', 'state'])
+    })
+
+test('При возврате на вкладку после срока запуска Admin запрашивает итог',
+    async t => {
+        t.mock.method(performance, 'now', () => 100)
+        const context = assignmentSetup(t)
+        const { ready, final, calls, replies } = context
+        const { player } = await openPlayer(t, context)
+        replies.push(Response.json(ready))
+        await act(player().refresh)
+        assert.equal(player().assignment.can_start_next, true)
+        final.server_time = ready.assignment.start_before
+        final.assignment.attempt_number = 1
+        final.result = ready.result
+        replies.push(Response.json(final))
+        await act(async () => {
+            document.dispatchEvent(new Event('visibilitychange'))
+        })
+        assert.equal(player().assignment.is_final, true)
+        assert.deepEqual(player().creditedResult, final.credited_result)
         assert.deepEqual(calls.map(row => row.action), ['state', 'state'])
     })

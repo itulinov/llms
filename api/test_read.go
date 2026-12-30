@@ -169,7 +169,15 @@ func readTestDocuments(ctx context.Context, tx pgx.Tx, card *testCard, raw json.
 	if err := readTestSections(ctx, tx, card); err != nil {
 		return err
 	}
-	return readTestItems(ctx, tx, card)
+	if err := readTestItems(ctx, tx, card); err != nil {
+		return err
+	}
+	// Проверяем совместимость документов с колонками до выдачи и до PUT.
+	// У старой карточки, как и при создании, разделов может ещё не быть.
+	if _, problem := validateParsedTestInput(&card.testInput, true); problem != nil {
+		return problem
+	}
+	return nil
 }
 
 func readTestSections(ctx context.Context, tx pgx.Tx, card *testCard) error {

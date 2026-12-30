@@ -13,6 +13,7 @@ type playerAssignment struct {
 	AttemptsRemaining int        `json:"attempts_remaining"`
 	CanStartNext      bool       `json:"can_start_next"`
 	NextAttemptAt     *time.Time `json:"next_attempt_at,omitempty"`
+	StartBefore       *time.Time `json:"start_before,omitempty"`
 	IsFinal           bool       `json:"is_final"`
 }
 

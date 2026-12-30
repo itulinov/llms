@@ -454,7 +454,7 @@ func TestPreviewAssignmentRequests(t *testing.T) {
 		invalid(strings.Replace(command, out.PreviewID, "", 1), "preview_id")
 		invalid(strings.Replace(command, `"state_version":1`, `"state_version":0`, 1), "state_version")
 		for _, field := range []string{"state_version", "attempt_number", "score", "is_passed", "credited_result",
-			"can_start_next", "assignment", "next_attempt_at", "interval_seconds", "answer", "item_id"} {
+			"can_start_next", "assignment", "next_attempt_at", "start_before", "interval_seconds", "answer", "item_id"} {
 			invalid(strings.TrimSuffix(command, "}")+`,"`+field+`":1}`, field)
 		}
 		invalid(command, "action") // Попытка ещё идёт.
@@ -531,7 +531,8 @@ func TestPreviewAssignmentHTTP(t *testing.T) {
 		return out
 	}
 	ready := transition(done, "advance_wait")
-	check(ready, `{"attempt_number":1,"attempt_limit":3,"attempts_remaining":2,"can_start_next":true,"is_final":false}`)
+	check(ready, `{"attempt_number":1,"attempt_limit":3,"attempts_remaining":2,"can_start_next":true,
+		"start_before":"2027-01-05T12:00:00Z","is_final":false}`)
 	checkQuestionHTTPError(t, f.post(previewAction(ready, "advance_wait")), 400, "test_validation_failed", "action")
 	second := transition(ready, "next_attempt")
 	check(second, `{"attempt_number":2,"attempt_limit":3,"attempts_remaining":1,"can_start_next":false,"is_final":false}`)

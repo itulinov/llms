@@ -237,6 +237,10 @@ func TestPreviewAssignmentStartWindow(t *testing.T) {
 			if !p.assignment.nextAt.IsZero() || p.phase(f.now) != previewReady {
 				t.Fatal("нулевой интервал вызвал ожидание")
 			}
+			want := f.now.Add(time.Second + time.Nanosecond)
+			if before := done.Assignment.StartBefore; before == nil || !before.Equal(want) {
+				t.Fatalf("граница запуска при require_full_time: %v, ожидалось %v", before, want)
+			}
 			// Часы меняются между проверкой запроса и готовностью варианта.
 			start := f.now
 			f.sessions.now = func() time.Time {
@@ -307,8 +311,16 @@ func TestPreviewAssignmentReadyTimeout(t *testing.T) {
 	// До конца назначения оставалось десять секунд, но запросов
 	// не было ещё пять минут после закрытия окна запуска.
 	end := f.now.Add(10 * time.Second)
+	if before := ready.Assignment.StartBefore; before == nil || !before.Equal(ready.ServerTime.Add(10*time.Second)) {
+		t.Fatalf("клиент получил неверную границу повторного запуска: %v", before)
+	}
 	f.now = end.Add(5 * time.Minute)
 	f.sessions.cleanup()
+	final := questionResult[previewOutput](t, f.post(previewState(id)), 200)
+	if !final.ServerTime.Equal(ready.ServerTime.Add(310*time.Second)) ||
+		!final.Assignment.IsFinal || final.Assignment.StartBefore != nil || final.CreditedResult == nil {
+		t.Fatalf("вместо итога всё ещё предлагается повторный запуск: %+v", final)
+	}
 	if !p.assignment.final || p.assignment.started != 1 || p.version != ready.StateVersion+1 ||
 		!p.expiresAt.Equal(end.Add(previewResultLifetime)) {
 		t.Fatal("при истечении срока между попытками неверно определено время хранения итога")

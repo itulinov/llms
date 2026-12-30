@@ -1295,6 +1295,7 @@ function repeatedTest({ hidden = false, diagnostic = false } = {}) {
     data.navigation = { ...nav, show_question_map: false }
     if (diagnostic) {
         record.passing_percent = null
+        record.sections[0].passing_percent = null
     }
     const [section] = record.sections
     section.items = [section.items[0]]
@@ -1348,6 +1349,9 @@ function outcome(record, version, number, phase) {
             : '2026-12-29T10:02:00Z'
     }
     output.assignment.can_start_next = phase === 'ready'
+    if (phase === 'ready') {
+        output.assignment.start_before = '2027-01-05T10:00:00Z'
+    }
     output.result = { completion_message: data.completion_message }
     if (!data.results.show_result) {
         return output
@@ -1370,9 +1374,14 @@ function outcome(record, version, number, phase) {
             correct_answers: [single], is_correct: best,
             explanation: 'Сумма двух двоек.', feedback: 'Повторите сложение.'
         }
-        output.credited_result.sections = [
-            { name: 'Основной', score_percent: best ? 100 : 0, review: [row] }
-        ]
+        const section = {
+            name: 'Основной', score: best ? 2 : 0, max_score: 2,
+            score_percent: best ? 100 : 0, review: [row]
+        }
+        if (record.sections[0].passing_percent != null) {
+            section.is_passed = best
+        }
+        output.credited_result.sections = [section]
     }
     return output
 }
@@ -1529,7 +1538,7 @@ async function diagnosticAttempts(browser) {
     await view.getByText('Итог назначения').waitFor()
     await view.getByText('Диагностический тест завершён.').waitFor()
     await view.getByText('Засчитывается последняя попытка — 2').waitFor()
-    await view.getByText('0 из 2').waitFor()
+    await view.getByRole('region').getByText('0 из 2').waitFor()
     await view.getByText('Плохо').waitFor()
     assert.doesNotMatch(await view.innerText(), /пройден|Отлично|2 из 2/i)
     const review = view.getByRole('article')
@@ -1538,6 +1547,35 @@ async function diagnosticAttempts(browser) {
     assert.ok(!await button(view, 'Завершить назначение').isVisible())
     await page.clock.resume()
     await page.keyboard.press('Escape')
+    await close(context)
+}
+
+async function readyTimeout(browser) {
+    const record = repeatedTest()
+    record.completion_period_days = 1
+    record.time_limit_seconds = 86400 - 70
+    record.data.deadline_policy = 'require_full_time'
+    const context = await open(browser, record)
+    const { view, page, calls, replies } = context
+    await pauseClock(page)
+    await firstResult(context)
+    const ready = outcome(record, 4, 1, 'ready')
+    ready.assignment.start_before = '2026-12-29T10:01:10.000000001Z'
+    replies.push(ready)
+    await button(view, skipWait).press('Enter')
+    await button(view, 'Следующая попытка').waitFor()
+    const final = outcome(record, 5, 1, 'final')
+    final.server_time = '2026-12-29T10:01:10.001Z'
+    replies.push(final)
+    await page.clock.fastForward(9999)
+    assert.equal(calls.at(-1).action, 'advance_wait')
+    await page.clock.fastForward(2)
+    await view.getByText('Итог назначения').waitFor()
+    assert.deepEqual(calls.at(-1), { action: 'state', preview_id: 'first' })
+    assert.ok(await button(view, 'Следующая попытка').isHidden())
+    await view.getByRole('article').getByText('Сумма двух двоек.').waitFor()
+    await page.clock.resume()
+    await button(view, 'Закрыть').click()
     await close(context)
 }
 
@@ -1662,6 +1700,8 @@ try {
     console.log('PASS Firefox: скрытый результат и отказ от текущего назначения')
     await diagnosticAttempts(browser)
     console.log('PASS Firefox: интервал, диагностика и последняя попытка')
+    await readyTimeout(browser)
+    console.log('PASS Firefox: автоматический итог при истечении срока запуска')
     await repeatedAttempts(browser)
     console.log('PASS Firefox: прохождения, ожидание, лучший результат и разбор')
     await attemptEditors(browser)

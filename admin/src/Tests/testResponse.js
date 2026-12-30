@@ -532,7 +532,8 @@ function hasAttemptState(state) {
         (!answer_locked || answered || expired)
 }
 
-function hasAssignment(response, data) {
+function hasAssignment(response, record) {
+    const { data } = record
     const { assignment, state, credited_result, server_time } = response
     if (data.schema_version === 1) {
         return assignment === undefined && credited_result === undefined
@@ -546,6 +547,7 @@ function hasAssignment(response, data) {
         attempts_remaining,
         can_start_next,
         next_attempt_at,
+        start_before,
         is_final,
         ...extra
     } = assignment
@@ -556,6 +558,17 @@ function hasAssignment(response, data) {
         attempt_limit !== data.attempts.limit || remaining < 0 ||
         attempts_remaining !== (is_final ? 0 : remaining) ||
         !isFlag(can_start_next) || !isFlag(is_final)) {
+        return false
+    }
+    const needsBoundary = can_start_next && record.completion_period_days != null
+    if (needsBoundary) {
+        // Для require_full_time сервер учитывает ещё и доли миллисекунды.
+        if (!isTimestamp(start_before) ||
+            Date.parse(start_before) < Date.parse(server_time)) {
+            return false
+        }
+    }
+    if (!needsBoundary && start_before !== undefined) {
         return false
     }
     if (state) {
@@ -588,7 +601,7 @@ export function checkPreviewStart(response, record, questions) {
     const newer = item && getNewerQuestion(item, questions)
     const type = newer?.type ?? item?.question_type
     const valid = isText(response?.preview_id) && response.preview_id.trim() &&
-        !('result' in response) && hasAssignment(response, record.data) &&
+        !('result' in response) && hasAssignment(response, record) &&
         isRevision(response.state_version) && isTimestamp(response.server_time) &&
         (response.test_deadline == null || isTimestamp(response.test_deadline)) &&
         (response.section_deadline == null ||
@@ -708,25 +721,35 @@ export function checkPreviewResult(result) {
     }
 }
 
-function hasVisibleFields(row, settings, extra) {
-    const allowed = new Set(['is_passed', ...extra])
-    if (settings.show_points) {
-        allowed.add('score')
-        allowed.add('max_score')
-    }
-    if (settings.show_percent) {
-        allowed.add('score_percent')
-    }
-    if (settings.show_grade) {
-        allowed.add('grade')
-    }
-    const keys = Object.keys(row)
-    return keys.every(key => allowed.has(key))
+function hasPassingThreshold(row) {
+    return row.passing_percent != null || row.passing_points != null
 }
 
-function hasVisibleSection(section, settings) {
+function getScoreKeys(settings, passed, graded = false) {
+    const fields = passed ? ['is_passed'] : []
+    if (settings.show_points) {
+        fields.push('score', 'max_score')
+    }
+    if (settings.show_percent) {
+        fields.push('score_percent')
+    }
+    if (settings.show_grade && graded) {
+        fields.push('grade')
+    }
+    return fields
+}
+
+function hasVisibleFields(row, required, extra) {
+    const keys = Object.keys(row)
+    return required.every(key => Object.hasOwn(row, key)) &&
+        keys.every(key => required.includes(key) || extra.includes(key))
+}
+
+function hasVisibleSection(section, settings, source) {
+    const passed = hasPassingThreshold(source)
+    const required = getScoreKeys(settings, passed)
     if (!hasSectionResult(section) ||
-        !hasVisibleFields(section, settings, ['name', 'review'])) {
+        !hasVisibleFields(section, required, ['name', 'review'])) {
         return false
     }
     if (!section.review) {
@@ -741,9 +764,14 @@ function hasVisibleSection(section, settings) {
             row.explanation === undefined))
 }
 
+function sameIndicator(a, b) {
+    return a === b || JSON.isRawJSON(a) && JSON.isRawJSON(b) &&
+        a.rawJSON === b.rawJSON
+}
+
 function hasCreditedResult(response, record) {
     const { assignment, result, credited_result: credit } = response
-    const { results, attempts } = record.data
+    const { results, attempts, require_all_sections, grading_scale } = record.data
     if (!results.show_result) {
         const keys = Object.keys(result)
         return keys.length === 1 && credit === undefined
@@ -751,10 +779,17 @@ function hasCreditedResult(response, record) {
     const policies = getResultPolicies()
     const latest = assignment.attempt_number
     const number = credit?.attempt_number
+    const passed = hasPassingThreshold(record) ||
+        require_all_sections && record.sections.some(hasPassingThreshold)
+    const required = getScoreKeys(results, passed, grading_scale.enabled)
     if (!isTestInteger(number) || number > latest || !hasScore(credit) ||
         attempts.result_policy === policies.last && number !== latest ||
-        !hasVisibleFields(result, results, ['completion_message']) ||
-        !hasVisibleFields(credit, results, ['attempt_number', 'sections'])) {
+        !hasVisibleFields(result, required, ['completion_message']) ||
+        !hasVisibleFields(credit, required, ['attempt_number', 'sections'])) {
+        return false
+    }
+    if (number === latest &&
+        !required.every(key => sameIndicator(result[key], credit[key]))) {
         return false
     }
     const { sections } = credit
@@ -762,13 +797,14 @@ function hasCreditedResult(response, record) {
         return sections === undefined
     }
     const count = record.sections.length
+    const valid = (row, i) => hasVisibleSection(row, results, record.sections[i])
     return Array.isArray(sections) && sections.length === count &&
-        sections.every(section => hasVisibleSection(section, results))
+        sections.every(valid)
 }
 
 export function checkPreviewOutcome(response, record) {
     checkPreviewResult(response.result)
-    if (!hasAssignment(response, record.data) ||
+    if (!hasAssignment(response, record) ||
         response.test_deadline !== undefined ||
         response.section_deadline !== undefined ||
         response.question_deadline !== undefined ||

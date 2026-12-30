@@ -17,6 +17,12 @@
     composes: field from '../../Settings.module.css';
 }
 
+.warning {
+    composes: hint from '../../Settings.module.css';
+    color: #86400a;
+    margin-bottom: 8px;
+}
+
 .fields select {
     width: 100%;
 }

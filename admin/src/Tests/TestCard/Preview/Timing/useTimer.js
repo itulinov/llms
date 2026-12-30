@@ -14,14 +14,17 @@ export function useTimer(response, refresh, disabled) {
         const { test_deadline, section_deadline, question_deadline } = current
         const question = response.state?.time_expired ? null : question_deadline
         const wait = response.assignment?.next_attempt_at
+        const before = response.assignment?.start_before
         const deadlines = [test_deadline, section_deadline, question, wait]
         const active = deadlines.filter(Boolean)
         const start = Date.parse(response.server_time)
         const limits = active.map(end => Date.parse(end) - start)
         // Пока ждём state по другой позиции, продолжаем отсчёт для
         // текущего вопроса, раздела и теста без параллельных запросов.
-        const other = !disabled && otherDeadlines?.[0]?.deadline
-        const refreshAt = other ? Date.parse(other) - start : Infinity
+        const deadline = before ?? otherDeadlines?.[0]?.deadline
+        const refreshAt = deadline && !disabled
+            ? Date.parse(deadline) - start
+            : Infinity
         let timer
 
         function stop() {
@@ -35,9 +38,9 @@ export function useTimer(response, refresh, disabled) {
             const next = getRemaining(current, elapsed)
             setRemaining(next)
             // Во сне устройства performance.now() мог не продвинуться.
-            const resumed = event && wait && !document.hidden
+            const resumed = event && (wait || before) && !document.hidden
             const refreshDue = next.expired || elapsed >= refreshAt || resumed
-            if (refreshDue || (!limits.length && !other)) {
+            if (refreshDue || (!limits.length && refreshAt === Infinity)) {
                 stop()
                 if (refreshDue && !disabled) {
                     expire()

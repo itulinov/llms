@@ -159,8 +159,8 @@ func validateTestInput(root *questionObject, creating bool) (*testInput, *testEr
 	return validateParsedTestInput(in, creating)
 }
 
-// Проверки общие для конструктора и чтения сохранённого снимка.
-func validateParsedTestInput(in *testInput, creating bool) (*testInput, *testError) {
+// Проверки общие для конструктора, сохранённой карточки и снимка.
+func validateParsedTestInput(in *testInput, allowEmptySections bool) (*testInput, *testError) {
 	if strings.TrimSpace(in.Name) == "" {
 		return nil, invalidTestField("name", "Заполните название теста")
 	}
@@ -188,7 +188,7 @@ func validateParsedTestInput(in *testInput, creating bool) (*testInput, *testErr
 		return nil, invalidTestField("result_validity_days", "Укажите срок действия результата от 1 до 2147483647 целых дней")
 	}
 	// При создании пустой состав получит раздел «Основной» с UUID от UUID теста.
-	if !creating && len(in.Sections) == 0 {
+	if !allowEmptySections && len(in.Sections) == 0 {
 		return nil, invalidTestField("sections", "Добавьте хотя бы один раздел")
 	}
 	ids := make(testIDs)

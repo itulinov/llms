@@ -2502,6 +2502,11 @@ test('Перенос и замена сохраняют лимит до возв
     const [item] = section.items
     const current = { id: item.question_id, status: 'active' }
     const other = { id: crypto.randomUUID(), status: 'active' }
+    const unknown = getPlacementAttempts(item, current)
+    assert.equal(unknown.value, '—')
+    assert.equal(unknown.source, 'Лимит банка неизвестен')
+    assert.equal(unknown.limit, undefined)
+    current.default_max_answer_attempts = 1
     assert.equal(getPlacementAttempts(item, current).value, '1')
     item.max_answer_attempts = '6'
     const target = getSectionDraft(newTestSection('Практика'))

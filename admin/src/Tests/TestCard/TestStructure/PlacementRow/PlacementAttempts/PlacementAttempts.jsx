@@ -14,7 +14,12 @@ export default function PlacementAttempts({ path, item, question, edit }) {
     const finish = () => setEditing(false)
     const change = event => edit({ max_answer_attempts: event.target.value })
     const reset = () => edit({ max_answer_attempts: '' })
-    const description = source + '. В банке — ' + limit + '.'
+    const description = limit == null
+        ? 'Лимит банка неизвестен.'
+        : source + '. В банке — ' + limit + '.'
+    const resetLabel = limit == null
+        ? 'Вернуть лимит из банка'
+        : 'Вернуть ' + limit + ' из банка'
 
     return (
         <td data-label="Попытки ответа">
@@ -26,7 +31,7 @@ export default function PlacementAttempts({ path, item, question, edit }) {
                 <span>{source}</span>
                 <Button type="button" hidden={inherited} onClick={reset}
                     aria-label="Вернуть попытки из вопроса">
-                    Вернуть {limit} из банка
+                    {resetLabel}
                 </Button>
             </div>
         </td>

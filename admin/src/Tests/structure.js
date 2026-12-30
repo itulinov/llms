@@ -127,8 +127,11 @@ export function getPlacementPoints(item, question) {
 }
 
 export function getPlacementAttempts(item, question) {
-    const limit = question.default_max_answer_attempts ?? 1
+    const limit = question.default_max_answer_attempts
     const attempts = getPlacementValue(item.max_answer_attempts, limit)
+    if (limit == null && attempts.inherited) {
+        return { ...attempts, source: 'Лимит банка неизвестен', limit }
+    }
     return { ...attempts, limit }
 }
 
