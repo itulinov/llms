@@ -2,8 +2,14 @@
 -- прохождения можно продолжить без повторной выборки и запуска таймеров.
 LOCK TABLE test_assignments, test_assignment_answers IN ACCESS EXCLUSIVE MODE;
 
+-- До COMMIT команда migrate-013 должна восстановить каждую активную
+-- попытку движком Go и подтвердить её UUID. Отложенный FK не даст
+-- пропустить проверку при прямом запуске SQL или гонке со стартом.
+CREATE TEMP TABLE verified_013 (
+    assignment_id uuid PRIMARY KEY
+) ON COMMIT DROP;
 CREATE TEMP TABLE active_013 (
-    assignment_id uuid PRIMARY KEY,
+    assignment_id uuid PRIMARY KEY REFERENCES verified_013 DEFERRABLE INITIALLY DEFERRED,
     effective_due_at timestamptz
 ) ON COMMIT DROP;
 CREATE TEMP TABLE issued_013 (
@@ -206,7 +212,7 @@ BEGIN
                     (jsonb_typeof(r.answer->'text') = 'string' AND r.answer->>'text' ~ '[^[:space:]]'))
                 WHEN kind = 'numerical_fill_in_blank' THEN order_data = '{}' AND (r.answer IS NULL OR
                     (jsonb_typeof(r.answer->'value') = 'number' AND abs((r.answer->>'value')::numeric) < 1000000000
-                        AND min_scale((r.answer->>'value')::numeric) <= 6))
+                        AND scale((r.answer->>'value')::numeric) <= 6))
                 ELSE false END) IS NOT TRUE THEN RETURN false; END IF;
             IF kind = 'gap_fill' AND r.answer IS NOT NULL THEN
                 extra_bytes := extra_bytes + greatest(0, octet_length(r.answer->>'text') -

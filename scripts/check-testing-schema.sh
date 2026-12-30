@@ -44,7 +44,7 @@ check_upgrade_013() {
 
     # Фиксируем данные 012 в отдельной БД, чтобы проверить откат после
     # отказа миграции и сравнить все объекты и строки до и после ошибки.
-    for scenario in ambiguous fixed_order extra_field; do
+    for scenario in ambiguous fixed_order extra_field numeric_scale; do
         psql_db -d postgres -c "CREATE DATABASE $upgrade_db TEMPLATE $check_db"
         psql_db -d "$upgrade_db" --single-transaction -c "SET LOCAL lms.fixture_013 = '$scenario'" -f - < "$fixture"
         active=$(psql_db -d "$upgrade_db" -At -c "SELECT id FROM test_assignments WHERE status='in_progress'")
@@ -58,6 +58,8 @@ check_upgrade_013() {
     psql_db -d postgres -c "CREATE DATABASE $upgrade_db TEMPLATE $check_db"
     psql_db -d "$upgrade_db" --single-transaction -f - < "$fixture"
     check_rollback 'rollback_013' -c "DO \$\$ BEGIN RAISE EXCEPTION 'rollback_013'; END; \$\$"
+    # Без подтверждения движка Go нельзя зафиксировать активную попытку.
+    check_rollback 'active_013_assignment_id_fkey'
     active=$(psql_db -d "$upgrade_db" -At -c "SELECT id FROM test_assignments WHERE status='in_progress'")
     test -n "$active"
     psql_db -d "$upgrade_db" -c "UPDATE test_assignments SET last_activity_at=next_timeout_at WHERE status='in_progress'"

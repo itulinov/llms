@@ -64,9 +64,9 @@ func runCLI(args []string, input *os.File, output io.Writer) error {
 	switch args[0] {
 	case "create-admin":
 		flags.StringVar(&login, "login", "", "логин первого администратора")
-	case "cleanup-sessions":
+	case "cleanup-sessions", "migrate-013":
 	default:
-		return errors.New("неизвестная команда; доступны create-admin и cleanup-sessions")
+		return errors.New("неизвестная команда; доступны create-admin, cleanup-sessions и migrate-013")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -113,6 +113,18 @@ func runCLI(args []string, input *os.File, output io.Writer) error {
 		return errors.New("не удалось настроить PostgreSQL")
 	}
 	defer pool.Close()
+	if args[0] == "migrate-013" {
+		sql, err := os.ReadFile(migration013 + ".sql")
+		if err != nil {
+			return err
+		}
+		// Проверка всех активных назначений может занять больше 30 секунд.
+		applied, err := migrateAttempts(context.Background(), pool, string(sql))
+		if err == nil && !applied {
+			fmt.Fprintln(output, "MIGRATION_ALREADY_APPLIED")
+		}
+		return err
+	}
 	if args[0] == "create-admin" {
 		err = createFirstAdmin(ctx, pool, login, password)
 		if errors.Is(err, errAdminExists) {

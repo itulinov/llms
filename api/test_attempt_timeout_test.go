@@ -63,11 +63,60 @@ func TestAttemptNextTimeout(t *testing.T) {
 func testAssignmentTimeouts(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Run("Unstarted", func(t *testing.T) { testTimeoutUnstarted(t, ctx, pool) })
 	t.Run("Questions", func(t *testing.T) { testTimeoutQuestions(t, ctx, pool) })
+	t.Run("ClockRollback", func(t *testing.T) { testClockRollback(t, ctx, pool) })
 	t.Run("Boundaries", func(t *testing.T) { testTimeoutBoundaries(t, ctx, pool) })
 	t.Run("Repeat", func(t *testing.T) { testTimeoutRepeat(t, ctx, pool) })
 	t.Run("Workers", func(t *testing.T) { testTimeoutWorkers(t, ctx, pool) })
 	t.Run("Invalid", func(t *testing.T) { testTimeoutInvalid(t, ctx, pool) })
 	t.Run("Restart", func(t *testing.T) { testTimeoutRestart(t, ctx, pool) })
+}
+
+func testClockRollback(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Run("Move", func(t *testing.T) {
+		s := storedSnapshot(t, 1)
+		s.Test.Data.Navigation = testNavigation{Mode: "free", AllowBack: true, AllowSkip: true}
+		s.Sections[0].Data.Navigation = testNavigationOverrides{}
+		p := startAnswerSession(t, ctx, pool, s)
+		p.send(t, 10, moveStep(2, "null"))
+		cmd := moveStep(3, "null")
+		got, err := fixtureStore(pool, 9*time.Second).transact(ctx, p.owner, p.request(cmd))
+		if got != nil || !errors.Is(err, errAttemptData) {
+			t.Fatalf("принят переход до выдачи текущего вопроса: %v", err)
+		}
+		// Тот же request_id должен остаться свободным, а редакция — прежней.
+		p.send(t, 10, cmd)
+	})
+	for _, tc := range []struct {
+		name    string
+		at      time.Duration
+		section int
+		changes int64
+	}{
+		{"QuestionTimeout", 5 * time.Second, 1, 1},
+		{"SectionTimeout", 30 * time.Second, 2, 2}, // смена раздела и первая выдача
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := storedSnapshot(t, 2)
+			seconds := 5
+			s.Sections[0].Items[0].Question.Data.Settings.TimeLimitSeconds = &seconds
+			p := startAnswerSession(t, ctx, pool, s)
+			runTimeoutBatch(t, ctx, pool, tc.at)
+			got, err := fixtureStore(pool, tc.at-time.Microsecond).state(ctx, p.owner, p.id)
+			if got != nil || !errors.Is(err, errAttemptData) {
+				t.Fatalf("выдано состояние раньше фонового перехода: %v", err)
+			}
+			got, err = fixtureStore(pool, tc.at).state(ctx, p.owner, p.id)
+			if err != nil || got.state == nil || got.state.SectionNumber != tc.section || got.revision != p.out.revision+tc.changes {
+				t.Fatalf("не удалось продолжить прохождение на границе таймера: %v", err)
+			}
+			if tc.section == 2 {
+				checkTimeoutRows(t, ctx, pool, `SELECT started_at=$2 FROM test_assignment_answers
+					WHERE assignment_id=$1 AND position=4`, p.id, attemptStartTime.Add(tc.at))
+			} else if !*got.state.TimeExpired {
+				t.Fatal("утрачено истечение таймера вопроса")
+			}
+		})
+	}
 }
 
 func runTimeoutBatch(t *testing.T, ctx context.Context, pool *pgxpool.Pool, elapsed time.Duration) {

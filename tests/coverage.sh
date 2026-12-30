@@ -90,7 +90,7 @@ grep -Fx 'api/test_preview_assignment.go' <<<"$publication"
 grep -Fx 'admin/src/Tests/TestCard/Preview/Introduction/helpers.js' <<<"$publication"
 # Состав постоянного хранения проверяем независимо от массива в скрипте.
 # Перенос файла в другой модуль не должен оставаться незамеченным.
-attempt_files=(data variant store command start state answer finish assignment timeout)
+attempt_files=(data variant store command start state answer finish assignment timeout upgrade)
 diff -u <(printf 'api/test_attempt_%s.go\n' "${attempt_files[@]}" | sort) <(sort <<<"$attempt")
 
 # Покрытие общего движка не должно скрывать пробелы в постоянном хранении.

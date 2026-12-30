@@ -29,6 +29,23 @@ func (s pgAttemptStore) readTime(ctx context.Context, tx pgx.Tx, a *lockedAssign
 	if a.now.IsZero() || a.now.Year() < 1 || a.now.Year() > 9999 {
 		return errAttemptData
 	}
+	if a.status == "in_progress" {
+		// clock_timestamp() может сдвинуться назад. Фоновые переходы
+		// не меняют last_activity_at, но их границы уже зафиксированы.
+		if a.lastActivityAt != nil && a.now.Before(*a.lastActivityAt) || a.now.Before(a.series.finishedAt) {
+			return errAttemptData
+		}
+		if r := a.before; r != nil {
+			if a.now.Before(r.lastActivityAt) || a.now.Before(r.sectionStartedAt) {
+				return errAttemptData
+			}
+			for _, q := range r.questions {
+				if q.expired && a.now.Before(*q.deadline) {
+					return errAttemptData
+				}
+			}
+		}
+	}
 	return nil
 }
 

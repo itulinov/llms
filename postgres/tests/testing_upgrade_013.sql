@@ -47,6 +47,10 @@ SELECT n, 'Вопрос ' || n, 'active', 'Сколько будет ' || n || '
             jsonb_build_object('id', gen_random_uuid(), 'text', (n+1)::text, 'is_correct', true),
             jsonb_build_object('id', gen_random_uuid(), 'text', n::text, 'is_correct', false)))
 FROM (VALUES (1, 1.25), (2, 2.50), (3, 1.25)) AS bank(n, points);
+UPDATE questions SET type = 'numerical_fill_in_blank',
+    data = data || jsonb_build_object('settings', '{}'::jsonb,
+        'answers', jsonb_build_array(jsonb_build_object('id', gen_random_uuid(), 'value', 2, 'tolerance', 0)))
+WHERE code = '1' AND current_setting('lms.fixture_013', true) = 'numeric_scale';
 INSERT INTO test_questions(test_id, section_id, question_id, sort_order)
 SELECT s.test_id, s.id, q.id, q.code::int FROM test_sections s CROSS JOIN questions q;
 
@@ -130,7 +134,7 @@ CROSS JOIN jsonb_array_elements(v.data #> '{sections,0,items}') WITH ORDINALITY 
 INSERT INTO test_assignment_answers(assignment_id, question_id, question_revision, section_id,
     item_id, position, max_score, data)
 SELECT a.id, i.question_id, i.question_revision, i.section_id, i.item_id, i.pos, i.points,
-    CASE WHEN a.assignment_key = 'cancelled_after' OR
+    CASE WHEN i.wrong_id IS NULL OR a.assignment_key = 'cancelled_after' OR
         (current_setting('lms.fixture_013', true) = 'ambiguous' AND a.assignment_key = 'active' AND pos = 2)
         THEN '{"schema_version":1}'::jsonb
         WHEN pos = 3 THEN jsonb_build_object('schema_version', 1, 'option_ids', jsonb_build_array(i.right_id, i.wrong_id))
@@ -155,8 +159,10 @@ WITH submitted(key, number, correct) AS (VALUES
     ('invalidated',     1, true)
 )
 UPDATE test_assignment_answers r SET
-    answer = jsonb_build_object('schema_version', 1, 'option_id',
-        CASE WHEN key = 'active' THEN upper(i.right_id) WHEN correct THEN i.right_id ELSE i.wrong_id END),
+    answer = CASE WHEN i.wrong_id IS NULL THEN jsonb_build_object('schema_version', 1, 'value',
+            CASE WHEN key = 'active' THEN 2.0000000 WHEN correct THEN 2 ELSE 1 END)
+        ELSE jsonb_build_object('schema_version', 1, 'option_id',
+            CASE WHEN key = 'active' THEN upper(i.right_id) WHEN correct THEN i.right_id ELSE i.wrong_id END) END,
     answered_at = CASE WHEN correct IS NOT NULL THEN r.started_at + interval '10 seconds' END,
     is_correct = correct,
     score = CASE correct WHEN true THEN r.max_score WHEN false THEN 0 END
@@ -269,13 +275,15 @@ BEGIN
           AND r.question_id = (item->>'question_id')::uuid AND r.question_revision = (item->>'question_revision')::bigint
           AND r.item_id = (item->>'id')::uuid AND r.max_score = (item->>'effective_points')::numeric
           AND (r.started_at IS NOT NULL) = (pos <= 2)
-          AND CASE WHEN pos = 1 THEN lower(r.answer->>'option_id') = item #>> '{question,data,answers,0,id}'
+          AND CASE WHEN scenario = 'numeric_scale' AND pos = 1 THEN r.answer->>'value' = '2.0000000'
+              AND r.is_correct AND r.score = r.max_score AND NOT r.data ? 'option_ids'
+              WHEN pos = 1 THEN lower(r.answer->>'option_id') = item #>> '{question,data,answers,0,id}'
               AND r.is_correct AND r.score = r.max_score AND r.answered_at <= active.last_activity_at
               ELSE r.answer IS NULL END
-          AND (item #>> '{question,data,settings,shuffle_answers}')::boolean =
-              (pos <> 3 AND (scenario <> 'fixed_order' OR pos <> 2))
+          AND coalesce((item #>> '{question,data,settings,shuffle_answers}')::boolean, false) =
+              (pos <> 3 AND (scenario <> 'fixed_order' OR pos <> 2) AND (scenario <> 'numeric_scale' OR pos <> 1))
           AND (r.data ? 'unknown') = (scenario = 'extra_field' AND pos = 2)
-          AND CASE WHEN scenario = 'ambiguous' AND pos = 2 THEN NOT r.data ? 'option_ids'
+          AND CASE WHEN scenario = 'ambiguous' AND pos = 2 OR scenario = 'numeric_scale' AND pos = 1 THEN NOT r.data ? 'option_ids'
               WHEN pos = 3 THEN r.data->'option_ids' = jsonb_build_array(
                   item #>> '{question,data,answers,0,id}', item #>> '{question,data,answers,1,id}')
               ELSE r.data->'option_ids' = jsonb_build_array(
@@ -357,7 +365,9 @@ BEGIN
     END;
     UPDATE test_assignments SET status='completed',credited_attempt_id=p.id,finished_at=now(),
         finish_reason='submitted',score=1.25,max_score=5,score_percent=25,is_passed=false WHERE id=active.id;
-    SET CONSTRAINTS ALL IMMEDIATE;
+    -- Этот прогон завершается ROLLBACK. Подтверждение проверки движком
+    -- перед COMMIT проверяется отдельно в TestPostgresSessions/Attempts/Upgrade013.
+    SET CONSTRAINTS check_assignment, check_attempt, check_inserted_answer, check_changed_answer IMMEDIATE;
     ASSERT (SELECT count(*)=3 FROM v_test_results);
 END;
 $$;
