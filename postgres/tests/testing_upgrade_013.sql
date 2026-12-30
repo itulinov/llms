@@ -1,0 +1,281 @@
+-- Исходные данные для перехода 012 → 013. Выполнять на пустой схеме 012.
+-- В режиме ambiguous теряется только порядок вариантов открытого второго вопроса.
+\if :{?ambiguous}
+\else
+\set ambiguous false
+\endif
+SET LOCAL plpgsql.check_asserts = on;
+SET LOCAL TIME ZONE 'UTC';
+SET LOCAL lms.actor_login = 'examiner';
+
+DO $$
+BEGIN
+    ASSERT EXISTS (SELECT FROM information_schema.columns WHERE table_schema = 'public'
+        AND table_name = 'test_questions' AND column_name = 'max_answer_attempts')
+        AND to_regclass('test_assignment_attempts') IS NULL, 'Для исходных данных требуется схема 012';
+    ASSERT NOT EXISTS (SELECT FROM collaborators) AND NOT EXISTS (SELECT FROM orgs)
+        AND NOT EXISTS (SELECT FROM questions) AND NOT EXISTS (SELECT FROM tests),
+        'Для сценария перехода нужна пустая тестовая БД';
+END;
+$$;
+
+INSERT INTO accounts(login, password_hash, role) VALUES ('examiner', 'hash', 'admin');
+INSERT INTO collaborators(lastname) VALUES ('Петрова');
+INSERT INTO orgs(name) VALUES ('Филиал');
+INSERT INTO subdivisions(name, org_id) SELECT 'Отдел', id FROM orgs;
+INSERT INTO positions(name, subdivision_id, collaborator_id)
+SELECT 'Инженер', s.id, c.id FROM subdivisions s CROSS JOIN collaborators c;
+
+-- Полный снимок 1/1. Вопросы идут по порядку, варианты ответа перемешиваются.
+INSERT INTO tests(name, status, passing_percent, time_limit_seconds, result_validity_days, data)
+VALUES ('Аттестация', 'active', 75, 900, 30, '{
+    "schema_version":1, "description":"", "instructions":"", "completion_message":"",
+    "navigation":{"mode":"sequential","allow_back":true,"allow_skip":true},
+    "display":{"show_section_name":true,"show_question_number":true,"show_progress":true,"show_timer":true},
+    "results":{"show_result":true,"show_points":true,"show_percent":true,"show_grade":true,
+               "show_correct_answers":false,"show_feedback":false},
+    "deadline_policy":"hard", "require_all_sections":false,
+    "grading_scale":{"enabled":true,"boundaries":[{"percent":0,"grade":"Повторить"},{"percent":75,"grade":"Зачёт"}]}
+}');
+INSERT INTO test_sections(test_id, name, sort_order, time_limit_seconds, data)
+SELECT id, 'Основной', 1, 300, '{"schema_version":1,"instructions":"",
+    "navigation":{"mode":null,"allow_back":null,"allow_skip":null}}' FROM tests;
+
+INSERT INTO questions(code, title, status, content, default_points, data)
+SELECT n, 'Вопрос ' || n, 'active', 'Сколько будет ' || n || ' + 1?', points,
+    jsonb_build_object('schema_version', 1, 'settings', '{"shuffle_answers":true}'::jsonb,
+        'grading', '{}'::jsonb, 'feedback', '{"correct":"","incorrect":""}'::jsonb, 'comment', '',
+        'answers', jsonb_build_array(
+            jsonb_build_object('id', gen_random_uuid(), 'text', (n+1)::text, 'is_correct', true),
+            jsonb_build_object('id', gen_random_uuid(), 'text', n::text, 'is_correct', false)))
+FROM (VALUES (1, 1.25), (2, 2.50), (3, 1.25)) AS bank(n, points);
+INSERT INTO test_questions(test_id, section_id, question_id, sort_order)
+SELECT s.test_id, s.id, q.id, q.code::int FROM test_sections s CROSS JOIN questions q;
+
+WITH items AS (
+    SELECT i.section_id, jsonb_agg(
+        (to_jsonb(i) - ARRAY['test_id','section_id','max_answer_attempts']) ||
+        jsonb_build_object('question_revision', q.revision, 'effective_points', q.default_points,
+            'points_source', 'question',
+            'question', to_jsonb(q) - ARRAY['created_at','updated_at','created_by','updated_by'])
+        ORDER BY i.sort_order) AS list
+    FROM test_questions i JOIN questions q ON q.id = i.question_id
+    GROUP BY i.section_id
+)
+INSERT INTO test_versions(test_id, version, source_revision, published_at, published_by, published_by_login, data)
+SELECT t.id, 1, t.revision, now() - interval '60 days', a.id, a.login, jsonb_build_object(
+    'schema_version', 1, 'grading_engine_version', 1,
+    'test', to_jsonb(t) - ARRAY['created_at','updated_at','created_by','updated_by','passing_points'],
+    'sections', jsonb_build_array((to_jsonb(s) - ARRAY['test_id','passing_points']) ||
+        jsonb_build_object('items', items.list)))
+FROM tests t JOIN test_sections s ON s.test_id = t.id
+JOIN items ON items.section_id = s.id CROSS JOIN accounts a;
+
+-- Время относительно начала транзакции. Даже на границе суток один результат
+-- действует, второй утратил актуальность, а у активного ещё не истекли таймеры.
+WITH cases(key, age) AS (VALUES
+    ('assigned',         interval '0'),
+    ('expired',          interval '3 days'),
+    ('cancelled_before', interval '4 days'),
+    ('cancelled_after',  interval '5 days'),
+    ('active',           interval '20 seconds'),
+    ('current',          interval '1 day'),
+    ('outdated',         interval '40 days'),
+    ('invalidated',      interval '2 days')
+)
+INSERT INTO test_assignments(test_id, test_version_id, collaborator_id, assignment_key,
+    source_type, source_id, source_item_id, creation_method, assigned_by,
+    assigned_at, created_at, updated_at, available_from, due_at, time_limit_seconds, data)
+SELECT v.test_id, v.id, c.id, key, 'course', gen_random_uuid(), gen_random_uuid(), 'automatic', a.id,
+    now() - age - interval '1 day', now() - age - interval '1 day', now() - age - interval '1 day',
+    now() - age - interval '1 hour', now() - age + interval '1 hour', 600,
+    jsonb_build_object('schema_version', 1, 'source', jsonb_build_object('key', key))
+FROM cases CROSS JOIN test_versions v CROSS JOIN collaborators c CROSS JOIN accounts a;
+
+UPDATE test_assignments SET status = 'expired', finish_reason = 'deadline', finished_at = due_at
+WHERE assignment_key = 'expired';
+UPDATE test_assignments SET status = 'cancelled', finish_reason = 'cancelled', finished_at = available_from
+WHERE assignment_key = 'cancelled_before';
+UPDATE test_assignments SET status = 'in_progress', started_at = assigned_at + interval '1 day'
+WHERE status = 'assigned' AND assignment_key <> 'assigned';
+
+-- Триггер уже зафиксировал кадровые сведения. Текущие карточки теперь отличаются.
+UPDATE collaborators SET lastname = 'Орлова';
+UPDATE positions SET name = 'Мастер';
+UPDATE subdivisions SET name = 'Цех';
+UPDATE orgs SET name = 'Завод';
+UPDATE questions SET status = 'archive' WHERE code = '1';
+
+-- Из старого документа известны позиция, сроки раздела и состояние вопросов.
+-- Для 1/1 нет расходуемых попыток ответа и индивидуального таймера вопроса.
+UPDATE test_assignments a SET
+    expires_at = started_at + time_limit_seconds * interval '1 second',
+    next_timeout_at = started_at + interval '300 seconds',
+    last_activity_at = started_at + interval '20 seconds',
+    data = a.data || jsonb_build_object(
+        'current_position', 2, 'current_section_id', v.data #>> '{sections,0,id}',
+        'section_started_at', started_at, 'section_deadline', started_at + interval '300 seconds')
+FROM test_versions v WHERE a.test_version_id = v.id AND a.assignment_key = 'active';
+
+-- Выдаём все три размещения из публикации, включая архивный вопрос.
+CREATE TEMP TABLE items_012 AS
+SELECT v.id AS version_id, (v.data #>> '{sections,0,id}')::uuid AS section_id,
+    (item->>'id')::uuid AS item_id, (item->>'question_id')::uuid AS question_id,
+    (item->>'question_revision')::bigint AS question_revision, pos, (item->>'effective_points')::numeric AS points,
+    item #>> '{question,data,answers,0,id}' AS right_id,
+    item #>> '{question,data,answers,1,id}' AS wrong_id
+FROM test_versions v
+CROSS JOIN jsonb_array_elements(v.data #> '{sections,0,items}') WITH ORDINALITY AS issued(item, pos);
+
+-- У отменённого прохождения порядок неизвестен. В отрицательном сценарии
+-- его нет и у текущего вопроса активного прохождения.
+INSERT INTO test_assignment_answers(assignment_id, question_id, question_revision, section_id,
+    item_id, position, max_score, data)
+SELECT a.id, i.question_id, i.question_revision, i.section_id, i.item_id, i.pos, i.points,
+    CASE WHEN a.assignment_key = 'cancelled_after' OR (:ambiguous AND a.assignment_key = 'active' AND pos = 2)
+        THEN '{"schema_version":1}'::jsonb
+        ELSE jsonb_build_object('schema_version', 1, 'option_ids', jsonb_build_array(i.wrong_id, i.right_id))
+    END
+FROM test_assignments a JOIN items_012 i ON i.version_id = a.test_version_id
+WHERE a.status = 'in_progress';
+
+-- Редакцию увеличивают открытие и запись ответа или нулевого балла за пропуск.
+-- В старой отменённой записи неизвестны время и оценка ответа.
+UPDATE test_assignment_answers r SET started_at = a.started_at + (r.position - 1) * interval '10 seconds'
+FROM test_assignments a WHERE r.assignment_id = a.id AND r.position <= CASE a.assignment_key
+    WHEN 'current' THEN 3 WHEN 'outdated' THEN 1 ELSE 2 END;
+
+WITH submitted(key, number, correct) AS (VALUES
+    ('active',          1, true),
+    ('cancelled_after', 1, NULL),
+    ('current',         1, true),
+    ('current',         2, true),
+    ('outdated',        1, false),
+    ('invalidated',     1, true)
+)
+UPDATE test_assignment_answers r SET
+    answer = jsonb_build_object('schema_version', 1, 'option_id', CASE WHEN correct THEN i.right_id ELSE i.wrong_id END),
+    answered_at = CASE WHEN correct IS NOT NULL THEN r.started_at + interval '10 seconds' END,
+    is_correct = correct,
+    score = CASE correct WHEN true THEN r.max_score WHEN false THEN 0 END
+FROM submitted JOIN test_assignments a ON a.assignment_key = key
+JOIN items_012 i ON i.version_id = a.test_version_id AND i.pos = number
+WHERE r.assignment_id = a.id AND r.item_id = i.item_id;
+
+UPDATE test_assignments SET status = 'cancelled', finish_reason = 'cancelled',
+    last_activity_at = started_at + interval '10 seconds', finished_at = started_at + interval '1 minute'
+WHERE assignment_key = 'cancelled_after';
+
+UPDATE test_assignment_answers r SET score = 0 FROM test_assignments a
+WHERE r.assignment_id = a.id AND a.assignment_key IN ('current','outdated','invalidated') AND r.answer IS NULL;
+
+WITH results(key, reason, duration, points, percent, passed) AS (VALUES
+    ('current',     'submitted',  35, 3.75, 75, true),
+    ('outdated',    'timeout',   300, 0.00,  0, false),
+    ('invalidated', 'submitted',  20, 1.25, 25, false)
+)
+UPDATE test_assignments SET status = 'completed', finish_reason = reason,
+    finished_at = started_at + duration * interval '1 second',
+    last_activity_at = started_at + CASE WHEN reason = 'timeout' THEN interval '10 seconds'
+                                         ELSE duration * interval '1 second' END,
+    score = points, max_score = 5, score_percent = percent, is_passed = passed,
+    grade = CASE WHEN passed THEN 'Зачёт' ELSE 'Повторить' END,
+    valid_until = started_at + duration * interval '1 second' + interval '30 days'
+FROM results WHERE assignment_key = key;
+
+UPDATE test_assignments SET invalidated_at = finished_at + interval '1 hour',
+    invalidated_by = (SELECT id FROM accounts), invalidation_reason = 'Ошибка назначения'
+WHERE assignment_key = 'invalidated';
+
+-- Независимые копии со всеми прежними колонками, включая JSONB, редакции,
+-- снимки и даты. Они не создают зависимостей от заменяемых представлений.
+CREATE TEMP TABLE before_013_versions AS TABLE test_versions;
+CREATE TEMP TABLE before_013_assignments AS TABLE test_assignments;
+CREATE TEMP TABLE before_013_answers AS TABLE test_assignment_answers;
+CREATE TEMP TABLE before_013_list AS TABLE v_test_assignments;
+CREATE TEMP TABLE before_013_results AS TABLE v_test_results;
+CREATE TEMP TABLE before_013_statistics AS TABLE v_test_question_statistics;
+
+CREATE FUNCTION pg_temp.check_fixtures_012(ambiguous boolean) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    active before_013_assignments;
+    snapshot jsonb;
+BEGIN
+    SELECT * INTO STRICT active FROM before_013_assignments WHERE status = 'in_progress';
+    SELECT data INTO STRICT snapshot FROM before_013_versions WHERE id = active.test_version_id;
+
+    ASSERT (SELECT count(*) = 8
+        AND count(*) FILTER (WHERE status = 'assigned' AND due_at > now()) = 1
+        AND count(*) FILTER (WHERE status = 'expired' AND due_at < now()) = 1
+        AND count(*) FILTER (WHERE status = 'cancelled' AND started_at IS NULL) = 1
+        AND count(*) FILTER (WHERE status = 'cancelled' AND started_at IS NOT NULL) = 1
+        AND count(*) FILTER (WHERE status = 'completed') = 3
+        AND count(*) FILTER (WHERE assignment_key = 'invalidated' AND invalidated_at > finished_at
+            AND invalidated_by IS NOT NULL AND invalidation_reason = 'Ошибка назначения'
+            AND score = 1.25 AND revision = 4) = 1
+        FROM before_013_assignments), 'Неполный набор назначений 012';
+    ASSERT (SELECT count(*) = 8
+        AND count(*) FILTER (WHERE started_at IS NULL AND collaborator_fullname = 'Орлова'
+            AND position_name = 'Мастер' AND subdivision_name = 'Цех' AND org_name = 'Завод') = 3
+        AND count(*) FILTER (WHERE started_at IS NOT NULL AND collaborator_fullname = 'Петрова'
+            AND position_name = 'Инженер' AND subdivision_name = 'Отдел' AND org_name = 'Филиал') = 5
+        FROM before_013_list), 'Кадровый снимок должен отличаться от текущих данных';
+
+    ASSERT (SELECT count(*) = 15 AND count(r.started_at) = 10 AND count(answer) = 6 AND count(answered_at) = 5
+        AND count(*) FILTER (WHERE is_correct) = 4 AND count(*) FILTER (WHERE NOT is_correct) = 1
+        AND count(*) FILTER (WHERE answer IS NOT NULL AND answered_at IS NULL
+            AND r.score IS NULL AND is_correct IS NULL AND a.assignment_key = 'cancelled_after') = 1
+        AND bool_and(r.revision = 1 + (r.started_at IS NOT NULL)::int
+            + (r.answer IS NOT NULL OR r.score IS NOT NULL)::int)
+        FROM before_013_answers r JOIN before_013_assignments a ON a.id = r.assignment_id),
+        'Неверный набор открытых, пропущенных и отвеченных вопросов';
+    ASSERT (SELECT count(*) = 2
+        AND count(*) FILTER (WHERE assignment_key = 'current' AND is_current AND is_passed
+            AND score = 3.75 AND score_percent = 75 AND duration_seconds = 35) = 1
+        AND count(*) FILTER (WHERE assignment_key = 'outdated' AND NOT is_current AND NOT is_passed
+            AND score = 0 AND duration_seconds = 300) = 1
+        FROM before_013_results), 'Ожидались действующий и утративший актуальность результаты';
+    -- Вопрос 1 получил два ответа, вопрос 2 — один, вопрос 3 открывали без ответа.
+    ASSERT (SELECT count(*) = 3 FROM before_013_statistics), 'Ожидалась одна строка на вопрос';
+    ASSERT (SELECT count(*) = 3 FROM before_013_statistics s
+        JOIN items_012 i USING (question_id, question_revision)
+        JOIN (VALUES
+            (1, 2, 2, 0, 0, 0, 1, 50,  50),
+            (2, 1, 1, 1, 0, 1, 1, 50, 100),
+            (3, 1, 0, 2, 1, 1, 0,  0, NULL)
+        ) AS expected(pos, opened, answered, skipped, opened_skipped, unopened, correct, pct, pct_answered)
+        USING (pos)
+        WHERE issued_count = 2 AND opened_count = opened AND answered_count = answered
+          AND skipped_count = skipped AND opened_skipped_count = opened_skipped AND not_opened_count = unopened
+          AND correct_count = correct AND correct_percent_total = pct
+          AND correct_percent_answered IS NOT DISTINCT FROM pct_answered),
+        'Статистика должна учитывать только два неаннулированных результата';
+
+    ASSERT active.assignment_key = 'active' AND active.revision = 3
+        AND active.data->>'current_position' = '2'
+        AND active.data->>'current_section_id' = snapshot #>> '{sections,0,id}'
+        AND (active.data->>'section_started_at')::timestamptz = active.started_at
+        AND (active.data->>'section_deadline')::timestamptz = active.next_timeout_at
+        AND active.last_activity_at <= now() AND now() < active.next_timeout_at
+        AND active.next_timeout_at = active.started_at + interval '300 seconds'
+        AND active.expires_at = active.started_at + interval '600 seconds',
+        'Позиция и таймеры начатого прохождения не согласованы';
+    ASSERT (SELECT count(*) = 3 FROM before_013_answers r
+        JOIN jsonb_array_elements(snapshot #> '{sections,0,items}') WITH ORDINALITY AS issued(item, pos)
+            ON pos = r.position
+        WHERE r.assignment_id = active.id AND r.section_id = (active.data->>'current_section_id')::uuid
+          AND r.question_id = (item->>'question_id')::uuid AND r.question_revision = (item->>'question_revision')::bigint
+          AND r.item_id = (item->>'id')::uuid AND r.max_score = (item->>'effective_points')::numeric
+          AND (r.started_at IS NOT NULL) = (pos <= 2)
+          AND CASE WHEN pos = 1 THEN r.answer->>'option_id' = item #>> '{question,data,answers,0,id}'
+              AND r.is_correct AND r.score = r.max_score AND r.answered_at <= active.last_activity_at
+              ELSE r.answer IS NULL END
+          AND (item #>> '{question,data,settings,shuffle_answers}')::boolean
+          AND CASE WHEN ambiguous AND pos = 2 THEN NOT r.data ? 'option_ids'
+              ELSE r.data->'option_ids' = jsonb_build_array(
+                  item #>> '{question,data,answers,1,id}', item #>> '{question,data,answers,0,id}') END),
+        'Вариант или признак неоднозначности не соответствует сценарию';
+END;
+$$;
+
+SELECT pg_temp.check_fixtures_012(:ambiguous);

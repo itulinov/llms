@@ -1,6 +1,16 @@
--- Общий сценарий на схеме 011 перед миграцией 012 и повторно после всех миграций.
+-- Проверки актуальной схемы и отдельный прогон before_012 для перехода 011 → 012.
+-- Данные для перехода 012 → 013 готовит только testing_upgrade_013.sql.
 SET LOCAL plpgsql.check_asserts = on;
 SET LOCAL lms.actor_login = 'author';
+
+DO $$
+BEGIN
+    ASSERT NOT EXISTS (SELECT FROM test_assignments)
+       AND NOT EXISTS (SELECT FROM test_assignment_answers)
+       AND NOT EXISTS (SELECT FROM test_versions),
+        'После проверки перехода остались данные тестирования';
+END;
+$$;
 
 CREATE FUNCTION pg_temp.reject(stmt text, expected text DEFAULT '23514') RETURNS void
 LANGUAGE plpgsql AS $$
