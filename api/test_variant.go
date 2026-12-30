@@ -6,11 +6,18 @@ import (
 	"slices"
 )
 
+// Для повторной выдачи достаточно снимка и состава до перемешивания.
+// При новой выборке fixedItems остаётся nil.
+type variantSelection struct {
+	snapshot   *testSnapshot
+	fixedItems [][]*snapshotItem
+}
+
 // Внутреннее состояние одного прохождения. Ссылки ведут в неизменяемый
 // снимок, а порядок выдачи и списки ответов принадлежат только варианту.
 // Все maxPoints выражены в десятитысячных долях балла.
 type testVariant struct {
-	snapshot  *testSnapshot
+	variantSelection
 	sections  []variantSection
 	maxPoints int64
 }
@@ -39,13 +46,31 @@ func shuffleVariant[T any](items []T, shuffle variantShuffle) {
 
 // Снимок уже проверен при чтении публикации или запуске предпросмотра.
 func buildTestVariant(snapshot *testSnapshot, shuffle variantShuffle) (*testVariant, *testError) {
-	v := &testVariant{snapshot: snapshot, sections: make([]variantSection, len(snapshot.Sections))}
-	for i := range snapshot.Sections {
-		src := &snapshot.Sections[i]
+	selection := variantSelection{snapshot: snapshot}
+	if !snapshot.Test.Data.attemptSettings().ReselectQuestions {
+		selection.fixedItems = make([][]*snapshotItem, len(snapshot.Sections))
+		for i := range snapshot.Sections {
+			selection.fixedItems[i] = selectVariantItems(&snapshot.Sections[i], shuffle)
+		}
+	}
+	return selection.buildVariant(shuffle)
+}
+
+// Индексы выбора соответствуют снимку. Сортируем только разделы выдачи.
+func (s variantSelection) buildVariant(shuffle variantShuffle) (*testVariant, *testError) {
+	v := &testVariant{variantSelection: s, sections: make([]variantSection, len(s.snapshot.Sections))}
+	for i := range s.snapshot.Sections {
+		src := &s.snapshot.Sections[i]
 		section := &v.sections[i]
 		section.source = src
-		section.navigation = variantNavigation(snapshot.Test.Data.Navigation, src.Data.Navigation)
-		selected := selectVariantItems(src, shuffle)
+		section.navigation = variantNavigation(s.snapshot.Test.Data.Navigation, src.Data.Navigation)
+		var selected []*snapshotItem
+		if s.fixedItems == nil {
+			selected = selectVariantItems(src, shuffle)
+		} else {
+			selected = slices.Clone(s.fixedItems[i])
+		}
+		orderVariantItems(src, selected, shuffle)
 		section.items = make([]variantItem, len(selected))
 		for j, item := range selected {
 			points, ok := scaledQuestionNumber([]byte(item.EffectivePoints), 12, 4)
@@ -75,6 +100,14 @@ func variantNavigation(nav testNavigation, overrides testNavigationOverrides) te
 	if overrides.AllowSkip != nil {
 		nav.AllowSkip = *overrides.AllowSkip
 	}
+	// В автоматическом режиме учитываем уже выбранный режим раздела.
+	show := nav.Mode == "free"
+	if overrides.ShowQuestionMap != nil {
+		show = *overrides.ShowQuestionMap
+	} else if nav.ShowQuestionMap != nil {
+		show = *nav.ShowQuestionMap
+	}
+	nav.ShowQuestionMap = &show
 	return nav
 }
 
@@ -96,13 +129,16 @@ func selectVariantItems(section *snapshotSection, shuffle variantShuffle) []*sna
 		}
 		selected = append(selected, optional[:need]...)
 	}
-	// После выборки обязательные и остальные вопросы упорядочиваем вместе.
+	return selected
+}
+
+// После выборки обязательные и остальные вопросы упорядочиваем вместе.
+func orderVariantItems(section *snapshotSection, selected []*snapshotItem, shuffle variantShuffle) {
 	if section.OrderMode == "random" {
 		shuffleVariant(selected, shuffle)
 	} else {
 		slices.SortFunc(selected, func(a, b *snapshotItem) int { return a.SortOrder - b.SortOrder })
 	}
-	return selected
 }
 
 // Копируем только UUID и текст. Эталоны, порядок ранжирования и связи

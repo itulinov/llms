@@ -74,7 +74,9 @@ func TestPlayerState(t *testing.T) {
 					t.Fatalf("лишнее поле %s в состоянии: %s", key, raw)
 				}
 			}
-			if state.SectionInstructions != section.source.Data.Instructions || state.Navigation != section.navigation ||
+			legacyNav := section.navigation
+			legacyNav.ShowQuestionMap = nil
+			if state.SectionInstructions != section.source.Data.Instructions || state.Navigation != legacyNav ||
 				state.Answer != answers[item.source.ID].answer || state.Position != j+1 || state.QuestionNumber != i*3+j+1 {
 				t.Fatalf("изменилось состояние вопроса: %s", raw)
 			}
@@ -90,6 +92,62 @@ func TestPlayerState(t *testing.T) {
 			} else if q.MaxChoices != nil {
 				t.Fatalf("ограничение выбора у %s", q.Type)
 			}
+		}
+	}
+}
+
+func TestPlayerQuestionMap(t *testing.T) {
+	show, hide := true, false
+	s := variantSnapshotV3(t, false)
+	for _, tc := range []struct {
+		mode     string
+		parent   *bool
+		override *string
+		section  *bool
+		wantMode string
+		wantMap  bool
+	}{
+		{"free", nil, nil, nil, "free", true},
+		{"sequential", nil, nil, nil, "sequential", false},
+		{"free", nil, ptr("sequential"), nil, "sequential", false},
+		{"sequential", nil, ptr("free"), nil, "free", true},
+		{"free", &show, ptr("sequential"), nil, "sequential", true},
+		{"sequential", &hide, ptr("free"), nil, "free", false},
+		{"free", &show, nil, &hide, "free", false},
+		{"sequential", &hide, nil, &show, "sequential", true},
+	} {
+		s.Test.Data.Navigation = testNavigation{Mode: tc.mode, ShowQuestionMap: tc.parent}
+		s.Sections[0].Data.Navigation = testNavigationOverrides{Mode: tc.override, ShowQuestionMap: tc.section}
+		before := builderJSON(t, s)
+		v := resultVariant(t, s)
+		nav := stateForPlayer(v, nil, 0, 0).Navigation
+		if nav.Mode != tc.wantMode || nav.ShowQuestionMap == nil || *nav.ShowQuestionMap != tc.wantMap {
+			t.Errorf("тест %s, раздел %s: ожидалась видимость %t, получено %s", tc.mode, tc.wantMode, tc.wantMap, builderJSON(t, nav))
+		}
+		if !bytes.Equal(before, builderJSON(t, s)) {
+			t.Fatal("вычисление навигации изменило настройки снимка")
+		}
+	}
+}
+
+func TestPlayerPlacementAttempts(t *testing.T) {
+	s := variantSnapshotV3(t, true)
+	first := &s.Sections[0]
+	first.SelectionMode, first.SelectionCount, first.OrderMode = "all", nil, "sequential"
+	v := resultVariant(t, s)
+	for i, limit := range []int{2, 1, 73, 1, 1, 1} {
+		state := stateForPlayer(v, nil, i/3, i%3)
+		raw := builderJSON(t, state)
+		checkPlayerSecrets(t, raw, false, false)
+		if bytes.Contains(raw, []byte("max_answer_attempts")) {
+			t.Fatalf("раскрыты настройки размещения: %s", raw)
+		}
+		if limit == 1 {
+			if state.Question.MaxAttempts != 0 || state.AttemptsUsed != nil || state.AttemptsRemaining != nil || state.AnswerLocked != nil {
+				t.Errorf("лишние счётчики у вопроса %d: %s", i+1, raw)
+			}
+		} else {
+			checkAttempts(t, previewOutput{State: &state}, limit, 0, false)
 		}
 	}
 }

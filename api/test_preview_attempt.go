@@ -3,11 +3,10 @@ package main
 import "bytes"
 
 func (item *variantItem) maxAttempts() int {
-	settings := item.source.Question.Data.Settings.attemptSettings
-	if settings == nil {
-		return 1
+	if attempts := item.source.snapshotAnswerAttempts; attempts != nil {
+		return attempts.EffectiveMaxAnswerAttempts
 	}
-	return settings.MaxAttempts
+	return item.source.Question.defaultMaxAnswerAttempts()
 }
 
 func (p *previewSession) attempt(item *variantItem, in previewRequest) *testError {

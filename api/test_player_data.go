@@ -99,6 +99,10 @@ func stateForPlayer(v *testVariant, answers testAnswers, sectionIndex, itemIndex
 		Question:            questionForPlayer(item),
 		Answer:              grade.answer,
 	}
+	// В снимках 1/1 и 2/2 клиент определяет видимость карты по mode.
+	if v.snapshot.SchemaVersion < 3 {
+		state.Navigation.ShowQuestionMap = nil
+	}
 	state.Question.Hint = playerText(item.source.Question.Data.Hint)
 	if limit := item.maxAttempts(); limit > 1 {
 		remaining := limit - grade.attemptsUsed
