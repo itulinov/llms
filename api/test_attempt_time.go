@@ -10,6 +10,13 @@ func attemptTimeLimit(start time.Time, seconds *int) *time.Time {
 	return &end
 }
 
+func (item *variantItem) questionDeadline(start time.Time) *time.Time {
+	if settings := item.source.Question.Data.Settings.attemptSettings; settings != nil {
+		return attemptTimeLimit(start, settings.TimeLimitSeconds)
+	}
+	return nil
+}
+
 // Вопрос открывается при первой выдаче, в том числе без таймера. Фоновый
 // переход в следующий раздел сам по себе не открывает первый вопрос.
 func (a *testAttempt) issueQuestion(now time.Time) *time.Time {
@@ -18,10 +25,7 @@ func (a *testAttempt) issueQuestion(now time.Time) *time.Time {
 		return q.deadline
 	}
 	item := &a.variant.sections[a.section].items[a.position]
-	q := attemptQuestion{startedAt: now}
-	if settings := item.source.Question.Data.Settings.attemptSettings; settings != nil {
-		q.deadline = attemptTimeLimit(now, settings.TimeLimitSeconds)
-	}
+	q := attemptQuestion{startedAt: now, deadline: item.questionDeadline(now)}
 	questions[a.position] = q
 	return q.deadline
 }
@@ -46,18 +50,21 @@ func (a *testAttempt) expireQuestions(now time.Time, end *time.Time) int64 {
 	return changes
 }
 
+// При совпадении границ приоритет у теста, затем у раздела.
+func (a *testAttempt) sectionBoundary() (end *time.Time, reason attemptFinishReason, endTest bool) {
+	end = a.currentSection().deadline
+	if a.testDeadline != nil && (end == nil || !a.testDeadline.After(*end)) {
+		return a.testDeadline, a.deadlineReason, true
+	}
+	return end, attemptTimeout, false
+}
+
 // Сначала истекают вопросы строго до границы раздела или теста.
-// При совпадении границ приоритет у теста, затем у раздела. Новый
-// раздел начинается в момент фактического окончания предыдущего.
+// Новый раздел начинается в момент фактического окончания предыдущего.
 func (a *testAttempt) advance(now time.Time) int64 {
 	var changes int64
 	for a.result == nil {
-		end := a.currentSection().deadline
-		reason := attemptTimeout
-		endTest := a.testDeadline != nil && (end == nil || !a.testDeadline.After(*end))
-		if endTest {
-			end, reason = a.testDeadline, a.deadlineReason
-		}
+		end, reason, endTest := a.sectionBoundary()
 		changes += a.expireQuestions(now, end)
 		if end == nil || now.Before(*end) {
 			break

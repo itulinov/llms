@@ -216,6 +216,10 @@ func pointsForPlayer(points int64) testNumber {
 	return testNumber(fmt.Sprintf("%d.%04d", points/10000, points%10000))
 }
 
+func scorePercentNumber(percent int64) testNumber {
+	return testNumber(fmt.Sprintf("%d.%02d", percent/100, percent%100))
+}
+
 func scoreForPlayer(score testScore, settings testResults) playerScore {
 	out := playerScore{IsPassed: score.passed}
 	if settings.ShowPoints {
@@ -223,7 +227,7 @@ func scoreForPlayer(score testScore, settings testResults) playerScore {
 		out.MaxScore = pointsForPlayer(score.maxScore)
 	}
 	if settings.ShowPercent {
-		out.ScorePercent = testNumber(fmt.Sprintf("%d.%02d", score.percent/100, score.percent%100))
+		out.ScorePercent = scorePercentNumber(score.percent)
 	}
 	return out
 }

@@ -59,6 +59,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_publish.go`, `api/test_versions.go`, `api/test_restore.go` | Выпуск, история, чтение и восстановление версий |
 | `api/test_variant.go`, `api/test_grading.go` | Формирование варианта и проверка ответов |
 | `api/test_attempt.go`, `api/test_attempt_time.go` | Состояние и команды попытки, навигация, таймеры, завершение и доступность повторного запуска |
+| `api/test_attempt_data.go`, `api/test_attempt_variant.go` | Документы JSONB и восстановление состояния, порядка выдачи и первой выборки по снимку публикации |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
@@ -71,7 +72,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/check-question-coverage.sh` | Контроль покрытия банка вопросов для Go и JavaScript |
 | `scripts/check-test-builder-coverage.sh` | Контроль покрытия конструктора отдельно для Go и JavaScript |
 | `scripts/check-test-publication-coverage.sh` | Контроль покрытия публикаций и предпросмотра для Go и JavaScript |
-| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из трёх модулей, тесты порога и состава отчётов |
+| `scripts/check-test-attempt-coverage.sh` | Отдельная проверка покрытия Go для постоянных прохождений |
+| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из четырёх модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций и предпросмотра прямо из README |
 | `tests/admin-e2e.mjs` | Общий стенд Firefox, Nginx, Go API и PostgreSQL для четырёх сквозных сценариев |
 | `README.md`, `LICENSE`, `NOTICE` | Краткое описание и условия лицензии |

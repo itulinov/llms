@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# У постоянных прохождений пока есть только серверная часть.
+set -euo pipefail
+
+server=(test_attempt_data test_attempt_variant)
+shared_server=(
+    test_attempt test_attempt_time test_attempt_result test_player_data
+    test_snapshot test_variant test_grading test_result
+)
+client=()
+shared_client=()
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    cd "$(dirname "$0")/.."
+    source scripts/testing-coverage.sh
+    check_server_coverage "Попытки прохождения"
+fi

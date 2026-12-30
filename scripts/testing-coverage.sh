@@ -1,11 +1,9 @@
-# Общая проверка банка вопросов, конструктора, публикаций и предпросмотра.
+# Общая проверка банка вопросов, конструктора, публикаций и прохождений.
 # Скрипт вызова задаёт обязательные файлы server и client. Общие файлы
 # shared_server и shared_client тоже должны присутствовать в отчётах,
 # но не могут повысить итоговый процент проверяемого модуля.
-check_module_coverage() (
-    local title=$1 reports file
-    local -a includes=()
-    shift
+check_server_coverage() (
+    local title=$1 reports
     : "${AUTH_TEST_DATABASE_URL:?Нужен изолированный стенд PostgreSQL 17}"
     reports=$(mktemp -d)
     trap 'rm -rf "$reports"' EXIT
@@ -15,7 +13,15 @@ check_module_coverage() (
         go test -race -count=1 -coverprofile="$reports/go.cover" ./...
     )
     check_go_coverage "$title" "$reports/go.cover"
+)
 
+check_module_coverage() (
+    local title=$1 reports file
+    local -a includes=()
+    shift
+    check_server_coverage "$title"
+    reports=$(mktemp -d)
+    trap 'rm -rf "$reports"' EXIT
     for file in "${client[@]}" "${shared_client[@]}"; do
         includes+=("--test-coverage-include=$file")
     done

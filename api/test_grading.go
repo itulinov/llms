@@ -54,10 +54,14 @@ func gradeTestAnswer(item *variantItem, itemID string, raw json.RawMessage) (*gr
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return &gradedAnswer{}, nil
 	}
-	answer, problem := readTestAnswer(item.source.Question.Type, raw)
+	answer, problem := readTestAnswer(item.source.Question.Type, readQuestionObject(raw, "answer"))
 	if problem != nil {
 		return nil, problem
 	}
+	return item.gradeAnswer(answer)
+}
+
+func (item *variantItem) gradeAnswer(answer *testAnswer) (*gradedAnswer, *testError) {
 	correct, problem := answer.check(item)
 	if problem != nil {
 		return nil, problem
@@ -69,8 +73,7 @@ func gradeTestAnswer(item *variantItem, itemID string, raw json.RawMessage) (*gr
 	return grade, nil
 }
 
-func readTestAnswer(kind questionType, raw json.RawMessage) (*testAnswer, *testError) {
-	o := readQuestionObject(raw, "answer")
+func readTestAnswer(kind questionType, o *questionObject) (*testAnswer, *testError) {
 	var a testAnswer
 	var pairs []json.RawMessage
 	switch kind {
@@ -176,7 +179,7 @@ func (a *testAnswer) check(item *variantItem) (bool, *testError) {
 		}
 		for _, answer := range data.Answers {
 			element := answer.(*orderAnswer)
-			if a.OrderedIDs[element.CorrectOrder-1] != element.ID {
+			if !strings.EqualFold(a.OrderedIDs[element.CorrectOrder-1], element.ID) {
 				return false, nil
 			}
 		}
@@ -232,11 +235,11 @@ func (a *testAnswer) checkPairs(item *variantItem) (bool, *testError) {
 		if problem != nil {
 			return false, problem
 		}
-		actual[pair.LeftID] = visualQuestionText(option.Text)
+		actual[strings.ToLower(pair.LeftID)] = visualQuestionText(option.Text)
 	}
 	for _, answer := range item.source.Question.Data.Answers {
 		pair := answer.(*matchAnswer)
-		if actual[pair.Left.ID] != visualQuestionText(pair.Right.Text) {
+		if actual[strings.ToLower(pair.Left.ID)] != visualQuestionText(pair.Right.Text) {
 			return false, nil
 		}
 	}
