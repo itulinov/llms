@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Назначения тестов проверяем отдельно от прохождений и кадровых назначений.
+set -euo pipefail
+
+server=(test_assignment_data test_assignment_validation test_assignment_operation test_assignment_store)
+shared_server=(
+    auth portal questions tests test_versions test_snapshot test_attempt_data
+    test_attempt_store test_attempt_start test_attempt_assignment test_attempt_time
+)
+client=()
+shared_client=()
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    cd "$(dirname "$0")/.."
+    source scripts/testing-coverage.sh
+    check_server_coverage "Назначения тестов"
+fi

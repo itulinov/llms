@@ -3307,6 +3307,8 @@ test "$(docker compose exec -T db psql -XAt -U lms -d postgres -c \
   go test -race -count=1 -v -run '^TestPostgresSessions$' .
   go test -race -count=1 -v -run '^TestBuilderPostgresReadiness$' .
   go test -race -count=1 -v -run '^TestPostgresSessions$/^Attempts$' .
+  go test -race -count=1 -v -run '^TestPostgresSessions$/^TestAssignments$' .
+  go test -race -count=10 -v -run '^TestPostgresSessions$/^TestAssignments$/^(Concurrency|Locks|Rollback)$' .
   go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency|Locks|Timeouts)$|^TestPreview.*Concurrent$' .
 )
 (cd admin && npm run build)
@@ -3317,6 +3319,7 @@ node --test tests/auth.test.mjs tests/questions.test.mjs tests/test-builder.test
 ./scripts/check-test-builder-coverage.sh
 ./scripts/check-test-publication-coverage.sh
 ./scripts/check-test-attempt-coverage.sh
+./scripts/check-test-assignment-coverage.sh
 node tests/auth-browser.mjs
 node tests/employees-browser.mjs
 node tests/structure-browser.mjs
@@ -3337,7 +3340,8 @@ git diff --check
 `TestPostgresSessions/Questions`, `TestPostgresSessions/Tests`,
 `TestPostgresSessions/Snapshots`, `TestPostgresSessions/Publications`,
 `TestPostgresSessions/Versions`, `TestPostgresSessions/Restore`,
-`TestPostgresSessions/Preview`, `TestPostgresSessions/Attempts`
+`TestPostgresSessions/Preview`, `TestPostgresSessions/Attempts`,
+`TestPostgresSessions/TestAssignments`, `TestPostgresSessions/TestAssignments/Upgrade014`
 и `TestBuilderPostgresReadiness`.
 Пропущенные проверки не засчитываются. Команды lint в Admin нет. Для Go
 используйте `go vet`, для Admin — сборку, тесты и [правила React](admin/AGENTS.md).
@@ -3365,7 +3369,9 @@ git diff --check
   таймеры и разбор.
 - `./scripts/check-test-attempt-coverage.sh` измеряет покрытие одиннадцати файлов
   Go постоянных прохождений. Клиентского модуля на этапе 16 нет.
-  Все четыре скрипта используют `scripts/testing-coverage.sh`.
+- `./scripts/check-test-assignment-coverage.sh` отдельно проверяет Go-код
+  контрактов, валидации и журнала операций назначения тестов.
+  Все пять скриптов используют `scripts/testing-coverage.sh`.
   Для каждого модуля отдельно требуется не менее 80% операторов Go,
   для первых трёх также 80% строк JavaScript по LCOV. Общие файлы обязательны в отчётах
   и исключены из расчёта модуля. `./tests/coverage.sh` проверяет состав

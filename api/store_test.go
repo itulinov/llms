@@ -242,6 +242,7 @@ func TestPostgresSessions(t *testing.T) {
 		t.Run("Upgrade014", func(t *testing.T) {
 			testAssignmentUpgrade(t, ctx, newEmptyTestDatabase(t, ctx, raw))
 		})
+		testPostgresAssignmentOperations(t, ctx, newTestDatabase(t, ctx, raw))
 	})
 }
 

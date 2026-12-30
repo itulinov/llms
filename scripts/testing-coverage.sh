@@ -1,4 +1,4 @@
-# Общая проверка банка вопросов, конструктора, публикаций и прохождений.
+# Общая проверка банка вопросов, конструктора, публикаций, прохождений и назначений.
 # Скрипт вызова задаёт обязательные файлы server и client. Общие файлы
 # shared_server и shared_client тоже должны присутствовать в отчётах,
 # но не могут повысить итоговый процент проверяемого модуля.
@@ -39,6 +39,10 @@ check_go_coverage() {
             n = split(files " " shared, names)
             for (i = 1; i <= n; i++) {
                 file = "corporate-lms/api/" names[i] ".go"
+                if (file in tracked) {
+                    print "Повтор файла в составе покрытия Go: " file > "/dev/stderr"
+                    invalid = 1
+                }
                 tracked[file] = required[file] = 1
             }
             n = split(files, names)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -80,7 +81,10 @@ func (o *assignmentFields) ids(field string) []string {
 		}
 		values[i] = id
 	}
-	return values
+	// Внутри одного критерия порядок и повторы UUID не меняют ни
+	// предварительный расчёт, ни отпечаток подтверждённой операции.
+	slices.Sort(values)
+	return slices.Compact(values)
 }
 
 func (o *assignmentFields) revision() int64 {

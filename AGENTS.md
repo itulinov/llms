@@ -72,6 +72,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_attempt_upgrade.go`, `api/test_attempt_upgrade_test.go` | Проверка активных попыток до фиксации 013, откат и продолжение прохождения после перехода с заполненной схемы 012 |
 | `api/test_attempt_concurrency_test.go`, `api/test_attempt_timeout_test.go` | Конкуренция отдельных соединений, потеря подтверждения, откат и работа нескольких обработчиков |
 | `api/test_assignment_data.go`, `api/test_assignment_validation.go` | Контракты управления назначениями, разбор запросов, проверка публикации, получателя и сроков |
+| `api/test_assignment_operation.go`, `api/test_assignment_store.go` | Отпечаток запроса, ключи получателей, транзакционная запись и повтор подтверждения из журнала операций |
+| `api/test_assignment_operation_test.go` | Проверки нормализации, разделения авторов, повторов, конкурентной записи и отката в `TestPostgresSessions/TestAssignments` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
@@ -87,7 +89,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/check-test-builder-coverage.sh` | Контроль покрытия конструктора отдельно для Go и JavaScript |
 | `scripts/check-test-publication-coverage.sh` | Контроль покрытия публикаций и предпросмотра для Go и JavaScript |
 | `scripts/check-test-attempt-coverage.sh` | Отдельная проверка покрытия Go для постоянных прохождений |
-| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из четырёх модулей, тесты порога и состава отчётов |
+| `scripts/check-test-assignment-coverage.sh` | Отдельная проверка покрытия Go для управления назначениями тестов |
+| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из пяти модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций и предпросмотра прямо из README |
 | `tests/admin-e2e.mjs` | Общий стенд Firefox, Nginx, Go API и PostgreSQL для четырёх сквозных сценариев |
 | `README.md`, `LICENSE`, `NOTICE` | Краткое описание и условия лицензии |
@@ -529,6 +532,11 @@ touch-команда доступна после выбора. Hover/active/focu
 Миграция 013 добавляет три таблицы и представление `v_test_assignment_attempts`.
 С 014 при создании сначала записывай назначения с общим `creation_operation_id`,
 затем подтверждение в `test_assignment_operations` в той же транзакции.
+Используй `pgAssignmentStore.transact` с ключом и данными из `readAssignmentRequest`.
+Передавай UUID из пути отдельно. Сверяй редакцию, публикацию и состав получателей
+внутри `apply`. К этому моменту сервер уже проверил журнал под блокировкой ключа
+и для создания взял разделяемую блокировку `adminLock`. Ключ получателя даёт
+`op.assignmentKey`. Для изменения сроков передавай прежние и новые параметры.
 Внешний ключ отложен до фиксации. Уникальный индекс открытых назначений
 охватывает только строки с операцией, проверяй также прежние назначения.
 При продлении меняй `effective_due_at` назначения и активной попытки вместе.
@@ -1113,6 +1121,8 @@ PASS для `TestPostgresSessions` и его подгрупп `Questions`, `Test
 
 ```bash
 go test -race -count=1 -v -run '^TestPostgresSessions$/^Attempts$' .
+go test -race -count=1 -v -run '^TestPostgresSessions$/^TestAssignments$' .
+go test -race -count=10 -v -run '^TestPostgresSessions$/^TestAssignments$/^(Concurrency|Locks|Rollback)$' .
 go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency|Locks|Timeouts)$|^TestPreview.*Concurrent$' .
 ```
 
@@ -1133,8 +1143,9 @@ go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency
 После `npm run build` в `admin/` запусти из корня пять наборов `node --test`
 для `auth`, `questions`, `test-builder`, `test-publication` и `test-preview`.
 Выполни `./tests/coverage.sh`, `./scripts/check-question-coverage.sh`,
-`./scripts/check-test-builder-coverage.sh`, `./scripts/check-test-publication-coverage.sh`
-и `./scripts/check-test-attempt-coverage.sh`. Порог каждого модуля — 80% Go.
+`./scripts/check-test-builder-coverage.sh`, `./scripts/check-test-publication-coverage.sh`,
+`./scripts/check-test-attempt-coverage.sh` и `./scripts/check-test-assignment-coverage.sh`.
+Порог каждого модуля — 80% Go.
 Для банка, конструктора и публикаций отдельно требуется 80% JavaScript.
 Запусти восемь наборов `*-browser.mjs` и четыре сценария
 `*-e2e.mjs` для вопросов, конструктора, публикаций и предпросмотра с Firefox,
