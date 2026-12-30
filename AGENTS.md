@@ -61,9 +61,10 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_attempt.go`, `api/test_attempt_time.go` | Состояние и команды попытки, навигация, таймеры, завершение и доступность повторного запуска |
 | `api/test_attempt_data.go`, `api/test_attempt_variant.go` | Документы JSONB и восстановление состояния, порядка выдачи и первой выборки по снимку публикации |
 | `api/test_attempt_store.go`, `api/test_attempt_command.go` | Транзакции активных прохождений, проверка владельца и редакции, повтор команд по `request_id` |
-| `api/test_attempt_start.go`, `api/test_attempt_state.go` | Внутренние операции `start` и `state`, проверка сроков, пакетная запись варианта и восстановление после перерыва |
+| `api/test_attempt_start.go`, `api/test_attempt_state.go` | Внутренние операции `start`, `next_attempt` и `state`, выборка по публикации, восстановление и выдача разрешённых результатов |
 | `api/test_attempt_answer.go` | Внутренние команды `attempt` и `move`, запись текущей оценки, истории ответов и времени первой выдачи вопроса |
 | `api/test_attempt_finish.go` | Завершение по команде `finish`, таймеру или сроку назначения, фиксация баллов и результатов разделов в одной транзакции |
+| `api/test_attempt_assignment.go` | Зачёт попытки, интервал и окно повтора, окончательный результат по `finalize` или автоматически, срок действия от завершения засчитанной попытки |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |

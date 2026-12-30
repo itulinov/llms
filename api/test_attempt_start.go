@@ -51,11 +51,50 @@ func (a *lockedAssignment) firstDueAt() (*time.Time, error) {
 	return due, nil
 }
 
-func (s pgAttemptStore) prepareStart(ctx context.Context, tx pgx.Tx, a *lockedAssignment) error {
-	if _, err := a.firstDueAt(); err != nil {
-		return err
+func (a *lockedAssignment) repeatSelection(ctx context.Context, tx pgx.Tx) (variantSelection, error) {
+	var first []attemptPlacement
+	if !a.series.settings.ReselectQuestions {
+		rows, err := tx.Query(ctx, `SELECT b.section_id::text, b.item_id::text
+			FROM test_assignment_attempts p JOIN test_assignment_answers b ON b.attempt_id=p.id
+			WHERE p.assignment_id=$1 AND p.attempt_number=1 AND p.status='completed' ORDER BY b.position`, a.id)
+		if err != nil {
+			return variantSelection{}, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var item attemptPlacement
+			if err := rows.Scan(&item.sectionID, &item.itemID); err != nil {
+				return variantSelection{}, err
+			}
+			first = append(first, item)
+		}
+		if err := rows.Err(); err != nil {
+			return variantSelection{}, err
+		}
 	}
-	v, problem := buildTestVariant(a.snapshot, rand.Shuffle)
+	return restoreVariantSelection(a.snapshot, first)
+}
+
+func (s pgAttemptStore) prepareStart(ctx context.Context, tx pgx.Tx, a *lockedAssignment) error {
+	shuffle := s.shuffle
+	if shuffle == nil {
+		shuffle = rand.Shuffle
+	}
+	var v *testVariant
+	var problem *testError
+	first := a.status == "assigned"
+	if first {
+		if _, err := a.firstDueAt(); err != nil {
+			return err
+		}
+		v, problem = buildTestVariant(a.snapshot, shuffle)
+	} else {
+		selection, err := a.repeatSelection(ctx, tx)
+		if err != nil {
+			return err
+		}
+		v, problem = selection.buildVariant(shuffle)
+	}
 	if problem != nil {
 		return problem
 	}
@@ -64,13 +103,18 @@ func (s pgAttemptStore) prepareStart(ctx context.Context, tx pgx.Tx, a *lockedAs
 	if err := s.readTime(ctx, tx, a); err != nil {
 		return err
 	}
-	due, err := a.firstDueAt()
-	if err != nil {
-		return err
+	if first {
+		due, err := a.firstDueAt()
+		if err != nil {
+			return err
+		}
+		a.startedAt, a.effectiveDueAt = &a.now, due
+	} else if a.series.phase(false, a.now) != assignmentReady {
+		return errNextAttemptUnavailable
 	}
-	a.status, a.attemptsStarted = "in_progress", 1
-	a.startedAt, a.lastActivityAt, a.effectiveDueAt = &a.now, &a.now, due
-	a.active = newTestAttempt(v, a.now, a.attemptLimit(), due)
+	a.status, a.lastActivityAt = "in_progress", &a.now
+	a.attemptsStarted++
+	a.active = newTestAttempt(v, a.now, a.attemptLimit(), attemptDeadlineTime(a.effectiveDueAt))
 	a.active.issueQuestion(a.now)
 	return nil
 }
@@ -79,8 +123,9 @@ func (a *lockedAssignment) insertAttempt(ctx context.Context, tx pgx.Tx, r *atte
 	// Переход assigned → in_progress заполняет кадровый снимок триггером.
 	// Все вопросы и команда должны попасть в ту же транзакцию.
 	err := tx.QueryRow(ctx, `UPDATE test_assignments SET status='in_progress', attempts_started=$3,
-		started_at=$4, last_activity_at=$4, effective_due_at=$5, expires_at=$6, next_timeout_at=$7
-		WHERE id=$1 AND revision=$2 AND status='assigned' RETURNING revision`,
+		started_at=coalesce(started_at,$4), last_activity_at=$4, effective_due_at=$5, expires_at=$6,
+		next_timeout_at=$7, next_attempt_at=NULL
+		WHERE id=$1 AND revision=$2 AND status IN ('assigned','in_progress') RETURNING revision`,
 		a.id, a.revision, a.attemptsStarted, r.startedAt, a.effectiveDueAt, r.expiresAt, a.nextTimeoutAt).Scan(&a.revision)
 	if err != nil {
 		return err

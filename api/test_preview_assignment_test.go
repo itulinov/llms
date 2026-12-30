@@ -12,6 +12,12 @@ import (
 func newAssignmentFixture(t *testing.T) *previewFixture {
 	t.Helper()
 	f := newPreviewFixture(t)
+	f.snapshot = singleQuestionAssignment(t)
+	return f
+}
+
+func singleQuestionAssignment(t *testing.T) *testSnapshot {
+	t.Helper()
 	s := variantSnapshotV3(t, false)
 	s.Sections = s.Sections[:1]
 	section := &s.Sections[0]
@@ -19,8 +25,7 @@ func newAssignmentFixture(t *testing.T) *previewFixture {
 	section.Items = section.Items[:1]
 	item := &section.Items[0]
 	item.MaxAnswerAttempts, item.EffectiveMaxAnswerAttempts = nil, 1
-	f.snapshot = s
-	return f
+	return s
 }
 
 func TestPreviewAssignmentConcurrent(t *testing.T) {

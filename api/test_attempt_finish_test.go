@@ -41,6 +41,10 @@ func testStoredFinish(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	// Последняя допустимая микросекунда перед закрытием раздела.
 	done := p.finish(t, 30*time.Second-time.Nanosecond, cmd)
 	when := attemptStartTime.Add(30*time.Second - time.Microsecond)
+	if done.assignment.AttemptLimit != 1 || !done.assignment.IsFinal || done.creditedResult != nil ||
+		len(done.result.Sections) != 1 || !*done.result.Sections[0].Review[0].IsCorrect {
+		t.Fatal("у теста версии 1 ожидался единственный результат с разбором")
+	}
 	if done.status != "completed" || done.serverTime != when {
 		t.Fatal("не зафиксировано ручное завершение до границы раздела")
 	}

@@ -294,9 +294,15 @@ func (s *attemptSeries) recordResult(result testResult, at time.Time) {
 	s.finishedAt = at
 	s.latest = &testAttemptResult{number: s.started, testResult: result}
 	s.credited = s.settings.creditedResult(s.credited, s.latest)
+	s.updateAvailability()
+}
+
+// При восстановлении между попытками зачёт уже записан. Доступность
+// определяет именно последний запуск, в том числе при выборе best.
+func (s *attemptSeries) updateAvailability() {
 	s.nextAt = time.Time{}
-	next := at.Add(time.Duration(s.settings.IntervalSeconds) * time.Second).UTC()
-	passed := result.passed != nil && *result.passed
+	next := s.finishedAt.Add(time.Duration(s.settings.IntervalSeconds) * time.Second).UTC()
+	passed := s.latest.passed != nil && *s.latest.passed
 	s.final = s.started >= s.settings.Limit || passed && !s.settings.AllowAfterPass ||
 		next.Year() > 9999 || s.startWindowClosed(next)
 	if !s.final && s.settings.IntervalSeconds > 0 {

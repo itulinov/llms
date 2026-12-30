@@ -17,6 +17,41 @@ type playerAssignment struct {
 	IsFinal           bool       `json:"is_final"`
 }
 
+func (a *attemptSeries) forPlayer(active bool, now time.Time) *playerAssignment {
+	phase := a.phase(active, now)
+	out := &playerAssignment{
+		AttemptNumber: a.started, AttemptLimit: a.settings.Limit,
+		CanStartNext: phase == assignmentReady, IsFinal: a.final,
+	}
+	if !a.final {
+		out.AttemptsRemaining = a.settings.Limit - a.started
+	}
+	if phase == assignmentWaiting {
+		// После снятия блокировки следующий запрос может очистить nextAt.
+		next := a.nextAt
+		out.NextAttemptAt = &next
+	}
+	if phase == assignmentReady && a.dueAt != nil {
+		// На этой границе клиент запрашивает итог, даже если кнопка
+		// следующей попытки так и не была нажата.
+		before := a.startBefore
+		out.StartBefore = &before
+	}
+	return out
+}
+
+// При скрытом результате даже номер лучшей попытки позволяет сравнить ответы.
+func (a *attemptSeries) creditForPlayer(result *playerResult, showResult bool) *playerCreditedResult {
+	if !showResult {
+		return nil
+	}
+	out := &playerCreditedResult{AttemptNumber: a.credited.number, playerTotals: result.playerTotals}
+	if a.final {
+		out.Sections = result.Sections
+	}
+	return out
+}
+
 // У textAnswer есть только id и text. Подсказку и лимит попыток
 // добавляем только при выдаче текущего вопроса, вне разбора.
 type playerQuestion struct {

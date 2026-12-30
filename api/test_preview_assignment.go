@@ -87,38 +87,7 @@ func (p *previewSession) assignmentForPlayer(now time.Time) *playerAssignment {
 	if !a.extended {
 		return nil
 	}
-	phase := p.phase(now)
-	out := &playerAssignment{
-		AttemptNumber: a.started, AttemptLimit: a.settings.Limit,
-		CanStartNext: phase == assignmentReady, IsFinal: a.final,
-	}
-	if !a.final {
-		out.AttemptsRemaining = a.settings.Limit - a.started
-	}
-	if phase == assignmentWaiting {
-		// После снятия блокировки следующий запрос может очистить nextAt.
-		next := a.nextAt
-		out.NextAttemptAt = &next
-	}
-	if phase == assignmentReady && a.dueAt != nil {
-		// На этой границе клиент запрашивает итог, даже если кнопка
-		// следующей попытки так и не была нажата.
-		before := a.startBefore
-		out.StartBefore = &before
-	}
-	return out
-}
-
-// При скрытом результате даже номер лучшей попытки позволяет сравнить ответы.
-func (a *previewAssignment) creditForPlayer() *playerCreditedResult {
-	if !a.showResult {
-		return nil
-	}
-	out := &playerCreditedResult{AttemptNumber: a.credited.number, playerTotals: a.creditedResult.playerTotals}
-	if a.final {
-		out.Sections = a.creditedResult.Sections
-	}
-	return out
+	return a.forPlayer(p.active != nil, now)
 }
 
 // Решение о продолжении принимает complete по результату предыдущей

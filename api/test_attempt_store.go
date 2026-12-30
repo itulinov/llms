@@ -13,8 +13,9 @@ import (
 )
 
 type pgAttemptStore struct {
-	pool *pgxpool.Pool
-	now  func() time.Time // Только для тестов. В рабочем режиме время даёт PostgreSQL.
+	pool    *pgxpool.Pool
+	now     func() time.Time // Только для тестов. В рабочем режиме время даёт PostgreSQL.
+	shuffle variantShuffle
 }
 
 func (s pgAttemptStore) readTime(ctx context.Context, tx pgx.Tx, a *lockedAssignment) error {
@@ -47,6 +48,9 @@ type lockedAssignment struct {
 	startedAt, lastActivityAt, nextTimeoutAt, nextAttemptAt *time.Time
 	attemptsStarted                                         int
 	creditedAttemptID                                       string
+	creditedFinishedAt                                      time.Time
+	series                                                  attemptSeries
+	legacySummaryOnly                                       bool
 	snapshot                                                *testSnapshot
 	now                                                     time.Time
 
@@ -83,15 +87,21 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 			return err
 		}
 		// Таймеры действуют и при повторе ранее принятой команды.
-		changed := a.active != nil && a.active.advance(a.now) > 0
+		changed := a.advance()
 		if receipt.replayed || cmd.action == readAttempt {
 			// Даже при потере подтверждения возвращаем текущий вопрос,
 			// в том числе после смены раздела за время отсутствия.
 			changed = a.resume() || changed
 		} else if refusal = a.check(cmd, changed); refusal == nil {
 			switch cmd.action {
-			case startAttempt:
+			case startAttempt, nextAttempt:
 				err = s.prepareStart(ctx, tx, a)
+				if errors.Is(err, errNextAttemptUnavailable) && a.series.startWindowClosed(a.now) {
+					// Окно запуска закрылось во время формирования варианта.
+					refusal, err = errAssignmentRevision, nil
+				}
+			case finalizeAssignment:
+				a.lastActivityAt = &a.now
 			case submitAnswer, moveQuestion, finishAttempt:
 				err = a.submit(cmd.attemptCommand)
 			default:
@@ -116,7 +126,7 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 			receipt.acceptedRevision, receipt.acceptedAttemptID = a.revision, a.attemptID
 		}
 		a.fillReceipt(&receipt)
-		return nil
+		return a.fillResults(ctx, tx, &receipt)
 	})
 	if err != nil {
 		return nil, err
@@ -138,6 +148,9 @@ func (a *lockedAssignment) check(c assignmentCommand, advanced bool) error {
 		return errAttemptClosed
 	}
 	if (c.action == nextAttempt || c.action == finalizeAssignment) && (a.status != "in_progress" || a.active != nil) {
+		return errNextAttemptUnavailable
+	}
+	if c.action == nextAttempt && a.series.phase(false, a.now) != assignmentReady {
 		return errNextAttemptUnavailable
 	}
 	return nil
@@ -171,35 +184,18 @@ func (a *lockedAssignment) load(ctx context.Context, tx pgx.Tx) error {
 		return problem
 	}
 	a.snapshot = snapshot
+	if a.status == "completed" {
+		return a.loadSeries(ctx, tx)
+	}
 	if a.status != "in_progress" {
 		return nil
 	}
 
-	// Между попытками активной строки нет. Закрытая история не участвует
-	// в блокировках при изменении текущего ответа.
-	var r attemptRecord
-	var number int
-	var sectionStarted, lastActivity *time.Time
-	err = tx.QueryRow(ctx, `SELECT id::text, revision, attempt_number, status, started_at, expires_at,
-		last_activity_at, issued_count, coalesce(current_section_id::text,''), coalesce(current_position,0),
-		section_started_at, section_deadline, data FROM test_assignment_attempts
-		WHERE assignment_id=$1 AND status='in_progress' ORDER BY attempt_number FOR UPDATE`, a.id).
-		Scan(&a.attemptID, &a.attemptRevision, &number, &r.status, &r.startedAt, &r.expiresAt,
-			&lastActivity, &r.issuedCount, &r.currentSectionID, &r.currentPosition, &sectionStarted, &r.sectionDeadline, &raw)
+	r, err := a.readAttempt(ctx, tx, false)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if a.creditedAttemptID != "" {
-			return nil
-		}
-		return errAttemptData
+		return a.loadSeries(ctx, tx)
 	}
 	if err != nil {
-		return err
-	}
-	if sectionStarted == nil || lastActivity == nil || number != a.attemptsStarted || json.Unmarshal(raw, &r.data) != nil {
-		return errAttemptData
-	}
-	r.sectionStartedAt, r.lastActivityAt = *sectionStarted, *lastActivity
-	if err := a.lockAnswers(ctx, tx, &r); err != nil {
 		return err
 	}
 	a.active, err = r.restore(snapshot, a.timeLimitSeconds, a.effectiveDueAt)
@@ -212,12 +208,55 @@ func (a *lockedAssignment) load(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-func (a *lockedAssignment) lockAnswers(ctx context.Context, tx pgx.Tx, r *attemptRecord) error {
-	rows, err := tx.Query(ctx, `SELECT id::text, revision, section_id::text, item_id::text, position, section_position,
+func (a *lockedAssignment) readAttempt(ctx context.Context, tx pgx.Tx, review bool) (*attemptRecord, error) {
+	// Между попытками активной строки нет. Закрытая история не участвует
+	// в блокировках при изменении текущего ответа.
+	var r attemptRecord
+	var id string
+	var revision int64
+	var raw json.RawMessage
+	var number int
+	var sectionStarted, lastActivity *time.Time
+	query := `SELECT id::text, revision, attempt_number, status, started_at, expires_at,
+		last_activity_at, issued_count, coalesce(current_section_id::text,''), coalesce(current_position,0),
+		section_started_at, section_deadline, data, finished_at, coalesce(finish_reason,'')
+		FROM test_assignment_attempts WHERE assignment_id=$1`
+	args := []any{a.id}
+	if review {
+		query += " AND status='completed' AND id=$2"
+		args = append(args, a.creditedAttemptID)
+	} else {
+		query += " AND status='in_progress' ORDER BY attempt_number FOR UPDATE"
+	}
+	err := tx.QueryRow(ctx, query, args...).Scan(&id, &revision, &number, &r.status, &r.startedAt, &r.expiresAt,
+		&lastActivity, &r.issuedCount, &r.currentSectionID, &r.currentPosition, &sectionStarted, &r.sectionDeadline,
+		&raw, &r.finishedAt, &r.finishReason)
+	if err != nil {
+		return nil, err
+	}
+	if sectionStarted == nil || lastActivity == nil || json.Unmarshal(raw, &r.data) != nil {
+		return nil, errAttemptData
+	}
+	if !review {
+		if number != a.attemptsStarted {
+			return nil, errAttemptData
+		}
+		a.attemptID, a.attemptRevision = id, revision
+	}
+	r.sectionStartedAt, r.lastActivityAt = *sectionStarted, *lastActivity
+	return &r, a.readAnswers(ctx, tx, id, &r)
+}
+
+func (a *lockedAssignment) readAnswers(ctx context.Context, tx pgx.Tx, id string, r *attemptRecord) error {
+	query := `SELECT id::text, revision, section_id::text, item_id::text, position, section_position,
 		question_id::text, question_revision, (max_score*10000)::bigint, coalesce(max_answer_attempts,0), data,
 		started_at, answered_at, question_deadline, attempts_used, answer_locked, time_expired,
 		answer, is_correct, (score*10000)::bigint FROM test_assignment_answers
-		WHERE assignment_id=$1 AND attempt_id=$2 ORDER BY position FOR UPDATE`, a.id, a.attemptID)
+		WHERE assignment_id=$1 AND attempt_id=$2 ORDER BY position`
+	if r.status == "in_progress" {
+		query += " FOR UPDATE"
+	}
+	rows, err := tx.Query(ctx, query, a.id, id)
 	if err != nil {
 		return err
 	}
@@ -234,7 +273,9 @@ func (a *lockedAssignment) lockAnswers(ctx context.Context, tx pgx.Tx, r *attemp
 		// У пропуска в старых данных может быть SQL NULL, хотя движок
 		// уже оценивает его в ноль. При завершении нужен ноль и в БД.
 		key.scored = q.score != nil
-		a.answers = append(a.answers, key)
+		if r.status == "in_progress" {
+			a.answers = append(a.answers, key)
+		}
 		r.questions = append(r.questions, q)
 	}
 	return rows.Err()
@@ -246,35 +287,36 @@ func (a *lockedAssignment) save(ctx context.Context, tx pgx.Tx) error {
 			finish_reason='deadline', next_timeout_at=NULL WHERE id=$1 AND revision=$2 AND status='assigned'
 			RETURNING revision`, a.id, a.revision).Scan(&a.revision)
 	}
-	if a.active != nil {
-		if a.lastActivityAt == nil {
-			return errAttemptData
-		}
-		if err := a.updateDeadlines(); err != nil {
-			return err
-		}
-		after, err := a.active.record(*a.lastActivityAt, a.before != nil && a.before.data.Legacy)
-		if err != nil {
-			return err
-		}
-		if a.before == nil {
-			return a.insertAttempt(ctx, tx, after)
-		}
-		var batch pgx.Batch
-		if err := a.queueAnswers(&batch, after); err != nil {
-			return err
-		}
-		if a.active.result != nil {
-			return a.saveFinishedAttempt(ctx, tx, &batch, after)
-		}
-		batch.Queue(`UPDATE test_assignment_attempts SET last_activity_at=$3, current_section_id=$4,
-			current_position=$5, section_started_at=$6, section_deadline=$7, data=$8
-			WHERE id=$1 AND revision=$2 AND status='in_progress'`, a.attemptID, a.attemptRevision,
-			after.lastActivityAt, after.currentSectionID, after.currentPosition, after.sectionStartedAt, after.sectionDeadline, after.data).
-			Exec(checkAttemptWrite)
-		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
-			return err
-		}
+	if a.active == nil {
+		return a.finalize(ctx, tx)
+	}
+	if a.lastActivityAt == nil {
+		return errAttemptData
+	}
+	if err := a.updateDeadlines(); err != nil {
+		return err
+	}
+	after, err := a.active.record(*a.lastActivityAt, a.before != nil && a.before.data.Legacy)
+	if err != nil {
+		return err
+	}
+	if a.before == nil {
+		return a.insertAttempt(ctx, tx, after)
+	}
+	var batch pgx.Batch
+	if err := a.queueAnswers(&batch, after); err != nil {
+		return err
+	}
+	if a.active.result != nil {
+		return a.saveFinishedAttempt(ctx, tx, &batch, after)
+	}
+	batch.Queue(`UPDATE test_assignment_attempts SET last_activity_at=$3, current_section_id=$4,
+		current_position=$5, section_started_at=$6, section_deadline=$7, data=$8
+		WHERE id=$1 AND revision=$2 AND status='in_progress'`, a.attemptID, a.attemptRevision,
+		after.lastActivityAt, after.currentSectionID, after.currentPosition, after.sectionStartedAt, after.sectionDeadline, after.data).
+		Exec(checkAttemptWrite)
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+		return err
 	}
 	return tx.QueryRow(ctx, `UPDATE test_assignments SET last_activity_at=$3, next_timeout_at=$4
 		WHERE id=$1 AND revision=$2 RETURNING revision`,

@@ -148,6 +148,8 @@ type assignmentReceipt struct {
 	questionDeadline  *time.Time
 	assignment        *playerAssignment
 	state             *playerState
+	result            *playerResult
+	creditedResult    *playerCreditedResult
 }
 
 func (c assignmentCommand) previous(ctx context.Context, tx pgx.Tx, hash commandHash) (assignmentReceipt, error) {

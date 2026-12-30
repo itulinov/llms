@@ -284,7 +284,7 @@ func (p *previewSession) response(id string, now time.Time) *previewResponse {
 		out.Result = p.assignment.creditedResult
 	} else {
 		out.Result = p.assignment.latestSummary
-		out.CreditedResult = p.assignment.creditForPlayer()
+		out.CreditedResult = p.assignment.creditForPlayer(p.assignment.creditedResult, p.assignment.showResult)
 	}
 	return out
 }

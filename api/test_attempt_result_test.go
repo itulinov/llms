@@ -26,6 +26,8 @@ func TestCreditedResult(t *testing.T) {
 		{"оба нуля", "best", score(0, 10, nil), score(0, 12, nil), false},
 		{"диагностический", "best", score(8, 10, nil), score(9, 12, nil), false},
 		{"оба 75.00%", "best", score(74999, 100000, nil), score(3, 4, nil), true},
+		{"разные максимумы и одинаковые 75.00%", "best", score(3, 4, &yes), score(75001, 100000, &yes), true},
+		{"одинаковые 75.00% при ухудшении", "best", score(75001, 100000, &yes), score(3, 4, &yes), false},
 		{"разные старшие разряды", "best", score(maxPoints/2, maxPoints, nil), score(maxPoints, maxPoints, nil), true},
 		{"разница в единицу", "best", score(maxPoints-2, maxPoints-1, nil), score(maxPoints-1, maxPoints, nil), true},
 		{"равенство больших долей", "best", score(maxPoints, maxPoints, nil), score(maxPoints-1, maxPoints-1, nil), false},
