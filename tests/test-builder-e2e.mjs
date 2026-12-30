@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { button, runAdminE2E } from './admin-e2e.mjs'
 import {
-    admin, checkMixedSnapshot, create, prepareBank, publishTest, secondAdmin, seedAssignments
+    admin, checkLearningHistory, checkMixedSnapshot, create, learningHistory, prepareBank,
+    publishTest, secondAdmin, seedAssignments
 } from './test-e2e-helpers.mjs'
 import { extendedQuestionData } from './test-publication-fixtures.mjs'
 
@@ -91,14 +92,6 @@ function checkStored(sql, record) {
         }
     }
     assert.deepEqual(actual, stored)
-}
-
-function history(sql) {
-    return sql(`SELECT jsonb_build_array(
-        (SELECT jsonb_agg(v ORDER BY id) FROM test_versions v),
-        (SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a),
-        (SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
-        (SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s))`)
 }
 
 async function openTests(page) {
@@ -546,11 +539,12 @@ async function checkPublished(page, editor, sql, bank, current) {
     assert.equal(publication.version, 1)
     checkMixedSnapshot(sql, current, publication.version, 3)
     seedAssignments(sql)
-    const before = history(sql)
-    const groups = JSON.parse(before)
-    assert.deepEqual(groups.map(group => group.length), [1, 2, 5, 1])
-    assert.equal(groups[0][0].source_revision, current.revision)
-    assert.equal(groups[3][0].grade, 'Отлично')
+    const history = () => learningHistory(sql, { versions: true })
+    const before = history()
+    const { versions, answers, results } = checkLearningHistory(before, 5)
+    assert.equal(versions.length, 1)
+    assert.equal(versions[0].source_revision, current.revision)
+    assert.equal(results[0].grade, 'Отлично')
     const card = await reopen(page)
     await card.getByText(/Конструктор соответствует последней публикации/).waitFor()
     await button(card, 'Шкалы').click()
@@ -594,17 +588,17 @@ async function checkPublished(page, editor, sql, bank, current) {
     await placement(card, a).getByText('Архивный').waitFor()
     assert.equal(await field(placement(card, a), 'Баллы').inputValue(), '8.75')
     assert.equal(await field(placement(card, c), 'Баллы').inputValue(), '7.4321')
-    assert.equal(history(sql), before)
+    assert.equal(history(), before)
 
     // Удаляем размещение, ответ на которое уже есть в завершённом назначении.
-    assert.ok(groups[2].some(answer => answer.item_id === custom.id))
+    assert.ok(answers.some(answer => answer.item_id === custom.id))
     await button(placement(card, c), 'Удалить').click()
     const incomplete = await save(card, sql, { close: true })
     await card.waitFor({ state: 'hidden' })
     assert.equal(incomplete.status, 'active')
     assert.equal(incomplete.questions_count, 5)
     assert.equal(incomplete.published_at, saved.published_at)
-    assert.equal(history(sql), before)
+    assert.equal(history(), before)
     await reopen(page)
     await button(card, 'Шкалы').click()
     assert.equal(await field(card, threshold).inputValue(), '')
@@ -614,7 +608,7 @@ async function checkPublished(page, editor, sql, bank, current) {
     await card.waitFor({ state: 'hidden' })
     assert.equal(closed.status, 'closed')
     assert.equal(closed.published_version, 1)
-    assert.equal(history(sql), before)
+    assert.equal(history(), before)
 }
 
 await runAdminE2E(async ({ page, signIn, sql }) => {

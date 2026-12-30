@@ -42,25 +42,31 @@ for file in postgres/migrations/*.sql; do
 
     echo "Применяю $version"
 
-    # Блокировка, повторная проверка журнала, запись версии и SQL
-    # миграции — в одной транзакции.
-    out=$(
-        {
-            echo "SELECT pg_advisory_xact_lock($lock_key) \\gset"
-            echo "SELECT EXISTS ("
-            echo "    SELECT 1 FROM public.schema_migrations"
-            echo "    WHERE version = '$version'"
-            echo ") AS is_applied \\gset"
-            echo "\\if :is_applied"
-            echo "\\echo $skip_mark"
-            echo "\\else"
-            echo "INSERT INTO public.schema_migrations ( version )"
-            echo "VALUES ( '$version' );"
-            cat "$file"
-            echo
-            echo "\\endif"
-        } | psql_db --single-transaction -f -
-    )
+    # При активных прохождениях ту же транзакцию ведёт Go. Если попытка
+    # появилась после этой проверки, отложенный FK запретит COMMIT в psql.
+    if [[ $version == 013_create_test_attempts ]] &&
+        [[ $(psql_db -At -c "SELECT EXISTS (SELECT FROM test_assignments WHERE status='in_progress')") == t ]]; then
+        out=$(docker compose run --rm --no-deps --build -T \
+            -v "$PWD/$file:/app/$version.sql:ro" api /app/server migrate-013)
+    else
+        out=$(
+            {
+                echo "SELECT pg_advisory_xact_lock($lock_key) \\gset"
+                echo "SELECT EXISTS ("
+                echo "    SELECT 1 FROM public.schema_migrations"
+                echo "    WHERE version = '$version'"
+                echo ") AS is_applied \\gset"
+                echo "\\if :is_applied"
+                echo "\\echo $skip_mark"
+                echo "\\else"
+                echo "INSERT INTO public.schema_migrations ( version )"
+                echo "VALUES ( '$version' );"
+                cat "$file"
+                echo
+                echo "\\endif"
+            } | psql_db --single-transaction -f -
+        )
+    fi
 
     if [[ "$out" == "$skip_mark" ]]; then
         echo "  уже применена другим процессом, пропускаю"

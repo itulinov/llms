@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,10 +19,76 @@ func testPostgresRestore(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 	author, editor := versionAdmins(t, ctx, store)
 	t.Run("History", func(t *testing.T) { testRestoreHistory(t, ctx, store, author, editor) })
 	t.Run("HistoryV3", func(t *testing.T) { testRestoreHistoryV3(t, ctx, store, author, editor) })
+	t.Run("AttemptHistory", func(t *testing.T) { testPublishedAttemptHistory(t, ctx, store, author, editor) })
 	t.Run("Conflicts", func(t *testing.T) { testRestoreConflicts(t, ctx, store, author) })
 	t.Run("Damaged", func(t *testing.T) { testRestoreDamaged(t, ctx, store, author) })
 	t.Run("Concurrent", func(t *testing.T) { testConcurrentRestore(t, ctx, store, author, editor) })
 	t.Run("SharedKey", func(t *testing.T) { testConcurrentRestoreKey(t, ctx, store, author) })
+}
+
+func testPublishedAttemptHistory(t *testing.T, ctx context.Context, store pgTestStore, author, editor questionAdmin) {
+	card, q := singleSnapshotTest(t, ctx, store, author)
+	card.Data.SchemaVersion, card.Data.PassingMode = 2, "percent"
+	card.Data.Attempts = &testAttempts{Limit: 2, ResultPolicy: "best", AllowAfterPass: true}
+	limit := 2
+	card.Sections[0].Items[0].MaxAnswerAttempts = &limit
+	saved := putBuilderCard(t, ctx, author, *card)
+	first := publishForRestore(t, ctx, author, &saved, card.ID)
+	p := startPublishedSession(t, ctx, store.pool, first)
+	p.send(t, 1, answerStep(`{"text":"Ошибка"}`))
+	p.send(t, 2, answerStep(`{"text":"  Эталон  с пробелами "}`))
+	p.out = p.finish(t, 3*time.Second, p.request(finishStep("null")))
+	p.next(t, fixtureStore(store.pool, 4*time.Second), answerID2)
+	p.send(t, 5, answerStep(`{"text":"Другой ответ"}`))
+
+	// Во второй попытке уже принят ответ. Изменяем и эталон, и стоимость,
+	// и ФИО. Первая попытка и активный вариант должны пережить новую публикацию.
+	before := publishedHistory(t, ctx, store.pool, first)
+	unchanged := func(operation string) {
+		t.Helper()
+		if publishedHistory(t, ctx, store.pool, first) != before {
+			t.Fatalf("%s изменила историю назначения", operation)
+		}
+		p.checkState(t)
+	}
+	q.DefaultPoints = "18.1250"
+	q.Data = validationInput(questionGapFill, textElement(answerID1, "Другой ответ"), "").Data
+	editor.save(t, ctx, q)
+	unchanged("Правка банка")
+	current := getBuilderCard(t, ctx, editor, card.ID)
+	current.Name, current.Data.Attempts.ResultPolicy = "Другой тест", "last"
+	current = putBuilderCard(t, ctx, editor, current)
+	unchanged("Правка конструктора")
+	second := publishForRestore(t, ctx, editor, &current, first.ID)
+	unchanged("Новая публикация")
+	if _, err := store.pool.Exec(ctx, "UPDATE collaborators SET lastname='Новая фамилия' WHERE id=$1", p.owner); err != nil {
+		t.Fatal(err)
+	}
+	unchanged("Смена фамилии")
+
+	p.out = p.finish(t, 6*time.Second, p.request(finishStep("null")))
+	if !p.out.assignment.IsFinal || p.out.creditedResult.AttemptNumber != 1 || p.out.result.Score != "0.0000" {
+		t.Fatal("применены новые правила вместо правил первой публикации")
+	}
+	var intact bool
+	err := store.pool.QueryRow(ctx, `SELECT r.test_version_id=$2 AND r.attempts_started=2 AND r.score=9.8765
+		AND r.collaborator_fullname='Ученик' AND c.fullname='Новая фамилия'
+		AND (SELECT count(*)=7 FROM test_assignment_commands WHERE assignment_id=r.id)
+		AND (SELECT count(*)=3 AND count(*) FILTER (WHERE e.is_correct)=1
+			AND count(DISTINCT b.attempt_id)=2 AND bool_and(b.question_revision=$3 AND b.max_score=9.8765)
+			FROM test_assignment_answers b JOIN test_answer_attempts e ON e.assignment_answer_id=b.id
+			WHERE b.assignment_id=r.id)
+		FROM v_test_results r JOIN collaborators c ON c.id=r.collaborator_id WHERE r.id=$1`,
+		p.id, first.ID, q.Revision).Scan(&intact)
+	if err != nil || !intact {
+		t.Fatalf("не сохранились кадровый снимок, ответы или зачёт первой попытки: %v", err)
+	}
+	before = publishedHistory(t, ctx, store.pool, first)
+	restored := questionResult[testPublication](t, restoreRequest(author, card.ID, 1, 2, second.ID)(ctx), 201)
+	if restored.RestoredFromVersionID == nil || *restored.RestoredFromVersionID != first.ID {
+		t.Fatal("не восстановлена первая публикация")
+	}
+	unchanged("Операция восстановления")
 }
 
 func testRestoreHistoryV3(t *testing.T, ctx context.Context, store pgTestStore, author, editor questionAdmin) {
@@ -99,19 +166,18 @@ func seedRestoreAssignments(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 		INSERT INTO test_assignments(test_id, test_version_id, collaborator_id, source_type, creation_method, assignment_key)
 			SELECT v.test_id, v.id, p.id, 'manual', 'manual', CASE v.version WHEN 1 THEN 'done' ELSE 'pending' END
 			FROM test_versions v CROSS JOIN person p WHERE v.test_id=$1 AND v.version IN (1,3);
-		UPDATE test_assignments SET status='in_progress', started_at=now() WHERE assignment_key='done';
-		INSERT INTO test_assignment_answers(assignment_id, question_id, question_revision, section_id, item_id,
+		`+startPublishedFixture+`
+		INSERT INTO test_assignment_answers(assignment_id, attempt_id, section_position, max_answer_attempts, question_id, question_revision, section_id, item_id,
 			position, max_score, score, is_correct, started_at, answered_at, answer)
-			SELECT a.id, (item->>'question_id')::uuid, (item->>'question_revision')::bigint,
+			SELECT a.id, p.id, 1, 1, (item->>'question_id')::uuid, (item->>'question_revision')::bigint,
 				(v.data #>> '{sections,0,id}')::uuid, (item->>'id')::uuid, 1,
 				(item->>'effective_points')::numeric, (item->>'effective_points')::numeric, true, now(), now(),
 				jsonb_build_object('schema_version', 1, 'text', item #>> '{question,data,answers,0,text}')
 			FROM test_assignments a JOIN test_versions v ON v.id=a.test_version_id
+			JOIN test_assignment_attempts p ON p.assignment_id=a.id
 			CROSS JOIN LATERAL (SELECT v.data #> '{sections,0,items,0}' AS item) issued
 			WHERE a.assignment_key='done';
-		UPDATE test_assignments a SET status='completed', finished_at=now(), finish_reason='submitted',
-			score=r.score, max_score=r.max_score, score_percent=100, is_passed=true, grade='Отлично'
-			FROM test_assignment_answers r WHERE a.id=r.assignment_id AND a.assignment_key='done';`,
+		`+finishPublishedFixture,
 		pgx.QueryExecModeSimpleProtocol, id)
 	if err != nil {
 		t.Fatal(err)
@@ -123,10 +189,7 @@ func restoreState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id stri
 	var state string
 	err := pool.QueryRow(ctx, `SELECT jsonb_build_array(
 		(SELECT jsonb_agg(v ORDER BY version) FROM test_versions v WHERE test_id=$1 AND version<=3),
-		(SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a WHERE test_id=$1),
-		(SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
-		(SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s WHERE test_id=$1),
-		(SELECT jsonb_agg(q ORDER BY question_id, question_revision) FROM v_test_question_statistics q)
+		`+assignmentHistorySQL+`
 	)::text WHERE EXISTS (SELECT FROM v_test_results WHERE test_id=$1 AND version=1 AND is_passed AND score=9.8765)
 		AND EXISTS (SELECT FROM v_test_assignments WHERE test_id=$1 AND version=3 AND status='assigned')
 		AND EXISTS (SELECT FROM v_test_question_statistics WHERE correct_count=1)`, id).Scan(&state)

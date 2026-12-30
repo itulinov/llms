@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { button, runAdminE2E } from './admin-e2e.mjs'
 import {
-    admin, changeQuestion, checkMixedSnapshot, create, learningHistory, prepareBank, request,
-    publishTest, revisions, secondAdmin, section, seedAssignments
+    admin, changeQuestion, checkLearningHistory, checkMixedSnapshot, create, learningHistory,
+    prepareBank, publishTest, request, revisions, secondAdmin, section, seedAssignments
 } from './test-e2e-helpers.mjs'
 import { extendedQuestionData, repeatSettings } from './test-publication-fixtures.mjs'
 
@@ -405,9 +405,8 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     const first = JSON.parse(original)
     seedAssignments(sql)
     const history = learningHistory(sql)
-    const groups = JSON.parse(history)
-    assert.deepEqual(groups.map(group => group.length), [2, 6, 1, 6])
-    assert.ok(groups[0].every(a => a.test_version_id === first.id))
+    const { assignments } = checkLearningHistory(history, 6)
+    assert.ok(assignments.every(a => a.test_version_id === first.id))
     console.log('Проверены первая публикация, карточка, справочник и снимок шести типов')
 
     const { current, changed, text } = await changeSource(page, editor, card, fields, bank)

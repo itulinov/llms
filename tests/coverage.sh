@@ -64,11 +64,13 @@ expect_failure check_go_coverage "${below_go/2 0/20001 0}" "79,999%"
 expect_failure check_js_coverage "${below_js/LH:8/LH:79999}" "79,999%"
 
 # Сверяем списки самих скриптов с исходниками. Каждая единица логики
-# конструктора, публикаций и предпросмотра входит в расчёт ровно один раз.
+# конструктора, публикаций и прохождений входит в расчёт ровно один раз.
 report_files() (
     source "scripts/check-test-$1-coverage.sh"
     printf 'api/%s.go\n' "${server[@]}"
-    printf '%s\n' "${client[@]}"
+    if (( ${#client[@]} )); then
+        printf '%s\n' "${client[@]}"
+    fi
 )
 
 source_files() {
@@ -78,8 +80,33 @@ source_files() {
 
 builder=$(report_files builder)
 publication=$(report_files publication)
-diff -u <(source_files | sort) <(printf '%s\n' "$builder" "$publication" | sort)
+attempt=$(report_files attempt)
+diff -u <(source_files | sort) <(printf '%s\n' "$builder" "$publication" "$attempt" | sort)
 grep -Fx 'api/test_threshold.go' <<<"$builder"
+grep -Fx 'api/test_attempt.go' <<<"$publication"
+grep -Fx 'api/test_attempt_time.go' <<<"$publication"
 grep -Fx 'api/test_attempt_result.go' <<<"$publication"
 grep -Fx 'api/test_preview_assignment.go' <<<"$publication"
 grep -Fx 'admin/src/Tests/TestCard/Preview/Introduction/helpers.js' <<<"$publication"
+# Состав постоянного хранения проверяем независимо от массива в скрипте.
+# Перенос файла в другой модуль не должен оставаться незамеченным.
+attempt_files=(data variant store command start state answer finish assignment timeout upgrade)
+diff -u <(printf 'api/test_attempt_%s.go\n' "${attempt_files[@]}" | sort) <(sort <<<"$attempt")
+
+# Покрытие общего движка не должно скрывать пробелы в постоянном хранении.
+source scripts/check-test-attempt-coverage.sh
+(( ${#client[@]} == 0 && ${#shared_client[@]} == 0 ))
+attempt_profile=$(
+    echo 'mode: atomic'
+    printf 'corporate-lms/api/%s.go:1.1,2.1 8 1\n' "${server[@]}"
+    printf 'corporate-lms/api/%s.go:2.1,3.1 2 0\n' "${server[@]}"
+    printf 'corporate-lms/api/%s.go:1.1,2.1 100 1\n' "${shared_server[@]}"
+)
+check_go_coverage "Попытки" - <<<"$attempt_profile" | grep -F '80.00%'
+for file in "${server[@]}"; do
+    block="corporate-lms/api/$file.go:1.1,2.1 8 1"
+    expect_failure check_go_coverage "${attempt_profile/"$block"/"${block%1}0"}" "ниже 80% после пропуска блока $file"
+done
+for file in "${server[@]}" "${shared_server[@]}"; do
+    expect_failure check_go_coverage "${attempt_profile//\/$file.go/\/missing.go}" "нет $file"
+done

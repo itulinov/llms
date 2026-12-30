@@ -489,6 +489,8 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		}
 	})
 
+	t.Run("PersistentParity", func(t *testing.T) { testPreviewPersistentParity(t, ctx, store, author) })
+
 	t.Run("AdminSession", func(t *testing.T) {
 		current, _ := singleSnapshotTest(t, ctx, store, author)
 		post := requests(current.ID)
@@ -529,6 +531,71 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 	})
 }
 
+// Вариант определён однозначно. Предпросмотр читает конструктор, а сотрудник
+// получает независимо разобранный снимок публикации из PostgreSQL.
+func testPreviewPersistentParity(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) {
+	current, q := singleSnapshotTest(t, ctx, store, author)
+	q.Data = json.RawMessage(gapDocumentV2)
+	author.save(t, ctx, q)
+	card := getBuilderCard(t, ctx, author, current.ID)
+	card.Data.SchemaVersion, card.Data.PassingMode = 2, "percent"
+	card.Data.Attempts = &testAttempts{Limit: 3, AllowAfterPass: true, ResultPolicy: "best"}
+	card.Data.Results.ShowCorrectAnswers, card.Data.Results.ShowFeedback = true, true
+	seconds := 60
+	card.TimeLimitSeconds = &seconds
+	card = putBuilderCard(t, ctx, author, card)
+	version := publishForRestore(t, ctx, author, &card, card.ID)
+	p := startPublishedSession(t, ctx, store.pool, version)
+	now := attemptStartTime
+	sessions := newPreviewSessions(func() time.Time { return now })
+	owner := previewOwner{testID: card.ID, adminID: version.PublishedBy}
+	before := previewDatabaseState(t, ctx, store.pool)
+	out, err := sessions.start(ctx, store, owner, expectedSnapshot(&card))
+	check := func(action attemptAction) {
+		t.Helper()
+		if err != nil || out == nil {
+			t.Fatalf("предпросмотр %s: %v", action, err)
+		}
+		if before != previewDatabaseState(t, ctx, store.pool) {
+			t.Fatalf("предпросмотр %s изменил постоянные данные", action)
+		}
+		p.checkState(t)
+		got := p.out
+		if !out.ServerTime.Equal(got.serverTime) || !sameAttemptTime(out.TestDeadline, got.testDeadline) ||
+			!sameAttemptTime(out.SectionDeadline, got.sectionDeadline) || !sameAttemptTime(out.QuestionDeadline, got.questionDeadline) ||
+			!reflect.DeepEqual(out.State, got.state) || !reflect.DeepEqual(out.Assignment, got.assignment) ||
+			!reflect.DeepEqual(out.Result, got.result) || !reflect.DeepEqual(out.CreditedResult, got.creditedResult) {
+			t.Fatalf("после %s разошлись предпросмотр и прохождение: %s / %s", action, builderJSON(t, out),
+				builderJSON(t, []any{got.state, got.assignment, got.result, got.creditedResult}))
+		}
+	}
+	check(startAttempt)
+	for _, step := range []attemptCommand{
+		answerStep(`{"text":"Ошибка"}`), answerStep(`{"text":"Учебник"}`), finishStep("null"),
+		{action: nextAttempt}, answerStep(`{"text":"Ошибка"}`), finishStep("null"), {action: finalizeAssignment},
+	} {
+		now = now.Add(time.Second)
+		cmd := p.between(step.action, answerID3)
+		if step.action == nextAttempt {
+			cmd.requestID = answerID2
+		} else if step.action != finalizeAssignment {
+			cmd = p.request(step)
+		}
+		p.out, err = fixtureStore(store.pool, now.Sub(attemptStartTime)).transact(ctx, p.owner, cmd)
+		if err != nil {
+			t.Fatalf("постоянное прохождение %s: %v", step.action, err)
+		}
+		before = previewDatabaseState(t, ctx, store.pool)
+		out, err = sessions.apply(owner, previewRequest{id: out.PreviewID, version: out.StateVersion,
+			action: string(step.action), itemID: cmd.itemID, answer: step.answer})
+		check(step.action)
+	}
+	if out.Result.Score != "0.0000" || out.CreditedResult.Score != "9.8765" ||
+		out.CreditedResult.AttemptNumber != 1 || len(out.CreditedResult.Sections) != 1 {
+		t.Fatal("итог не содержит раздельные баллы и разбор лучшей попытки")
+	}
+}
+
 func previewDatabaseState(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
 	t.Helper()
 	var state string
@@ -538,11 +605,7 @@ func previewDatabaseState(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 		(SELECT jsonb_agg(i ORDER BY id) FROM test_questions i),
 		(SELECT jsonb_agg(q ORDER BY id) FROM questions q),
 		(SELECT jsonb_agg(v ORDER BY id) FROM test_versions v),
-		(SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a),
-		(SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
-		(SELECT jsonb_agg(a ORDER BY id) FROM v_test_assignments a),
-		(SELECT jsonb_agg(r ORDER BY id) FROM v_test_results r),
-		(SELECT jsonb_agg(q ORDER BY question_id, question_revision) FROM v_test_question_statistics q)
+		`+assignmentHistorySQL+`
 	)::text`).Scan(&state)
 	if err != nil {
 		t.Fatal(err)

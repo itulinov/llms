@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { button, runAdminE2E } from './admin-e2e.mjs'
 import {
-    admin, changeQuestion, checkMixedSnapshot, create, learningHistory, prepareBank,
-    publishTest, revisions, secondAdmin, section, seedAssignments
+    admin, changeQuestion, checkLearningHistory, checkMixedSnapshot, create, learningHistory,
+    prepareBank, publishTest, revisions, secondAdmin, section, seedAssignments
 } from './test-e2e-helpers.mjs'
 import { extendedQuestionData, questionExamples } from './test-publication-fixtures.mjs'
 
@@ -1040,7 +1040,7 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     await publishTest(page, card)
     seedAssignments(sql)
     const history = learningHistory(sql)
-    assert.deepEqual(JSON.parse(history).map(rows => rows.length), [2, 6, 1, 6])
+    checkLearningHistory(history, 6)
     const mixed = await publishMixed(page, sql, bank[0])
     const versions = 'SELECT jsonb_agg(v ORDER BY id) FROM test_versions v'
     const published = sql(versions)

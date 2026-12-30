@@ -103,6 +103,12 @@ func main() {
 			log.Fatal(err)
 		}
 	}()
+	timeoutsDone := make(chan struct{})
+	go func() {
+		defer close(timeoutsDone)
+		worker := attemptTimeoutWorker{store: pgAttemptStore{pool: pool}}
+		worker.run(ctx, time.Second)
+	}()
 	previews.run(ctx)
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -115,4 +121,5 @@ func main() {
 			log.Print(err)
 		}
 	}
+	<-timeoutsDone
 }

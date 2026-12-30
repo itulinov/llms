@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestResultPassingModes(t *testing.T) {
@@ -149,6 +150,34 @@ func TestResultAbsoluteThreshold(t *testing.T) {
 	}
 }
 
+// Округление до 100% не даёт права на верхнюю оценку или зачёт.
+// При нулевом пороге зачёт возможен и без единого ответа.
+func TestResultStoredBoundaries(t *testing.T) {
+	const maximum = 999_999_999_999_999_999
+	hundred, zero := testNumber("100"), testNumber("0")
+	scale := testGradingScale{Enabled: true, Boundaries: []testGradeBoundary{
+		{Percent: zero, Grade: "Начало"}, {Percent: hundred, Grade: "Отлично"},
+	}}
+	for _, tc := range []struct {
+		points, percent int64
+		threshold       testNumber
+		passed          bool
+		grade           string
+	}{
+		{0, 0, zero, true, "Начало"},
+		{maximum - 1, 10000, hundred, false, "Начало"},
+		{maximum, 10000, hundred, true, "Отлично"},
+	} {
+		got := calculateTestScore(tc.points, maximum, &tc.threshold, nil, scale)
+		if !got.fitsAttemptColumns() || got.percent != tc.percent || *got.passed != tc.passed || got.grade != tc.grade {
+			t.Errorf("ошибка на границе %d: %+v", tc.points, got)
+		}
+	}
+	if calculateTestScore(maximum, maximum+1, nil, nil, scale).fitsAttemptColumns() {
+		t.Fatal("максимум за пределами numeric(18,4) признан допустимым")
+	}
+}
+
 func TestResultLargeProducts(t *testing.T) {
 	// Максимум кратен четырём. Отличие в одну десятитысячную балла
 	// должно влиять на оценку и при переполнении 64-битного произведения.
@@ -217,7 +246,8 @@ func TestResultConditionPoints(t *testing.T) {
 
 func TestResultAttemptPoints(t *testing.T) {
 	v := resultVariant(t, newAttemptFixture(t, 3).snapshot)
-	p := previewAttempt{variant: v, answers: make(testAnswers)}
+	now := time.Unix(0, 0).UTC()
+	p := newTestAttempt(v, now, nil, nil)
 	choice, number := &v.sections[0].items[0], &v.sections[1].items[0]
 	// Проверяем результат в том числе между попытками, когда тест
 	// может завершиться по времени или по инициативе пользователя.
@@ -227,13 +257,20 @@ func TestResultAttemptPoints(t *testing.T) {
 		first, second int64
 	}{
 		{choice, wrongChoice, 0, 0},
-		{number, `{"value":-24.560002}`, 0, 0},
 		{choice, rightChoice, 999_999_999_999, 0},
+		{number, `{"value":-24.560002}`, 999_999_999_999, 0},
 		{number, `{"value":-51}`, 999_999_999_999, 0},
 		{number, `{"value":-50}`, 999_999_999_999, 98_765},
 	} {
-		in := previewRequest{action: "attempt", itemID: step.item.source.ID, answer: []byte(step.answer)}
-		if problem := p.attempt(step.item, in); problem != nil {
+		if step.item == number && p.section == 0 {
+			move := attemptCommand{action: moveQuestion, itemID: choice.source.ID, answer: []byte("null"), nextSection: true}
+			if problem := p.submit(move, now); problem != nil {
+				t.Fatal(problem)
+			}
+		}
+		p.issueQuestion(now)
+		in := attemptCommand{action: submitAnswer, itemID: step.item.source.ID, answer: []byte(step.answer)}
+		if problem := p.submit(in, now); problem != nil {
 			t.Fatal(problem)
 		}
 		got := calculateTestResult(v, p.answers)

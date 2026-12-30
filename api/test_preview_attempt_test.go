@@ -345,25 +345,58 @@ func TestPreviewAttemptTextLimit(t *testing.T) {
 	out = f.ok(t, previewSubmit(out, "3", "null"))
 	p := f.sessions.entries[out.PreviewID]
 	// Учитываются байты UTF-8 сверх двух байтов, зарезервированных под «я».
-	const base = maxPreviewExtraTextBytes - 2
-	p.extraTextBytes = base
+	const base = maxAttemptExtraTextBytes - 2
+	p.active.extraTextBytes = base
 	for i, answer := range []string{`{"text":"аб"}`, `{"text":"вг"}`, `{"text":"xyz"}`, `{"text":"я"}`} {
 		out = f.expectAnswer(t, previewSubmit(out, "attempt", answer), answer)
 		checkAttempts(t, out, 4, i+1, i == 3)
 		want := base + []int{2, 2, 1, 0}[i]
-		if p.extraTextBytes != want || len(p.answers) != 1 {
-			t.Fatalf("после замены сохранено %d ответов, учтено %d байтов вместо %d", len(p.answers), p.extraTextBytes, want)
+		if p.active.extraTextBytes != want || len(p.active.answers) != 1 {
+			t.Fatalf("после замены сохранено %d ответов, учтено %d байтов вместо %d", len(p.active.answers), p.active.extraTextBytes, want)
 		}
 		if i == 0 {
 			checkQuestionHTTPError(t, f.post(previewSubmit(out, "attempt", `{"text":"аб!"}`)), 400, "test_validation_failed", "answer.text")
-			if p.extraTextBytes != want || !reflect.DeepEqual(out, f.expectAnswer(t, previewState(out.PreviewID), answer)) {
+			if p.active.extraTextBytes != want || !reflect.DeepEqual(out, f.expectAnswer(t, previewState(out.PreviewID), answer)) {
 				t.Fatal("превышение лимита изменило принятую попытку")
 			}
 			out = f.ok(t, previewSubmit(out, "2", "null"))
-			if p.extraTextBytes != want {
+			if p.active.extraTextBytes != want {
 				t.Fatal("переход освободил место принятого ответа")
 			}
 			out = f.expectAnswer(t, previewSubmit(out, "3", "null"), answer)
 		}
+	}
+}
+
+func TestPreviewElapsedQuestionsAndSection(t *testing.T) {
+	f := newAttemptFixture(t, 2)
+	first := &f.snapshot.Sections[0]
+	seconds := 5
+	for i := range 2 {
+		first.Items[i].Question.Data.Settings.TimeLimitSeconds = &seconds
+	}
+	out := f.ok(t, previewStart)
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", wrongChoice), wrongChoice)
+	out = f.ok(t, previewSubmit(out, "2", "null"))
+	multi := answerIDs("option_ids", answerID1, answerID2)
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", multi), multi)
+	// За время отсутствия истекли два вопроса и раздел. Ни повторная
+	// очистка, ни запоздалый переход не должны изменить принятые ответы.
+	f.now = out.SectionDeadline.Add(time.Second)
+	f.sessions.cleanup()
+	f.sessions.cleanup()
+	checkQuestionHTTPError(t, f.post(previewSubmit(out, "next", "null")), 409, "test_preview_state_conflict", "state_version")
+	next := f.ok(t, previewState(out.PreviewID))
+	if next.StateVersion != 7 || next.State.SectionNumber != 2 || next.State.Position != 1 ||
+		next.State.AnsweredCount != 2 || next.State.SectionExpired != nil || next.QuestionDeadline != nil {
+		t.Fatalf("неверное состояние после трёх тайм-аутов: %+v", next)
+	}
+	done := f.ok(t, previewSubmit(next, "finish", "null"))
+	if done.StateVersion != 8 || done.Result.Score != "9.8765" || len(done.Result.Sections) != 2 {
+		t.Fatalf("неверный результат после тайм-аутов: %+v", done)
+	}
+	review := done.Result.Sections[0].Review
+	if review[0].Answer.OptionID != answerID2 || *review[0].IsCorrect || !*review[1].IsCorrect || review[2].Answer != nil {
+		t.Fatal("в разборе перепутаны ошибочный ответ, правильный ответ и пропуск")
 	}
 }

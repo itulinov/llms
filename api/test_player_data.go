@@ -17,6 +17,41 @@ type playerAssignment struct {
 	IsFinal           bool       `json:"is_final"`
 }
 
+func (a *attemptSeries) forPlayer(active bool, now time.Time) *playerAssignment {
+	phase := a.phase(active, now)
+	out := &playerAssignment{
+		AttemptNumber: a.started, AttemptLimit: a.settings.Limit,
+		CanStartNext: phase == assignmentReady, IsFinal: a.final,
+	}
+	if !a.final {
+		out.AttemptsRemaining = a.settings.Limit - a.started
+	}
+	if phase == assignmentWaiting {
+		// После снятия блокировки следующий запрос может очистить nextAt.
+		next := a.nextAt
+		out.NextAttemptAt = &next
+	}
+	if phase == assignmentReady && a.dueAt != nil {
+		// На этой границе клиент запрашивает итог, даже если кнопка
+		// следующей попытки так и не была нажата.
+		before := a.startBefore
+		out.StartBefore = &before
+	}
+	return out
+}
+
+// При скрытом результате даже номер лучшей попытки позволяет сравнить ответы.
+func (a *attemptSeries) creditForPlayer(result *playerResult, showResult bool) *playerCreditedResult {
+	if !showResult {
+		return nil
+	}
+	out := &playerCreditedResult{AttemptNumber: a.credited.number, playerTotals: result.playerTotals}
+	if a.final {
+		out.Sections = result.Sections
+	}
+	return out
+}
+
 // У textAnswer есть только id и text. Подсказку и лимит попыток
 // добавляем только при выдаче текущего вопроса, вне разбора.
 type playerQuestion struct {
@@ -76,17 +111,28 @@ type playerState struct {
 	TimeExpired         *bool          `json:"time_expired,omitempty"`
 }
 
+// Только фактическая выдача открывает вопрос. Возвращаем игроку
+// разрешённые поля состояния и срок текущего вопроса.
+func (a *testAttempt) issueState(now time.Time) (*playerState, *time.Time) {
+	deadline := a.issueQuestion(now)
+	state := stateForPlayer(a.variant, a.answers, a.section, a.position)
+	state.setQuestionTimers(a.currentSection().questions)
+	return &state, deadline
+}
+
 // Истёкший вопрос может иметь принятый ответ. Для навигации нужны
 // оба признака, но в прогресс засчитываются только ответы.
-func (s *playerState) setQuestionTimers(timers map[int]previewQuestionTimer) {
-	if len(timers) == 0 {
-		return
+func (s *playerState) setQuestionTimers(questions map[int]attemptQuestion) {
+	for position, q := range questions {
+		if q.deadline == nil {
+			continue
+		}
+		if s.SectionExpired == nil {
+			s.SectionExpired = make([]bool, len(s.SectionAnswered))
+		}
+		s.SectionExpired[position] = q.expired
 	}
-	s.SectionExpired = make([]bool, len(s.SectionAnswered))
-	for position, timer := range timers {
-		s.SectionExpired[position] = timer.expired
-	}
-	if current, ok := timers[s.Position-1]; ok {
+	if current := questions[s.Position-1]; current.deadline != nil {
 		s.TimeExpired = &current.expired
 		locked := current.expired || (s.AnswerLocked != nil && *s.AnswerLocked)
 		s.AnswerLocked = &locked
@@ -205,6 +251,10 @@ func pointsForPlayer(points int64) testNumber {
 	return testNumber(fmt.Sprintf("%d.%04d", points/10000, points%10000))
 }
 
+func scorePercentNumber(percent int64) testNumber {
+	return testNumber(fmt.Sprintf("%d.%02d", percent/100, percent%100))
+}
+
 func scoreForPlayer(score testScore, settings testResults) playerScore {
 	out := playerScore{IsPassed: score.passed}
 	if settings.ShowPoints {
@@ -212,7 +262,7 @@ func scoreForPlayer(score testScore, settings testResults) playerScore {
 		out.MaxScore = pointsForPlayer(score.maxScore)
 	}
 	if settings.ShowPercent {
-		out.ScorePercent = testNumber(fmt.Sprintf("%d.%02d", score.percent/100, score.percent%100))
+		out.ScorePercent = scorePercentNumber(score.percent)
 	}
 	return out
 }

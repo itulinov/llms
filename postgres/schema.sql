@@ -892,7 +892,7 @@ CROSS JOIN LATERAL (
     ) p ON c.question_id = p.item->>'question_id'
 ) d;
 
--- Одно назначение даёт право на одно прохождение. Повтор требует нового ключа.
+-- Назначение закрепляет публикацию и кадровый снимок первого запуска.
 CREATE TABLE test_assignments (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     test_id uuid NOT NULL REFERENCES tests(id),
@@ -908,6 +908,10 @@ CREATE TABLE test_assignments (
     status text NOT NULL DEFAULT 'assigned' CHECK (
         status IN ('assigned','in_progress','completed','expired','cancelled')),
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+    attempts_started integer NOT NULL DEFAULT 0 CHECK (attempts_started >= 0),
+    credited_attempt_id uuid,
+    next_attempt_at timestamptz,
+    effective_due_at timestamptz,
     assigned_at timestamptz NOT NULL DEFAULT now(),
     available_from timestamptz,
     due_at timestamptz,
@@ -947,18 +951,13 @@ CREATE TABLE test_assignments (
     CHECK (status NOT IN ('assigned','in_progress') OR (finished_at IS NULL AND finish_reason IS NULL)),
     CHECK (status <> 'expired' OR finish_reason IS NULL OR finish_reason = 'deadline'),
     CHECK (status <> 'cancelled' OR finish_reason IS NULL OR finish_reason = 'cancelled'),
-    CHECK ((status = 'completed' AND finished_at IS NOT NULL AND score IS NOT NULL
-            AND max_score IS NOT NULL AND score_percent IS NOT NULL AND is_passed IS NOT NULL
-            AND finish_reason IS NOT NULL AND finish_reason <> 'cancelled')
-        OR (status <> 'completed' AND score IS NULL AND score_percent IS NULL AND is_passed IS NULL
-            AND grade IS NULL AND valid_until IS NULL)),
-    CHECK ((invalidated_at IS NULL AND invalidated_by IS NULL AND invalidation_reason IS NULL)
+    CONSTRAINT assignment_invalidation CHECK ((invalidated_at IS NULL AND invalidated_by IS NULL AND invalidation_reason IS NULL)
         OR (invalidated_at IS NOT NULL AND status = 'completed' AND invalidated_by IS NOT NULL
             AND NULLIF(btrim(invalidation_reason),'') IS NOT NULL))
 );
 COMMENT ON COLUMN test_assignments.assignment_key IS 'Стабильный ключ операции, независимый от номера публикации.';
 COMMENT ON COLUMN test_assignments.source_item_id IS 'Экземпляр этапа процесса сотрудника, без ссылки на шаблон.';
-COMMENT ON COLUMN test_assignments.data IS 'Текущая позиция, состояние, время и результаты разделов.';
+COMMENT ON COLUMN test_assignments.data IS 'Сведения назначения, включая исходный документ до миграции 013.';
 
 CREATE INDEX ix_test_assignments_active ON test_assignments(collaborator_id, due_at)
     WHERE status IN ('assigned','in_progress');
@@ -977,6 +976,13 @@ CREATE INDEX ix_test_assignments_version ON test_assignments(test_version_id);
 CREATE TABLE test_assignment_answers (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     assignment_id uuid NOT NULL REFERENCES test_assignments(id),
+    attempt_id uuid NOT NULL,
+    section_position integer NOT NULL CHECK (section_position > 0),
+    max_answer_attempts integer CHECK (max_answer_attempts > 0),
+    attempts_used integer NOT NULL DEFAULT 0,
+    answer_locked boolean NOT NULL DEFAULT false,
+    question_deadline timestamptz,
+    time_expired boolean NOT NULL DEFAULT false,
     question_id uuid NOT NULL,
     question_revision bigint NOT NULL CHECK (question_revision > 0),
     section_id uuid NOT NULL,
@@ -990,8 +996,6 @@ CREATE TABLE test_assignment_answers (
     revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
     answer jsonb CHECK (testing_document(answer)),
     data jsonb NOT NULL DEFAULT '{"schema_version":1}' CHECK (testing_document(data)),
-    UNIQUE (assignment_id, item_id),
-    UNIQUE (assignment_id, position),
     CHECK (answer IS NULL OR started_at IS NOT NULL),
     CHECK (answer IS NOT NULL OR (is_correct IS NULL AND coalesce(score,0) = 0)),
     CHECK (started_at <= answered_at)
@@ -1000,11 +1004,119 @@ COMMENT ON COLUMN test_assignment_answers.data IS 'Порядок вариант
 CREATE INDEX ix_test_answers_question ON test_assignment_answers(question_id, question_revision);
 CREATE INDEX ix_test_answers_section ON test_assignment_answers(assignment_id, section_id);
 
+CREATE TABLE test_assignment_attempts (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    assignment_id uuid NOT NULL REFERENCES test_assignments(id),
+    attempt_number integer NOT NULL CHECK (attempt_number > 0),
+    status text NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress','completed','cancelled')),
+    revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
+    started_at timestamptz NOT NULL,
+    expires_at timestamptz,
+    last_activity_at timestamptz,
+    finished_at timestamptz,
+    finish_reason text CHECK (finish_reason IN ('submitted','timeout','deadline','cancelled')),
+    issued_count integer NOT NULL CHECK (issued_count >= 0),
+    current_section_id uuid,
+    current_position integer CHECK (current_position > 0),
+    section_started_at timestamptz,
+    section_deadline timestamptz,
+    score numeric(18,4),
+    max_score numeric(18,4) CHECK (max_score > 0 AND max_score <> 'NaN'),
+    score_percent numeric(5,2) CHECK (score_percent BETWEEN 0 AND 100),
+    is_passed boolean,
+    is_diagnostic boolean,
+    grade text,
+    data jsonb NOT NULL DEFAULT '{"schema_version":1}' CHECK (testing_document(data) AND data->>'schema_version' = '1'),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (assignment_id, attempt_number),
+    UNIQUE (assignment_id, id),
+    CHECK (started_at <= finished_at),
+    CHECK (section_deadline IS NULL OR (section_started_at IS NOT NULL AND section_deadline > section_started_at)),
+    CHECK ((current_position IS NULL) = (current_section_id IS NULL)),
+    CHECK (status <> 'in_progress' OR (finished_at IS NULL AND finish_reason IS NULL)),
+    CHECK (status <> 'cancelled' OR finish_reason IS NULL OR finish_reason = 'cancelled'),
+    CHECK ((status = 'completed' AND finished_at IS NOT NULL AND finish_reason IS NOT NULL
+            AND finish_reason <> 'cancelled' AND max_score IS NOT NULL AND score IS NOT NULL
+            AND score BETWEEN 0 AND max_score AND score_percent IS NOT NULL
+            AND is_diagnostic IS NOT DISTINCT FROM (is_passed IS NULL))
+        OR (status <> 'completed' AND score IS NULL AND max_score IS NULL AND score_percent IS NULL
+            AND is_passed IS NULL AND is_diagnostic IS NULL AND grade IS NULL))
+);
+COMMENT ON COLUMN test_assignment_attempts.issued_count IS 'Размер варианта при запуске. Позиции 1..issued_count фиксируются в той же транзакции.';
+COMMENT ON COLUMN test_assignment_attempts.data IS 'Состояние и результаты разделов. legacy=true у единственной попытки из схемы 012.';
+CREATE UNIQUE INDEX ix_test_attempts_active ON test_assignment_attempts(assignment_id) WHERE status = 'in_progress';
+
+CREATE TABLE test_answer_attempts (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    assignment_answer_id uuid NOT NULL REFERENCES test_assignment_answers(id),
+    sequence_number bigint NOT NULL CHECK (sequence_number > 0),
+    attempt_number integer CHECK (attempt_number > 0),
+    event_type text NOT NULL CHECK (event_type IN ('submitted','cleared','legacy')),
+    answer jsonb CHECK (testing_document(answer)),
+    is_correct boolean,
+    score numeric(12,4) CHECK (score >= 0 AND score <> 'NaN'),
+    answered_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (assignment_answer_id, sequence_number),
+    CHECK (CASE event_type
+        WHEN 'submitted' THEN answer IS NOT NULL AND is_correct IS NOT NULL AND score IS NOT NULL AND answered_at IS NOT NULL
+        WHEN 'cleared' THEN answer IS NULL AND is_correct IS NULL AND coalesce(score, 0) = 0 AND attempt_number IS NULL
+        WHEN 'legacy' THEN answer IS NOT NULL AND sequence_number = 1 AND attempt_number IS NULL
+    END)
+);
+CREATE UNIQUE INDEX ix_test_answer_attempts_number ON test_answer_attempts(assignment_answer_id, attempt_number)
+    WHERE attempt_number IS NOT NULL;
+
+CREATE TABLE test_assignment_commands (
+    assignment_id uuid NOT NULL REFERENCES test_assignments(id),
+    request_id uuid NOT NULL,
+    action text NOT NULL CHECK (action IN ('start','attempt','move','finish','next_attempt','finalize')),
+    request_hash bytea NOT NULL CHECK (octet_length(request_hash) = 32),
+    attempt_id uuid,
+    accepted_revision bigint NOT NULL CHECK (accepted_revision > 0),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (assignment_id, request_id),
+    FOREIGN KEY (assignment_id, attempt_id) REFERENCES test_assignment_attempts(assignment_id, id)
+);
+
+ALTER TABLE test_assignments
+    ADD CONSTRAINT assignment_credit_fk FOREIGN KEY (id, credited_attempt_id)
+        REFERENCES test_assignment_attempts(assignment_id, id),
+    ADD CONSTRAINT assignment_started CHECK ((started_at IS NULL) = (attempts_started = 0)),
+    ADD CONSTRAINT assignment_next CHECK (next_attempt_at IS NULL OR status = 'in_progress'),
+    ADD CONSTRAINT assignment_result CHECK (
+        (status = 'completed' AND credited_attempt_id IS NOT NULL AND finished_at IS NOT NULL AND score IS NOT NULL
+            AND max_score IS NOT NULL AND score_percent IS NOT NULL
+            AND finish_reason IS NOT NULL AND finish_reason <> 'cancelled')
+        OR (status <> 'completed' AND score IS NULL AND score_percent IS NULL AND is_passed IS NULL
+            AND grade IS NULL AND valid_until IS NULL));
+
+ALTER TABLE test_assignment_answers
+    ADD FOREIGN KEY (assignment_id, attempt_id) REFERENCES test_assignment_attempts(assignment_id, id),
+    ADD UNIQUE (attempt_id, item_id),
+    ADD UNIQUE (attempt_id, position),
+    ADD UNIQUE (attempt_id, section_id, section_position),
+    ADD CONSTRAINT answer_attempts_limit CHECK (attempts_used >= 0 AND attempts_used <= max_answer_attempts),
+    ADD CONSTRAINT answer_timer CHECK (question_deadline IS NULL OR (started_at IS NOT NULL AND question_deadline > started_at)),
+    ADD CONSTRAINT answer_expired CHECK (NOT time_expired OR (answer_locked AND question_deadline IS NOT NULL));
+CREATE INDEX ix_test_answers_deadline ON test_assignment_answers(attempt_id, question_deadline)
+    WHERE question_deadline IS NOT NULL AND NOT time_expired;
+
+CREATE TRIGGER prevent_delete BEFORE DELETE ON test_assignments
+    FOR EACH ROW EXECUTE FUNCTION testing_reject_change();
+CREATE TRIGGER prevent_truncate BEFORE TRUNCATE ON test_assignments
+    FOR EACH STATEMENT EXECUTE FUNCTION testing_reject_change();
+CREATE TRIGGER prevent_delete BEFORE DELETE ON test_assignment_answers
+    FOR EACH ROW EXECUTE FUNCTION testing_reject_change();
+CREATE TRIGGER prevent_truncate BEFORE TRUNCATE ON test_assignment_answers
+    FOR EACH STATEMENT EXECUTE FUNCTION testing_reject_change();
+
 CREATE FUNCTION guard_test_assignment() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
-        IF NEW.status <> 'assigned' THEN
+        IF NEW.status <> 'assigned' OR NEW.effective_due_at IS NOT NULL THEN
             RAISE EXCEPTION 'Начальный статус назначения — assigned' USING ERRCODE = '23514';
         END IF;
         RETURN NEW;
@@ -1035,17 +1147,20 @@ BEGIN
         RAISE EXCEPTION 'Недопустимый переход % → %', OLD.status, NEW.status USING ERRCODE = '23514';
     END IF;
 
+    IF OLD.started_at IS NOT NULL AND NEW.time_limit_seconds IS DISTINCT FROM OLD.time_limit_seconds THEN
+        RAISE EXCEPTION 'Лимит времени нельзя изменить после запуска' USING ERRCODE = '23514';
+    END IF;
     IF OLD.status = 'assigned' AND NEW.status = 'in_progress' THEN
         SELECT fullname, position_id, position_name, position_parent_id, position_parent_name, org_id, org_name
         INTO STRICT NEW.collaborator_fullname, NEW.position_id, NEW.position_name,
             NEW.subdivision_id, NEW.subdivision_name, NEW.org_id, NEW.org_name
         FROM v_collaborators WHERE id = NEW.collaborator_id;
-    ELSIF (NEW.started_at, NEW.collaborator_fullname, NEW.position_id, NEW.position_name,
+    ELSIF (NEW.started_at, NEW.effective_due_at, NEW.collaborator_fullname, NEW.position_id, NEW.position_name,
            NEW.subdivision_id, NEW.subdivision_name, NEW.org_id, NEW.org_name)
         IS DISTINCT FROM
-          (OLD.started_at, OLD.collaborator_fullname, OLD.position_id, OLD.position_name,
+          (OLD.started_at, OLD.effective_due_at, OLD.collaborator_fullname, OLD.position_id, OLD.position_name,
            OLD.subdivision_id, OLD.subdivision_name, OLD.org_id, OLD.org_name) THEN
-        RAISE EXCEPTION 'Момент запуска и кадровый снимок неизменяемы' USING ERRCODE = '23514';
+        RAISE EXCEPTION 'Момент запуска, срок и кадровый снимок неизменяемы' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
@@ -1053,44 +1168,221 @@ $$;
 
 CREATE TRIGGER guard_assignment BEFORE INSERT OR UPDATE ON test_assignments
     FOR EACH ROW EXECUTE FUNCTION guard_test_assignment();
-CREATE TRIGGER prevent_delete BEFORE DELETE ON test_assignments
-    FOR EACH ROW EXECUTE FUNCTION testing_reject_change();
 CREATE TRIGGER bump_revision BEFORE UPDATE ON test_assignments
     FOR EACH ROW EXECUTE FUNCTION testing_revision();
 CREATE TRIGGER set_updated_at BEFORE UPDATE ON test_assignments
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- Приложение сначала блокирует назначение, затем ответы в порядке position.
-CREATE FUNCTION guard_test_answer() RETURNS trigger
+-- Порядок блокировок приложения: назначение, попытки по номеру,
+-- выданные вопросы по позиции. Нумерацию сериализует строка назначения.
+CREATE FUNCTION guard_test_attempt() RETURNS trigger
 LANGUAGE plpgsql AS $$
+DECLARE
+    previous test_assignment_attempts;
 BEGIN
-    IF TG_OP = 'UPDATE' AND (
-        (NEW.id, NEW.assignment_id, NEW.question_id, NEW.question_revision, NEW.section_id,
-         NEW.item_id, NEW.position, NEW.max_score, NEW.data)
-        IS DISTINCT FROM
-        (OLD.id, OLD.assignment_id, OLD.question_id, OLD.question_revision, OLD.section_id,
-         OLD.item_id, OLD.position, OLD.max_score, OLD.data)
-        OR (OLD.started_at IS NOT NULL AND NEW.started_at IS DISTINCT FROM OLD.started_at)
-    ) THEN
-        RAISE EXCEPTION 'Нельзя изменить выданный вариант' USING ERRCODE = '23514';
-    END IF;
     PERFORM 1 FROM test_assignments WHERE id = NEW.assignment_id AND status = 'in_progress' FOR UPDATE;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'Ответы доступны для записи только во время прохождения' USING ERRCODE = '23514';
+        RAISE EXCEPTION 'Назначение не открыто для прохождения' USING ERRCODE = '23514';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        SELECT * INTO previous FROM test_assignment_attempts
+        WHERE assignment_id = NEW.assignment_id ORDER BY attempt_number DESC LIMIT 1;
+        IF NEW.status <> 'in_progress' OR NEW.issued_count < 1 OR NEW.data ? 'legacy'
+            OR NEW.attempt_number <> coalesce(previous.attempt_number, 0)::bigint + 1
+            OR previous.status <> 'completed' OR previous.data ? 'legacy'
+            OR NEW.started_at < previous.finished_at THEN
+            RAISE EXCEPTION 'Недопустимый запуск попытки' USING ERRCODE = '23514';
+        END IF;
+    ELSIF OLD.status <> 'in_progress' OR
+         (NEW.id, NEW.assignment_id, NEW.attempt_number, NEW.started_at, NEW.expires_at,
+          NEW.issued_count, NEW.created_at, NEW.data->'legacy') IS DISTINCT FROM
+         (OLD.id, OLD.assignment_id, OLD.attempt_number, OLD.started_at, OLD.expires_at,
+          OLD.issued_count, OLD.created_at, OLD.data->'legacy') THEN
+        RAISE EXCEPTION 'Нельзя изменить запуск или закрытую попытку' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER guard_attempt BEFORE INSERT OR UPDATE ON test_assignment_attempts
+    FOR EACH ROW EXECUTE FUNCTION guard_test_attempt();
+CREATE TRIGGER bump_revision BEFORE UPDATE ON test_assignment_attempts
+    FOR EACH ROW EXECUTE FUNCTION testing_revision();
+CREATE TRIGGER set_updated_at BEFORE UPDATE ON test_assignment_attempts
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER prevent_delete BEFORE DELETE ON test_assignment_attempts
+    FOR EACH ROW EXECUTE FUNCTION testing_reject_change();
+CREATE TRIGGER prevent_truncate BEFORE TRUNCATE ON test_assignment_attempts
+    FOR EACH STATEMENT EXECUTE FUNCTION testing_reject_change();
+
+-- Внутри транзакции сначала можно закрыть попытку и лишь затем обновить
+-- корень. В конце проверяем фактические строки, а не промежуточные NEW.
+CREATE FUNCTION check_assignment_attempts() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    aid uuid;
+    a test_assignments;
+    latest test_assignment_attempts;
+    credit test_assignment_attempts;
+BEGIN
+    IF TG_TABLE_NAME = 'test_assignments' THEN
+        aid := NEW.id;
+    ELSE
+        aid := NEW.assignment_id;
+        IF TG_OP = 'INSERT' AND (NEW.issued_count <>
+            (SELECT count(*) FROM test_assignment_answers WHERE attempt_id = NEW.id) OR EXISTS (
+                SELECT FROM test_assignment_answers WHERE attempt_id = NEW.id
+                GROUP BY section_id HAVING count(*) <> max(section_position)
+            )) THEN
+            RAISE EXCEPTION 'Вариант записан не полностью' USING ERRCODE = '23514';
+        END IF;
+    END IF;
+    SELECT * INTO STRICT a FROM test_assignments WHERE id = aid;
+    SELECT * INTO latest FROM test_assignment_attempts
+    WHERE assignment_id = aid ORDER BY attempt_number DESC LIMIT 1;
+    IF a.attempts_started <> coalesce(latest.attempt_number, 0)
+        OR (a.attempts_started > 0 AND a.started_at IS DISTINCT FROM
+            (SELECT started_at FROM test_assignment_attempts WHERE assignment_id = aid AND attempt_number = 1))
+        OR (latest.status = 'in_progress' AND (a.status <> 'in_progress' OR a.next_attempt_at IS NOT NULL
+            OR a.expires_at IS DISTINCT FROM latest.expires_at))
+        OR (latest.status = 'in_progress' AND latest.current_position IS NOT NULL AND NOT EXISTS (
+            SELECT FROM test_assignment_answers WHERE attempt_id = latest.id
+                AND position = latest.current_position AND section_id = latest.current_section_id))
+        OR (latest.status = 'cancelled' AND a.status <> 'cancelled')
+        OR (latest.status = 'completed' AND a.status = 'in_progress'
+            AND (latest.data ? 'legacy' OR a.expires_at IS NOT NULL OR a.next_attempt_at < latest.finished_at))
+        OR (a.finished_at < latest.finished_at)
+        OR (a.status = 'in_progress' AND a.credited_attempt_id IS NULL
+            AND (latest.attempt_number > 1 OR latest.status = 'completed'))
+    THEN RAISE EXCEPTION 'Состояние назначения не соответствует попыткам' USING ERRCODE = '23514'; END IF;
+
+    IF a.credited_attempt_id IS NOT NULL THEN
+        SELECT * INTO credit FROM test_assignment_attempts
+        WHERE assignment_id = aid AND id = a.credited_attempt_id AND status = 'completed';
+        IF NOT FOUND OR (a.status = 'completed' AND
+            (a.score, a.max_score, a.score_percent, a.is_passed, a.grade, a.finish_reason) IS DISTINCT FROM
+            (credit.score, credit.max_score, credit.score_percent, credit.is_passed, credit.grade, credit.finish_reason))
+        THEN RAISE EXCEPTION 'Неверная засчитываемая попытка или итог назначения' USING ERRCODE = '23514'; END IF;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER check_assignment AFTER INSERT OR UPDATE ON test_assignments
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_assignment_attempts();
+CREATE CONSTRAINT TRIGGER check_attempt AFTER INSERT OR UPDATE OF status, current_section_id, current_position ON test_assignment_attempts
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_assignment_attempts();
+
+CREATE FUNCTION guard_test_answer() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    size integer;
+BEGIN
+    IF TG_OP = 'UPDATE' AND (
+        (NEW.id, NEW.assignment_id, NEW.attempt_id, NEW.question_id, NEW.question_revision, NEW.section_id,
+         NEW.item_id, NEW.position, NEW.section_position, NEW.max_score, NEW.max_answer_attempts, NEW.data)
+        IS DISTINCT FROM
+        (OLD.id, OLD.assignment_id, OLD.attempt_id, OLD.question_id, OLD.question_revision, OLD.section_id,
+         OLD.item_id, OLD.position, OLD.section_position, OLD.max_score, OLD.max_answer_attempts, OLD.data)
+        OR (OLD.started_at IS NOT NULL AND (NEW.started_at, NEW.question_deadline)
+            IS DISTINCT FROM (OLD.started_at, OLD.question_deadline))
+        OR (OLD.time_expired AND NOT NEW.time_expired)
+        OR NEW.attempts_used < OLD.attempts_used OR NEW.attempts_used > OLD.attempts_used::bigint + 1
+        OR (OLD.answer_locked AND (NOT NEW.answer_locked OR
+            (NEW.answer, NEW.answered_at, NEW.attempts_used, NEW.is_correct, coalesce(NEW.score,0))
+            IS DISTINCT FROM (OLD.answer, OLD.answered_at, OLD.attempts_used, OLD.is_correct, coalesce(OLD.score,0))))
+    ) THEN
+        RAISE EXCEPTION 'Нельзя изменить выданный вариант или закрытый ответ' USING ERRCODE = '23514';
+    END IF;
+    PERFORM 1 FROM test_assignments WHERE id = NEW.assignment_id AND status = 'in_progress' FOR UPDATE;
+    IF FOUND THEN
+        SELECT issued_count INTO size FROM test_assignment_attempts
+        WHERE assignment_id = NEW.assignment_id AND id = NEW.attempt_id AND status = 'in_progress' FOR UPDATE;
+    END IF;
+    IF size IS NULL OR NEW.max_answer_attempts IS NULL OR NEW.position > size OR NEW.section_position > size THEN
+        RAISE EXCEPTION 'Вопрос не принадлежит активному варианту' USING ERRCODE = '23514';
+    END IF;
+    IF (NEW.answer IS NULL) <> (NEW.answered_at IS NULL)
+        OR (NEW.answer IS NOT NULL AND (NEW.score IS NULL OR NEW.is_correct IS NULL))
+        OR (NEW.max_answer_attempts = 1 AND NEW.attempts_used <> 0)
+        OR (NEW.max_answer_attempts > 1 AND ((NEW.attempts_used > 0) <> (NEW.answer IS NOT NULL)
+            OR (TG_OP = 'INSERT' AND NEW.attempts_used > 1)
+            OR (TG_OP = 'UPDATE' AND NEW.attempts_used = OLD.attempts_used AND
+                (NEW.answer, NEW.answered_at) IS DISTINCT FROM (OLD.answer, OLD.answered_at))
+            OR ((NEW.is_correct OR NEW.attempts_used = NEW.max_answer_attempts) AND NOT NEW.answer_locked))) THEN
+        RAISE EXCEPTION 'Несогласованное состояние ответа' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
 $$;
 CREATE TRIGGER guard_answer BEFORE INSERT OR UPDATE ON test_assignment_answers
     FOR EACH ROW EXECUTE FUNCTION guard_test_answer();
-CREATE TRIGGER prevent_delete BEFORE DELETE ON test_assignment_answers
-    FOR EACH ROW EXECUTE FUNCTION testing_reject_change();
 CREATE TRIGGER bump_revision BEFORE UPDATE ON test_assignment_answers
     FOR EACH ROW EXECUTE FUNCTION testing_revision();
 
-CREATE TRIGGER prevent_truncate BEFORE TRUNCATE ON test_assignments
+-- Запись истории следует за обновлением ответа и предшествует закрытию
+-- попытки. Для однократного режима номер расходуемой попытки всегда NULL.
+CREATE FUNCTION guard_answer_event() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    b test_assignment_answers;
+    last_event test_answer_attempts;
+BEGIN
+    SELECT r.* INTO b FROM test_assignment_answers r
+    JOIN test_assignment_attempts p ON p.id = r.attempt_id
+    JOIN test_assignments a ON a.id = p.assignment_id
+    WHERE r.id = NEW.assignment_answer_id AND p.status = 'in_progress' AND a.status = 'in_progress'
+    FOR UPDATE OF a, p, r;
+    IF NOT FOUND OR NEW.event_type = 'legacy' THEN
+        RAISE EXCEPTION 'История закрыта для записи' USING ERRCODE = '23514';
+    END IF;
+    SELECT * INTO last_event FROM test_answer_attempts WHERE assignment_answer_id = b.id
+        ORDER BY sequence_number DESC LIMIT 1;
+    IF NEW.sequence_number <> coalesce(last_event.sequence_number, 0) + 1
+        OR NEW.attempt_number IS DISTINCT FROM (CASE WHEN b.max_answer_attempts > 1 THEN b.attempts_used END)
+        OR (NEW.answer, NEW.is_correct, coalesce(NEW.score,0)) IS DISTINCT FROM (b.answer, b.is_correct, coalesce(b.score,0))
+        OR (NEW.event_type = 'submitted' AND NEW.answered_at IS DISTINCT FROM b.answered_at)
+        OR (NEW.event_type = 'cleared' AND last_event.answer IS NULL)
+        OR (NEW.event_type = 'submitted' AND (NEW.answer, NEW.answered_at, NEW.attempt_number)
+            IS NOT DISTINCT FROM (last_event.answer, last_event.answered_at, last_event.attempt_number))
+    THEN RAISE EXCEPTION 'Событие не соответствует принятому ответу' USING ERRCODE = '23514'; END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER guard_event BEFORE INSERT ON test_answer_attempts
+    FOR EACH ROW EXECUTE FUNCTION guard_answer_event();
+
+CREATE FUNCTION check_current_answer() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    b test_assignment_answers;
+    e test_answer_attempts;
+BEGIN
+    SELECT * INTO STRICT b FROM test_assignment_answers WHERE id = NEW.id;
+    SELECT * INTO e FROM test_answer_attempts WHERE assignment_answer_id = b.id
+        ORDER BY sequence_number DESC LIMIT 1;
+    IF NOT FOUND OR (b.answer, b.is_correct, coalesce(b.score,0)) IS DISTINCT FROM (e.answer, e.is_correct, coalesce(e.score,0))
+        OR (b.answer IS NOT NULL AND b.answered_at IS DISTINCT FROM e.answered_at)
+        OR (e.event_type <> 'legacy' AND b.attempts_used <> coalesce(e.attempt_number,0))
+    THEN RAISE EXCEPTION 'Нет записи принятого ответа в истории' USING ERRCODE = '23514'; END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER check_inserted_answer AFTER INSERT ON test_assignment_answers
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.answer IS NOT NULL)
+    EXECUTE FUNCTION check_current_answer();
+CREATE CONSTRAINT TRIGGER check_changed_answer AFTER UPDATE ON test_assignment_answers
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN ((NEW.answer, NEW.answered_at, NEW.attempts_used, NEW.is_correct, coalesce(NEW.score,0))
+        IS DISTINCT FROM (OLD.answer, OLD.answered_at, OLD.attempts_used, OLD.is_correct, coalesce(OLD.score,0)))
+    EXECUTE FUNCTION check_current_answer();
+
+CREATE TRIGGER protect_history BEFORE UPDATE OR DELETE ON test_answer_attempts
+    FOR EACH ROW EXECUTE FUNCTION testing_reject_change();
+CREATE TRIGGER prevent_truncate BEFORE TRUNCATE ON test_answer_attempts
     FOR EACH STATEMENT EXECUTE FUNCTION testing_reject_change();
-CREATE TRIGGER prevent_truncate BEFORE TRUNCATE ON test_assignment_answers
+CREATE TRIGGER protect_commands BEFORE UPDATE OR DELETE ON test_assignment_commands
+    FOR EACH ROW EXECUTE FUNCTION testing_reject_change();
+CREATE TRIGGER prevent_truncate BEFORE TRUNCATE ON test_assignment_commands
     FOR EACH STATEMENT EXECUTE FUNCTION testing_reject_change();
 
 CREATE VIEW v_test_assignments AS
@@ -1108,16 +1400,37 @@ SELECT a.id, a.collaborator_id,
     a.expires_at, a.next_timeout_at, a.last_activity_at, a.finished_at, a.finish_reason,
     a.score, a.max_score, a.score_percent, a.is_passed, a.grade, a.valid_until,
     a.invalidated_at IS NOT NULL AS is_invalidated, a.invalidated_at, a.invalidated_by,
-    a.invalidation_reason, a.revision, a.created_at, a.updated_at
+    a.invalidation_reason, a.revision, a.created_at, a.updated_at,
+    a.attempts_started, active.id AS active_attempt_id, active.attempt_number AS active_attempt_number,
+    a.credited_attempt_id, credit.attempt_number AS credited_attempt_number, a.next_attempt_at, a.effective_due_at
 FROM test_assignments a
 JOIN test_versions v ON v.id = a.test_version_id
-LEFT JOIN v_collaborators c ON c.id = a.collaborator_id AND a.started_at IS NULL;
+LEFT JOIN v_collaborators c ON c.id = a.collaborator_id AND a.started_at IS NULL
+LEFT JOIN test_assignment_attempts active ON active.assignment_id = a.id AND active.status = 'in_progress'
+LEFT JOIN test_assignment_attempts credit ON credit.id = a.credited_attempt_id;
 
+-- Сохраняем прежний порядок колонок результата. Длительность исключает
+-- другие прохождения и интервалы ожидания до окончательного завершения.
 CREATE VIEW v_test_results AS
-SELECT a.*, extract(epoch FROM finished_at - started_at) AS duration_seconds,
-    (valid_until IS NULL OR valid_until > now()) AS is_current
-FROM v_test_assignments a
-WHERE status = 'completed' AND invalidated_at IS NULL;
+SELECT a.id, a.collaborator_id, a.collaborator_fullname, a.position_id, a.position_name,
+    a.subdivision_id, a.subdivision_name, a.org_id, a.org_name, a.test_id, a.test_name,
+    a.test_version_id, a.version, a.source_type, a.source_id, a.source_item_id, a.creation_method,
+    a.assigned_by, a.assignment_key, a.status, a.assigned_at, a.available_from, a.due_at,
+    a.time_limit_seconds, a.started_at, a.expires_at, a.next_timeout_at, a.last_activity_at,
+    a.finished_at, p.finish_reason, p.score, p.max_score, p.score_percent, p.is_passed, p.grade,
+    a.valid_until, a.is_invalidated, a.invalidated_at, a.invalidated_by, a.invalidation_reason,
+    a.revision, a.created_at, a.updated_at, extract(epoch FROM p.finished_at - p.started_at) AS duration_seconds,
+    (a.valid_until IS NULL OR a.valid_until > now()) AS is_current,
+    a.attempts_started, a.credited_attempt_id, a.credited_attempt_number, p.is_diagnostic
+FROM v_test_assignments a JOIN test_assignment_attempts p ON p.id = a.credited_attempt_id
+WHERE a.status = 'completed' AND a.invalidated_at IS NULL;
+
+CREATE VIEW v_test_assignment_attempts AS
+SELECT p.id, p.assignment_id, p.attempt_number, p.status, p.revision, p.started_at,
+    p.expires_at, p.last_activity_at, p.finished_at, p.finish_reason,
+    p.score, p.max_score, p.score_percent, p.is_passed, p.is_diagnostic, p.grade,
+    p.id IS NOT DISTINCT FROM a.credited_attempt_id AS is_credited
+FROM test_assignment_attempts p JOIN test_assignments a ON a.id = p.assignment_id;
 
 CREATE VIEW v_test_question_statistics AS
 SELECT counts.*,
@@ -1132,7 +1445,7 @@ FROM (
         count(*) FILTER (WHERE a.started_at IS NOT NULL AND a.answer IS NULL) AS opened_skipped_count,
         count(*) FILTER (WHERE a.started_at IS NULL) AS not_opened_count,
         count(*) FILTER (WHERE a.is_correct IS TRUE) AS correct_count
-    FROM test_assignment_answers a JOIN test_assignments t ON t.id = a.assignment_id
+    FROM test_assignment_answers a JOIN test_assignments t ON t.credited_attempt_id = a.attempt_id
     WHERE t.status = 'completed' AND t.invalidated_at IS NULL
     GROUP BY a.question_id, a.question_revision
 ) counts;

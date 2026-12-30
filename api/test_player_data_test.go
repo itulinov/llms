@@ -26,6 +26,8 @@ func checkPlayerSecrets(t *testing.T, raw []byte, solutions, feedback bool) {
 	forbidden := []string{
 		`"data":`, `"comment":`, `"grading":`, `"case_sensitive":`, `"trim_spaces":`, `"correct_order":`, `"shuffle_answers":`,
 		`"settings":`, `"extra":`, `"question_id":`, `"default_points":`, `"effective_points":`,
+		`"assignment_id":`, `"attempt_id":`, `"credited_attempt_id":`, `"request_id":`, `"request_hash":`,
+		`"expected_revision":`, `"accepted_revision":`, `"accepted_attempt_id":`,
 		`"grading_scale":`, `"passing_percent":`, `"passing_points":`, `"passing_mode":`,
 		`"attempts":`, `"result_policy":`, `"allow_after_pass":`, "Заметка", "Заголовок", "Литература",
 	}

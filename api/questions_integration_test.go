@@ -45,6 +45,7 @@ func questionAdmins(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (ques
 	auth := &authService{store: pgAuthStore{pool}, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
 	mux := http.NewServeMux()
 	registerQuestions(mux, auth, pgQuestionStore{pool})
+	registerTestPublish(mux, auth, pgTestStore{pool})
 	admin := func(login string) questionAdmin {
 		t.Helper()
 		var id string
@@ -574,36 +575,17 @@ func testQuestionUsage(t *testing.T, ctx context.Context, pool *pgxpool.Pool, ad
 
 	// В публикацию попадают редакция вопроса, эталоны и баллы на момент выдачи.
 	testID := tests[0].ID
-	var versionID string
-	err := pool.QueryRow(ctx, `INSERT INTO test_versions(test_id,version,source_revision,published_by,published_by_login,data)
-		SELECT t.id,1,t.revision,a.id,a.login,jsonb_build_object('schema_version',1,'grading_engine_version',1,
-			'test',jsonb_build_object('id',t.id,'name',t.name),'sections',jsonb_build_array(
-				jsonb_build_object('id',i.section_id,'items',jsonb_build_array(jsonb_build_object(
-					'id',i.id,'question_id',q.id,'question_revision',q.revision,'data',q.data,
-					'points',coalesce(i.points,q.default_points))))))
-		FROM tests t JOIN test_questions i ON i.test_id=t.id JOIN questions q ON q.id=i.question_id
-		JOIN accounts a ON a.login=$2 WHERE t.id=$1 RETURNING id::text`, testID, admin.login).Scan(&versionID)
+	card, err := (pgTestStore{pool}).read(ctx, testID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = pool.Exec(ctx, `WITH person AS (INSERT INTO collaborators(lastname) VALUES ('Ученик') RETURNING id)
-		INSERT INTO test_assignments(test_id,test_version_id,collaborator_id,source_type,creation_method,assignment_key)
-		SELECT $1,$2,id,'manual','manual','bank-assignment' FROM person`, testID, versionID)
-	if err != nil {
-		t.Fatal(err)
+	version := publishForRestore(t, ctx, admin, card, card.ID)
+	session := startPublishedSession(t, ctx, pool, version)
+	session.out = session.finish(t, time.Second, session.request(finishStep(`{"text":"Столица"}`)))
+	if session.out.result.Score != "1.2345" {
+		t.Fatal("в историю не попал результат по правилам банка")
 	}
-	snapshot := func() string {
-		t.Helper()
-		var result string
-		err := pool.QueryRow(ctx, `SELECT jsonb_build_array(to_jsonb(v),to_jsonb(a))::text
-			FROM test_versions v JOIN test_assignments a ON a.test_version_id=v.id
-			WHERE a.assignment_key='bank-assignment'`).Scan(&result)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return result
-	}
-	before := snapshot()
+	before := publishedHistory(t, ctx, pool, version)
 	checkPublication := func(publishable, changed, archived bool) {
 		t.Helper()
 		var canPublish, hasChanges, hasArchive, unpublished bool
@@ -613,8 +595,8 @@ func testQuestionUsage(t *testing.T, ctx context.Context, pool *pgxpool.Pool, ad
 			t.Fatalf("v_tests: публикация=%t, изменения вопросов=%t, архив=%t, изменения теста=%t, %v",
 				canPublish, hasChanges, hasArchive, unpublished, err)
 		}
-		if snapshot() != before {
-			t.Fatal("изменилась публикация или назначение теста")
+		if publishedHistory(t, ctx, pool, version) != before {
+			t.Fatal("правка банка изменила публикацию или историю прохождения")
 		}
 	}
 	checkPublication(true, false, false)
@@ -675,7 +657,7 @@ func blockedQuestionEdits(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 
 // Фиксируем отдельную транзакцию только после того, как все запросы ждут
 // блокировку в PostgreSQL. Второй редактор может ждать первого в очереди.
-func blockedRequests(t *testing.T, ctx context.Context, pool *pgxpool.Pool, stmt string, args []any, requests ...func(context.Context) *httptest.ResponseRecorder) []*httptest.ResponseRecorder {
+func blockedRequests[T any](t *testing.T, ctx context.Context, pool *pgxpool.Pool, stmt string, args []any, requests ...func(context.Context) T) []T {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -689,7 +671,7 @@ func blockedRequests(t *testing.T, ctx context.Context, pool *pgxpool.Pool, stmt
 		t.Fatalf("подготовка конкурирующей транзакции: %s, %v", tag, err)
 	}
 
-	done := make(chan *httptest.ResponseRecorder, len(requests))
+	done := make(chan T, len(requests))
 	for _, request := range requests {
 		go func() { done <- request(ctx) }()
 	}
@@ -710,7 +692,7 @@ func blockedRequests(t *testing.T, ctx context.Context, pool *pgxpool.Pool, stmt
 		}
 		select {
 		case w := <-done:
-			t.Fatalf("Запрос завершился до освобождения блокировки: HTTP %d %s", w.Code, w.Body)
+			t.Fatalf("Запрос завершился до освобождения блокировки: %+v", w)
 		case <-ctx.Done():
 			t.Fatalf("блокировку ожидают %d из %d запросов: %v", n, len(requests), ctx.Err())
 		case <-ticker.C:
@@ -719,7 +701,7 @@ func blockedRequests(t *testing.T, ctx context.Context, pool *pgxpool.Pool, stmt
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	results := make([]*httptest.ResponseRecorder, len(requests))
+	results := make([]T, len(requests))
 	for i := range results {
 		select {
 		case results[i] = <-done:
