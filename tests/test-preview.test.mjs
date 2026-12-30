@@ -16,6 +16,7 @@ import {
     submitPreview
 } from '../admin/src/Tests/preview.js'
 import {
+    checkPreviewOutcome,
     checkPreviewResult,
     checkPreviewStart
 } from '../admin/src/Tests/testResponse.js'
@@ -45,6 +46,7 @@ import { useTimer } from '../admin/src/Tests/TestCard/Preview/Timing/useTimer.js
 import {
     preview,
     readmeExamples,
+    readmeExtendedTest,
     readmeTest,
     savedTest
 } from './test-publication-fixtures.mjs'
@@ -132,6 +134,45 @@ test('README согласует повторную попытку, срок от
     const rendered = getReview(review)
     assert.equal(rendered.outcome, 'Верно')
     assert.deepEqual(rendered.conditions, ['Содержит «метр»', 'Равно «м»'])
+})
+
+test('README проводит две попытки и открывает разбор лучшей после finalize', () => {
+    const examples = readmeExamples()
+    const record = readmeExtendedTest(examples)
+    const { sequence } = examples.preview
+    assert.deepEqual(sequence.map(step => step.request.action), [
+        'start', 'finish', 'advance_wait', 'next_attempt', 'finish', 'finalize'
+    ])
+    for (const [index, { request, response }] of sequence.entries()) {
+        const previous = sequence[index - 1]?.response
+        if (previous) {
+            const body = request.action === 'finish'
+                ? getTransition(previous, request.answer, null).body
+                : getAssignmentRequest(previous, request.action)
+            assert.deepEqual(body, request)
+            assert.equal(response.state_version, previous.state_version + 1)
+        }
+        if (response.state) {
+            checkPreviewStart(response, record)
+            assert.equal(response.state.answer, null)
+            assert.equal(getRemaining(response, 0).question, 30)
+        } else {
+            checkPreviewOutcome(response, record)
+            if (!response.assignment.is_final) {
+                assert.equal(response.credited_result.sections, undefined)
+            }
+        }
+    }
+    const [, waiting, ready, second, latest, final] = sequence.map(s => s.response)
+    assert.equal(ready.server_time, waiting.assignment.next_attempt_at)
+    assert.equal(ready.assignment.attempt_number, 1)
+    assert.equal(second.assignment.attempt_number, 2)
+    assert.equal(latest.result.is_passed, false)
+    assert.equal(final.credited_result.attempt_number, 1)
+    assert.equal(final.credited_result.is_passed, true)
+    const view = getResultView(final)
+    assert.equal(view.scores.length, 2)
+    assert.deepEqual(view.sections[0].review[0].answer, sequence[1].request.answer)
 })
 
 test('README сохраняет ответы всех шести редакторов при возврате', () => {

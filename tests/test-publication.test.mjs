@@ -47,6 +47,7 @@ import {
     publication,
     publishedTest,
     readmeExamples,
+    readmeExtendedTest,
     readmeTest,
     restoredVersion,
     savedTest,
@@ -177,6 +178,34 @@ test('README согласует смешанную публикацию и за�
     const opened = await run('preview')
     assert.equal(opened, true)
     assert.deepEqual(calls[2].body, player['mixed-start'])
+})
+
+test('README согласует публикацию 3/3 и запуск с конструктором', async t => {
+    const examples = readmeExamples()
+    const saved = readmeExtendedTest(examples)
+    const { calls, replies, run } = setup(t, saved)
+    const version = examples.publication['extended-version']
+    const issued = examples.publication['extended-published']
+    const first = examples.preview.sequence[0]
+    replies.push(
+        Response.json(issued, { status: 201 }),
+        Response.json({ ...publishedTest(saved), published_at: issued.published_at }),
+        Response.json(version),
+        Response.json(first.response)
+    )
+    assert.equal(await run('publish'), true)
+    assert.deepEqual(calls[0].body, examples.publication['extended-publish'])
+    const details = await readVersion(issued, new AbortController().signal)
+    assert.deepEqual(details.settings, saved.data)
+    assert.equal(details.passing_points, saved.passing_points)
+    const [section] = details.sections
+    assert.equal(section.settings.passing_mode, 'none')
+    const [item] = section.items
+    assert.equal(item.default_max_answer_attempts, 3)
+    assert.equal(item.effective_max_answer_attempts, 1)
+    assert.equal(item.max_answer_attempts, saved.sections[0].items[0].max_answer_attempts)
+    assert.equal(await run('preview'), true)
+    assert.deepEqual(calls[3].body, first.request)
 })
 
 test('README описывает конфликты редакций и последней версии', async t => {

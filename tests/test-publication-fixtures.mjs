@@ -50,14 +50,31 @@ export function savedTest() {
 
 export function readmeExamples() {
     const blocks =
-        /^```json test-(publication|preview) ([a-z-]+)\r?\n(.+?)^```\r?$/gms
-    const examples = { publication: {}, preview: {} }
+        /^```json test-(builder|publication|preview) ([a-z-]+)\r?\n(.+?)^```\r?$/gms
+    const examples = { builder: {}, publication: {}, preview: {} }
     for (const [, group, name, raw] of readme.matchAll(blocks)) {
         const duplicate = Object.hasOwn(examples[group], name)
         assert.equal(duplicate, false, 'Повтор примера ' + name)
         examples[group][name] = parseTestJSON(raw)
     }
     return examples
+}
+
+// К полям POST добавляем сведения банка на момент выпуска «Мер длины».
+export function readmeExtendedTest({ builder, publication }) {
+    const version = publication['extended-version']
+    const input = structuredClone(builder.extended)
+    const [item] = input.sections[0].items
+    const [published] = version.sections[0].items
+    assert.equal(published.id, item.id)
+    assert.equal(published.question_id, item.question_id)
+    const { question_content, effective_max_answer_attempts, ...row } = published
+    input.sections[0].items = [{ ...row, ...item }]
+    return {
+        ...savedTest(), ...input, id: version.test_id,
+        revision: version.source_revision, sections_count: 1,
+        questions_count: 1, selected_questions_count: 1
+    }
 }
 
 // Восстанавливаем поля карточки до выпуска первой версии из примеров README.

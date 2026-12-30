@@ -309,6 +309,50 @@ func TestPreviewAttemptsREADME(t *testing.T) {
 	}
 }
 
+func TestPreviewAssignmentREADME(t *testing.T) {
+	raw := readmeTestExamples(t, "test-preview", "sequence")["sequence"]
+	var steps []struct{ Request, Response json.RawMessage }
+	if err := json.Unmarshal(raw, &steps); err != nil {
+		t.Fatal(err)
+	}
+	actions := []string{"start", "finish", "advance_wait", "next_attempt", "finish", "finalize"}
+	if len(steps) != len(actions) {
+		t.Fatalf("в примере двух прохождений ожидается %d запросов", len(actions))
+	}
+	var first previewOutput
+	if err := json.Unmarshal(steps[0].Response, &first); err != nil {
+		t.Fatal(err)
+	}
+	source := readmeExtendedPublication(t)
+	owner := previewOwner{testID: source.snapshot.Test.ID, adminID: answerID1}
+	now := first.ServerTime
+	sessions := newPreviewSessions(func() time.Time { return now })
+	for i, step := range steps {
+		in, problem := readPreviewRequest(publishRequest(previewPath, string(step.Request)))
+		if problem != nil || in.action != actions[i] {
+			t.Fatalf("запрос %d (%s): %v", i+1, actions[i], problem)
+		}
+		if i == 0 {
+			p, err := sessions.prepare(context.Background(), source, owner, in.revisions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessions.entries[first.PreviewID] = p
+			checkBuilderJSON(t, p.response(first.PreviewID, now), string(step.Response))
+			continue
+		}
+		// Оба ответа занимают по пять секунд. Минуту ожидания моделирует сам сервер.
+		if in.action == "finish" {
+			now = now.Add(5 * time.Second)
+		}
+		out, err := sessions.apply(owner, in)
+		if err != nil {
+			t.Fatalf("запрос %d (%s): %v", i+1, in.action, err)
+		}
+		checkBuilderJSON(t, out, string(step.Response))
+	}
+}
+
 func TestPreviewAnswersREADME(t *testing.T) {
 	examples := readmeTestExamples(t, "test-preview", "answers")
 	var answers map[questionType]json.RawMessage

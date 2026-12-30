@@ -98,6 +98,29 @@ func TestPublishREADME(t *testing.T) {
 	}
 }
 
+func TestExtendedPublishREADME(t *testing.T) {
+	examples := readmeTestExamples(t, "test-publication", "extended-publish", "extended-published")
+	var version testPublication
+	if err := json.Unmarshal(examples["extended-published"], &version); err != nil {
+		t.Fatal(err)
+	}
+	checkBuilderJSON(t, version, string(examples["extended-published"]))
+	auth := &fakeStore{u: user{ID: version.PublishedBy, Login: version.PublishedByLogin, Role: "admin"}}
+	store := &fakePublisher{}
+	r := publishRequest(testsPath+"/"+version.TestID+"/publish", string(examples["extended-publish"]),
+		"50000000-0000-4000-8000-000000000015")
+	r.AddCookie(&http.Cookie{Name: "lms_session", Value: strings.Repeat("A", 43)})
+	w := httptest.NewRecorder()
+	publishHandler(store, auth).ServeHTTP(w, r)
+	questionResult[testPublication](t, w, http.StatusCreated)
+	checkBuilderJSON(t, store.in, string(examples["extended-publish"]))
+	snapshot := readmeExtendedPublication(t).snapshot
+	if version.ID != creationID("test_versions", auth.u.ID, store.key).String() ||
+		!version.matchesPublish(store.id, auth.u.ID, store.in, builderJSON(t, snapshot)) {
+		t.Fatal("запрос первой публикации «Меры длины» не соответствует снимку 3/3")
+	}
+}
+
 func TestPublishPermissions(t *testing.T) {
 	store := &fakePublisher{}
 	for _, tc := range []struct {

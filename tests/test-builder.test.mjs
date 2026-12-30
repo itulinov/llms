@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { createElement } from '../admin/node_modules/react/index.js'
 import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
@@ -28,6 +27,8 @@ import {
     preview,
     publication,
     publishedTest,
+    readmeExamples,
+    readmeExtendedTest,
     restoredVersion
 } from './test-publication-fixtures.mjs'
 import {
@@ -99,15 +100,7 @@ import {
 } from '../admin/src/Tests/testSave.js'
 
 function getBuilderExamples() {
-    const path = new URL('../README.md', import.meta.url)
-    const readme = readFileSync(path, 'utf8')
-    const blocks = /^```json test-builder ([a-z-]+)\r?\n(.+?)^```\r?$/gms
-    const examples = {}
-    for (const [, name, raw] of readme.matchAll(blocks)) {
-        assert.equal(Object.hasOwn(examples, name), false, name)
-        examples[name] = JSON.parse(raw)
-    }
-    return examples
+    return readmeExamples().builder
 }
 
 test('README согласует настройки, состав и баллы с формой Admin', () => {
@@ -145,6 +138,26 @@ test('README согласует настройки, состав и баллы �
     assert.equal(summary.test.selected, 2)
     assert.equal(summary.test.minimum, 45001n)
     assert.equal(summary.test.maximum, 50000n)
+})
+
+test('README сохраняет все настройки теста версии 2 одним POST', () => {
+    const examples = readmeExamples()
+    const record = readmeExtendedTest(examples)
+    checkTestResponse(record)
+    const { original, questions } = getTestState({ record })
+    const body = getTestBody(original, newTest())
+    assert.deepEqual(body, examples.builder.extended)
+    checkTestWrite(record, null, body)
+    const summary = getTestSummary(original, questions)
+    assert.equal(summary.test.ready, true)
+    assert.equal(summary.test.minimum, 12500n)
+    const [section] = original.sections
+    const [item] = section.items
+    const answer = getPlacementAttempts(item, questions[item.question_id])
+    assert.equal(answer.limit, 3)
+    assert.equal(answer.value, '1')
+    const nav = getEffectiveNavigation(original.data.navigation, section.data.navigation)
+    assert.equal(nav.show_question_map, true)
 })
 
 function placement(points = null) {

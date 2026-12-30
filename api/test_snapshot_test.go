@@ -130,6 +130,45 @@ func TestMixedSnapshotREADME(t *testing.T) {
 	}
 }
 
+// Используем именно ту редакцию «Единицы длины», которая вошла в снимок 2/2.
+func readmeExtendedPublication(t *testing.T) readmePreviewSource {
+	t.Helper()
+	card := testCard{testInput: *readmeExtendedBuilder(t), ID: "40000000-0000-4000-8000-000000000015", Revision: 3}
+	q := readmeMixedPublication(t).snapshot.Sections[0].Items[1].Question
+	source := snapshotSourceQuestion{ID: q.ID, Revision: q.Revision,
+		questionInput: questionInput{questionFields: q.questionFields, Data: builderJSON(t, q.Data)}}
+	snapshot, problem := validateSnapshotSource(&card, []snapshotSourceQuestion{source})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	var in testPublishInput
+	raw := readmeTestExamples(t, "test-publication", "extended-publish")["extended-publish"]
+	if err := json.Unmarshal(raw, &in); err != nil {
+		t.Fatal(err)
+	}
+	return readmePreviewSource{snapshot, in.snapshotRevisions}
+}
+
+func TestExtendedSnapshotREADME(t *testing.T) {
+	s := readmeExtendedPublication(t).snapshot
+	examples := readmeTestExamples(t, "test-publication", "extended-published", "extended-version")
+	var published testPublication
+	if err := json.Unmarshal(examples["extended-published"], &published); err != nil {
+		t.Fatal(err)
+	}
+	historical, problem := published.readSnapshot(builderJSON(t, s))
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	item := historical.Sections[0].Items[0]
+	if historical.SchemaVersion != 3 || historical.GradingEngineVersion != 3 ||
+		item.Question.defaultMaxAnswerAttempts() != 3 || item.EffectiveMaxAnswerAttempts != 1 {
+		t.Fatal("ожидался снимок 3/3 с лимитом банка 3 и лимитом размещения 1")
+	}
+	info := testVersionInfo{testPublication: published, IsLatest: true}
+	checkBuilderJSON(t, info.details(historical), string(examples["extended-version"]))
+}
+
 func snapshotFixture(t *testing.T) (*testCard, map[string]snapshotQuestion) {
 	t.Helper()
 	in := checkBuilderInput(t, []byte(builderInputJSON), "")

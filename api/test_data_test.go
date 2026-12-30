@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"reflect"
-	"regexp"
 	"testing"
 )
 
@@ -40,25 +38,8 @@ func checkBuilderJSON(t *testing.T, value any, want string) {
 }
 
 func TestBuilderREADME(t *testing.T) {
-	readme, err := os.ReadFile("../README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	blocks := regexp.MustCompile("(?ms)^```json test-builder ([a-z-]+)\\r?\\n(.+?)^```\\r?$")
-	examples := make(map[string]json.RawMessage)
-	for _, block := range blocks.FindAllSubmatch(readme, -1) {
-		name, raw := string(block[1]), block[2]
-		if examples[name] != nil || !json.Valid(raw) {
-			t.Fatalf("повторный или некорректный пример %q в README.md", name)
-		}
-		examples[name] = raw
-	}
-	for _, name := range []string{"minimal", "settings", "section-inherited", "section-overrides",
-		"item-inherited", "item-custom", "scale", "card"} {
-		if examples[name] == nil {
-			t.Fatalf("в README.md нет примера %q", name)
-		}
-	}
+	examples := readmeTestExamples(t, "test-builder", "minimal", "settings", "section-inherited",
+		"section-overrides", "item-inherited", "item-custom", "scale", "card")
 
 	checkBuilderJSON(t, examples["minimal"], minimalTestDocument)
 	for _, name := range []string{"minimal", "settings"} {
@@ -93,6 +74,36 @@ func TestBuilderREADME(t *testing.T) {
 	}
 	for i, name := range []string{"item-inherited", "item-custom"} {
 		checkBuilderJSON(t, in.Sections[i].Items[0], string(examples[name]))
+	}
+}
+
+func readmeExtendedBuilder(t *testing.T) *testInput {
+	t.Helper()
+	raw := readmeTestExamples(t, "test-builder", "extended")["extended"]
+	in, problem := validateTestInput(readTestRoot(raw), true)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if len(in.Sections) != 1 || len(in.Sections[0].Items) != 1 {
+		t.Fatal("в тесте «Меры длины» нужен один раздел с одним вопросом")
+	}
+	return in
+}
+
+func TestExtendedBuilderREADME(t *testing.T) {
+	in := readmeExtendedBuilder(t)
+	section := in.Sections[0]
+	item := section.Items[0]
+	want := testAttempts{Limit: 3, AllowAfterPass: true, IntervalSeconds: 60, ResultPolicy: "best"}
+	if in.Data.SchemaVersion != 2 || in.Data.attemptSettings() != want ||
+		in.passingMode() != "points" || in.PassingPoints == nil || *in.PassingPoints != "1.2500" ||
+		section.Data.SchemaVersion != 2 || section.passingMode() != "none" ||
+		item.MaxAnswerAttempts == nil || *item.MaxAnswerAttempts != 1 {
+		t.Fatal("проверьте пороги и независимые лимиты прохождения и ответа в README")
+	}
+	again := checkBuilderInput(t, builderJSON(t, in), "")
+	if !reflect.DeepEqual(in, again) {
+		t.Fatal("настройки версии 2 изменились при повторном чтении")
 	}
 }
 
