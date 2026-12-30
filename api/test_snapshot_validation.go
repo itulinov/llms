@@ -120,6 +120,11 @@ func validateSnapshotSource(card *testCard, source []snapshotSourceQuestion) (*t
 	if problem := card.validateSnapshotReadiness(questions); problem != nil {
 		return nil, problem
 	}
+	// Для каждого уникального размещённого вопроса уже найдена редакция.
+	// Остальные строки источника означают повтор или посторонний вопрос.
+	if len(questions) != len(source) {
+		return nil, invalidTestField("sections", "Состав вопросов не соответствует размещениям теста")
+	}
 	return assembleTestSnapshot(card, questions)
 }
 

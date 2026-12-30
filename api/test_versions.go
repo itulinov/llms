@@ -36,6 +36,7 @@ type testVersionDetails struct {
 	Status               string               `json:"status"`
 	AccessMode           string               `json:"access_mode"`
 	PassingPercent       *testNumber          `json:"passing_percent"`
+	PassingPoints        *testNumber          `json:"passing_points,omitempty"`
 	TimeLimitSeconds     *int                 `json:"time_limit_seconds"`
 	CompletionPeriodDays *int                 `json:"completion_period_days"`
 	ResultValidityDays   *int                 `json:"result_validity_days"`
@@ -52,6 +53,7 @@ type testVersionSection struct {
 	SelectionCount   *int              `json:"selection_count"`
 	OrderMode        string            `json:"order_mode"`
 	PassingPercent   *testNumber       `json:"passing_percent"`
+	PassingPoints    *testNumber       `json:"passing_points,omitempty"`
 	TimeLimitSeconds *int              `json:"time_limit_seconds"`
 	Settings         testSectionData   `json:"settings"`
 	Items            []testVersionItem `json:"items"`
@@ -59,12 +61,14 @@ type testVersionSection struct {
 
 // В выдачу не попадают ни документ вопроса, ни произвольные поля размещения.
 type testVersionItem struct {
-	ID              string      `json:"id"`
-	QuestionID      string      `json:"question_id"`
-	SortOrder       int         `json:"sort_order"`
-	IsRequired      bool        `json:"is_required"`
-	Points          *testNumber `json:"points"`
-	QuestionContent *string     `json:"question_content"`
+	ID                         string      `json:"id"`
+	QuestionID                 string      `json:"question_id"`
+	SortOrder                  int         `json:"sort_order"`
+	IsRequired                 bool        `json:"is_required"`
+	Points                     *testNumber `json:"points"`
+	MaxAnswerAttempts          *int        `json:"max_answer_attempts,omitempty"`
+	EffectiveMaxAnswerAttempts int         `json:"effective_max_answer_attempts,omitempty"`
+	QuestionContent            *string     `json:"question_content"`
 	TestQuestionInfo
 }
 
@@ -205,15 +209,21 @@ func (v testVersionInfo) details(snapshot *testSnapshot) *testVersionDetails {
 		testVersionInfo: v, Code: t.Code, Name: t.Name, Status: t.Status, AccessMode: t.AccessMode,
 		PassingPercent: t.PassingPercent, TimeLimitSeconds: t.TimeLimitSeconds,
 		CompletionPeriodDays: t.CompletionPeriodDays, ResultValidityDays: t.ResultValidityDays,
-		Settings: t.Data, Sections: make([]testVersionSection, len(snapshot.Sections)),
+		Settings: t.Data.testData, Sections: make([]testVersionSection, len(snapshot.Sections)),
+	}
+	if t.snapshotThreshold != nil {
+		details.PassingPoints = t.PassingPoints
 	}
 	for i, section := range snapshot.Sections {
 		dst := testVersionSection{
 			ID: section.ID, Code: section.Code, Name: section.Name, SortOrder: section.SortOrder,
 			SelectionMode: section.SelectionMode, SelectionCount: section.SelectionCount,
 			OrderMode: section.OrderMode, PassingPercent: section.PassingPercent,
-			TimeLimitSeconds: section.TimeLimitSeconds, Settings: section.Data,
+			TimeLimitSeconds: section.TimeLimitSeconds, Settings: section.Data.testSectionData,
 			Items: make([]testVersionItem, len(section.Items)),
+		}
+		if section.snapshotThreshold != nil {
+			dst.PassingPoints = section.PassingPoints
 		}
 		for j, item := range section.Items {
 			q := item.Question
@@ -225,6 +235,16 @@ func (v testVersionInfo) details(snapshot *testSnapshot) *testVersionDetails {
 					QuestionRevision: item.QuestionRevision, DefaultPoints: q.DefaultPoints,
 					EffectivePoints: item.EffectivePoints, PointsSource: item.PointsSource,
 				},
+			}
+			// В 1/1 всегда одна попытка, в 2/2 лимит задан только вопросом.
+			if snapshot.SchemaVersion >= 2 {
+				limit := q.defaultMaxAnswerAttempts()
+				dst.Items[j].DefaultMaxAnswerAttempts = &limit
+				dst.Items[j].EffectiveMaxAnswerAttempts = limit
+			}
+			if item.snapshotAnswerAttempts != nil {
+				dst.Items[j].MaxAnswerAttempts = item.MaxAnswerAttempts
+				dst.Items[j].EffectiveMaxAnswerAttempts = item.EffectiveMaxAnswerAttempts
 			}
 		}
 		details.Sections[i] = dst

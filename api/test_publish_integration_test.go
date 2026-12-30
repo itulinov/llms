@@ -16,7 +16,8 @@ import (
 func testPostgresPublications(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	store := pgTestStore{pool}
 	author, editor := versionAdmins(t, ctx, store)
-	t.Run("Mixed", func(t *testing.T) { testPublishMixed(t, ctx, store, author, editor) })
+	t.Run("Mixed", func(t *testing.T) { testPublishMixed(t, ctx, store, author, editor, 2) })
+	t.Run("MixedV3", func(t *testing.T) { testPublishMixed(t, ctx, store, author, editor, 3) })
 	t.Run("Publish", func(t *testing.T) { testPublishVersions(t, ctx, store, author, editor) })
 	t.Run("Conflicts", func(t *testing.T) { testPublishConflicts(t, ctx, store, author, editor) })
 	t.Run("VersionLimit", func(t *testing.T) { testPublishVersionLimit(t, ctx, store, author) })
@@ -46,7 +47,8 @@ func testPublishSnapshotSize(t *testing.T, ctx context.Context, store pgTestStor
 	reject()
 
 	// После удаления одного вопроса остаётся 8100 КиБ текста вопросов.
-	// Лимит превышает только полный снимок с описанием теста.
+	// Лимит превышает только полный снимок 3/3 с описанием теста.
+	extendSnapshotCard(t, ctx, author, *card)
 	for _, query := range []string{
 		"DELETE FROM test_questions WHERE test_id=$1 AND sort_order=11",
 		"UPDATE tests SET data=data || jsonb_build_object('description', repeat('x', 128 * 1024)) WHERE id=$1",
@@ -152,7 +154,7 @@ func testPublishVersions(t *testing.T, ctx context.Context, store pgTestStore, a
 	}
 }
 
-func testPublishMixed(t *testing.T, ctx context.Context, store pgTestStore, author, editor questionAdmin) {
+func testPublishMixed(t *testing.T, ctx context.Context, store pgTestStore, author, editor questionAdmin, schema int) {
 	card, _ := singleSnapshotTest(t, ctx, store, author)
 	q := author.create(t, ctx, questionSamples()[3])
 	// В вариант попадёт только обязательный вопрос версии 1. Второй
@@ -162,9 +164,15 @@ func testPublishMixed(t *testing.T, ctx context.Context, store pgTestStore, auth
 	section.SelectionMode, section.SelectionCount = "random", &count
 	section.Items[0].IsRequired = true
 	section.Items = append(section.Items, testItem{
-		ID: answerID3, QuestionID: q.ID, SortOrder: 2, Data: testQuestionData{"schema_version": json.RawMessage("1")},
+		ID: creationID("test_questions", card.ID, "second").String(), QuestionID: q.ID,
+		SortOrder: 2, Data: testQuestionData{"schema_version": json.RawMessage("1")},
 	})
-	current := putBuilderCard(t, ctx, author, *card)
+	var current testCard
+	if schema == 3 {
+		current = extendSnapshotCard(t, ctx, author, *card)
+	} else {
+		current = putBuilderCard(t, ctx, author, *card)
+	}
 	publish := func() func(context.Context) *httptest.ResponseRecorder {
 		return publicationRequest(t, author, card.ID, card.ID, testPublishInput{snapshotRevisions: expectedSnapshot(&current)})
 	}
@@ -197,14 +205,14 @@ func testPublishMixed(t *testing.T, ctx context.Context, store pgTestStore, auth
 	if err != nil {
 		t.Fatal(err)
 	}
-	if preview.SchemaVersion != 2 || preview.GradingEngineVersion != 2 || preview.Sections[0].Items[0].Question.Data.SchemaVersion != 1 {
+	if preview.SchemaVersion != schema || preview.GradingEngineVersion != schema || preview.Sections[0].Items[0].Question.Data.SchemaVersion != 1 {
 		t.Fatal("неверный формат смешанного снимка")
 	}
 	checkBuilderJSON(t, preview.Sections[0].Items[1].Question.Data, numericDocumentV2)
 	call := publish()
 	first := questionResult[testPublication](t, call(ctx), 201)
 	q = editor.read(t, ctx, q.ID)
-	q.Data = json.RawMessage(strings.Replace(numericDocumentV2, "999999999.999999", "123", 1))
+	q.Data = json.RawMessage(strings.NewReplacer("999999999.999999", "123", `"max_attempts":3`, `"max_attempts":4`).Replace(numericDocumentV2))
 	editor.save(t, ctx, q)
 	if got := questionResult[testPublication](t, call(ctx), 201); got != first {
 		t.Fatal("правка условия изменила результат повтора публикации")
@@ -235,6 +243,15 @@ func testPublishMixed(t *testing.T, ctx context.Context, store pgTestStore, auth
 		first.ID, second.ID, preview, q.Data).Scan(&same)
 	if err != nil || !same {
 		t.Fatalf("повторный выпуск изменил историю или потерял новое условие: %v", err)
+	}
+	if schema == 3 {
+		err = store.pool.QueryRow(ctx, `SELECT a.data #>> '{sections,0,items,0,effective_max_answer_attempts}' = '5'
+			AND a.data #>> '{sections,0,items,1,effective_max_answer_attempts}' = '3'
+			AND b.data #>> '{sections,0,items,1,effective_max_answer_attempts}' = '4'
+			FROM test_versions a, test_versions b WHERE a.id=$1 AND b.id=$2`, first.ID, second.ID).Scan(&same)
+		if err != nil || !same {
+			t.Fatalf("не сохранены ограничения размещений до выборки: %v", err)
+		}
 	}
 }
 
