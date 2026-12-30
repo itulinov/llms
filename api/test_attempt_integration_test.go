@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,6 +22,7 @@ func testPostgresAttempts(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	// Фоновая выборка охватывает всю БД. Проверяем её до создания
 	// незавершённых попыток остальных сценариев с моделируемыми часами.
 	t.Run("Timeouts", func(t *testing.T) { testAssignmentTimeouts(t, ctx, pool) })
+	t.Run("README", func(t *testing.T) { testAssignmentREADME(t, ctx, pool) })
 	t.Run("Concurrency", func(t *testing.T) { testAttemptConcurrency(t, ctx, pool) })
 	t.Run("Locks", func(t *testing.T) { testAssignmentLocks(t, ctx, pool) })
 	t.Run("Commands", func(t *testing.T) { testAssignmentCommands(t, ctx, pool) })
@@ -48,6 +51,82 @@ func testPostgresAttempts(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	t.Run("RepeatWindow", func(t *testing.T) { testRepeatWindow(t, ctx, pool) })
 	t.Run("RepeatSelection", func(t *testing.T) { testRepeatSelection(t, ctx, pool) })
 	t.Run("Finalize", func(t *testing.T) { testStoredFinalize(t, ctx, pool) })
+}
+
+func testAssignmentREADME(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	examples := readmeTestExamples(t, "test-attempt", "active", "history", "result")
+	readme, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.ReplaceAll(string(readme), "\r\n", "\n")
+	f := seedAssignment(t, ctx, pool, readmeExtendedPublication(t).snapshot, false)
+	checkQuery := func(name string) {
+		t.Helper()
+		header := "```sql test-attempt " + name + "\n"
+		_, block, _ := strings.Cut(doc, header)
+		query, _, ok := strings.Cut(block, ";\n```")
+		if !ok || strings.Count(doc, header) != 1 {
+			t.Fatalf("в README нужен один SQL-запрос test-attempt %s", name)
+		}
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, "SET LOCAL TIME ZONE 'UTC'"); err != nil {
+			t.Fatal(err)
+		}
+		var got json.RawMessage
+		if err := tx.QueryRow(ctx, "SELECT jsonb_agg(q) FROM ("+query+") q", f.id).Scan(&got); err != nil {
+			t.Fatalf("SQL %s: %v", name, err)
+		}
+		want := string(examples[name])
+		if name != "history" {
+			want = "[" + want + "]"
+		}
+		checkBuilderJSON(t, got, want)
+	}
+
+	// Повторяем действия из предпросмотра по времени его ответов.
+	// В постоянном прохождении вместо advance_wait читаем state через минуту.
+	var steps []struct{ Request, Response json.RawMessage }
+	raw := readmeTestExamples(t, "test-preview", "sequence")["sequence"]
+	if err := json.Unmarshal(raw, &steps); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range steps {
+		in, problem := readPreviewRequest(publishRequest(previewPath, string(step.Request)))
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		var want previewOutput
+		if err := json.Unmarshal(step.Response, &want); err != nil {
+			t.Fatal(err)
+		}
+		store := fixtureStore(pool, want.ServerTime.Sub(attemptStartTime))
+		cmd := assignmentCommand{assignmentID: f.id, expectedRevision: f.revision,
+			requestID: creationID("readme", f.id, string(step.Request)).String(), attemptID: f.attemptID,
+			attemptCommand: attemptCommand{action: attemptAction(in.action), itemID: in.itemID, answer: in.answer}}
+		if in.action == "advance_wait" {
+			cmd = assignmentCommand{assignmentID: f.id, attemptCommand: attemptCommand{action: readAttempt}}
+		}
+		out, err := store.transact(ctx, f.owner, cmd)
+		if err != nil {
+			t.Fatalf("команда %s: %v", cmd.action, err)
+		}
+		f.revision, f.attemptID = out.revision, out.attemptID
+		checkBuilderJSON(t, previewResponse{
+			PreviewID: want.PreviewID, StateVersion: want.StateVersion, ServerTime: out.serverTime,
+			TestDeadline: out.testDeadline, SectionDeadline: out.sectionDeadline, QuestionDeadline: out.questionDeadline,
+			Assignment: out.assignment, State: out.state, Result: out.result, CreditedResult: out.creditedResult,
+		}, string(step.Response))
+		if cmd.action == startAttempt {
+			checkQuery("active")
+		}
+	}
+	checkQuery("history")
+	checkQuery("result")
 }
 
 // Сравниваем JSONB из одного снимка БД без преобразования дробных баллов

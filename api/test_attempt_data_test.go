@@ -13,6 +13,54 @@ import (
 
 var attemptStartTime = time.Date(2026, 12, 30, 10, 0, 0, 123456000, time.UTC)
 
+func TestAttemptDataREADME(t *testing.T) {
+	examples := readmeTestExamples(t, "test-attempt", "order", "active", "history", "result")
+	s, problem := parseTestSnapshot(publicationExamples(t)["snapshot"])
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	_, rows := storedVariant(t, s)
+	checkBuilderJSON(t, rows[0].data, string(examples["order"]))
+	rows[0].data = examples["order"]
+	if _, err := restoreAttemptVariant(s, rows, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Восстанавливаем первую попытку «Мер длины» с документами из README
+	// до ответа и после него. Остальные колонки формирует тот же движок.
+	s = readmeExtendedPublication(t).snapshot
+	v, _ := storedVariant(t, s)
+	now := attemptStartTime.Truncate(time.Second)
+	a := newTestAttempt(v, now, s.Test.TimeLimitSeconds, nil)
+	a.issueQuestion(now)
+	for _, name := range []string{"active", "result"} {
+		var example struct{ Data json.RawMessage }
+		if err := json.Unmarshal(examples[name], &example); err != nil {
+			t.Fatal(err)
+		}
+		r, err := a.record(now, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkBuilderJSON(t, r.data, string(example.Data))
+		if err := json.Unmarshal(example.Data, &r.data); err != nil {
+			t.Fatal(err)
+		}
+		a, err = r.restore(s, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "active" {
+			now = now.Add(5 * time.Second)
+			cmd := finishStep(`{"text":"м"}`)
+			cmd.itemID = r.questions[0].itemID
+			if problem := a.submit(cmd, now); problem != nil {
+				t.Fatal(problem)
+			}
+		}
+	}
+}
+
 func roundTripAttempt(t *testing.T, a *testAttempt, lastActivity time.Time, limit *int, due *time.Time) *testAttempt {
 	t.Helper()
 	r, err := a.record(lastActivity, false)

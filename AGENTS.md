@@ -21,9 +21,10 @@ Corporate LMS — разрабатываемая корпоративная си
 На [этапе 15](#этап-15-расширенный-конструктор-и-повторные-прохождения)
 добавлены абсолютные пороги, диагностика, карта вопросов, индивидуальные
 лимиты ответов и повторные прохождения одного временного назначения.
-После миграции 013 PostgreSQL хранит несколько попыток на назначение,
-историю ответов и команды. API и интерфейсы назначений и результатов,
-прохождение в Portal и импорт WebSoft HCM ещё не реализованы.
+На [этапе 16](#этап-16-постоянные-прохождения) внутренние операции Go
+сохраняют и восстанавливают попытки, ответы и результаты по существующему
+назначению. Требуется миграция 013. Публичные API и интерфейсы назначений
+и результатов, прохождение в Portal и импорт WebSoft HCM ещё не реализованы.
 
 ## Структура
 
@@ -47,7 +48,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `admin/vite.config.js` | Vite с React-плагином и proxy /api/ в localhost:8083 |
 | `admin/nginx/default.conf` | Раздача SPA и проксирование `/api/` в Go API |
 | `admin/Dockerfile` | Сборка Vite в Node 22, раздача результата через Nginx |
-| `api/main.go` | Запуск backend: пул PostgreSQL и регистрация HTTP-маршрутов |
+| `api/main.go` | Пул PostgreSQL, HTTP-маршруты, запуск и остановка обработчика сроков назначений |
 | `api/questions.go`, `api/question_usage.go` | Административный API банка вопросов и связанных тестов |
 | `api/question_data.go`, `api/question_validation.go` | Типы и разбор JSONB, базовая и полная проверка вопросов |
 | `api/question_conditions.go` | Операторы и точное сравнение текста и чисел для обеих версий |
@@ -66,6 +67,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_attempt_finish.go` | Завершение по команде `finish`, таймеру или сроку назначения, фиксация баллов и результатов разделов в одной транзакции |
 | `api/test_attempt_assignment.go` | Зачёт попытки, интервал и окно повтора, окончательный результат по `finalize` или автоматически, срок действия от завершения засчитанной попытки |
 | `api/test_attempt_timeout.go` | Фоновая обработка `due_at` и `next_timeout_at` в Go API, отдельная транзакция на назначение с `FOR UPDATE SKIP LOCKED` |
+| `api/test_attempt_data_test.go`, `api/test_attempt_integration_test.go` | Проверка документов, чтение JSON и SQL из README, сценарии `TestPostgresSessions/Attempts` |
+| `api/test_attempt_concurrency_test.go`, `api/test_attempt_timeout_test.go` | Конкуренция отдельных соединений, потеря подтверждения, откат и работа нескольких обработчиков |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
@@ -73,6 +76,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/Dockerfile` | Сборка Go в `golang:1.24-alpine`, запуск бинарника непривилегированным пользователем в Alpine |
 | `postgres/schema.sql` | Полная актуальная схема для пустой БД; комментарии и примеры SQL-запросов |
 | `postgres/migrations/` | Последовательные SQL-миграции `001`–`013` |
+| `postgres/tests/testing_upgrade_013.sql`, `postgres/tests/testing_schema.sql` | Заполненная схема 012, контроль сохранности после перехода, ограничения и представления тестирования |
 | `scripts/migrate.sh` | Применение ещё не выполненных миграций в Compose-сервисе `db` |
 | `scripts/check-schema.sh` | Сравнение полной схемы и результата всех миграций |
 | `scripts/check-question-coverage.sh` | Контроль покрытия банка вопросов для Go и JavaScript |
@@ -256,7 +260,8 @@ npm run build
 Эта проверка сравнивает структуру, но не проверяет поведение кадровых операций.
 
 В Go API есть unit-, HTTP- и интеграционные тесты авторизации, кадровых
-операций, банка вопросов, конструктора, публикаций и предпросмотра. CI-конфигурации пока нет.
+операций, банка вопросов, конструктора, публикаций, предпросмотра
+и постоянных прохождений. CI-конфигурации пока нет.
 В `admin/package.json` доступны `dev`, `build`, `preview`, но нет `test` и `lint`.
 Зависимости админки: React 19, Vite 7, React-плагин Vite 5; lock-файла нет,
 Dockerfile использует `npm install`. Go-модуль указывает `go 1.23.0` и
@@ -521,13 +526,8 @@ touch-команда доступна после выбора. Hover/active/focu
   публикацией выполни `validateActiveQuestion` для каждого вопроса под блокировкой.
   В `test_versions.data` хранятся эталоны, документ целиком сотруднику не выдавай.
   Существующие публикации неизменяемы, назначения привязаны к выбранной версии.
-- Сначала блокируй `test_assignments`, затем `test_assignment_attempts` по
-  `attempt_number` и `test_assignment_answers` по `position`. При первом запуске
-  переведи назначение в `in_progress`. Кадровый снимок заполняет триггер.
-  Запиши попытку с размером варианта `issued_count` и все её вопросы в одной
-  транзакции. До закрытия попытки сохрани ответы и события `test_answer_attempts`.
-  Вместе с изменением назначения зафиксируй команду в `test_assignment_commands`.
-  Итог назначения должен совпасть с результатом `credited_attempt_id`.
+- Для `test_assignments` и дочерних таблиц соблюдай
+  [порядок блокировок и записи этапа 16](#этап-16-постоянные-прохождения).
 - `postgres/tests/testing_schema.sql` выполняется через `./scripts/check-testing-schema.sh`
   в отдельной временной базе Compose. В профиле проверка называется `db.testing`.
   Скрипт также проверяет переходы 011 → 012 → 013 и откат при ошибке.
@@ -1002,6 +1002,58 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 
 Не записывай прохождения из предпросмотра в PostgreSQL.
 
+## Этап 16. Постоянные прохождения
+
+См. [внутренний контракт](README.md#внутренний-контракт-go) и
+[примеры чтения БД](README.md#примеры-хранения-и-чтения). Используй общие
+`testAttempt` и `attemptSeries` для предпросмотра и постоянного прохождения.
+В `pgAttemptStore.transact(ctx, owner, cmd)` получай UUID сотрудника
+из доверенного контекста отдельно от `assignmentCommand`.
+
+1. В транзакции `READ COMMITTED` блокируй `test_assignments` по UUID
+   назначения и сотрудника. До проверки редакции ищи подтверждение по
+   `(assignment_id, request_id)`. При совпадении действия и отпечатка
+   возвращай исходное подтверждение с актуальным состоянием. При другом
+   содержимом возвращай `test_assignment_request_conflict`.
+2. Читай закреплённый снимок `test_versions` через `readSnapshot`.
+   Блокируй активные строки `test_assignment_attempts` по `attempt_number`,
+   затем `test_assignment_answers` по `position`. Восстанавливай попытку через
+   `attemptRecord.restore` без повторной выборки. Не загружай всю историю.
+   При ошибке не подменяй сохранённые данные, не выводи ответы и эталоны в лог.
+3. Бери `clock_timestamp()` после блокировок. Обработай сроки через `advance`,
+   затем проверь `expectedRevision` назначения и для `attempt`, `move`, `finish`
+   также UUID попытки и размещения. При конфликте редакции сохрани вызванный
+   таймером переход без запоздалого ответа. Для продолжения используй `state`.
+   После фонового перехода первый вопрос раздела открывает `resume`.
+4. При `start` повторно проверь окно после формирования варианта. Переведи
+   назначение в `in_progress`. Триггер фиксирует кадровый снимок. Запиши
+   попытку с `issued_count` и весь вариант через `pgx.Batch` в той же транзакции.
+   При `next_attempt` сохрани первый `started_at` и `effective_due_at`.
+   При отключённом `reselect_questions` используй размещения первой попытки.
+5. Запиши текущий ответ, затем событие `test_answer_attempts` до закрытия
+   попытки. Не смешивай номер запуска, `sequence_number` события и номер
+   расходуемой отправки. При лимите 1 последний равен SQL `NULL`.
+   Закрытые попытки, их выдача, события и журнал неизменяемы.
+6. Сохрани результаты разделов и выбери `credited_attempt_id` по `best` или
+   `last`. Для диагностики сохраняй `is_passed IS NULL`. Между попытками
+   назначение остаётся `in_progress`. При `finalize` или автоматическом
+   завершении копируй итог засчитанной попытки целиком, отсчитывай
+   `valid_until` от её завершения. Для аналитики используй
+   [представления PostgreSQL](README.md#зачёт-и-представления-postgresql).
+7. Добавь принятую изменяющую команду в `test_assignment_commands` в той же
+   транзакции. Возвращай `assignmentReceipt` только после успешного `COMMIT`.
+   Чтение `state`, фоновая обработка и отказы в журнал не попадают.
+
+`attemptTimeoutWorker` в `main.go` сразу обрабатывает пропущенные сроки,
+затем проверяет `next_timeout_at` и `due_at` отдельными партиями. Сохраняй
+отдельную транзакцию на назначение и `FOR UPDATE SKIP LOCKED`. Не открывай
+вопрос из фонового обработчика. `advance_wait` доступен только в предпросмотре.
+
+Этап 17 охватывает создание, отмену и продление назначений, в том числе
+массовое и самостоятельное назначение. Этап 18 добавит маршруты и проигрыватель
+Portal. К этапу 19 относятся протоколы, страницы результатов и управление
+аннулированием, к этапу 20 — отчёты, аналитика и экспорт.
+
 ## Проверки и обновление модулей тестирования
 
 Выполни [команды приёмки](README.md#проверки-банка-вопросов-и-конструктора)
@@ -1017,9 +1069,16 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 `go test -race -count=1 -v -run '^TestPostgresSessions$' .`, затем
 `go test -race -count=1 -v -run '^TestBuilderPostgresReadiness$' .`.
 Для сверки `v_tests` с API нужен PASS `TestBuilderPostgresReadiness`. Требуется явный
-PASS для `TestPostgresSessions` и его подгрупп `Questions`, `Tests`,
-`Publications`, `Preview` и `Attempts`. Для `Questions/Search`, `Tests`, `Publications`,
+PASS для `TestPostgresSessions` и его подгрупп `Questions`, `Tests`, `Snapshots`,
+`Publications`, `Versions`, `Restore`, `Preview` и `Attempts`. Для `Questions/Search`, `Tests`, `Publications`,
 `Preview` и `Attempts` используй отдельные БД через `newTestDatabase` с очисткой через `t.Cleanup`.
+
+Отдельно прогони постоянные прохождения и повтори конкурентные сценарии из `api/`.
+
+```bash
+go test -race -count=1 -v -run '^TestPostgresSessions$/^Attempts$' .
+go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency|Locks|Timeouts)$|^TestPreview.*Concurrent$' .
+```
 
 Сохраняй разметку примеров README. `api/question_data_test.go` и
 `tests/questions.test.mjs` читают по одному блоку `json question` каждого типа
@@ -1030,23 +1089,28 @@ PASS для `TestPostgresSessions` и его подгрупп `Questions`, `Test
 Примеры `json test-publication` и `json test-preview`
 проверяются в `api/test_snapshot_test.go`, `api/test_publish_test.go`,
 `api/test_preview_test.go`, `tests/test-publication.test.mjs` и `tests/test-preview.test.mjs`.
+Для `json test-attempt` сохраняй блоки `order`, `active`, `history`, `result`.
+`TestAttemptDataREADME` проверяет формат и восстановление, а
+`TestPostgresSessions/Attempts/README` повторяет `sequence` с PostgreSQL,
+выполняет запросы `sql test-attempt` с параметром `$1` и сверяет JSON.
 
 После `npm run build` в `admin/` запусти из корня пять наборов `node --test`
 для `auth`, `questions`, `test-builder`, `test-publication` и `test-preview`.
 Выполни `./tests/coverage.sh`, `./scripts/check-question-coverage.sh`,
-`./scripts/check-test-builder-coverage.sh` и `./scripts/check-test-publication-coverage.sh`.
-Порог каждого модуля — 80% отдельно для Go и JavaScript.
+`./scripts/check-test-builder-coverage.sh`, `./scripts/check-test-publication-coverage.sh`
+и `./scripts/check-test-attempt-coverage.sh`. Порог каждого модуля — 80% Go.
+Для банка, конструктора и публикаций отдельно требуется 80% JavaScript.
 Запусти восемь наборов `*-browser.mjs` и четыре сценария
 `*-e2e.mjs` для вопросов, конструктора, публикаций и предпросмотра с Firefox,
 Nginx, Go API и временными БД без подмены запросов. Выполни `git diff --check`.
 Пропущенные проверки в приёмку не засчитывай.
 
-Для [обновления сервера](README.md#обновление-сервера-до-этапа-15)
-проверь резервную копию восстановлением в отдельную БД. Согласуй одно окно
-для миграции 012 и пересборки. После `git pull` останови запись через
-`docker compose stop admin api`. На работающем `db` выполни `./scripts/migrate.sh`,
-затем `docker compose up -d --build api admin`. Рабочий том `pgdata` сохраняй.
-Перезапуск API очищает предпросмотры. Проверь `/health`, вход в Admin,
-старые карточки и публикации, запись расширенного теста, выпуск 3/3,
-повторное прохождение и восстановление предыдущей версии. При откате учитывай,
-что API этапа 14 не читает конструктор версии 2 и снимки 3/3.
+Для [перехода на 013](README.md#переход-на-миграцию-013) согласуй одно окно
+обслуживания. Останови запись, сохрани `pgdata`, проверь копию восстановлением
+и пробной миграцией в отдельной БД. Разбери указанные при ошибке UUID.
+Не обнуляй прогресс и не восстанавливай неизвестные ответы по догадке.
+Перенесённая попытка `legacy` допускает только один запуск. Примени
+`./scripts/migrate.sh`, сверь историю и результаты до запуска обработчика
+сроков. После пересборки проверь `/health`, вход в Admin и Portal, карточки,
+публикации и предпросмотр. Для возврата старого формата записи нужна
+проверенная копия 012 с отдельным учётом последующих изменений.
