@@ -207,6 +207,35 @@ func TestAttemptStorageTimers(t *testing.T) {
 	}
 }
 
+func TestAttemptRestoreBackNavigation(t *testing.T) {
+	s := storedSnapshot(t, 1)
+	s.Test.Data.Navigation.AllowSkip = true
+	s.Test.Data.Navigation.AllowBack = true
+	s.Sections[0].Data.Navigation.AllowSkip = nil
+	s.Sections[0].Data.Navigation.AllowBack = nil
+	v, _ := storedVariant(t, s)
+	now := attemptStartTime
+	a := newTestAttempt(v, now, s.Test.TimeLimitSeconds, nil)
+	for _, position := range []int{2, 1} {
+		state, _ := a.issueState(now)
+		cmd := moveStep(position, "null")
+		cmd.itemID = state.Question.ItemID
+		if problem := a.submit(cmd, now); problem != nil {
+			t.Fatal(problem)
+		}
+	}
+	a = roundTripAttempt(t, a, now, nil, nil)
+	r, err := a.record(now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Возврат определяется по открытию следующего вопроса даже без ответа на него.
+	s.Test.Data.Navigation.AllowBack = false
+	if _, err := r.restore(s, nil, nil); err != errAttemptData {
+		t.Fatalf("восстановлен запрещённый возврат к первому вопросу: %v", err)
+	}
+}
+
 func TestAttemptRestoreSubmittedSection(t *testing.T) {
 	s := storedSnapshot(t, 1)
 	s.Test.Data.Navigation.AllowSkip = true

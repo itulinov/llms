@@ -84,6 +84,34 @@ func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		WHERE assignment_id=$1 AND position=1`, active); err != nil {
 		t.Fatal(err)
 	}
+	// Время внутри границ раздела, но PostgreSQL ещё не достиг этого момента.
+	if _, err := pool.Exec(ctx, `UPDATE test_assignments SET
+		last_activity_at=next_timeout_at-interval '1 microsecond' WHERE id=$1`, active); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := migrateAttempts(ctx, pool, string(sql)); applied || err == nil || err.Error() != invalidActive013+active {
+		t.Fatalf("будущая активность осталась без диагностики UUID: %v", err)
+	}
+	checkTimeoutRows(t, ctx, pool, `SELECT to_regclass('test_assignment_attempts') IS NULL
+		AND NOT EXISTS (SELECT FROM public.schema_migrations)
+		AND last_activity_at=next_timeout_at-interval '1 microsecond'
+		FROM test_assignments WHERE id=$1`, active)
+	// Второй вопрос уже открыт, а возврат к первому в этом разделе запрещён.
+	if _, err := pool.Exec(ctx, `UPDATE test_assignments SET last_activity_at=started_at+interval '20 seconds',
+		data=jsonb_set(data,'{current_position}','1') WHERE id=$1`, active); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := migrateAttempts(ctx, pool, string(sql)); applied || err == nil || err.Error() != invalidActive013+active {
+		t.Fatalf("запрещённый возврат остался без диагностики UUID: %v", err)
+	}
+	checkTimeoutRows(t, ctx, pool, `SELECT to_regclass('test_assignment_attempts') IS NULL
+		AND NOT EXISTS (SELECT FROM public.schema_migrations) AND data->>'current_position'='1'
+		AND EXISTS (SELECT FROM test_assignment_answers WHERE assignment_id=$1 AND position=2 AND started_at IS NOT NULL)
+		FROM test_assignments WHERE id=$1`, active)
+	if _, err := pool.Exec(ctx, `UPDATE test_assignments SET data=jsonb_set(data,'{current_position}','2')
+		WHERE id=$1`, active); err != nil {
+		t.Fatal(err)
+	}
 	for _, first := range []bool{true, false} {
 		if applied, err := migrateAttempts(ctx, pool, string(sql)); err != nil || applied != first {
 			t.Fatalf("применение 013 (первое = %t): %v", first, err)

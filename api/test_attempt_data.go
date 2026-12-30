@@ -271,7 +271,8 @@ func (r *attemptRecord) restoreSection(a *testAttempt, rows []attemptQuestionRec
 			return false
 		}
 	}
-	if current && !completed {
+	active := current && !completed
+	if active {
 		if len(r.data.Sections) != i || r.finishReason != "" || end != nil && !r.lastActivityAt.Before(*end) {
 			return false
 		}
@@ -301,15 +302,20 @@ func (r *attemptRecord) restoreSection(a *testAttempt, rows []attemptQuestionRec
 	// При запрете пропуска до текущей позиции можно дойти только после
 	// ответа или истечения времени каждого предыдущего вопроса. При сдаче
 	// раздела это правило охватывает все позиции, при тайм-ауте не действует.
+	nav := a.variant.sections[i].navigation
 	required := 0
-	if !a.variant.sections[i].navigation.AllowSkip {
+	if !nav.AllowSkip {
 		if part.reason == attemptSubmitted {
 			required = len(rows)
-		} else if current && !completed {
+		} else if active {
 			required = a.position
 		}
 	}
 	for j := range rows {
+		// Без возврата текущая позиция не может предшествовать уже открытому вопросу.
+		if active && !nav.AllowBack && j > a.position && rows[j].startedAt != nil {
+			return false
+		}
 		if j < required && rows[j].answer == nil && !rows[j].expired {
 			return false
 		}

@@ -40,12 +40,19 @@ func migrateAttempts(ctx context.Context, pool *pgxpool.Pool, sql string) (bool,
 		if err != nil {
 			return err
 		}
+		store := pgAttemptStore{pool: pool}
 		for _, id := range ids {
 			var a lockedAssignment
 			if err := a.scan(tx.QueryRow(ctx, selectAssignment+"WHERE id=$1 FOR UPDATE", id)); err != nil {
 				return err
 			}
-			if err := a.load(ctx, tx); err != nil {
+			err := a.load(ctx, tx)
+			if err == nil {
+				// Как при state, сверяем активность и истёкшие таймеры с часами БД.
+				// Сроки, наступившие за время переноса, обработает уже запущенный API.
+				err = store.readTime(ctx, tx, &a)
+			}
+			if err != nil {
 				var problem *testError
 				if !errors.As(err, &problem) {
 					return err
