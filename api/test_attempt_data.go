@@ -298,7 +298,21 @@ func (r *attemptRecord) restoreSection(a *testAttempt, rows []attemptQuestionRec
 		}
 		part.finishedAt, part.reason = saved.FinishedAt.UTC(), saved.FinishReason
 	}
+	// При запрете пропуска до текущей позиции можно дойти только после
+	// ответа или истечения времени каждого предыдущего вопроса. При сдаче
+	// раздела это правило охватывает все позиции, при тайм-ауте не действует.
+	required := 0
+	if !a.variant.sections[i].navigation.AllowSkip {
+		if part.reason == attemptSubmitted {
+			required = len(rows)
+		} else if current && !completed {
+			required = a.position
+		}
+	}
 	for j := range rows {
+		if j < required && rows[j].answer == nil && !rows[j].expired {
+			return false
+		}
 		if !rows[j].restoreQuestion(a, j, end, r.lastActivityAt, completed) {
 			return false
 		}

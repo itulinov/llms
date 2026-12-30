@@ -37,6 +37,9 @@ VALUES ('Аттестация', 'active', 75, 900, 30, '{
 INSERT INTO test_sections(test_id, name, sort_order, time_limit_seconds, data)
 SELECT id, 'Основной', 1, 300, '{"schema_version":1,"instructions":"",
     "navigation":{"mode":null,"allow_back":null,"allow_skip":null}}' FROM tests;
+UPDATE test_sections SET data = jsonb_set(data, '{navigation}',
+    '{"mode":null,"allow_back":false,"allow_skip":false}')
+WHERE current_setting('lms.fixture_013', true) = 'no_skip';
 
 INSERT INTO questions(code, title, status, content, default_points, data)
 SELECT n, 'Вопрос ' || n, 'active', 'Сколько будет ' || n || ' + 1?', points,

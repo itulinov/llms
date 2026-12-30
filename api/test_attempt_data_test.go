@@ -160,6 +160,7 @@ func TestAttemptDataRoundTrip(t *testing.T) {
 
 func TestAttemptStorageTimers(t *testing.T) {
 	s := storedSnapshot(t, 2)
+	s.Test.Data.Navigation.AllowSkip = false
 	seconds := 5
 	s.Sections[0].Items[0].Question.Data.Settings.TimeLimitSeconds = &seconds
 	v, _ := storedVariant(t, s)
@@ -203,6 +204,32 @@ func TestAttemptStorageTimers(t *testing.T) {
 	if a.sections[0].reason != attemptDeadline || a.sections[0].questions[0].expired ||
 		!a.sections[1].startedAt.IsZero() || a.result.sections[1].score != 0 {
 		t.Fatal("совпавшие сроки обработаны в неверном порядке")
+	}
+}
+
+func TestAttemptRestoreSubmittedSection(t *testing.T) {
+	s := storedSnapshot(t, 1)
+	s.Test.Data.Navigation.AllowSkip = true
+	s.Sections[0].Data.Navigation.AllowSkip = nil
+	v, _ := storedVariant(t, s)
+	now := attemptStartTime
+	a := newTestAttempt(v, now, s.Test.TimeLimitSeconds, nil)
+	state, _ := a.issueState(now)
+	cmd := sectionStep(rightChoice)
+	cmd.itemID = state.Question.ItemID
+	if problem := a.submit(cmd, now); problem != nil {
+		t.Fatal(problem)
+	}
+	a.issueState(now)
+	a = roundTripAttempt(t, a, now, nil, nil)
+	r, err := a.record(now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// При запрете пропуска нельзя было сдать раздел после первого ответа.
+	s.Test.Data.Navigation.AllowSkip = false
+	if _, err := r.restore(s, nil, nil); err != errAttemptData {
+		t.Fatalf("принят сданный раздел с пропущенными вопросами: %v", err)
 	}
 }
 

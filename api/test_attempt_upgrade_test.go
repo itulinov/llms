@@ -22,13 +22,19 @@ func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	if len(files) < 13 || files[12] != upgrade {
 		t.Fatal("не найдена последовательность миграций 001–013")
 	}
-	files = append(files[:12], "../postgres/tests/testing_upgrade_013.sql")
+	const fixture = "../postgres/tests/testing_upgrade_013.sql"
+	files = append(files[:12], fixture)
 	for _, path := range files {
 		sql, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if path == fixture {
+				if _, err := tx.Exec(ctx, "SET LOCAL lms.fixture_013 = 'no_skip'"); err != nil {
+					return err
+				}
+			}
 			_, err := tx.Exec(ctx, string(sql))
 			return err
 		}); err != nil {
@@ -59,8 +65,22 @@ func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		AND NOT EXISTS (SELECT FROM public.schema_migrations)
 		AND is_correct AND score=max_score AND answer->>'option_id'=data#>>'{option_ids,0}'
 		FROM test_assignment_answers WHERE assignment_id=$1 AND position=1`, active)
+	// Текущая позиция 2, а раздел запрещает пропуск и возврат к вопросу 1.
 	if _, err := pool.Exec(ctx, `UPDATE test_assignment_answers SET
-		answer=jsonb_set(answer,'{option_id}',to_jsonb(upper(data#>>'{option_ids,1}')))
+		answer=NULL, answered_at=NULL, is_correct=NULL, score=0
+		WHERE assignment_id=$1 AND position=1`, active); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := migrateAttempts(ctx, pool, string(sql)); applied || err == nil || err.Error() != invalidActive013+active {
+		t.Fatalf("запрещённый пропуск остался без диагностики UUID: %v", err)
+	}
+	checkTimeoutRows(t, ctx, pool, `SELECT to_regclass('test_assignment_attempts') IS NULL
+		AND NOT EXISTS (SELECT FROM public.schema_migrations)
+		AND answer IS NULL AND answered_at IS NULL AND is_correct IS NULL AND score=0
+		FROM test_assignment_answers WHERE assignment_id=$1 AND position=1`, active)
+	if _, err := pool.Exec(ctx, `UPDATE test_assignment_answers SET
+		answer=jsonb_build_object('schema_version',1,'option_id',upper(data#>>'{option_ids,1}')),
+		answered_at=started_at+interval '10 seconds', is_correct=true, score=max_score
 		WHERE assignment_id=$1 AND position=1`, active); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +110,13 @@ func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	}
 	p := answerSession{ctx, pool, f, out}
 	now = now.Add(time.Second)
-	done, err := store.transact(ctx, f.owner, p.request(finishStep("null")))
+	p.out, err = store.transact(ctx, f.owner, p.request(moveStep(3, `{"option_id":"`+option+`"}`)))
+	if err != nil || p.out.state == nil || p.out.state.Position != 3 {
+		t.Fatalf("не удалось перейти к последнему вопросу: %v", err)
+	}
+	now = now.Add(time.Second)
+	wrong := p.out.state.Question.Options[1].ID
+	done, err := store.transact(ctx, f.owner, p.request(finishStep(`{"option_id":"`+wrong+`"}`)))
 	if err != nil || done.status != "completed" || done.acceptedAttemptID != f.attemptID ||
 		done.result == nil || !done.assignment.IsFinal {
 		t.Fatalf("не удалось завершить перенесённую попытку: %+v, %v", done, err)
