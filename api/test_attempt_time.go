@@ -29,13 +29,18 @@ func (a *testAttempt) issueQuestion(now time.Time) *time.Time {
 	return q.deadline
 }
 
+// Равенство отдаёт приоритет таймеру раздела или всей попытки.
+func (q attemptQuestion) expiresBefore(end *time.Time) bool {
+	return q.deadline != nil && (end == nil || q.deadline.Before(*end))
+}
+
 // Считаем каждое истечение один раз, даже если за время отсутствия
 // пользователя одновременно закрылись несколько открытых вопросов.
 func (a *testAttempt) expireQuestions(now time.Time, end *time.Time) int64 {
 	var changes int64
 	questions := a.currentSection().questions
 	for position, q := range questions {
-		if q.expired || q.deadline == nil || now.Before(*q.deadline) || (end != nil && !q.deadline.Before(*end)) {
+		if q.expired || !q.expiresBefore(end) || now.Before(*q.deadline) {
 			continue
 		}
 		q.expired = true

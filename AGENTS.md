@@ -63,6 +63,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_attempt_store.go`, `api/test_attempt_command.go` | Транзакции активных прохождений, проверка владельца и редакции, повтор команд по `request_id` |
 | `api/test_attempt_start.go`, `api/test_attempt_state.go` | Внутренние операции `start` и `state`, проверка сроков, пакетная запись варианта и восстановление после перерыва |
 | `api/test_attempt_answer.go` | Внутренние команды `attempt` и `move`, запись текущей оценки, истории ответов и времени первой выдачи вопроса |
+| `api/test_attempt_finish.go` | Завершение по команде `finish`, таймеру или сроку назначения, фиксация баллов и результатов разделов в одной транзакции |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |

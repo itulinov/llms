@@ -95,6 +95,7 @@ grep -Fx 'api/test_attempt_command.go' <<<"$attempt"
 grep -Fx 'api/test_attempt_start.go' <<<"$attempt"
 grep -Fx 'api/test_attempt_state.go' <<<"$attempt"
 grep -Fx 'api/test_attempt_answer.go' <<<"$attempt"
+grep -Fx 'api/test_attempt_finish.go' <<<"$attempt"
 
 # Покрытие общего движка не должно скрывать пробелы в постоянном хранении.
 source scripts/check-test-attempt-coverage.sh

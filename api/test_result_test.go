@@ -150,6 +150,34 @@ func TestResultAbsoluteThreshold(t *testing.T) {
 	}
 }
 
+// Округление до 100% не даёт права на верхнюю оценку или зачёт.
+// При нулевом пороге зачёт возможен и без единого ответа.
+func TestResultStoredBoundaries(t *testing.T) {
+	const maximum = 999_999_999_999_999_999
+	hundred, zero := testNumber("100"), testNumber("0")
+	scale := testGradingScale{Enabled: true, Boundaries: []testGradeBoundary{
+		{Percent: zero, Grade: "Начало"}, {Percent: hundred, Grade: "Отлично"},
+	}}
+	for _, tc := range []struct {
+		points, percent int64
+		threshold       testNumber
+		passed          bool
+		grade           string
+	}{
+		{0, 0, zero, true, "Начало"},
+		{maximum - 1, 10000, hundred, false, "Начало"},
+		{maximum, 10000, hundred, true, "Отлично"},
+	} {
+		got := calculateTestScore(tc.points, maximum, &tc.threshold, nil, scale)
+		if !got.fitsAttemptColumns() || got.percent != tc.percent || *got.passed != tc.passed || got.grade != tc.grade {
+			t.Errorf("ошибка на границе %d: %+v", tc.points, got)
+		}
+	}
+	if calculateTestScore(maximum, maximum+1, nil, nil, scale).fitsAttemptColumns() {
+		t.Fatal("максимум за пределами numeric(18,4) признан допустимым")
+	}
+}
+
 func TestResultLargeProducts(t *testing.T) {
 	// Максимум кратен четырём. Отличие в одну десятитысячную балла
 	// должно влиять на оценку и при переполнении 64-битного произведения.

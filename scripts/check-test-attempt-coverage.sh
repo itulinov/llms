@@ -4,7 +4,7 @@ set -euo pipefail
 
 server=(
     test_attempt_data test_attempt_variant test_attempt_store test_attempt_command
-    test_attempt_start test_attempt_state test_attempt_answer
+    test_attempt_start test_attempt_state test_attempt_answer test_attempt_finish
 )
 shared_server=(
     test_attempt test_attempt_time test_attempt_result test_player_data

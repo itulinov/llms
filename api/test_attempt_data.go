@@ -339,7 +339,7 @@ func (r *attemptQuestionRecord) restoreQuestion(a *testAttempt, j int, end *time
 	}
 	if q.deadline != nil {
 		// При совпадении таймеров раздел или тест закрываются раньше вопроса.
-		beforeEnd := end == nil || q.deadline.Before(*end)
+		beforeEnd := q.expiresBefore(end)
 		if !part.finishedAt.IsZero() {
 			if r.expired != (beforeEnd && !q.deadline.After(part.finishedAt)) {
 				return false

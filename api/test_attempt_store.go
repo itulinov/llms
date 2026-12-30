@@ -34,6 +34,7 @@ func (s pgAttemptStore) readTime(ctx context.Context, tx pgx.Tx, a *lockedAssign
 type lockedAnswer struct {
 	id       string
 	revision int64
+	scored   bool
 }
 
 // Все данные живут в пределах одной транзакции. Внешняя редакция одна,
@@ -91,7 +92,7 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 			switch cmd.action {
 			case startAttempt:
 				err = s.prepareStart(ctx, tx, a)
-			case submitAnswer, moveQuestion:
+			case submitAnswer, moveQuestion, finishAttempt:
 				err = a.submit(cmd.attemptCommand)
 			default:
 				return invalidTestField("action", "Команда назначения недоступна")
@@ -230,6 +231,9 @@ func (a *lockedAssignment) lockAnswers(ctx context.Context, tx pgx.Tx, r *attemp
 			&q.answer, &q.correct, &q.score); err != nil {
 			return err
 		}
+		// У пропуска в старых данных может быть SQL NULL, хотя движок
+		// уже оценивает его в ноль. При завершении нужен ноль и в БД.
+		key.scored = q.score != nil
 		a.answers = append(a.answers, key)
 		r.questions = append(r.questions, q)
 	}
@@ -261,7 +265,7 @@ func (a *lockedAssignment) save(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		if a.active.result != nil {
-			return a.saveTimeout(ctx, tx, &batch, after)
+			return a.saveFinishedAttempt(ctx, tx, &batch, after)
 		}
 		batch.Queue(`UPDATE test_assignment_attempts SET last_activity_at=$3, current_section_id=$4,
 			current_position=$5, section_started_at=$6, section_deadline=$7, data=$8

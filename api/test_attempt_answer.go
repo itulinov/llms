@@ -33,7 +33,7 @@ func (a *lockedAssignment) queueAnswers(batch *pgx.Batch, r *attemptRecord) erro
 		event := q.attemptsUsed != old.attemptsUsed || !sameAttemptTime(q.answeredAt, old.answeredAt) ||
 			!bytes.Equal(q.answer, old.answer)
 		if !event && sameAttemptTime(q.startedAt, old.startedAt) && q.locked == old.locked && q.expired == old.expired &&
-			(q.score == nil) == (old.score == nil) {
+			(q.score != nil) == key.scored {
 			continue
 		}
 		batch.Queue(`UPDATE test_assignment_answers SET started_at=$3, question_deadline=$4,
