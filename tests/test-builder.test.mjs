@@ -55,6 +55,7 @@ import {
     editPlacement,
     getChangedQuestions,
     getPlacedQuestions,
+    getPlacementAttempts,
     getPlacementPoints,
     movePlacement,
     placeQuestions,
@@ -73,6 +74,7 @@ import {
 } from '../admin/src/Tests/helpers.js'
 import {
     formatTestMinutes,
+    parseTestJSON,
     parseTestInteger,
     parseTestMinutes,
     parseTestPercent,
@@ -103,7 +105,7 @@ function getBuilderExamples() {
 
 test('README согласует настройки, состав и баллы с формой Admin', () => {
     const examples = getBuilderExamples()
-    const initial = newTest()
+    const initial = newTest(1)
     assert.deepEqual(examples.minimal, { schema_version: 1 })
     assert.deepEqual(examples.settings, initial.data)
 
@@ -127,9 +129,9 @@ test('README согласует настройки, состав и баллы �
     const parent = body.data.navigation
     const inherited = getEffectiveNavigation(parent, main.data.navigation)
     const overrides = getEffectiveNavigation(parent, practice.data.navigation)
-    assert.deepEqual(inherited, parent)
+    assert.deepEqual(inherited, { ...parent, show_question_map: false })
     assert.deepEqual(overrides, {
-        mode: 'free', allow_back: true, allow_skip: false
+        mode: 'free', allow_back: true, allow_skip: false, show_question_map: true
     })
     const summary = getTestSummary(original, questions)
     assert.equal(summary.test.ready, record.can_publish)
@@ -153,6 +155,7 @@ function placement(points = null) {
         question_title: 'Первый вопрос',
         question_status: 'active',
         question_revision: 23,
+        default_max_answer_attempts: 1,
         default_points: 3.1212,
         effective_points: points ?? 3.1212,
         points_source: points === null ? 'question' : 'test'
@@ -227,7 +230,13 @@ test('Карточка теста принимает только свой сн�
     const saved = savedTest()
     const state = getTestState({ record: saved })
     const { questions } = state
-    const draft = { ...state.original, name: 'Локальные правки' }
+    const draft = getTestDraft(saved)
+    draft.name = 'Локальные правки'
+    draft.data.passing_mode = 'points'
+    draft.passing_points = '0003,'
+    draft.data.attempts.limit = '+'
+    draft.data.attempts.interval_seconds = '0,00'
+    draft.sections[0].items[0].max_answer_attempts = '00'
     const page = draft.sections[0].id
     const restored = { entity: 'tests', saved, draft, questions, page }
 
@@ -500,7 +509,9 @@ test('Смена настроек теста влияет только на зн
                     }
                     const json = JSON.stringify(getTestBody(card, saved))
                     const [body] = JSON.parse(json).sections
-                    assert.deepEqual(body.data.navigation, overrides)
+                    assert.deepEqual(body.data.navigation, {
+                        ...overrides, show_question_map: null
+                    })
                 }
             }
         }
@@ -529,14 +540,24 @@ test('Новая карточка получает независимые нас
         keys.add(main.id)
         assert.equal(record.status, 'draft')
         assert.equal(record.access_mode, 'assigned')
-        assert.equal(record.data.schema_version, 1)
+        assert.equal(record.data.schema_version, 2)
+        assert.equal(record.data.passing_mode, 'percent')
+        assert.equal(record.passing_percent, null)
+        assert.equal(record.passing_points, null)
+        assert.deepEqual(record.data.attempts, {
+            limit: 1, allow_after_pass: false, interval_seconds: 0,
+            result_policy: 'best', reselect_questions: true
+        })
+        assert.equal(main.data.schema_version, 2)
+        assert.equal(main.data.passing_mode, 'none')
         assert.equal(main.name, 'Основной')
         assert.equal(main.selection_mode, 'all')
         assert.equal(main.selection_count, null)
         assert.equal(main.order_mode, 'sequential')
         assert.deepEqual(main.items, [])
         assert.deepEqual(main.data.navigation, {
-            mode: null, allow_back: null, allow_skip: null
+            mode: null, allow_back: null, allow_skip: null,
+            show_question_map: null
         })
         const draft = getTestDraft(record)
         const { createKey, ...body } = record
@@ -556,7 +577,8 @@ test('Начальные настройки отображения и пусты
     const card = getTestDraft(saved)
     const { data } = getTestBody(card, saved)
     assert.deepEqual(data.navigation, {
-        mode: 'sequential', allow_back: true, allow_skip: true
+        mode: 'sequential', allow_back: true, allow_skip: true,
+        show_question_map: null
     })
     assert.deepEqual(data.display, {
         show_section_name: true, show_question_number: true,
@@ -582,7 +604,10 @@ test('PUT сохраняет настройки скрытого результ�
     }
     const changes = {
         results,
-        navigation: { mode: 'free', allow_back: false, allow_skip: true },
+        navigation: {
+            mode: 'free', allow_back: false, allow_skip: true,
+            show_question_map: null
+        },
         display: { ...card.data.display, show_question_number: false },
         deadline_policy: 'require_full_time',
         description: '  <Текст> & описание\n\n',
@@ -688,6 +713,7 @@ test('Шкала и требование разделов не изменяют 
             card.data.require_all_sections = require
             for (const [percent, section] of thresholds) {
                 card.passing_percent = percent
+                card.sections[0].data.passing_mode = section ? 'percent' : 'none'
                 card.sections[0].passing_percent = section
                 const body = getTestBody(card, saved)
                 const testLimit = parseTestPercent(percent)
@@ -824,6 +850,7 @@ test('PUT содержит только редактируемые поля и �
         status: 'draft',
         access_mode: 'assigned',
         passing_percent: 0,
+        passing_points: null,
         time_limit_seconds: 1,
         completion_period_days: 1,
         result_validity_days: 2147483647,
@@ -836,6 +863,7 @@ test('PUT содержит только редактируемые поля и �
                 question_id: item.question_id,
                 sort_order: item.sort_order,
                 points: item.points,
+                max_answer_attempts: null,
                 is_required: item.is_required,
                 data: item.data
             }))
@@ -957,6 +985,7 @@ test('Добавление учитывает весь черновик, неа�
         is_required: false,
         sort_order: 1,
         points: null,
+        max_answer_attempts: null,
         data: { schema_version: 1 }
     })
     const items = editPlacement(sections[0], one.id, null)
@@ -999,8 +1028,8 @@ test('Перенос и перестановка сохраняют вопрос
     assert.equal(body.sections.length, 1)
     assert.equal(body.sections[0].id, extra.id)
     assert.deepEqual(body.sections[0].items, [
-        { ...b, points: 0.0001, sort_order: 1 },
-        { ...a, points: null, sort_order: 2 }
+        { ...b, points: 0.0001, max_answer_attempts: null, sort_order: 1 },
+        { ...a, points: null, max_answer_attempts: null, sort_order: 2 }
     ])
     assert.deepEqual(card, getTestDraft(saved))
 })
@@ -1181,6 +1210,7 @@ test('Ошибки преобразования указывают точный 
     const saved = savedTest()
     const card = getTestDraft(saved)
     const main = card.sections[0]
+    main.data.passing_mode = 'percent'
     const cases = [
         [card, 'completion_period_days', '0', 'completion_period_days'],
         [card, 'result_validity_days', '-1', 'result_validity_days'],
@@ -1226,7 +1256,7 @@ test('Проверка полной карточки отклоняет повр
         assert.throws(() => checkTestResponse(damaged), invalid)
     }
     const cases = [
-        [record.data, 'schema_version', 2],
+        [record.data, 'schema_version', 3],
         [record.data, 'display', {}],
         [record.data, 'results', null],
         [record.data, 'navigation', null],
@@ -1298,7 +1328,7 @@ function setup(t, saved = savedTest()) {
 
     t.mock.method(globalThis, 'fetch', async (url, options) => {
         const { method, headers, signal } = options
-        const body = options.body && JSON.parse(options.body)
+        const body = options.body && parseTestJSON(options.body)
         calls.push({ url, method, headers, signal, body })
         const reply = replies.shift()
         assert.ok(reply, 'Лишний запрос')
@@ -1428,6 +1458,11 @@ test('Сетевые ошибки, чужая и неполная карточк
 test('Отмена и неудачный GET сохраняют прежнюю revision', async t => {
     const context = setup(t)
     const { saved, card, params, save, calls, replies, results, errors } = context
+    card.data.attempts.limit = '3'
+    card.data.attempts.result_policy = 'last'
+    card.sections[0].items[0].max_answer_attempts = '2'
+    card.data.passing_mode = 'points'
+    card.passing_points = '99999999999999,9999'
     const original = structuredClone(card)
     const ask = params.ask
     params.ask = () => false
@@ -1438,9 +1473,15 @@ test('Отмена и неудачный GET сохраняют прежнюю r
     const damaged = structuredClone(saved)
     damaged.revision = 8
     damaged.sections[0].items[1].data = {}
+    const invalid = structuredClone(saved)
+    invalid.revision = 9
+    invalid.data.attempts.limit = 0
+    const older = structuredClone(saved)
+    older.revision = 10
+    older.sections[0].data = newTestSection('Основной', 1).data
     for (const reply of [
         Response.json(damaged), Response.json(saved), Response.json(savedTest()),
-        new Error('Обрыв')
+        new Error('Обрыв'), Response.json(invalid), Response.json(older)
     ]) {
         replies.push(revisionConflict(), reply)
         assert.equal(await save(), false)
@@ -1450,7 +1491,7 @@ test('Отмена и неудачный GET сохраняют прежнюю r
         assert.deepEqual(params.card, original)
         assert.equal(params.saved, saved)
     }
-    assert.equal(errors.length, 4)
+    assert.equal(errors.length, 6)
     assert.equal(results.length, 0)
 })
 
@@ -1470,6 +1511,11 @@ test('Перезагрузка обновляет список и оставля
 test('Повтор POST после обрыва использует тот же ключ и раздел', async t => {
     const saved = newTest()
     const { card, params, save, calls, replies, errors } = setup(t, saved)
+    card.data.attempts.limit = '2'
+    card.data.attempts.interval_seconds = '1,5'
+    card.data.attempts.interval_unit = 'minutes'
+    card.data.passing_mode = 'points'
+    card.passing_points = '99999999999999,9999'
     const body = getTestBody(card, saved)
     const created = {
         ...savedTest(), ...body, revision: 2, questions_count: 0,
@@ -1489,6 +1535,8 @@ test('Повтор POST после обрыва использует тот же
     }
     assert.equal(params.saved.id, created.id)
     assert.equal(params.saved.createKey, undefined)
+    assert.equal(params.card.passing_points, '99999999999999.9999')
+    assert.equal(params.card.data.attempts.interval_seconds, '90')
 })
 
 test('После потери ответа POST правки хранятся до явного PUT', async t => {
@@ -1503,6 +1551,11 @@ test('После потери ответа POST правки хранятся д
     assert.equal(await save(), false)
     card.name = 'Правка после создания'
     card.sections[0].items[1].points = '2,45'
+    card.sections[0].items[1].max_answer_attempts = '7'
+    card.data.attempts.allow_after_pass = true
+    const idQuestion = card.sections[0].items[1].question_id
+    params.questions[idQuestion].revision++
+    params.questions[idQuestion].default_max_answer_attempts = 4
     card.sections[0].items.reverse()
     const extra = newTestSection('Ещё один раздел')
     card.sections.push(getSectionDraft(extra))
@@ -1516,6 +1569,7 @@ test('После потери ответа POST правки хранятся д
     assert.equal(results[0].keepDraft, true)
     assert.deepEqual(params.card, local)
     assert.deepEqual(params.saved, created)
+    assert.equal(params.questions[idQuestion].default_max_answer_attempts, 4)
     replies.push(revisionConflict())
     params.ask = () => false
     assert.equal(await save(), false)
@@ -1523,6 +1577,8 @@ test('После потери ответа POST правки хранятся д
     assert.equal(calls[3].body.revision, 4)
     assert.equal(calls[3].body.name, local.name)
     assert.equal(calls[3].body.sections[0].items[0].points, 2.45)
+    assert.equal(calls[3].body.sections[0].items[0].max_answer_attempts, 7)
+    assert.equal(calls[3].body.data.attempts.allow_after_pass, true)
     assert.equal(calls[3].body.sections[1].id, extra.id)
 })
 
@@ -1654,6 +1710,7 @@ test('Суммы разделов, точность, проценты и фор�
     const other = getSectionDraft(newTestSection())
     const id = crypto.randomUUID()
     other.items = [{ ...section.items[0], id, question_id: id }]
+    other.data.passing_mode = 'percent'
     other.passing_percent = '90,5'
     other.time_limit_minutes = '0,25'
     questions[id] = { default_points: 0.0001, status: 'active' }
@@ -1689,8 +1746,13 @@ test('Сумма десятитысячных точна и за предела�
     })
     section.selection_mode = 'all'
     section.selection_count = ''
+    card.data.passing_mode = 'points'
+    card.passing_points = '1000099999998,9999'
     const { test } = getTestSummary(card, questions)
     assert.equal(test.minimum, 10001n * 999999999999n)
+    assert.equal(test.ready, true)
+    card.passing_points = '1000099999999'
+    assert.equal(getTestSummary(card, questions).test.ready, false)
     const fields = Object.fromEntries(getSummaryFields(test))
     assert.equal(fields['Баллы к выдаче'], '1000099999998,9999')
 })
@@ -1835,6 +1897,7 @@ test('Обновление банка сохраняет версию, пара�
     item.question_status = 'archive'
     item.question_type = 'order'
     item.question_title = 'Обновлённый вопрос'
+    item.default_max_answer_attempts = 42
     item.default_points = item.effective_points = 7.77
     latest.can_publish = false
     latest.has_archived_questions = true
@@ -1847,6 +1910,7 @@ test('Обновление банка сохраняет версию, пара�
     assert.equal(next.original, state.original)
     assert.deepEqual(next.draft, before)
     assert.equal(next.questions[id].default_points, 7.77)
+    assert.equal(next.questions[id].default_max_answer_attempts, 42)
     assert.equal(next.questions[id].type, 'order')
     assert.equal(next.questions[id].status, 'archive')
     assert.equal(state.questions[id].status, 'active')
@@ -1910,7 +1974,8 @@ test('Новые размещения читают из банка только 
     const id = crypto.randomUUID()
     const option = {
         id, code: 'НОВ', title: 'Вопрос', type: 'multiple_choice',
-        status: 'active', revision: 4, default_points: 5
+        status: 'active', revision: 4, default_points: 5,
+        default_max_answer_attempts: 1
     }
     const record = {
         ...newQuestion(), ...option, answers_count: 0, tests_count: 0,
@@ -2047,4 +2112,402 @@ test('История восстанавливает версию без запи
     assert.equal(getTestBody(card, params.saved).revision, saved.revision)
     assert.deepEqual(calls.map(call => call.method), ['POST', 'GET'])
     assert.deepEqual(calls[0].body, { expected_published_version: 3 })
+})
+
+test('Обычная правка старой карточки сохраняет оба документа версии 1', () => {
+    const { card: saved } = getBuilderExamples()
+    saved.passing_percent = null
+    const { original, questions } = getTestState({ record: saved })
+    const [main, practice] = original.sections
+    assert.equal(original.data.passing_mode, 'percent')
+    assert.equal(main.data.passing_mode, 'percent')
+    assert.equal(practice.data.passing_mode, 'none')
+    assert.equal(original.data.navigation.show_question_map, null)
+    assert.equal(original.data.attempts.limit, '1')
+    assert.equal(original.data.attempts.interval_seconds, '0')
+    assert.equal(getTestSummary(original, questions).test.ready, false)
+    original.name += ' № 2'
+    main.passing_percent = '0'
+    const body = getTestBody(original, saved)
+    assert.deepEqual(body.data, saved.data)
+    assert.equal(body.passing_percent, null)
+    assert.equal(body.sections[0].passing_percent, 0)
+    assert.deepEqual(body.sections[0].data, saved.sections[0].data)
+    assert.deepEqual(body.sections[1].data, saved.sections[1].data)
+    original.data.passing_mode = 'none'
+    const diagnostic = getTestBody(original, saved)
+    assert.equal(diagnostic.data.schema_version, 2)
+    assert.equal(diagnostic.data.passing_mode, 'none')
+    assert.equal(diagnostic.sections[0].data.schema_version, 1)
+    assert.equal(getTestSummary(original, questions).test.ready, true)
+})
+
+test('В старой форме раздела ноль задаёт порог, очистка снимает его', () => {
+    const { card: saved } = getBuilderExamples()
+    const card = getTestDraft(saved)
+    const id = card.sections[1].id
+    for (const [input, expected] of [['0', 0], ['', null]]) {
+        const fields = { passing_percent: input }
+        card.sections = changeSection(card.sections, id, fields)
+        const body = getTestBody(card, saved)
+        assert.equal(body.data.schema_version, 1)
+        assert.equal(body.sections[1].passing_percent, expected)
+        assert.equal(body.sections[1].data.schema_version, 1)
+    }
+    assert.equal(isTestChanged(getTestDraft(saved), card), false)
+})
+
+test('Каждая расширенная настройка переводит только нужные документы', () => {
+    const { card: saved } = getBuilderExamples()
+    const original = getTestDraft(saved)
+    for (const change of [
+        data => { data.attempts.limit = '2' },
+        data => { data.attempts.allow_after_pass = true },
+        data => { data.attempts.interval_seconds = '60' },
+        data => { data.attempts.result_policy = 'last' },
+        data => { data.attempts.reselect_questions = false },
+        data => { data.navigation.show_question_map = false }
+    ]) {
+        const card = getTestDraft(saved)
+        change(card.data)
+        assert.equal(isTestChanged(original, card), true)
+        const body = getTestBody(card, saved)
+        assert.equal(body.data.schema_version, 2)
+        assert.equal(body.sections[0].data.schema_version, 1)
+        const next = getTestDraft({ ...saved, ...body })
+        assert.deepEqual(next.data, { ...card.data, schema_version: 2 })
+    }
+    for (const change of [
+        data => { data.navigation.show_question_map = true },
+        data => { data.passing_mode = 'points' },
+        data => { data.passing_mode = 'percent' }
+    ]) {
+        const card = getTestDraft(saved)
+        change(card.sections[1].data)
+        const body = getTestBody(card, saved)
+        assert.equal(body.data.schema_version, 2)
+        assert.equal(body.sections[0].data.schema_version, 1)
+        assert.equal(body.sections[1].data.schema_version, 2)
+        assert.equal(body.sections[1].passing_points, null)
+        const reopened = getTestDraft(body)
+        reopened.sections[1].data = original.sections[1].data
+        reopened.data = original.data
+        const next = getTestBody(reopened, body)
+        assert.equal(next.data.schema_version, 2)
+        assert.equal(next.sections[1].data.schema_version, 2)
+    }
+})
+
+test('Порог записывается числом только для выбранного режима', () => {
+    const saved = savedTest()
+    const card = getTestDraft(saved)
+    for (const [row, read] of [
+        [card, body => body],
+        [card.sections[0], body => body.sections[0]]
+    ]) {
+        row.passing_percent = '73,14'
+        row.passing_points = '0,0001'
+        for (const [mode, percent, points] of [
+            ['none', null, null], ['percent', 73.14, null],
+            ['points', null, 0.0001], ['percent', 73.14, null]
+        ]) {
+            row.data.passing_mode = mode
+            const result = read(getTestBody(card, saved))
+            assert.equal(result.passing_percent, percent)
+            assert.equal(result.passing_points, points)
+        }
+        row.data.passing_mode = 'points'
+        row.passing_points = '0'
+        assert.equal(read(getTestBody(card, saved)).passing_points, 0)
+        row.passing_points = ''
+        assert.equal(read(getTestBody(card, saved)).passing_points, null)
+    }
+})
+
+test('Интервал и лимиты проверяются до записи без округления', () => {
+    const saved = savedTest()
+    const card = getTestDraft(saved)
+    const { attempts } = card.data
+    const [main] = card.sections
+    const [item] = main.items
+    for (const [unit, text, seconds] of [
+        ['seconds', '0', 0], ['seconds', '2147483647', 2147483647],
+        ['minutes', ',05', 3], ['hours', '1.0025', 3609],
+        ['days', '0,0078125', 675]
+    ]) {
+        attempts.interval_seconds = text
+        attempts.interval_unit = unit
+        const { data } = getTestBody(card, saved)
+        assert.equal(data.attempts.interval_seconds, seconds)
+        assert.equal('interval_unit' in data.attempts, false)
+    }
+    attempts.interval_unit = 'minutes'
+    attempts.interval_seconds = '1,5'
+    attempts.limit = item.max_answer_attempts = '2147483647'
+    const body = getTestBody(card, saved)
+    assert.equal(body.data.attempts.limit, 2147483647)
+    assert.equal(body.sections[0].items[0].max_answer_attempts, 2147483647)
+    const limits = ['-1', '0', '1,5', '1e1', '2147483648']
+    const intervals = ['', '0.01', '0,05000000000000001', '35791395', '1e2']
+    const points = ['-', '1e3', '0,00001', '100000000000000', '1.00000']
+    main.data.passing_mode = card.data.passing_mode = 'points'
+    for (const [row, key, values, prefix] of [
+        [attempts, 'limit', [...limits, ''], 'data.attempts.'],
+        [attempts, 'interval_seconds', intervals, 'data.attempts.'],
+        [item, 'max_answer_attempts', limits, 'sections[0].items[0].'],
+        [card, 'passing_points', points, ''],
+        [main, 'passing_points', points, 'sections[0].']
+    ]) {
+        const previous = row[key]
+        for (const value of values) {
+            row[key] = value
+            const field = prefix + key
+            assert.throws(() => getTestBody(card, saved), { field })
+            assert.equal(row[key], value)
+        }
+        row[key] = previous
+    }
+})
+
+test('Лимит размещения сохраняется при обмене и сбрасывается в null', () => {
+    const { card: saved } = getBuilderExamples()
+    const [source, target] = saved.sections
+    source.items[0].default_max_answer_attempts = 2
+    target.items[0].default_max_answer_attempts = 5
+    const { original, questions } = getTestState({ record: saved })
+    const [item] = original.sections[0].items
+    const current = questions[item.question_id]
+    const other = questions[target.items[0].question_id]
+    assert.equal(getPlacementAttempts(item, current).value, '2')
+    item.max_answer_attempts = '3'
+    const picker = { sectionId: source.id, current }
+    const sections = placeQuestions(original.sections, picker, [other])
+    const [swapped] = sections[0].items
+    assert.equal(getPlacementAttempts(swapped, other).inherited, false)
+    assert.equal(getPlacementAttempts(swapped, other).value, '3')
+    const card = { ...original, sections }
+    const body = getTestBody(card, saved)
+    assert.equal(body.data.schema_version, 2)
+    assert.equal(body.sections[0].data.schema_version, 1)
+    assert.equal(body.sections[0].items[0].max_answer_attempts, 3)
+    const draft = getTestDraft(body)
+    const [updated] = draft.sections[0].items
+    updated.max_answer_attempts = ''
+    assert.equal(getPlacementAttempts(updated, other).value, '5')
+    const next = getTestBody(draft, body)
+    assert.equal(next.data.schema_version, 2)
+    assert.equal(next.sections[0].items[0].max_answer_attempts, null)
+})
+
+test('Серверные настройки проверяются вместе с версией и режимом', () => {
+    const saved = savedTest()
+    const { data } = saved
+    const { attempts } = data
+    const [main] = saved.sections
+    const [item] = main.items
+    delete saved.passing_points
+    delete data.navigation.show_question_map
+    delete main.passing_points
+    delete main.data.navigation.show_question_map
+    checkTestResponse(saved)
+    const draft = getTestDraft(saved)
+    const body = getTestBody(draft, saved)
+    checkTestWrite(saved, saved.id, body)
+    const invalid = /прочитать карточку теста/
+    for (const [row, key, value] of [
+        [data, 'passing_mode', 'none'], [data, 'passing_mode', undefined],
+        [data, 'attempts', null], [attempts, 'limit', 0],
+        [attempts, 'allow_after_pass', null],
+        [attempts, 'interval_seconds', 2147483648],
+        [attempts, 'interval_seconds', -1], [attempts, 'interval_seconds', 0.1],
+        [attempts, 'result_policy', 'average'],
+        [attempts, 'reselect_questions', 'false'],
+        [saved, 'passing_points', 0], [main, 'passing_percent', 0],
+        [main.data, 'passing_mode', 'other'], [main.data, 'attempts', attempts],
+        [main.data.navigation, 'show_question_map', 1],
+        [data.navigation, 'show_question_map', 'false'],
+        [item, 'default_max_answer_attempts', 0],
+        [item, 'max_answer_attempts', '1'], [item, 'max_answer_attempts', -1],
+        [item.data, 'schema_version', 2]
+    ]) {
+        const previous = row[key]
+        row[key] = value
+        assert.throws(() => checkTestResponse(saved), invalid, key)
+        row[key] = previous
+    }
+    main.data.passing_mode = 'points'
+    for (const value of [0, null, 3.1213]) {
+        main.passing_points = value
+        checkTestResponse(saved)
+    }
+    for (const value of ['1', -1, 0.00001, 1e14, {}, false]) {
+        main.passing_points = value
+        assert.throws(() => checkTestResponse(saved), invalid)
+    }
+    const { card } = getBuilderExamples()
+    const [legacy] = card.sections
+    for (const [row, key, value] of [
+        [card.data, 'attempts', attempts],
+        [card.data.navigation, 'show_question_map', false],
+        [card.data, 'passing_mode', 'percent'],
+        [legacy.items[0], 'max_answer_attempts', 1],
+        [legacy, 'data', { ...main.data, passing_mode: 'percent' }]
+    ]) {
+        const previous = row[key]
+        row[key] = value
+        assert.throws(() => checkTestResponse(card), invalid, key)
+        row[key] = previous
+    }
+})
+
+test('Большие пороги и данные размещений проходят GET и PUT точно', async t => {
+    const saved = savedTest()
+    const { replies, requests, calls, params, save } = setup(t, saved)
+    const [main] = saved.sections
+    main.data.passing_mode = saved.data.passing_mode = 'points'
+    saved.passing_percent = null
+    saved.passing_points = JSON.rawJSON('99999999999999.9999')
+    main.passing_points = JSON.rawJSON('99999999999999.0010')
+    const [item] = main.items
+    item.data.extra.amount = JSON.rawJSON('9007199254740993')
+    item.data.extra.passing_points = null
+    delete saved.data.navigation.show_question_map
+    delete main.data.navigation.show_question_map
+    replies.push(Response.json(saved))
+    params.saved = await readTest(saved.id, requests.signal)
+    params.card = getTestDraft(params.saved)
+    assert.equal(params.card.passing_points, '99999999999999.9999')
+    params.card.sections[0].passing_points = '+099999999999999,001'
+    const missing = parseTestJSON(JSON.stringify(saved))
+    delete missing.sections[0].items[0].data.extra.passing_points
+    const changed = JSON.rawJSON('99999999999999.9998')
+    const rounded = { ...saved, passing_points: changed }
+    replies.push(Response.json(rounded), Response.json(missing))
+    assert.equal(await save(), false)
+    assert.equal(await save(), false)
+    assert.equal(params.card.sections[0].passing_points, '+099999999999999,001')
+    replies.push(Response.json(saved), Response.json(saved))
+    assert.equal(await save(), true)
+    assert.equal(await save(), true)
+    for (const { body } of calls.slice(1)) {
+        const raw = JSON.stringify(body)
+        assert.match(raw, /"passing_points":99999999999999\.9999[,}]/)
+        assert.match(raw, /"passing_points":99999999999999\.0010?[,}]/)
+        assert.match(raw, /"amount":9007199254740993/)
+    }
+})
+
+test('Потеря явного false, нуля и лимита не подтверждает запись', () => {
+    const saved = savedTest()
+    const draft = getTestDraft(saved)
+    draft.data.navigation.show_question_map = false
+    draft.sections[0].data.passing_mode = 'points'
+    draft.sections[0].passing_points = '0'
+    draft.sections[0].items[0].max_answer_attempts = '2'
+    const body = getTestBody(draft, saved)
+    saved.data.navigation.show_question_map = false
+    const [main] = saved.sections
+    main.data.passing_mode = 'points'
+    main.passing_points = 0
+    main.items[0].max_answer_attempts = 2
+    checkTestWrite(saved, saved.id, body)
+    for (const [row, key] of [
+        [saved.data.navigation, 'show_question_map'],
+        [main, 'passing_points'], [main.items[0], 'max_answer_attempts']
+    ]) {
+        const previous = row[key]
+        delete row[key]
+        assert.throws(() => checkTestWrite(saved, saved.id, body), /изменения/)
+        row[key] = previous
+    }
+})
+
+test('Оба порога сравниваются с минимумом только допустимых вариантов', () => {
+    const { card, section, questions } = summaryFixture()
+    section.data.passing_mode = card.data.passing_mode = 'points'
+    card.passing_points = section.passing_points = '0,5334'
+    assert.equal(getTestSummary(card, questions).test.ready, true)
+    card.passing_points = '0.5335'
+    const high = getTestSummary(card, questions)
+    assert.equal(high.test.ready, false)
+    assert.match(high.test.warnings[0], /минимальную сумму/)
+    card.data.passing_mode = 'none'
+    section.passing_points = '0.5335'
+    for (const required of [true, false]) {
+        card.data.require_all_sections = required
+        const { test, sections } = getTestSummary(card, questions)
+        assert.equal(test.ready, false)
+        assert.match(sections[0].warnings[0], /минимальную сумму/)
+    }
+    section.passing_points = ''
+    const empty = getTestSummary(card, questions)
+    assert.match(empty.sections[0].warnings[0], /Не задан проходной балл раздела/)
+    section.passing_points = '0'
+    assert.equal(getTestSummary(card, questions).test.ready, true)
+    section.passing_points = ','
+    assert.equal(getTestSummary(card, questions).test.ready, false)
+    section.passing_points = '0.5334'
+    questions[section.items[1].question_id].default_points = 0.1
+    assert.equal(getTestSummary(card, questions).test.ready, false)
+    section.selection_count = '1'
+    card.data.passing_mode = 'points'
+    const invalid = getTestSummary(card, questions)
+    assert.equal(invalid.sections[0].warnings.length, 1)
+    assert.match(invalid.sections[0].warnings[0], /Обязательных/)
+    assert.equal(invalid.test.warnings.length, 1)
+})
+
+test('Восстановление новой карточки сохраняет ключ и строки до POST', () => {
+    const saved = newTest()
+    const { original, questions } = getTestState({ record: saved })
+    const draft = getTestDraft(saved)
+    const entries = Object.entries(draft.data)
+    entries.reverse()
+    draft.data = Object.fromEntries(entries)
+    assert.equal(isTestChanged(original, draft), false)
+    draft.data.attempts.interval_unit = 'hours'
+    draft.data.attempts.interval_seconds = ','
+    draft.data.passing_mode = 'points'
+    draft.passing_points = '12345678912345,'
+    const snapshot = { entity: 'tests', saved, draft, questions, page: 'scale' }
+
+    function Card({ dirty }) {
+        const model = useTest({})
+        assert.equal(model.saved.createKey, saved.createKey)
+        assert.equal(model.dirty, dirty)
+        assert.equal(model.page, 'scale')
+        if (dirty) {
+            assert.equal(model.card.data.attempts.interval_seconds, ',')
+            assert.equal(model.card.data.attempts.interval_unit, 'hours')
+            assert.equal(model.card.passing_points, '12345678912345,')
+        }
+        return null
+    }
+
+    for (const current of [draft, original]) {
+        const restored = { ...snapshot, draft: current }
+        const card = createElement(Card, { dirty: current === draft })
+        const value = { restored }
+        const host = createElement(CardSession.Provider, { value }, card)
+        renderToStaticMarkup(host)
+    }
+})
+
+test('Навигация учитывает режим раздела и явные настройки карты', () => {
+    const { data, sections } = newTest()
+    const parent = data.navigation
+    const local = sections[0].data.navigation
+    local.mode = 'free'
+    for (const [base, override, visible] of [
+        [null, null, true], [false, null, false], [true, false, false],
+        [false, true, true], [true, null, true]
+    ]) {
+        parent.show_question_map = base
+        local.show_question_map = override
+        const resolved = getEffectiveNavigation(parent, local)
+        assert.equal(resolved.show_question_map, visible)
+        assert.equal(resolved.mode, 'free')
+    }
+    assert.equal(parent.mode, 'sequential')
+    assert.equal(local.show_question_map, null)
 })

@@ -1,20 +1,45 @@
-import { parseTestPercent, parseTestPointUnits } from './numbers.js'
-import { getSectionSummary } from './sections.js'
+import {
+    parsePassingPointUnits,
+    parseTestPercent,
+    parseTestPointUnits
+} from './numbers.js'
+import { getPassingModes, getSectionSummary } from './sections.js'
 import { getPlacementPoints } from './structure.js'
 
-function passingPercent(row, warnings, required) {
+function getThresholdByMode(row, warnings, subject) {
+    const modes = getPassingModes()
+    const passingMode = row.data.passing_mode
+    const threshold = { passingMode, passing: null, passingPoints: null }
+    if (passingMode === modes.none) {
+        return threshold
+    }
     try {
-        const percent = parseTestPercent(row.passing_percent)
-        if (required && percent === null) {
-            warnings.push('Не задан проходной балл теста')
+        if (passingMode === modes.points) {
+            threshold.passingPoints = parsePassingPointUnits(row.passing_points)
+        } else {
+            threshold.passing = parseTestPercent(row.passing_percent)
         }
-        return percent
+        if (threshold.passing === null && threshold.passingPoints === null) {
+            warnings.push('Не задан проходной балл ' + subject)
+        }
     } catch (error) {
         if (!(error instanceof RangeError)) {
             throw error
         }
         warnings.push(error.message)
-        return null
+    }
+    return threshold
+}
+
+function checkMinimum(summary) {
+    const { minimum, passingPoints, inactive, empty } = summary
+    if (inactive || empty || !minimum || passingPoints === null) {
+        return
+    }
+    if (passingPoints > minimum) {
+        const message = 'Проходной балл превышает минимальную сумму ' +
+            'баллов варианта'
+        summary.warnings.push(message)
     }
 }
 
@@ -72,7 +97,6 @@ function summarizeSection(section, questions) {
     const counts = getSectionSummary(section)
     const { warnings } = counts
     const scores = getPoints(section, questions, counts)
-    const passing = passingPercent(section, warnings, false)
     const duration = section.time_limit_minutes.trim()
     let inactive = 0
     for (const item of section.items) {
@@ -82,7 +106,10 @@ function summarizeSection(section, questions) {
             warnings.push('Неактивный вопрос «' + question.title + '»')
         }
     }
-    return { ...counts, ...scores, inactive, passing, duration }
+    const threshold = getThresholdByMode(section, warnings, 'раздела')
+    const summary = { ...counts, ...scores, ...threshold, inactive, duration }
+    checkMinimum(summary)
+    return summary
 }
 
 function add(a, b) {
@@ -91,11 +118,11 @@ function add(a, b) {
 
 export function getTestSummary(card, questions) {
     const warnings = []
-    const passing = passingPercent(card, warnings, true)
+    const threshold = getThresholdByMode(card, warnings, 'теста')
     const sections = card.sections.map(row => summarizeSection(row, questions))
     const test = {
         count: sections.length, empty: 0, total: 0, selected: 0, required: 0,
-        inactive: 0, points: 0n, minimum: 0n, maximum: 0n, passing, warnings
+        inactive: 0, points: 0n, minimum: 0n, maximum: 0n, ...threshold, warnings
     }
     if (!sections.length) {
         warnings.push('Нет разделов')
@@ -112,6 +139,7 @@ export function getTestSummary(card, questions) {
         test.minimum = add(test.minimum, section.minimum)
         test.maximum = add(test.maximum, section.maximum)
     }
+    checkMinimum(test)
     const incomplete = sections.some(section => section.warnings.length > 0)
     if (incomplete) {
         warnings.push('Проверьте предупреждения в разделах')

@@ -3,15 +3,16 @@ import { useCardSnapshot, useRestoredCard } from '../App/useCardSession.js'
 import { useCardError } from '../RecordCard/useCardError.js'
 import {
     getSectionDraft,
-    getTestDraft,
     getTestQuestions,
     getTestState,
     isTestChanged,
     newTest,
-    newTestSection
+    newTestSection,
+    restoreTestState
 } from './helpers.js'
 import {
     changeSection,
+    changeTestFields,
     getSectionRemoval,
     moveSection,
     removeSection
@@ -31,9 +32,7 @@ import { usePublication } from './usePublication.js'
 
 function initialState(id, restored) {
     if (restored) {
-        const { saved, draft, questions } = restored
-        const original = getTestDraft(saved)
-        return { saved, original, draft, questions }
+        return restoreTestState(restored)
     }
     if (id) {
         return {}
@@ -93,7 +92,7 @@ export function useTest(props) {
     function update(name, value, selected) {
         setState(previous => {
             const before = previous.draft ?? previous.original
-            const next = { ...before, [name]: value }
+            const next = changeTestFields(before, { [name]: value })
             const changed = isTestChanged(previous.original, next)
             const questions = selected
                 ? mergeTestQuestions(previous.questions, selected)
@@ -105,7 +104,8 @@ export function useTest(props) {
     }
 
     function addSection() {
-        const section = newTestSection('Новый раздел')
+        const version = saved.data.schema_version
+        const section = newTestSection('Новый раздел', version)
         const next = getSectionDraft(section)
         update('sections', [...card.sections, next])
         setPage(next.id)

@@ -1,9 +1,13 @@
 import { newAnswerId as newUUID } from '../Questions/answers.js'
 import { getGradingScaleBody } from './gradingScale.js'
-import { parseSelectionCount } from './sections.js'
+import { getPassingModes, parseSelectionCount } from './sections.js'
+import { mergeTestQuestions } from './structure.js'
 import {
     formatTestMinutes,
+    getTestNumberText,
+    parsePassingPoints,
     parseTestInteger,
+    parseTestInterval,
     parseTestJSON,
     parseTestMinutes,
     parseTestPercent,
@@ -39,9 +43,24 @@ export function formatTestPublication(record) {
     return 'Версия ' + published_version + ' от ' + day
 }
 
-export function newTestSection(name = 'Основной') {
-    const id = newUUID()
+export function getResultPolicies() {
+    return { best: 'best', last: 'last' }
+}
+
+function defaultAttempts() {
+    const policies = getResultPolicies()
     return {
+        limit: 1,
+        allow_after_pass: false,
+        interval_seconds: 0,
+        result_policy: policies.best,
+        reselect_questions: true
+    }
+}
+
+export function newTestSection(name = 'Основной', version = 2) {
+    const id = newUUID()
+    const section = {
         id,
         name,
         code: null,
@@ -52,19 +71,26 @@ export function newTestSection(name = 'Основной') {
         passing_percent: null,
         time_limit_seconds: null,
         data: {
-            schema_version: 1,
+            schema_version: version,
             instructions: '',
             navigation: { mode: null, allow_back: null, allow_skip: null }
         },
         items: []
     }
+    if (version === 2) {
+        const modes = getPassingModes()
+        section.passing_points = null
+        section.data.passing_mode = modes.none
+        section.data.navigation.show_question_map = null
+    }
+    return section
 }
 
-export function newTest() {
+export function newTest(version = 2) {
     const createKey = newUUID()
-    const main = newTestSection()
+    const main = newTestSection('Основной', version)
     const policies = getDeadlinePolicies()
-    return {
+    const record = {
         createKey,
         name: '',
         code: null,
@@ -75,7 +101,7 @@ export function newTest() {
         completion_period_days: null,
         result_validity_days: null,
         data: {
-            schema_version: 1,
+            schema_version: version,
             description: '',
             instructions: '',
             completion_message: '',
@@ -104,6 +130,14 @@ export function newTest() {
         },
         sections: [main]
     }
+    if (version === 2) {
+        const modes = getPassingModes()
+        record.passing_points = null
+        record.data.passing_mode = modes.percent
+        record.data.attempts = defaultAttempts()
+        record.data.navigation.show_question_map = null
+    }
+    return record
 }
 
 // Отдельный справочник в формате question-options. Идентификатор вопроса
@@ -119,21 +153,29 @@ export function getTestQuestions(record) {
                 type: item.question_type,
                 status: item.question_status,
                 revision: item.question_revision,
-                default_points: item.default_points
+                default_points: item.default_points,
+                default_max_answer_attempts: item.default_max_answer_attempts
             }
         }
     }
     return questions
 }
 
-function getDraftFields(row) {
+function getDraftFields(row, section = false) {
     const percent = String(row.passing_percent ?? '')
+    const points = getTestNumberText(row.passing_points)
     const minutes = formatTestMinutes(row.time_limit_seconds)
     const data = structuredClone(row.data)
+    if (data.schema_version === 1) {
+        const modes = getPassingModes()
+        data.passing_mode = section && !percent ? modes.none : modes.percent
+    }
+    data.navigation.show_question_map ??= null
     return {
         name: row.name,
         code: row.code ?? '',
         passing_percent: percent,
+        passing_points: points,
         time_limit_minutes: minutes,
         data
     }
@@ -142,15 +184,16 @@ function getDraftFields(row) {
 function getItemDraft(item) {
     const { id, question_id, is_required } = item
     const points = String(item.points ?? '')
+    const max_answer_attempts = String(item.max_answer_attempts ?? '')
     // structuredClone не поддерживает JSON.rawJSON.
     const json = JSON.stringify(item.data)
     const data = parseTestJSON(json)
-    return { id, question_id, is_required, points, data }
+    return { id, question_id, is_required, points, max_answer_attempts, data }
 }
 
 export function getSectionDraft(section) {
     const { id, selection_mode, order_mode } = section
-    const fields = getDraftFields(section)
+    const fields = getDraftFields(section, true)
     const selection_count = String(section.selection_count ?? '')
     const items = section.items.map(getItemDraft)
     return { id, ...fields, selection_mode, selection_count, order_mode, items }
@@ -159,6 +202,10 @@ export function getSectionDraft(section) {
 export function getTestDraft(record) {
     const { status, access_mode } = record
     const fields = getDraftFields(record)
+    const attempts = fields.data.attempts ?? defaultAttempts()
+    const limit = String(attempts.limit)
+    const interval_seconds = String(attempts.interval_seconds)
+    fields.data.attempts = { ...attempts, limit, interval_seconds }
     for (const boundary of fields.data.grading_scale.boundaries) {
         boundary.percent = String(boundary.percent)
     }
@@ -175,34 +222,99 @@ export function getTestDraft(record) {
     }
 }
 
-export function isTestChanged(original, card) {
-    const keys = Object.keys(original)
-    for (const key of keys) {
-        if (original[key] === card[key]) {
-            continue
-        }
-        if (key !== 'data' && key !== 'sections') {
-            return true
-        }
-        if (JSON.stringify(original[key]) !== JSON.stringify(card[key])) {
-            return true
-        }
+// JSONB может менять порядок ключей. В массивах важен каждый индекс,
+// в черновике — и незавершённые строки, включая нули и разделитель.
+function sameValue(before, after) {
+    if (before === after) {
+        return true
     }
-    return false
+    if (!before || !after ||
+        typeof before !== 'object' || typeof after !== 'object' ||
+        Array.isArray(before) !== Array.isArray(after)) {
+        return false
+    }
+    if (JSON.isRawJSON(before) || JSON.isRawJSON(after)) {
+        return JSON.isRawJSON(before) && JSON.isRawJSON(after) &&
+            before.rawJSON === after.rawJSON
+    }
+    const keys = Object.keys(before)
+    const next = Object.keys(after)
+    return keys.length === next.length && keys.every(key =>
+        Object.hasOwn(after, key) && sameValue(before[key], after[key]))
 }
 
-function getBodyFields(row, saved, prefix) {
-    const threshold = prefix + 'passing_percent'
-    const percent = parseTestPercent(row.passing_percent, threshold)
+export function isTestChanged(original, card) {
+    return !sameValue(original, card)
+}
+
+function getAttemptsBody(input) {
+    const { interval_unit, ...attempts } = input
+    const limit = parseTestInteger(input.limit, 'data.attempts.limit', true)
+    const seconds = input.interval_seconds
+    const interval_seconds = parseTestInterval(seconds, interval_unit)
+    return { ...attempts, limit, interval_seconds }
+}
+
+function needsExtendedData(row, saved) {
+    return saved?.data.schema_version === 2 || row.data.schema_version === 2 ||
+        row.data.navigation.show_question_map != null
+}
+
+function getSectionVersion(section, saved) {
+    const modes = getPassingModes()
+    const mode = section.data.passing_mode
+    // В версии 1 пустой процент раздела всегда означал отсутствие условия.
+    const missing = mode === modes.percent && !section.passing_percent.trim()
+    const extended = needsExtendedData(section, saved)
+    return extended || mode === modes.points || missing ? 2 : 1
+}
+
+function getTestVersion(card, saved, attempts, sections) {
+    const modes = getPassingModes()
+    const initial = defaultAttempts()
+    const extended = needsExtendedData(card, saved.id ? saved : null)
+    if (extended || card.data.passing_mode !== modes.percent ||
+        !sameValue(attempts, initial)) {
+        return 2
+    }
+    for (const section of sections) {
+        if (section.data.schema_version === 2 ||
+            section.items.some(item => item.max_answer_attempts !== null)) {
+            return 2
+        }
+    }
+    return 1
+}
+
+function getBodyFields(row, saved, prefix, version) {
+    const modes = getPassingModes()
+    const mode = row.data.passing_mode
+    const percent = mode === modes.percent
+        ? parseTestPercent(row.passing_percent, prefix + 'passing_percent')
+        : null
     const field = prefix + 'time_limit_seconds'
     const seconds = saved?.time_limit_seconds
     const duration = parseTestMinutes(row.time_limit_minutes, field, seconds)
-    return {
+    const navigation = { ...row.data.navigation }
+    const data = { ...row.data, schema_version: version, navigation }
+    const fields = {
         name: row.name,
         code: row.code || (saved?.code === '' ? '' : null),
         passing_percent: percent,
-        time_limit_seconds: duration
+        time_limit_seconds: duration,
+        data
     }
+    if (version === 1) {
+        delete data.passing_mode
+        delete data.attempts
+        delete navigation.show_question_map
+        return fields
+    }
+    navigation.show_question_map ??= null
+    fields.passing_points = mode === modes.points
+        ? parsePassingPoints(row.passing_points, prefix + 'passing_points')
+        : null
+    return fields
 }
 
 // В черновике порядок задаёт массив. Если состав и порядок прежние,
@@ -214,18 +326,25 @@ function getOrder(rows, saved) {
 }
 
 function getSectionBody(section, saved, index, sort_order) {
-    const { id, selection_mode, order_mode, data } = section
+    const { id, selection_mode, order_mode } = section
     const prefix = 'sections[' + index + '].'
-    const fields = getBodyFields(section, saved, prefix)
+    const version = getSectionVersion(section, saved)
+    const fields = getBodyFields(section, saved, prefix, version)
     const field = prefix + 'selection_count'
     const selection_count = parseSelectionCount(section, field)
     const order = getOrder(section.items, saved?.items)
     const items = section.items.map((item, i) => {
         const { id, question_id, is_required, data } = item
-        const path = prefix + 'items[' + i + '].points'
-        const points = parseTestPoints(item.points, path)
+        const path = prefix + 'items[' + i + '].'
+        const points = parseTestPoints(item.points, path + 'points')
+        const field = path + 'max_answer_attempts'
+        const attempts = item.max_answer_attempts
+        const max_answer_attempts = parseTestInteger(attempts, field)
         const sort_order = order[i]
-        return { id, question_id, sort_order, points, is_required, data }
+        return {
+            id, question_id, sort_order, points, max_answer_attempts,
+            is_required, data
+        }
     })
     return {
         id,
@@ -234,14 +353,37 @@ function getSectionBody(section, saved, index, sort_order) {
         selection_mode,
         selection_count,
         order_mode,
-        data,
         items
     }
 }
 
+function getSectionsBody(card, saved) {
+    const order = getOrder(card.sections, saved.sections)
+    const originals = new Map()
+    for (const section of saved.sections) {
+        originals.set(section.id, section)
+    }
+    return card.sections.map((section, index) => {
+        const original = originals.get(section.id)
+        return getSectionBody(section, original, index, order[index])
+    })
+}
+
 export function getTestBody(card, saved) {
     const { status, access_mode } = card
-    const fields = getBodyFields(card, saved, '')
+    const attempts = getAttemptsBody(card.data.attempts)
+    const sections = getSectionsBody(card, saved)
+    const version = getTestVersion(card, saved, attempts, sections)
+    const fields = getBodyFields(card, saved, '', version)
+    if (version === 2) {
+        fields.data.attempts = attempts
+    } else {
+        for (const section of sections) {
+            for (const item of section.items) {
+                delete item.max_answer_attempts
+            }
+        }
+    }
     const period = card.completion_period_days
     const term = card.result_validity_days
     const completion = parseTestInteger(period, 'completion_period_days')
@@ -256,24 +398,13 @@ export function getTestBody(card, saved) {
         throw error
     }
     const validity = parseTestInteger(term, 'result_validity_days')
-    const grading_scale = getGradingScaleBody(card.data.grading_scale)
-    const data = { ...card.data, grading_scale }
-    const order = getOrder(card.sections, saved.sections)
-    const originals = new Map()
-    for (const section of saved.sections) {
-        originals.set(section.id, section)
-    }
-    const sections = card.sections.map((section, index) => {
-        const original = originals.get(section.id)
-        return getSectionBody(section, original, index, order[index])
-    })
+    fields.data.grading_scale = getGradingScaleBody(card.data.grading_scale)
     const body = {
         ...fields,
         status,
         access_mode,
         completion_period_days: completion,
         result_validity_days: validity,
-        data,
         sections
     }
     if (saved.id) {
@@ -282,13 +413,21 @@ export function getTestBody(card, saved) {
     return body
 }
 
+// При восстановлении не пропускаем незаконченный ввод через getTestBody.
+export function restoreTestState({ saved, draft, questions }) {
+    const original = getTestDraft(saved)
+    const changed = draft && isTestChanged(original, draft)
+    return { saved, original, draft: changed ? draft : null, questions }
+}
+
 export function getTestState({ record, keepDraft }, previous) {
-    const original = getTestDraft(record)
     const current = getTestQuestions(record)
     if (keepDraft) {
         // После потерянного POST в черновике могут быть уже другие вопросы.
-        const questions = { ...previous.questions, ...current }
-        return { saved: record, original, draft: previous.card, questions }
+        const incoming = Object.values(current)
+        const questions = mergeTestQuestions(previous.questions, incoming)
+        const draft = previous.card
+        return restoreTestState({ saved: record, draft, questions })
     }
-    return { saved: record, original, draft: null, questions: current }
+    return restoreTestState({ saved: record, questions: current })
 }

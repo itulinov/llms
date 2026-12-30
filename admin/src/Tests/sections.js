@@ -4,8 +4,31 @@ export function getSelectionModes() {
     return { all: 'all', random: 'random' }
 }
 
+export function getPassingModes() {
+    return { none: 'none', percent: 'percent', points: 'points' }
+}
+
 export function getSectionName(section) {
     return section.name.trim() ? section.name : 'Без названия'
+}
+
+// Старая форма передаёт только поле процентов. Явно выбранный
+// режим из data имеет приоритет, в том числе при пустом пороге.
+export function changeTestFields(row, fields) {
+    const next = { ...row, ...fields }
+    if (fields.passing_percent === undefined || fields.data) {
+        return next
+    }
+    const modes = getPassingModes()
+    if (fields.passing_percent.trim()) {
+        next.data = { ...row.data, passing_mode: modes.percent }
+        return next
+    }
+
+    if (row.items && row.data.schema_version === 1) {
+        next.data = { ...row.data, passing_mode: modes.none }
+    }
+    return next
 }
 
 export function changeSection(sections, id, fields) {
@@ -13,7 +36,12 @@ export function changeSection(sections, id, fields) {
     const changes = fields.selection_mode === modes.all
         ? { ...fields, selection_count: '' }
         : fields
-    return sections.map(row => row.id === id ? { ...row, ...changes } : row)
+    return sections.map(row => {
+        if (row.id !== id) {
+            return row
+        }
+        return changeTestFields(row, changes)
+    })
 }
 
 export function moveSection(sections, id, offset) {
@@ -95,9 +123,12 @@ export function getSectionSummary(section) {
 }
 
 export function getEffectiveNavigation(parent, overrides) {
+    const mode = overrides.mode ?? parent.mode
+    const map = overrides.show_question_map ?? parent.show_question_map
     return {
-        mode: overrides.mode ?? parent.mode,
+        mode,
         allow_back: overrides.allow_back ?? parent.allow_back,
-        allow_skip: overrides.allow_skip ?? parent.allow_skip
+        allow_skip: overrides.allow_skip ?? parent.allow_skip,
+        show_question_map: map ?? mode === 'free'
     }
 }

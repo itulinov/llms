@@ -182,7 +182,7 @@ async function updatePublication(params, record, publication, signal) {
     // При повторе запроса опубликованная версия может быть уже не последней.
     // Ошибка дополнительного чтения не отменяет подтверждённую публикацию.
     try {
-        const latest = await readTest(record.id, signal)
+        const latest = await readTest(record.id, signal, record)
         if (latest.revision >= record.revision &&
             latest.published_version >= publication.version) {
             refreshVersion(params, record, latest, message)
@@ -224,7 +224,7 @@ export async function runRestore(params, signal) {
             problem.code !== conflicts.operation)) {
             throw problem
         }
-        const latest = await readTest(saved.id, signal)
+        const latest = await readTest(saved.id, signal, saved)
         if (latest.revision < saved.revision ||
             latest.published_version < saved.published_version) {
             throw new Error('Получена устаревшая редакция теста.')
@@ -332,7 +332,7 @@ async function handleConflict(params, record, problem, signal) {
     if (code === conflicts.revision) {
         const minimum = record.revision + 1
         const { ask } = params
-        const result = await resolveConflict(record.id, minimum, ask, signal)
+        const result = await resolveConflict(record, minimum, ask, signal)
         if (result.record && !signal.aborted) {
             params.onSaved(result, [])
         }
@@ -341,7 +341,7 @@ async function handleConflict(params, record, problem, signal) {
 
     if (code === conflicts.questions || code === conflicts.version ||
         code === conflicts.operation) {
-        const latest = await readTest(record.id, signal)
+        const latest = await readTest(record.id, signal, record)
         if (latest.revision > record.revision) {
             const prompt = getReloadPrompt()
             const accepted = await params.ask(prompt)

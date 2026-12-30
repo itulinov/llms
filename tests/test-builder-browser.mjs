@@ -414,7 +414,8 @@ async function checkDisplay(browser) {
     assert.equal(body.time_limit_seconds, 90)
     assert.equal(body.data.deadline_policy, 'require_full_time')
     assert.deepEqual(body.data.navigation, {
-        mode: 'free', allow_back: false, allow_skip: false
+        mode: 'free', allow_back: false, allow_skip: false,
+        show_question_map: null
     })
     assert.deepEqual(body.data.display, {
         show_section_name: false, show_question_number: false,
@@ -851,10 +852,10 @@ async function checkSectionNavigation(browser) {
     await card.waitFor({ state: 'hidden' })
     const [main, second] = writes[0].body.sections
     assert.deepEqual(main.data.navigation, {
-        mode: null, allow_back: null, allow_skip: null
+        mode: null, allow_back: null, allow_skip: null, show_question_map: null
     })
     assert.deepEqual(second.data.navigation, {
-        mode: null, allow_back: false, allow_skip: true
+        mode: null, allow_back: false, allow_skip: true, show_question_map: null
     })
     await row(page, title).dblclick()
     await button(card, 'Основной').click()
@@ -869,7 +870,8 @@ async function checkSectionNavigation(browser) {
     await finish.click()
     await card.waitFor({ state: 'hidden' })
     assert.deepEqual(writes[1].body.sections[1].data.navigation, {
-        mode: 'sequential', allow_back: null, allow_skip: null
+        mode: 'sequential', allow_back: null, allow_skip: null,
+        show_question_map: null
     })
     assert.deepEqual(errors, [])
     await page.close()
