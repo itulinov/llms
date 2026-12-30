@@ -606,9 +606,14 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
   Начальные значения — `draft`, `assigned` и раздел «Основной». В PUT передавай
   все редактируемые поля с ожидаемой `revision`, без вычисляемых сведений.
 
-Используй `parseTestData`, `parseTestSectionData` и `parseTestQuestionData`
-для JSONB версии 1. Минимальный документ содержит только `schema_version`.
-Сохраняй дополнительные параметры размещения. Не перезаписывай повреждённые
+Для теста и раздела `parseTestData` и `parseTestSectionData` принимают JSONB
+версий 1 и 2. В версии 1 достаточно `schema_version`. В версии 2 обязателен
+`passing_mode`, пропущенные настройки `attempts` получают начальные значения.
+В `navigation.show_question_map` значение `null` у теста означает автоматический
+выбор, у раздела — наследование. Раздел версии 2 или заданный лимит
+`max_answer_attempts` требуют теста версии 2. Для `test_questions.data`
+используй `parseTestQuestionData` только с версией 1. Сохраняй дополнительные
+параметры размещения как `json.RawMessage`. Не перезаписывай повреждённые
 документы или неизвестную версию. `validateTestInput` проверяет обязательные
 условия записи. `publicationWarnings` и `v_tests.can_publish` отражают готовность
 отдельно от `status` и последней публикации. Незавершённый `active` можно сохранить.

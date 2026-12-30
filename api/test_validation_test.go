@@ -68,6 +68,9 @@ func TestBuilderInput(t *testing.T) {
 	if !reflect.DeepEqual(in, again) {
 		t.Fatalf("изменились пустые поля: %s", builderJSON(t, again))
 	}
+	if again.passingMode() != "percent" || again.Sections[0].passingMode() != "none" {
+		t.Fatal("пустой процент в версии 1 оставляет общий порог незаполненным и отключает порог раздела")
+	}
 }
 
 func TestBuilderInputTypes(t *testing.T) {
@@ -102,7 +105,7 @@ func TestBuilderInputTypes(t *testing.T) {
 	}
 	for i, field := range []string{"data", "sections[0].data", builderFirstItem + "data"} {
 		parts := strings.Split(builderInputJSON, `"schema_version":1`)
-		raw := strings.Join(parts[:i+1], `"schema_version":1`) + `"schema_version":2` +
+		raw := strings.Join(parts[:i+1], `"schema_version":1`) + `"schema_version":3` +
 			strings.Join(parts[i+1:], `"schema_version":1`)
 		in, problem := validateTestInput(readTestRoot([]byte(raw)), false)
 		checkTestProblem(t, problem, "test_unsupported_schema_version", field+".schema_version")
@@ -556,4 +559,112 @@ func TestBuilderPostgresReadiness(t *testing.T) {
 			t.Fatalf("после %s получено %s, предупреждения %v", step.sql, builderJSON(t, card), warnings)
 		}
 	}
+}
+
+func builderV2Input(rootMode, sectionMode string) string {
+	raw := builderInputJSON
+	for _, mode := range []string{rootMode, sectionMode} {
+		raw = strings.Replace(raw, minimalTestDocument, `{"schema_version":2,"passing_mode":"`+mode+`"}`, 1)
+	}
+	return raw
+}
+
+func TestBuilderV2Thresholds(t *testing.T) {
+	for _, tc := range []struct{ mode, percent, points, field string }{
+		{"none", "null", "null", ""},
+		{"none", "0", "null", "passing_percent"},
+		{"none", "null", "0", "passing_points"},
+		{"percent", "null", "null", ""},
+		{"percent", "0", "null", ""},
+		{"percent", "100.00", "null", ""},
+		{"percent", "100.01", "null", "passing_percent"},
+		{"percent", "0.001", "null", "passing_percent"},
+		{"percent", "0", "1", "passing_points"},
+		{"percent", "null", "1", "passing_points"},
+		{"points", "null", "null", ""},
+		{"points", "0", "null", "passing_percent"},
+		{"points", "1", "1", "passing_percent"},
+		{"points", "null", "0", ""},
+		{"points", "null", "0.0001", ""},
+		{"points", "null", "99999999999999.9999", ""},
+		{"points", "null", "999999999999999999e-4", ""},
+		{"points", "null", "100000000000000", "passing_points"},
+		{"points", "null", "-0.0001", "passing_points"},
+		{"points", "null", "1.00000", "passing_points"},
+		{"points", "null", "1e-5", "passing_points"},
+		{"points", "null", "1e2147483647", "passing_points"},
+		{"points", "null", `"1"`, "passing_points"},
+		{"points", "null", "false", "passing_points"},
+	} {
+		t.Run(tc.mode+"/"+tc.percent+"/"+tc.points, func(t *testing.T) {
+			for _, section := range []bool{false, true} {
+				raw := builderV2Input(tc.mode, "percent")
+				original, field := `"passing_percent":0`, tc.field
+				if section {
+					raw = builderV2Input("percent", tc.mode)
+					original = `"passing_percent":65.25`
+					if field != "" {
+						field = "sections[0]." + field
+					}
+				}
+				raw = strings.Replace(raw, original, `"passing_percent":`+tc.percent+`,"passing_points":`+tc.points, 1)
+				in := checkBuilderInput(t, []byte(raw), field)
+				if in == nil {
+					continue
+				}
+				mode, percent, points := in.passingMode(), in.PassingPercent, in.PassingPoints
+				if section {
+					s := &in.Sections[0]
+					mode, percent, points = s.passingMode(), s.PassingPercent, s.PassingPoints
+				}
+				if mode != tc.mode {
+					t.Fatalf("режим %s, ожидался %s", mode, tc.mode)
+				}
+				checkBuilderJSON(t, percent, tc.percent)
+				checkBuilderJSON(t, points, tc.points)
+				saved := builderJSON(t, in)
+				if got := checkBuilderInput(t, saved, ""); !reflect.DeepEqual(in, got) {
+					t.Fatalf("изменились настройки после чтения: %s", saved)
+				}
+			}
+		})
+	}
+}
+
+func TestBuilderV2PlacementLimits(t *testing.T) {
+	// Раздел первой версии может содержать индивидуальный лимит в тесте второй версии.
+	raw := strings.Replace(builderInputJSON, minimalTestDocument, `{"schema_version":2,"passing_mode":"percent"}`, 1)
+	const field = builderFirstItem + "max_answer_attempts"
+	for _, tc := range []struct{ value, field string }{
+		{"null", ""}, {"1", ""}, {"2147483647", ""},
+		{"0", field}, {"-1", field}, {"2147483648", field}, {"1.5", field}, {`"2"`, field}, {"false", field},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			body := strings.Replace(raw, `"points":1.25`, `"max_answer_attempts":`+tc.value, 1)
+			in := checkBuilderInput(t, []byte(body), tc.field)
+			if in == nil {
+				return
+			}
+			again := checkBuilderInput(t, builderJSON(t, in), "")
+			item := again.Sections[0].Items[0]
+			checkBuilderJSON(t, item.MaxAnswerAttempts, tc.value)
+			checkBuilderJSON(t, item.Data, `{"schema_version":1,"extra":[12345678901234567]}`)
+		})
+	}
+}
+
+func TestBuilderVersionCombinations(t *testing.T) {
+	for _, tc := range []struct{ from, to, field string }{
+		{`"passing_percent":0`, `"passing_points":0`, "passing_points"},
+		{`"passing_percent":65.25`, `"passing_points":1`, "sections[0].passing_points"},
+		{`"time_limit_seconds":30,"data":{"schema_version":1}`, `"data":{"schema_version":2,"passing_mode":"percent"}`, "sections[0].data.schema_version"},
+		{`"points":1.25`, `"max_answer_attempts":1`, builderFirstItem + "max_answer_attempts"},
+		{`"points":1.25`, `"max_answer_attempts":null`, ""},
+		{`"passing_percent":0`, `"passing_points":null`, ""},
+	} {
+		raw := strings.Replace(builderInputJSON, tc.from, tc.to, 1)
+		checkBuilderInput(t, []byte(raw), tc.field)
+	}
+	_, problem := parseTestQuestionData([]byte(`{"schema_version":2,"extra":1}`), "data")
+	checkTestProblem(t, problem, "test_unsupported_schema_version", "data.schema_version")
 }

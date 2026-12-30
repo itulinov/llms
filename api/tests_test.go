@@ -183,15 +183,27 @@ func TestBuilderHTTPCreate(t *testing.T) {
 		{`{"name":" "}`, "name"}, {`{"name":"Т","status":""}`, "status"},
 		{`{"name":"Т","access_mode":null}`, "access_mode"}, {`{"name":"Т","data":null}`, "data"},
 		{`{"name":"Т","sections":null}`, "sections"}, {`{"name":"Т","revision":1}`, "revision"},
+		{`{"name":"Т","data":{"schema_version":2}}`, "data.passing_mode"},
+		{`{"name":"Т","data":{"schema_version":2,"passing_mode":"none","attempts":{"limit":0}}}`, "data.attempts.limit"},
+		{`{"name":"Т","data":{"schema_version":2,"passing_mode":"percent"},"passing_points":0}`, "passing_points"},
 		{strings.Replace(builderInputJSON, `"points":1.25`, `"points":0`, 1), builderFirstItem + "points"},
 	} {
 		checkQuestionHTTPError(t, post(tc.body), 400, "test_validation_failed", tc.field)
 	}
-	checkQuestionHTTPError(t, post(`{"name":"Т","data":{"schema_version":2}}`), 400,
+	checkQuestionHTTPError(t, post(`{"name":"Т","data":{"schema_version":3}}`), 400,
 		"test_unsupported_schema_version", "data.schema_version")
 	if store.created != nil {
 		t.Fatal("некорректный запрос передан в хранилище")
 	}
+
+	const extended = `{"name":"Т","passing_points":99999999999999.9999,
+		"data":{"schema_version":2,"passing_mode":"points","attempts":{"limit":3},"navigation":{"show_question_map":false}}}`
+	v2 := questionResult[testCard](t, post(extended), 201)
+	if store.created == nil || !reflect.DeepEqual(v2.testInput, *store.created) || v2.passingMode() != "points" ||
+		v2.Data.attemptSettings().Limit != 3 || v2.Data.Navigation.ShowQuestionMap == nil || *v2.Data.Navigation.ShowQuestionMap {
+		t.Fatalf("изменились настройки версии 2: %s", builderJSON(t, v2))
+	}
+	checkBuilderJSON(t, v2.PassingPoints, "99999999999999.9999")
 
 	w := post(builderInputJSON, strings.ToUpper(answerID1))
 	card := questionResult[testCard](t, w, 201)
@@ -237,6 +249,7 @@ func TestBuilderHTTPUpdate(t *testing.T) {
 	body := `{"revision":9007199254740993,` + builderInputJSON[1:]
 	for _, tc := range []struct{ from, to, field string }{
 		{`"points":1.25`, `"points":0`, builderFirstItem + "points"},
+		{`"points":1.25`, `"max_answer_attempts":2`, builderFirstItem + "max_answer_attempts"},
 		{`"points":1.25`, `"question_revision":9`, builderFirstItem + "question_revision"},
 		{`"code":"Т-01"`, `"can_publish":true`, "can_publish"},
 		{`"status":"active"`, `"status":"old"`, "status"},

@@ -17,6 +17,7 @@ type testInput struct {
 	Status               string        `json:"status"`
 	AccessMode           string        `json:"access_mode"`
 	PassingPercent       *testNumber   `json:"passing_percent"`
+	PassingPoints        *testNumber   `json:"passing_points,omitempty"`
 	TimeLimitSeconds     *int          `json:"time_limit_seconds"`
 	CompletionPeriodDays *int          `json:"completion_period_days"`
 	ResultValidityDays   *int          `json:"result_validity_days"`
@@ -54,6 +55,7 @@ type testSection struct {
 	SelectionCount   *int            `json:"selection_count"`
 	OrderMode        string          `json:"order_mode"`
 	PassingPercent   *testNumber     `json:"passing_percent"`
+	PassingPoints    *testNumber     `json:"passing_points,omitempty"`
 	TimeLimitSeconds *int            `json:"time_limit_seconds"`
 	Data             testSectionData `json:"data"`
 	Items            []testItem      `json:"items"`
@@ -69,12 +71,13 @@ func (s testSection) selectedCount() int {
 }
 
 type testItem struct {
-	ID         string           `json:"id"`
-	QuestionID string           `json:"question_id"`
-	SortOrder  int              `json:"sort_order"`
-	Points     *testNumber      `json:"points"`
-	IsRequired bool             `json:"is_required"`
-	Data       testQuestionData `json:"data"`
+	ID                string           `json:"id"`
+	QuestionID        string           `json:"question_id"`
+	SortOrder         int              `json:"sort_order"`
+	Points            *testNumber      `json:"points"`
+	MaxAnswerAttempts *int             `json:"max_answer_attempts,omitempty"`
+	IsRequired        bool             `json:"is_required"`
+	Data              testQuestionData `json:"data"`
 	*TestQuestionInfo
 }
 
@@ -109,6 +112,8 @@ func (n testNumber) MarshalJSON() ([]byte, error) {
 
 type testData struct {
 	SchemaVersion      int              `json:"schema_version"`
+	PassingMode        string           `json:"passing_mode,omitempty"`
+	Attempts           *testAttempts    `json:"attempts,omitempty"`
 	Description        string           `json:"description"`
 	Instructions       string           `json:"instructions"`
 	CompletionMessage  string           `json:"completion_message"`
@@ -120,10 +125,27 @@ type testData struct {
 	GradingScale       testGradingScale `json:"grading_scale"`
 }
 
+type testAttempts struct {
+	Limit             int    `json:"limit"`
+	AllowAfterPass    bool   `json:"allow_after_pass"`
+	IntervalSeconds   int    `json:"interval_seconds"`
+	ResultPolicy      string `json:"result_policy"`
+	ReselectQuestions bool   `json:"reselect_questions"`
+}
+
+// У версии 1 действуют начальные правила без добавления полей в документ.
+func (data testData) attemptSettings() testAttempts {
+	if data.Attempts != nil {
+		return *data.Attempts
+	}
+	return testAttempts{Limit: 1, ResultPolicy: "best", ReselectQuestions: true}
+}
+
 type testNavigation struct {
-	Mode      string `json:"mode"`
-	AllowBack bool   `json:"allow_back"`
-	AllowSkip bool   `json:"allow_skip"`
+	Mode            string `json:"mode"`
+	AllowBack       bool   `json:"allow_back"`
+	AllowSkip       bool   `json:"allow_skip"`
+	ShowQuestionMap *bool  `json:"show_question_map,omitempty"` // nil — автоматически по режиму навигации
 }
 
 type testDisplay struct {
@@ -160,15 +182,17 @@ func testBoundaryPath(index int) string {
 
 type testSectionData struct {
 	SchemaVersion int                     `json:"schema_version"`
+	PassingMode   string                  `json:"passing_mode,omitempty"`
 	Instructions  string                  `json:"instructions"`
 	Navigation    testNavigationOverrides `json:"navigation"`
 }
 
 // nil означает наследование. Явный false не заменяем настройкой теста.
 type testNavigationOverrides struct {
-	Mode      *string `json:"mode"`
-	AllowBack *bool   `json:"allow_back"`
-	AllowSkip *bool   `json:"allow_skip"`
+	Mode            *string `json:"mode"`
+	AllowBack       *bool   `json:"allow_back"`
+	AllowSkip       *bool   `json:"allow_skip"`
+	ShowQuestionMap *bool   `json:"show_question_map,omitempty"`
 }
 
 // Дополнительные параметры размещения не интерпретируем. Храним исходные
@@ -188,23 +212,23 @@ func defaultTestData() testData {
 
 // Используем тот же строгий разбор полей, что и в банке вопросов. Проверяем
 // версию до остальных полей, чтобы не трактовать новый формат как версию 1.
-func readTestDocument(raw json.RawMessage, path string) (*questionObject, *testError) {
+func readTestDocument(raw json.RawMessage, path string, maxVersion int) (*questionObject, int, *testError) {
 	if !utf8.Valid(raw) || !json.Valid(raw) {
-		return nil, invalidTestField(path, "Некорректный документ JSON")
+		return nil, 0, invalidTestField(path, "Некорректный документ JSON")
 	}
 	o := readQuestionObject(raw, path)
 	var version int
 	o.read("schema_version", &version)
 	if o.problem != nil {
-		return nil, invalidTestField(o.problem.Field, o.problem.Message)
+		return nil, 0, invalidTestField(o.problem.Field, o.problem.Message)
 	}
-	if version != 1 {
-		return nil, &testError{
+	if version < 1 || version > maxVersion {
+		return nil, 0, &testError{
 			Code: "test_unsupported_schema_version", Field: path + ".schema_version",
-			Message: "Поддерживается только версия 1 документа",
+			Message: "Версия документа конструктора не поддерживается",
 		}
 	}
-	return o, nil
+	return o, version, nil
 }
 
 func finishTestObject(o *questionObject) *testError {
@@ -217,13 +241,33 @@ func finishTestObject(o *questionObject) *testError {
 	return nil
 }
 
+func (data *testData) readAttempts(raw json.RawMessage) *testError {
+	settings := data.attemptSettings()
+	a := readQuestionObject(raw, "data.attempts")
+	a.read("limit", &settings.Limit)
+	a.read("allow_after_pass", &settings.AllowAfterPass)
+	a.read("interval_seconds", &settings.IntervalSeconds)
+	a.read("result_policy", &settings.ResultPolicy)
+	a.read("reselect_questions", &settings.ReselectQuestions)
+	if problem := finishTestObject(a); problem != nil {
+		return problem
+	}
+	data.Attempts = &settings
+	return nil
+}
+
 func parseTestData(raw json.RawMessage) (*testData, *testError) {
-	root, problem := readTestDocument(raw, "data")
+	root, version, problem := readTestDocument(raw, "data", 2)
 	if problem != nil {
 		return nil, problem
 	}
 	data := defaultTestData()
-	var navigation, display, results, scale json.RawMessage
+	data.SchemaVersion = version
+	var attempts, navigation, display, results, scale json.RawMessage
+	if version == 2 {
+		root.readRequired("passing_mode", &data.PassingMode)
+		root.read("attempts", &attempts)
+	}
 	root.read("description", &data.Description)
 	root.read("instructions", &data.Instructions)
 	root.read("completion_message", &data.CompletionMessage)
@@ -241,6 +285,12 @@ func parseTestData(raw json.RawMessage) (*testData, *testError) {
 	n.read("mode", &data.Navigation.Mode)
 	n.read("allow_back", &data.Navigation.AllowBack)
 	n.read("allow_skip", &data.Navigation.AllowSkip)
+	if version == 2 {
+		readTestNullable(n, "show_question_map", &data.Navigation.ShowQuestionMap)
+		if problem := data.readAttempts(attempts); problem != nil {
+			return nil, problem
+		}
+	}
 	d := readQuestionObject(display, "data.display")
 	d.read("show_section_name", &data.Display.ShowSectionName)
 	d.read("show_question_number", &data.Display.ShowQuestionNumber)
@@ -279,11 +329,14 @@ func parseTestData(raw json.RawMessage) (*testData, *testError) {
 }
 
 func parseTestSectionData(raw json.RawMessage, path string) (*testSectionData, *testError) {
-	root, problem := readTestDocument(raw, path)
+	root, version, problem := readTestDocument(raw, path, 2)
 	if problem != nil {
 		return nil, problem
 	}
-	data := testSectionData{SchemaVersion: 1}
+	data := testSectionData{SchemaVersion: version}
+	if version == 2 {
+		root.readRequired("passing_mode", &data.PassingMode)
+	}
 	var navigation json.RawMessage
 	root.read("instructions", &data.Instructions)
 	root.read("navigation", &navigation)
@@ -294,11 +347,17 @@ func parseTestSectionData(raw json.RawMessage, path string) (*testSectionData, *
 	readTestNullable(n, "mode", &data.Navigation.Mode)
 	readTestNullable(n, "allow_back", &data.Navigation.AllowBack)
 	readTestNullable(n, "allow_skip", &data.Navigation.AllowSkip)
+	if version == 2 {
+		readTestNullable(n, "show_question_map", &data.Navigation.ShowQuestionMap)
+	}
 	if problem := finishTestObject(n); problem != nil {
 		return nil, problem
 	}
 	if mode := data.Navigation.Mode; mode != nil && !validTestNavigation(*mode) {
 		return nil, invalidTestField(n.field("mode"), "Неизвестный режим навигации")
+	}
+	if version == 2 && !validTestPassingMode(data.PassingMode) {
+		return nil, invalidTestField(root.field("passing_mode"), "Неизвестный режим проходного балла")
 	}
 	return &data, nil
 }
@@ -312,38 +371,69 @@ func readTestNullable[T any](o *questionObject, key string, target **T) {
 	o.read(key, target)
 }
 
+const testParameterNullChar = "Нулевой символ в параметрах размещения недопустим"
+
 func parseTestQuestionData(raw json.RawMessage, path string) (testQuestionData, *testError) {
-	root, problem := readTestDocument(raw, path)
+	root, _, problem := readTestDocument(raw, path, 1)
 	if problem != nil {
 		return nil, problem
 	}
-	// В дополнительных полях тоже нельзя сохранять нулевой символ в JSONB.
 	for key, value := range root.fields {
-		if strings.ContainsRune(key, 0) || hasTestJSONNullChar(value) {
-			return nil, invalidTestField(path, "Нулевой символ в параметрах размещения недопустим")
+		if strings.ContainsRune(key, 0) {
+			return nil, invalidTestField(path, testParameterNullChar)
+		}
+		if !bytes.Contains(value, []byte("{")) && !bytes.Contains(value, []byte(`\u0000`)) {
+			continue
+		}
+		d := json.NewDecoder(bytes.NewReader(value))
+		d.UseNumber()
+		if problem := checkTestParameter(d, path); problem != nil {
+			return nil, problem
 		}
 	}
 	root.fields["schema_version"] = json.RawMessage("1")
 	return root.fields, nil
 }
 
-// Строка с буквальным текстом \\u0000 допустима. Проверяем декодированные
-// строки, в том числе ключи вложенных объектов, не преобразуя числа в float64.
-func hasTestJSONNullChar(raw json.RawMessage) bool {
-	if !bytes.Contains(raw, []byte(`\u0000`)) {
-		return false
+// JSONB оставляет только последнее значение повторяющегося ключа. Проверяем
+// вложенные объекты за один проход, сохраняя исходный RawMessage для записи.
+func checkTestParameter(d *json.Decoder, path string) *testError {
+	token, err := d.Token()
+	if err != nil {
+		return invalidTestField(path, "Некорректный параметр размещения")
 	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	for {
-		token, err := d.Token()
+	switch token {
+	case json.Delim('{'), json.Delim('['):
+		keys := make(map[string]bool)
+		for d.More() {
+			if token == json.Delim('{') {
+				name, err := d.Token()
+				key, ok := name.(string)
+				if err != nil || !ok {
+					return invalidTestField(path, "Некорректный ключ параметра размещения")
+				}
+				if strings.ContainsRune(key, 0) {
+					return invalidTestField(path, testParameterNullChar)
+				}
+				if keys[key] {
+					return invalidTestField(path, "Ключ параметра размещения указан несколько раз")
+				}
+				keys[key] = true
+			}
+			if problem := checkTestParameter(d, path); problem != nil {
+				return problem
+			}
+		}
+		_, err = d.Token()
 		if err != nil {
-			return false
+			return invalidTestField(path, "Некорректный параметр размещения")
 		}
+	default:
 		if text, ok := token.(string); ok && strings.ContainsRune(text, 0) {
-			return true
+			return invalidTestField(path, testParameterNullChar)
 		}
 	}
+	return nil
 }
 
 // В PUT сначала извлекаем revision, а остальные поля разбираем после
@@ -370,6 +460,7 @@ func parseTestInput(root *questionObject, creating bool) (*testInput, *testError
 	root.read("status", &in.Status)
 	root.read("access_mode", &in.AccessMode)
 	readTestNullable(root, "passing_percent", &in.PassingPercent)
+	readTestNullable(root, "passing_points", &in.PassingPoints)
 	root.read("time_limit_seconds", &in.TimeLimitSeconds)
 	root.read("completion_period_days", &in.CompletionPeriodDays)
 	root.read("result_validity_days", &in.ResultValidityDays)
@@ -408,6 +499,7 @@ func readTestSection(raw json.RawMessage, path string, section *testSection) *te
 	o.read("selection_count", &section.SelectionCount)
 	o.read("order_mode", &section.OrderMode)
 	readTestNullable(o, "passing_percent", &section.PassingPercent)
+	readTestNullable(o, "passing_points", &section.PassingPoints)
 	o.read("time_limit_seconds", &section.TimeLimitSeconds)
 	o.readRequired("data", &data)
 	o.read("items", &items)
@@ -435,6 +527,7 @@ func readTestItem(raw json.RawMessage, path string, item *testItem) *testError {
 	o.read("question_id", &item.QuestionID)
 	o.read("sort_order", &item.SortOrder)
 	readTestNullable(o, "points", &item.Points)
+	o.read("max_answer_attempts", &item.MaxAnswerAttempts)
 	o.read("is_required", &item.IsRequired)
 	o.readRequired("data", &data)
 	if problem := finishTestObject(o); problem != nil {
