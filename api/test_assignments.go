@@ -1,0 +1,97 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+)
+
+func registerTestAssignments(mux *http.ServeMux, auth *authService, store pgAssignmentStore) {
+	handle := func(pattern string, h http.HandlerFunc) {
+		mux.Handle(pattern, auth.RequireAuth(RequireRole("admin", h)))
+	}
+	handle("GET "+testAssignmentsPath+"/test-options", func(w http.ResponseWriter, r *http.Request) {
+		q, limit, offset, problem := questionListParams(r)
+		if problem != nil {
+			writeAssignmentError(w, invalidAssignmentField(problem.Field, problem.Message))
+			return
+		}
+		page, err := store.testOptions(r.Context(), q, limit, offset)
+		if err != nil {
+			writeAssignmentError(w, err)
+			return
+		}
+		reply(w, http.StatusOK, page)
+	})
+	handle("POST "+testAssignmentsPath, store.createAssignment)
+	handle("POST "+testAssignmentsPath+"/{id}/reassign", store.createAssignment)
+}
+
+func (s pgAssignmentStore) createAssignment(w http.ResponseWriter, r *http.Request) {
+	var input assignmentInput = &assignmentCreateInput{}
+	var previousID string
+	if id := r.PathValue("id"); id != "" {
+		var problem *assignmentError
+		previousID, problem = assignmentUUID("id", id)
+		if problem != nil {
+			writeAssignmentError(w, problem)
+			return
+		}
+		input = &assignmentReassignInput{}
+	}
+	key, problem := readAssignmentRequest(r, input)
+	if problem != nil {
+		writeAssignmentError(w, problem)
+		return
+	}
+	result, err := s.create(r.Context(), key, previousID, input)
+	if err != nil {
+		writeAssignmentError(w, err)
+		return
+	}
+	reply(w, http.StatusCreated, result)
+}
+
+// Сначала выбираем последнюю публикацию и только затем применяем поиск.
+// Правки конструктора не меняют название и код выпущенной версии.
+const assignmentTestOptionsSQL = `SELECT p.* FROM tests t
+	CROSS JOIN LATERAL (
+		SELECT ` + publicationColumns + `, data FROM test_versions
+		WHERE test_id=t.id ORDER BY version DESC LIMIT 1
+	) p
+	WHERE t.status='active' AND ($1='' OR t.name ILIKE $1 OR t.code ILIKE $1
+		OR p.data #>> '{test,name}' ILIKE $1 OR p.data #>> '{test,code}' ILIKE $1)
+	ORDER BY lower(p.data #>> '{test,name}'), t.id`
+
+func (s pgAssignmentStore) testOptions(ctx context.Context, q string, limit, offset int) (testPage[assignmentTestOption], error) {
+	page := testPage[assignmentTestOption]{Items: make([]assignmentTestOption, 0, limit)}
+	rows, err := s.pool.Query(ctx, assignmentTestOptionsSQL, questionSearchPattern(q))
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+	// Проверка снимка выполняется в Go. Считаем total и границы страницы
+	// только по пригодным публикациям, не накапливая их документы в памяти.
+	for rows.Next() {
+		var v testPublication
+		var raw json.RawMessage
+		if err := rows.Scan(append(v.targets(), &raw)...); err != nil {
+			return page, err
+		}
+		snapshot, problem := v.readSnapshot(raw)
+		if problem != nil || !supportedAttemptSnapshot(snapshot) {
+			continue
+		}
+		page.Total++
+		if page.Total <= int64(offset) || len(page.Items) == limit {
+			continue
+		}
+		page.Items = append(page.Items, assignmentTestOption{
+			assignmentSelfOption: assignmentSelfOption{
+				TestID: v.TestID, Name: snapshot.Test.Name, PublishedVersion: v.Version, PublishedAt: v.PublishedAt,
+			},
+			Code: snapshot.Test.Code, TestVersionID: v.ID, PublishedByLogin: v.PublishedByLogin,
+		})
+	}
+	return page, rows.Err()
+}

@@ -2,7 +2,10 @@
 # Назначения тестов проверяем отдельно от прохождений и кадровых назначений.
 set -euo pipefail
 
-server=(test_assignment_data test_assignment_validation test_assignment_operation test_assignment_store)
+server=(
+    test_assignments test_assignment_create test_assignment_data test_assignment_validation
+    test_assignment_operation test_assignment_store
+)
 shared_server=(
     auth portal questions tests test_versions test_snapshot test_attempt_data
     test_attempt_store test_attempt_start test_attempt_assignment test_attempt_time
