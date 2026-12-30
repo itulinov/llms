@@ -47,7 +47,9 @@ API Portal поддерживает поиск открытых тестов и 
 | `admin/src/Tests/TestCard/Publications/` | История, просмотр и восстановление версий |
 | `admin/src/Tests/preview.js`, `testResponse.js` | Запросы, навигация, расчёт времени и проверка ответов API |
 | `admin/src/Tests/TestCard/Preview/` | Инструкции, попытки, подсказки, три таймера, результат и разбор условий |
-| `admin/src/App/useCardSession.js` | Снимки черновиков вопросов и тестов при истечении сессии |
+| `admin/src/TestAssignments/helpers.js`, `dates.js` | Черновик назначения теста, доступные действия, локальное время и тела команд |
+| `admin/src/TestAssignments/assignmentApi.js`, `assignmentResponse.js`, `useTestAssignment.js` | Запросы карточки, проверка подтверждения и редакции, повтор после обрыва |
+| `admin/src/App/useCardSession.js` | Снимки черновиков вопросов, тестов и назначений при истечении сессии |
 | `admin/src/main.jsx` | Точка входа React, StrictMode, подключение CSS |
 | `admin/src/**/*.module.css` | Стили и адаптивность компонентов админки |
 | `admin/vite.config.js` | Vite с React-плагином и proxy /api/ в localhost:8083 |
@@ -105,7 +107,7 @@ API Portal поддерживает поиск открытых тестов и 
 | `scripts/check-test-builder-coverage.sh` | Контроль покрытия конструктора отдельно для Go и JavaScript |
 | `scripts/check-test-publication-coverage.sh` | Контроль покрытия публикаций и предпросмотра для Go и JavaScript |
 | `scripts/check-test-attempt-coverage.sh` | Отдельная проверка покрытия Go для постоянных прохождений |
-| `scripts/check-test-assignment-coverage.sh` | Отдельная проверка покрытия Go для управления назначениями тестов |
+| `scripts/check-test-assignment-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для управления назначениями тестов |
 | `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из пяти модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций и предпросмотра прямо из README |
 | `tests/admin-e2e.mjs` | Общий стенд Firefox, Nginx, Go API и PostgreSQL для четырёх сквозных сценариев |
@@ -877,6 +879,12 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 и автоматической записи. При явном выходе, смене пользователя, отказе от
 правок или успешной записи снимок удаляется. Сохраняй защиту `beforeunload`.
 
+Для `test-assignments` хук `useTestAssignment` сохраняет также `conflict`
+и ожидающую операцию `pending` с исходным ключом и телом запроса. У продления
+и отмены может не быть правок полей. После входа вызови `retry()` только
+по действию пользователя. Если подтверждение уже получено, повторяется
+только GET. При конфликте редакции сохраняй черновик до явного `reload()`.
+
 ## Этап 13. Публикации и предпросмотр тестов
 
 [Пять маршрутов и примеры JSON](README.md#маршруты-публикаций-и-предпросмотра)
@@ -1219,13 +1227,13 @@ go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency
 `TestPostgresSessions/Attempts/README` повторяет `sequence` с PostgreSQL,
 выполняет запросы `sql test-attempt` с параметром `$1` и сверяет JSON.
 
-После `npm run build` в `admin/` запусти из корня пять наборов `node --test`
-для `auth`, `questions`, `test-builder`, `test-publication` и `test-preview`.
+После `npm run build` в `admin/` запусти из корня шесть наборов `node --test`
+для `auth`, `questions`, `test-builder`, `test-publication`, `test-preview` и `test-assignments`.
 Выполни `./tests/coverage.sh`, `./scripts/check-question-coverage.sh`,
 `./scripts/check-test-builder-coverage.sh`, `./scripts/check-test-publication-coverage.sh`,
 `./scripts/check-test-attempt-coverage.sh` и `./scripts/check-test-assignment-coverage.sh`.
 Порог каждого модуля — 80% Go.
-Для банка, конструктора и публикаций отдельно требуется 80% JavaScript.
+Для банка, конструктора, публикаций и назначений отдельно требуется 80% JavaScript.
 Запусти восемь наборов `*-browser.mjs` и четыре сценария
 `*-e2e.mjs` для вопросов, конструктора, публикаций и предпросмотра с Firefox,
 Nginx, Go API и временными БД без подмены запросов. Выполни `git diff --check`.

@@ -75,7 +75,7 @@ report_files() (
 
 source_files() {
     find api -maxdepth 1 -name 'test*.go' ! -name '*_test.go'
-    find admin/src/Tests -name '*.js' ! -name index.js
+    find admin/src/Tests admin/src/TestAssignments -name '*.js' ! -name index.js
 }
 
 builder=$(report_files builder)
@@ -93,12 +93,18 @@ grep -Fx 'admin/src/Tests/TestCard/Preview/Introduction/helpers.js' <<<"$publica
 # Перенос файла в другой модуль не должен оставаться незамеченным.
 attempt_files=(data variant store command start state answer finish assignment timeout upgrade)
 diff -u <(printf 'api/test_attempt_%s.go\n' "${attempt_files[@]}" | sort) <(sort <<<"$attempt")
-diff -u <(find api -maxdepth 1 -name 'test_assignment*.go' ! -name '*_test.go' | sort) <(sort <<<"$assignment")
+assignment_files() {
+    find api -maxdepth 1 -name 'test_assignment*.go' ! -name '*_test.go'
+    find admin/src/TestAssignments -name '*.js' ! -name index.js
+}
+diff -u <(assignment_files | sort) <(sort <<<"$assignment")
 
 # Общие файлы обязательны, но не могут поднять покрытие отдельного модуля.
 check_server_profile() (
     source "scripts/check-test-$1-coverage.sh"
-    (( ${#client[@]} == 0 && ${#shared_client[@]} == 0 ))
+    if [[ $1 == attempt ]]; then
+        (( ${#client[@]} == 0 && ${#shared_client[@]} == 0 ))
+    fi
     profile=$(
         echo 'mode: atomic'
         printf 'corporate-lms/api/%s.go:1.1,2.1 8 1\n' "${server[@]}"
@@ -118,3 +124,14 @@ check_server_profile() (
 )
 check_server_profile attempt "Попытки"
 check_server_profile assignment "Назначения тестов"
+
+source scripts/check-test-assignment-coverage.sh
+profile=$(
+    printf 'SF:%s\nLF:10\nLH:8\nend_of_record\n' "${client[@]}"
+    printf 'SF:%s\nLF:100\nLH:100\nend_of_record\n' "${shared_client[@]}"
+)
+check_js_coverage "Назначения тестов" - <<<"$profile" | grep -F '80.00%'
+expect_failure check_js_coverage "${profile/LH:8/LH:7}" "ниже 80% в назначениях"
+for file in "${client[@]}" "${shared_client[@]}"; do
+    expect_failure check_js_coverage "${profile/"$file"/missing.js}" "нет $file"
+done

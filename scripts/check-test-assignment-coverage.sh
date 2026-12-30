@@ -11,11 +11,18 @@ shared_server=(
     auth portal questions tests search test_versions test_snapshot test_attempt_data
     test_attempt_store test_attempt_start test_attempt_assignment test_attempt_time
 )
-client=()
-shared_client=()
+client=(
+    admin/src/TestAssignments/{helpers,dates,assignmentApi,assignmentResponse,useTestAssignment}.js
+)
+shared_client=(
+    admin/src/{structure-api,App/useCardSession,RecordCard/useCardError}.js
+    admin/src/{Questions/answers,Tests/numbers,Tests/testResponse}.js
+)
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     cd "$(dirname "$0")/.."
     source scripts/testing-coverage.sh
-    check_server_coverage "Назначения тестов"
+    check_module_coverage "Назначения тестов" tests/test-assignments.test.mjs \
+        tests/questions.test.mjs tests/test-builder.test.mjs \
+        tests/test-publication.test.mjs tests/test-preview.test.mjs
 fi

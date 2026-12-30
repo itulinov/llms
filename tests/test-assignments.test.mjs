@@ -1,0 +1,770 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+    act,
+    createElement,
+    useState
+} from '../admin/node_modules/react/index.js'
+import { createRoot } from '../admin/node_modules/react-dom/client.js'
+import {
+    CardSession,
+    useCardSession
+} from '../admin/src/App/useCardSession.js'
+import {
+    changeAssignment,
+    getAssignmentPeriod,
+    getAssignmentState,
+    getAssignmentTest,
+    getAvailableActions,
+    getBodyByAction,
+    newAssignment
+} from '../admin/src/TestAssignments/helpers.js'
+import {
+    formatAssignmentDate,
+    isAssignmentTime,
+    isEarlier,
+    parseAssignmentDate
+} from '../admin/src/TestAssignments/dates.js'
+import {
+    getAssignmentRequest,
+    readAssignment
+} from '../admin/src/TestAssignments/assignmentApi.js'
+import {
+    checkAssignmentResponse,
+    checkAssignmentWrite,
+    checkConfirmation
+} from '../admin/src/TestAssignments/assignmentResponse.js'
+import {
+    useTestAssignment
+} from '../admin/src/TestAssignments/useTestAssignment.js'
+
+const id = '10000000-0000-4000-8000-000000000001'
+const employee = '10000000-0000-4000-8000-000000000002'
+const testId = '10000000-0000-4000-8000-000000000003'
+const versionId = '10000000-0000-4000-8000-000000000004'
+const operation = '10000000-0000-4000-8000-000000000005'
+const admin = '10000000-0000-4000-8000-000000000006'
+const other = '10000000-0000-4000-8000-000000000007'
+const newer = '10000000-0000-4000-8000-000000000008'
+const now = '2026-12-31T08:15:30.123456Z'
+const due = '2027-01-08T12:00:00+03:00'
+const base = '/api/admin/test-assignments'
+const period = { available_from: null, due_at: null, time_limit_seconds: null }
+const publication = {
+    test_version_id: versionId,
+    expected_published_version: 4
+}
+const selection = {
+    ...getAssignmentTest({
+        test_id: testId, name: 'Основы', test_version_id: versionId,
+        published_version: 4, published_at: now, published_by_login: 'author'
+    }),
+    collaborator_id: employee,
+    collaborator_fullname: 'Петров Пётр'
+}
+
+function assignment(changes = {}) {
+    return {
+        id, revision: 7,
+        collaborator_id: employee, collaborator_fullname: 'Петров Пётр',
+        test_id: testId, test_name: 'Основы', test_version_id: versionId,
+        version: 4, status: 'assigned', source_type: 'manual',
+        creation_method: 'manual', creation_operation_id: operation,
+        assigned_by: admin, assigned_by_login: 'admin',
+        previous_assignment_id: null,
+        assigned_at: now, created_at: now, updated_at: now, server_time: now,
+        available_from: null, due_at: due, time_limit_seconds: 90,
+        started_at: null, finished_at: null, expires_at: null,
+        last_activity_at: null, next_attempt_at: null, effective_due_at: null,
+        attempts_started: 0, attempts_remaining: 2, attempts_limit: 2,
+        availability: 'available', can_start: true, can_continue: false,
+        can_start_next_attempt: false,
+        ...changes
+    }
+}
+
+function inProgress(changes) {
+    return assignment({
+        status: 'in_progress', availability: 'in_progress', started_at: now,
+        attempts_started: 1, attempts_remaining: 1, effective_due_at: due,
+        can_start: false, can_continue: true, ...changes
+    })
+}
+
+function confirmation(revision = 8, assignment_id = id) {
+    return { operation_id: operation, assignment_id, revision }
+}
+
+function inZone(t, zone) {
+    const previous = process.env.TZ
+    process.env.TZ = zone
+    t.after(() => {
+        if (previous === undefined) {
+            delete process.env.TZ
+        } else {
+            process.env.TZ = previous
+        }
+    })
+}
+
+test('Новая карточка отделяет выбор публикации от исходных данных', () => {
+    const state = getAssignmentState(newAssignment())
+    assert.deepEqual(getAvailableActions(), {})
+    assert.deepEqual(getAvailableActions(state.saved), { create: true })
+    assert.equal(state.original.due_at, '')
+    const chosen = changeAssignment(state, selection)
+    assert.equal(chosen.draft.version, 4)
+    assert.equal(chosen.draft.expected_published_version, 4)
+    assert.equal(chosen.draft.published_by_login, 'author')
+    assert.equal(chosen.original.test_id, null)
+    assert.equal(chosen.saved.collaborator_id, null)
+    const previous = changeAssignment(chosen, {
+        version: 2, test_version_id: other,
+        status: 'completed', time_limit_seconds: '180', revision: 400
+    })
+    assert.deepEqual(getBodyByAction('create', previous), {
+        test_id: testId, collaborator_id: employee,
+        ...publication, test_version_id: other,
+        ...period, time_limit_seconds: 180
+    })
+    const cleared = changeAssignment(chosen, getAssignmentTest(null))
+    assert.equal(cleared.draft.test_version_id, null)
+    assert.equal(cleared.draft.expected_published_version, null)
+    assert.equal(changeAssignment(cleared, state.original).draft, null)
+})
+
+test('PUT сохраняет исходную редакцию, снимает ограничения явными null', () => {
+    const record = Object.freeze(assignment({ available_from: now }))
+    const state = getAssignmentState(record)
+    const changed = changeAssignment(state, {
+        collaborator_id: other, test_id: other, test_version_id: other,
+        revision: 16, available_from: '', due_at: '', time_limit_seconds: ''
+    })
+    assert.equal(changed.draft.test_id, testId)
+    assert.equal(changed.draft.test_version_id, versionId)
+    assert.equal(changed.draft.collaborator_id, employee)
+    assert.equal(changed.original.time_limit_seconds, '90')
+    assert.equal(changed.saved.available_from, now)
+    assert.deepEqual(getBodyByAction('update', changed), {
+        revision: 7, ...period
+    })
+    assert.equal(changeAssignment(changed, state.original).draft, null)
+    assert.deepEqual(getBodyByAction('update', state), {
+        revision: 7, available_from: now, due_at: due, time_limit_seconds: 90
+    })
+})
+
+test('Состояние и время сервера определяют доступные действия', () => {
+    assert.deepEqual(getAvailableActions(assignment()), {
+        update: true, cancel: true
+    })
+    const active = getAssignmentState(inProgress())
+    assert.deepEqual(getAvailableActions(active.saved), {
+        extend: true, cancel: true
+    })
+    const elapsed = inProgress({ server_time: due })
+    const unlimited = inProgress({ due_at: null })
+    assert.equal(getAvailableActions(elapsed).extend, false)
+    assert.equal(getAvailableActions(unlimited).extend, false)
+    assert.equal(changeAssignment(active, { due_at: '' }), active)
+    assert.throws(() => getBodyByAction('update', active), /недоступна/)
+    assert.throws(() => getBodyByAction('extend', active), { field: 'due_at' })
+    assert.deepEqual(getBodyByAction('cancel', active, { reason: '  Перенос ' }),
+        { revision: 7, reason: 'Перенос' })
+    for (const status of ['completed', 'expired', 'cancelled']) {
+        const closed = getAssignmentState(assignment({ status }))
+        assert.deepEqual(getAvailableActions(closed.saved), { reassign: true })
+        assert.throws(() => getBodyByAction('cancel', closed), /недоступна/)
+        assert.deepEqual(getBodyByAction('reassign', closed, selection), {
+            revision: 7, ...publication, ...period
+        })
+    }
+})
+
+test('Проверка полей до запроса возвращает путь для useCardError', () => {
+    const state = getAssignmentState(newAssignment())
+    const bad = [
+        ['collaborator_id', null],
+        ['test_id', '1'],
+        ['test_version_id', null],
+        ['expected_published_version', 0, 'test_version_id'],
+        ['available_from', '2026-02-29T14:30'],
+        ['due_at', '2026-11-02'],
+        ['time_limit_seconds', '0'],
+        ['time_limit_seconds', '2147483648'],
+        ['time_limit_seconds', '1.5']
+    ]
+    for (const [name, value, field = name] of bad) {
+        const edited = changeAssignment(state, { ...selection, [name]: value })
+        assert.throws(() => getBodyByAction('create', edited), { field })
+    }
+    const saved = getAssignmentState(assignment())
+    assert.throws(() => getBodyByAction('cancel', saved, { reason: '  ' }),
+        { field: 'reason' })
+    const start = '2026-10-01T12:00'
+    for (const end of [start, '2026-10-01T11:59']) {
+        const card = { due_at: end, available_from: start }
+        assert.throws(() => getAssignmentPeriod(card), { field: 'due_at' })
+    }
+})
+
+test('Локальные даты, смена суток и микросекунды при повторном открытии', t => {
+    inZone(t, 'Asia/Kathmandu')
+    assert.equal(formatAssignmentDate(null), '')
+    assert.equal(parseAssignmentDate('', 'due_at', due), null)
+    assert.equal(formatAssignmentDate(now), '2026-12-31T14:00:30.123')
+    const local = '2027-01-01T01:02'
+    const timestamp = parseAssignmentDate(local, 'available_from')
+    assert.equal(timestamp, '2026-12-31T19:17:00.000Z')
+    assert.equal(formatAssignmentDate(timestamp), local)
+    assert.equal(parseAssignmentDate(local + ':59.2', 'due_at'),
+        '2026-12-31T19:17:59.200Z')
+    const next = '2026-12-31T11:15:30.123457+03:00'
+    assert.ok(isEarlier(now, next))
+    const record = assignment({ available_from: now, due_at: next })
+    const saved = getAssignmentState(record)
+    const edited = changeAssignment(saved, { time_limit_seconds: '15' })
+    assert.deepEqual(getBodyByAction('update', edited), {
+        revision: 7, available_from: now, due_at: next, time_limit_seconds: 15
+    })
+    for (const value of ['2026-02-30T01:00', '2026-01-02T24:00',
+        '0000-01-01T00:00', '0001-01-01T00:00', '12:34', local + 'Z']) {
+        const parse = () => parseAssignmentDate(value, 'due_at')
+        assert.throws(parse, { field: 'due_at' })
+    }
+})
+
+test('Переход часов не меняет повторяющийся час и запрещает пропущенный', t => {
+    inZone(t, 'America/New_York')
+    const first = '2026-11-01T01:30:00-04:00'
+    const second = '2026-11-01T01:30:00-05:00'
+    const wall = formatAssignmentDate(second)
+    assert.equal(wall, '2026-11-01T01:30')
+    assert.equal(formatAssignmentDate(first), wall)
+    assert.equal(parseAssignmentDate(wall, 'due_at', second), second)
+    assert.equal(parseAssignmentDate(wall, 'due_at', first), first)
+    assert.throws(() => parseAssignmentDate('2026-03-08T02:30', 'due_at'),
+        { field: 'due_at' })
+})
+
+test('Ответ с датой без часового пояса или невозможной датой отклоняется', () => {
+    assert.ok(isAssignmentTime(due))
+    assert.ok(isAssignmentTime(now))
+    for (const time of [null, 1, '', '2026-04-31T00:00:00Z',
+        '2026-12-31T09:30:00', '2026-12-31T09:30:00+24:00',
+        '0000-01-01T00:00:00Z', '9999-12-31T23:59:00-01:00']) {
+        assert.equal(isAssignmentTime(time), false)
+    }
+})
+
+test('Проверка карточки, подтверждения и связи с созданным назначением', () => {
+    const record = assignment()
+    checkAssignmentResponse(record, id)
+    for (const changes of [
+        { id: other }, { version: 0 }, { revision: 1.5 }, { due_at: '' },
+        { test_version_id: null }, { attempts_started: -1 }, { can_start: null },
+        { status: 'unknown' }, { assigned_by: 'admin' }, { updated_at: null },
+        { time_limit_seconds: '1' }, { creation_operation_id: 0 }
+    ]) {
+        assert.throws(() => checkAssignmentResponse(assignment(changes), id),
+            /карточку/)
+    }
+    const update = getAssignmentRequest('update', getAssignmentState(record))
+    for (const reply of [null, confirmation(7), confirmation(8, other),
+        { ...confirmation(), operation_id: '1' }]) {
+        assert.throws(() => checkConfirmation(reply, update), /подтвердить/)
+    }
+    const state = changeAssignment(getAssignmentState(newAssignment()), selection)
+    const create = getAssignmentRequest('create', state)
+    const accepted = { ...create, confirmation: confirmation(1) }
+    const assigned = assignment({ revision: 1, ...period })
+    checkAssignmentWrite(assigned, state.saved, accepted)
+    for (const changes of [
+        { test_id: other }, { test_version_id: other },
+        { collaborator_id: other }, { version: 5 },
+        { creation_operation_id: other }, { previous_assignment_id: id },
+        { due_at: due }, { time_limit_seconds: 100 }
+    ]) {
+        const wrong = { ...assigned, ...changes }
+        const check = () => checkAssignmentWrite(wrong, state.saved, accepted)
+        assert.throws(check, /не соответствует/)
+    }
+})
+
+test('Чтение отклоняет неверный UUID и отменённый запрос', async t => {
+    const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail())
+    const controller = new AbortController()
+    const invalid = readAssignment('../other', controller.signal)
+    await assert.rejects(invalid, /идентификатор/)
+    controller.abort()
+    const aborted = readAssignment(id, controller.signal)
+    await assert.rejects(aborted, { name: 'AbortError' })
+    assert.equal(fetch.mock.callCount(), 0)
+})
+
+// Подменяем только транспорт. Хуки карточки и сессии монтируются вместе,
+// чтобы проверить регистрацию снимка, эффекты, размонтирование и новый вход.
+async function openCard(t, initialId, first) {
+    const doc = new EventTarget()
+    globalThis.document = doc
+    globalThis.window = Object.assign(new EventTarget(), {
+        document: doc, HTMLIFrameElement: class {}
+    })
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true
+    const root = createRoot({
+        nodeType: 1, nodeName: 'DIV', tagName: 'DIV', ownerDocument: doc,
+        addEventListener() {}
+    })
+    t.after(async () => {
+        await act(() => root.unmount())
+        delete globalThis.IS_REACT_ACT_ENVIRONMENT
+        delete globalThis.window
+        delete globalThis.document
+    })
+    const calls = []
+    const replies = first ? [first] : []
+    t.mock.method(globalThis, 'fetch', async (path, options) => {
+        const { method, headers, body, signal } = options
+        calls.push({ path, method, headers, body, signal })
+        const reply = replies.shift()
+        if (!reply) {
+            throw new Error('Лишний запрос ' + method + ' ' + path)
+        }
+        if (reply instanceof Error) {
+            throw reply
+        }
+        return reply
+    })
+    const log = { busy: [], dirty: [], saved: 0, unauthorized: 0 }
+    const props = {
+        onBusy: value => log.busy.push(value),
+        onDirty: value => log.dirty.push(value),
+        onSaved: () => log.saved++,
+        onUnauthorized: () => log.unauthorized++
+    }
+    let model, auth
+    function Screen({ target }) {
+        model = useTestAssignment({ ...props, initialId: target })
+        return null
+    }
+    function Shell({ target }) {
+        const [user, setUser] = useState({ id: admin })
+        const session = useCardSession(user)
+        auth = (action, next) => {
+            session.onAuthChange({ action, user: next })
+            setUser(next)
+        }
+        if (!user) {
+            return null
+        }
+        const value = session.cardSession
+        const child = createElement(Screen, { key: user.id, target })
+        return createElement(CardSession.Provider, { value }, child)
+    }
+    function show(target) {
+        const shell = createElement(Shell, { target })
+        return act(() => root.render(shell))
+    }
+    await show(initialId)
+    const login = account => act(() => auth('login', { id: account }))
+    const expire = () => act(() => auth('check', null))
+    const logout = () => act(() => auth('logout', null))
+    const call = async (method, ...args) => {
+        let result
+        await act(async () => {
+            result = await model[method](...args)
+        })
+        return result
+    }
+    return {
+        card: () => model, call, calls, replies, show, expire, login, logout, log
+    }
+}
+
+function verifyWrite(request, method, path, body) {
+    assert.equal(request.method, method)
+    assert.equal(request.path, path)
+    assert.deepEqual(JSON.parse(request.body), body)
+    assert.equal(request.headers['Content-Type'], 'application/json')
+    const key = request.headers['Idempotency-Key']
+    assert.match(key, /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/)
+    return key
+}
+
+function guarded() {
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+}
+
+test('Новая карточка сохраняется один раз и переходит к PUT с новой редакцией',
+    async t => {
+        const { card, call, log, replies, calls } = await openCard(t)
+        assert.equal(calls.length, 0)
+        assert.equal(guarded(), false)
+        assert.equal(await call('retry'), false)
+        assert.equal(await call('reload'), false)
+        assert.equal(await call('save'), false)
+        assert.match(card().error, /сотрудника/)
+        assert.equal(calls.length, 0)
+        await call('change', selection)
+        assert.ok(guarded())
+        assert.equal(card().error, undefined)
+        const created = assignment({ ...period, revision: 1 })
+        const wait = Promise.withResolvers()
+        replies.push(wait.promise, Response.json(created))
+        const event = new Event('submit', { cancelable: true })
+        const save = card().save
+        await act(async () => {
+            const pending = save(event)
+            assert.equal(await save(), false)
+            wait.resolve(Response.json(confirmation(1), { status: 201 }))
+            assert.equal(await pending, true)
+        })
+        assert.ok(event.defaultPrevented)
+        assert.equal(await save(), false)
+        assert.equal(calls.length, 2)
+        const key = verifyWrite(calls[0], 'POST', base, {
+            ...period, ...publication, collaborator_id: employee, test_id: testId
+        })
+        assert.equal(calls[1].method, 'GET')
+        assert.equal(calls[1].path, base + '/' + id)
+        assert.deepEqual(card().saved, created)
+        assert.equal(card().dirty, false)
+        assert.equal(guarded(), false)
+        await call('update', 'time_limit_seconds', '30')
+        replies.push(Response.json(confirmation(2)), Response.json({
+            ...created, revision: 2, time_limit_seconds: 30
+        }))
+        assert.equal(await call('save'), true)
+        const second = verifyWrite(calls[2], 'PUT', base + '/' + id, {
+            ...period, revision: 1, time_limit_seconds: 30
+        })
+        assert.notEqual(second, key)
+        assert.equal(card().saved.revision, 2)
+        assert.equal(card().draft, null)
+        assert.equal(log.saved, 2)
+        assert.deepEqual(log.busy, [true, false, true, false, true, false])
+        assert.deepEqual(log.dirty, [false, true, false, true, false])
+    })
+
+test('Обрыв POST и истечение сессии сохраняют точный запрос до явного повтора',
+    async t => {
+        const view = await openCard(t)
+        const { card, call, calls, replies } = view
+        await call('change', selection)
+        await call('setPage', 'history')
+        replies.push(new TypeError('Нет соединения'))
+        assert.equal(await call('save'), false)
+        assert.match(card().error, /связаться/)
+        assert.equal(card().pending.action, 'create')
+        const draft = card().draft
+        await call('update', 'time_limit_seconds', '15')
+        assert.deepEqual(card().draft, draft)
+        await view.expire()
+        assert.ok(guarded())
+        await view.login(admin)
+        assert.equal(calls.length, 1)
+        assert.equal(card().page, 'history')
+        assert.deepEqual(card().draft, draft)
+        assert.equal(card().pending.key, calls[0].headers['Idempotency-Key'])
+        const created = assignment({ revision: 1, ...period })
+        replies.push(Response.json(confirmation(1)), Response.json(created))
+        assert.equal(await call('save'), true)
+        assert.equal(calls.length, 3)
+        assert.equal(calls[1].body, calls[0].body)
+        assert.deepEqual(calls[1].headers, calls[0].headers)
+        assert.equal(card().pending, undefined)
+        assert.equal(card().dirty, false)
+        await view.expire()
+        await view.login(admin)
+        assert.equal(card().saved.id, undefined)
+        assert.equal(guarded(), false)
+    })
+
+test('Конфликт редакции оставляет черновик до явной загрузки новой карточки',
+    async t => {
+        const original = assignment()
+        const view = await openCard(t, id, Response.json(original))
+        const { card, call, calls, replies, log } = view
+        await call('update', 'time_limit_seconds', '120')
+        replies.push(Response.json({
+            error: 'test_assignment_revision_conflict', field: 'revision',
+            message: 'Состояние назначения изменилось'
+        }, { status: 409 }))
+        assert.equal(await call('save'), false)
+        assert.equal(card().conflict, true)
+        assert.match(card().error, /изменилось/)
+        assert.deepEqual(card().saved, original)
+        assert.equal(card().draft.time_limit_seconds, '120')
+        assert.equal(card().pending, null)
+        assert.equal(calls.length, 2)
+        await view.expire()
+        await view.show(null)
+        await view.login(admin)
+        assert.equal(calls.length, 2)
+        assert.equal(card().saved.revision, 7)
+        assert.equal(card().conflict, true)
+        replies.push(Response.json(original))
+        await call('reload')
+        assert.match(card().error, /устаревшая/)
+        assert.equal(card().draft.time_limit_seconds, '120')
+        assert.equal(log.saved, 0)
+        const actual = inProgress({ revision: 9 })
+        replies.push(Response.json(actual))
+        await call('reload')
+        assert.deepEqual(card().saved, actual)
+        assert.ok(!card().conflict)
+        assert.equal(card().dirty, false)
+        assert.equal(log.saved, 1)
+        const methods = calls.map(row => row.method)
+        assert.deepEqual(methods, ['GET', 'PUT', 'GET', 'GET'])
+    })
+
+test('Отказ при выборе версии позволяет исправить запрос и сменить ключ',
+    async t => {
+        const { call, card, replies, calls } = await openCard(t)
+        await call('change', selection)
+        replies.push(Response.json({
+            error: 'test_assignment_version_conflict',
+            field: 'expected_published_version', message: 'Публикация изменилась'
+        }, { status: 409 }))
+        assert.equal(await call('save'), false)
+        assert.match(card().error, /Публикация/)
+        assert.equal(card().draft.test_version_id, versionId)
+        assert.ok(!card().conflict)
+        await call('change', {
+            test_version_id: newer, version: 5, expected_published_version: 5
+        })
+        const actual = assignment({ version: 5, test_version_id: newer })
+        replies.push(Response.json(confirmation(1)), Response.json(actual))
+        assert.equal(await call('save'), true)
+        assert.notEqual(calls[0].headers['Idempotency-Key'],
+            calls[1].headers['Idempotency-Key'])
+        assert.equal(card().saved.revision, 7)
+        assert.match(card().notice, /более поздняя/)
+    })
+
+test('Продление после обрыва GET повторяет только чтение подтверждённой записи',
+    async t => {
+        inZone(t, 'Europe/Moscow')
+        const view = await openCard(t, id, Response.json(inProgress()))
+        const { call, calls, card, replies, log } = view
+        const deadline = '2027-01-09T11:00'
+        const updated = '2027-01-09T08:00:00Z'
+        replies.push(Response.json(confirmation()), new TypeError('Обрыв GET'))
+        assert.equal(await call('extend', deadline), false)
+        verifyWrite(calls[1], 'POST', base + '/' + id + '/extend', {
+            revision: 7, due_at: '2027-01-09T08:00:00.000Z'
+        })
+        assert.equal(card().saved.revision, 7)
+        assert.equal(card().draft, null)
+        assert.equal(card().dirty, true)
+        assert.deepEqual(card().pending.confirmation, confirmation())
+        assert.equal(await call('reload'), false)
+        assert.equal(await call('extend', '2027-01-09T12:00'), false)
+        assert.match(card().error, /исходный запрос/)
+        assert.equal(calls.length, 3)
+        await view.expire()
+        await view.show(null)
+        await view.login(admin)
+        assert.equal(calls.length, 3)
+        assert.equal(card().pending.action, 'extend')
+        replies.push(Response.json(inProgress()))
+        assert.equal(await call('retry'), false)
+        assert.match(card().error, /устаревшая/)
+        assert.equal(log.saved, 0)
+        const record = inProgress({
+            revision: 8, due_at: updated, effective_due_at: updated
+        })
+        replies.push(Response.json(record))
+        assert.equal(await call('retry'), true)
+        assert.equal(log.saved, 1)
+        assert.deepEqual(card().saved, record)
+        assert.equal(card().dirty, false)
+        const methods = calls.map(row => row.method)
+        assert.deepEqual(methods, ['GET', 'POST', 'GET', 'GET', 'GET'])
+    })
+
+test('Отмена без черновика и повторная выдача с новой публикацией',
+    async t => {
+        const view = await openCard(t, id, Response.json(assignment()))
+        const { card, call, calls, replies } = view
+        replies.push(new Response('{', { status: 200 }))
+        assert.equal(await call('cancel', ' Причина '), false)
+        assert.equal(card().dirty, true)
+        assert.equal(card().draft, null)
+        assert.match(card().error, /прочитать ответ/)
+        const key = verifyWrite(calls[1], 'POST', base + '/' + id + '/cancel', {
+            revision: 7, reason: 'Причина'
+        })
+        const closed = assignment({
+            revision: 8, status: 'cancelled', availability: 'cancelled',
+            can_start: false, attempts_remaining: 0, finished_at: now
+        })
+        replies.push(Response.json(confirmation()), Response.json(closed))
+        assert.equal(await call('retry'), true)
+        assert.equal(calls[2].headers['Idempotency-Key'], key)
+        assert.equal(calls[2].body, calls[1].body)
+        assert.deepEqual(card().allowed, { reassign: true })
+        const version = { test_version_id: newer, expected_published_version: 5 }
+        const repeated = assignment({
+            ...period, id: other, revision: 1, previous_assignment_id: id,
+            test_version_id: newer, version: 5, time_limit_seconds: 300
+        })
+        const receipt = confirmation(1, other)
+        replies.push(Response.json(receipt), Response.json(repeated))
+        const input = { ...version, time_limit_seconds: '300', test_id: other }
+        assert.equal(await call('reassign', input), true)
+        const path = base + '/' + id + '/reassign'
+        const nextKey = verifyWrite(calls[4], 'POST', path, {
+            revision: 8, ...version, ...period, time_limit_seconds: 300
+        })
+        assert.notEqual(key, nextKey)
+        assert.equal(calls[5].path, base + '/' + other)
+        assert.deepEqual(card().saved, repeated)
+    })
+
+test('Другой администратор и явный выход не получают ожидающую операцию',
+    async t => {
+        const view = await openCard(t)
+        const { call, card, calls, replies, log } = view
+        await call('change', selection)
+        replies.push(Response.json({}, { status: 401 }))
+        assert.equal(await call('save'), false)
+        assert.equal(log.unauthorized, 1)
+        assert.ok(card().pending.key)
+        await view.expire()
+        await view.login(other)
+        assert.equal(card().dirty, false)
+        assert.equal(card().saved.collaborator_id, null)
+        assert.equal(card().pending, undefined)
+        assert.equal(guarded(), false)
+        await view.logout()
+        await view.login(admin)
+        assert.equal(card().dirty, false)
+        await call('change', selection)
+        await view.logout()
+        await view.login(admin)
+        assert.equal(card().dirty, false)
+        assert.equal(calls.length, 1)
+    })
+
+test('Смена карточки отменяет отложенные чтение, ошибку и запись', async t => {
+    const pending = Promise.withResolvers()
+    const view = await openCard(t, id, pending.promise)
+    const { show, card, calls, replies, log } = view
+    assert.equal(card().saved, undefined)
+    const actual = assignment({ id: other })
+    replies.push(Response.json(actual))
+    await show(other)
+    assert.ok(calls[0].signal.aborted)
+    await act(async () => pending.resolve(Response.json(assignment())))
+    assert.deepEqual(card().saved, actual)
+    const late = Promise.withResolvers()
+    replies.push(late.promise)
+    let request
+    await act(() => {
+        request = card().cancel('Причина')
+    })
+    assert.equal(card().busy, true)
+    replies.push(Response.json(assignment()))
+    await show(id)
+    assert.ok(calls[2].signal.aborted)
+    await act(async () => {
+        late.resolve(Response.json(confirmation(8, other)))
+        assert.equal(await request, false)
+    })
+    assert.equal(calls.length, 4)
+    assert.equal(log.saved, 0)
+    assert.equal(card().busy, false)
+    assert.deepEqual(log.busy, [true, false])
+    assert.deepEqual(card().saved, assignment())
+    replies.push(Response.json({}, { status: 403 }))
+    await show(other)
+    assert.equal(log.unauthorized, 1)
+    assert.equal(card().saved, undefined)
+    assert.match(card().error, /запрещён/)
+})
+
+test('До следующего рендера повторный вызов не создаёт новый ключ', async t => {
+    const { card, call, calls, replies } = await openCard(t)
+    await call('change', selection)
+    replies.push(new TypeError('Потеря подтверждения'))
+    const save = card().save
+    await act(async () => {
+        assert.equal(await save(), false)
+        assert.equal(await save(), false)
+    })
+    assert.equal(calls.length, 1)
+    assert.equal(card().pending.key, calls[0].headers['Idempotency-Key'])
+})
+
+test('Ошибка публикации открывает вкладку с полем выбора версии', async t => {
+    const { card, call, replies } = await openCard(t)
+    await call('change', selection)
+    await call('setPage', 'history')
+    const attributes = new Map()
+    let focused = false
+    const target = {
+        dataset: { field: 'test_version_id' },
+        closest: () => ({ dataset: { page: 'general' } }),
+        getAttribute: name => attributes.get(name) ?? null,
+        setAttribute: (name, value) => attributes.set(name, value),
+        removeAttribute: name => attributes.delete(name),
+        scrollIntoView() {},
+        focus() {
+            focused = true
+        }
+    }
+    card().form.current = {
+        querySelectorAll: () => [{ dataset: { field: 'test_id' } }, target]
+    }
+    replies.push(Response.json({
+        error: 'test_assignment_version_conflict',
+        field: 'expected_published_version', message: 'Обновите публикацию'
+    }, { status: 409 }))
+    assert.equal(await call('save'), false)
+    assert.equal(card().page, 'general')
+    assert.ok(focused)
+    assert.equal(attributes.get('aria-invalid'), 'true')
+    assert.equal(attributes.get('aria-describedby'), card().errorId)
+    await call('change', getAssignmentTest(null))
+    assert.equal(attributes.size, 0)
+    await call('change', selection)
+    replies.push(Response.json({ field: 'body' }, { status: 400 }))
+    assert.equal(await call('save'), false)
+    assert.equal(card().pending, null)
+})
+
+test('При истечении сессии во время PUT поздний ответ не меняет черновик',
+    async t => {
+        const view = await openCard(t, id, Response.json(assignment()))
+        const { card, call, calls, replies, log } = view
+        await call('update', 'time_limit_seconds', '240')
+        const delayed = Promise.withResolvers()
+        replies.push(delayed.promise)
+        let first
+        await act(() => {
+            first = card().save()
+        })
+        await view.expire()
+        await view.show(null)
+        await view.login(admin)
+        assert.equal(calls.length, 2)
+        assert.equal(card().draft.time_limit_seconds, '240')
+        assert.equal(card().saved.revision, 7)
+        const key = calls[1].headers['Idempotency-Key']
+        assert.equal(card().pending.key, key)
+        delayed.resolve(Response.json(confirmation()))
+        assert.equal(await first, false)
+        assert.equal(log.saved, 0)
+        assert.equal(calls.length, 2)
+        const updated = assignment({ revision: 8, time_limit_seconds: 240 })
+        replies.push(Response.json(confirmation()), Response.json(updated))
+        assert.equal(await call('retry'), true)
+        assert.equal(calls[2].headers['Idempotency-Key'], key)
+        assert.equal(calls[2].body, calls[1].body)
+        assert.deepEqual(card().saved, updated)
+        assert.equal(log.saved, 1)
+    })

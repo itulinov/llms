@@ -3418,7 +3418,7 @@ test "$(docker compose exec -T db psql -XAt -U lms -d postgres -c \
 )
 (cd admin && npm run build)
 node --test tests/auth.test.mjs tests/questions.test.mjs tests/test-builder.test.mjs \
-  tests/test-publication.test.mjs tests/test-preview.test.mjs
+  tests/test-publication.test.mjs tests/test-preview.test.mjs tests/test-assignments.test.mjs
 ./tests/coverage.sh
 ./scripts/check-question-coverage.sh
 ./scripts/check-test-builder-coverage.sh
@@ -3477,10 +3477,12 @@ git diff --check
 - `./scripts/check-test-assignment-coverage.sh` отдельно проверяет Go-код
   контрактов, валидации, журнала операций, выборки получателей, индивидуального,
   повторного, массового и самостоятельного назначения тестов, изменения доступности,
-  продления, отмены, чтения справочника, карточки и истории.
+  продления, отмены, чтения справочника, карточки и истории. В JavaScript
+  скрипт проверяет модель карточки, даты, запросы и обработку ответов в
+  `admin/src/TestAssignments/`, включая восстановление после обрыва.
   Все пять скриптов используют `scripts/testing-coverage.sh`.
   Для каждого модуля отдельно требуется не менее 80% операторов Go,
-  для первых трёх также 80% строк JavaScript по LCOV. Общие файлы обязательны в отчётах
+  для модулей с клиентом также 80% строк JavaScript по LCOV. Общие файлы обязательны в отчётах
   и исключены из расчёта модуля. `./tests/coverage.sh` проверяет состав
   отчётов, порог и отклонение неполных данных без подключения к БД.
 
