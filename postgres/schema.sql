@@ -661,6 +661,8 @@ CREATE TABLE tests (
     status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','active','closed','archive')),
     access_mode text NOT NULL DEFAULT 'assigned' CHECK (access_mode IN ('assigned','open')),
     passing_percent numeric(5,2) CHECK (passing_percent BETWEEN 0 AND 100),
+    passing_points numeric(18,4) CHECK (passing_points BETWEEN 0 AND 99999999999999.9999),
+    CONSTRAINT tests_passing_threshold_check CHECK (passing_percent IS NULL OR passing_points IS NULL),
     time_limit_seconds integer CHECK (time_limit_seconds > 0),
     completion_period_days integer CHECK (completion_period_days > 0),
     result_validity_days integer CHECK (result_validity_days > 0),
@@ -683,6 +685,8 @@ CREATE TABLE test_sections (
     selection_count integer,
     order_mode text NOT NULL DEFAULT 'sequential' CHECK (order_mode IN ('sequential','random')),
     passing_percent numeric(5,2) CHECK (passing_percent BETWEEN 0 AND 100),
+    passing_points numeric(18,4) CHECK (passing_points BETWEEN 0 AND 99999999999999.9999),
+    CONSTRAINT test_sections_passing_threshold_check CHECK (passing_percent IS NULL OR passing_points IS NULL),
     time_limit_seconds integer CHECK (time_limit_seconds > 0),
     data jsonb NOT NULL DEFAULT '{"schema_version":1}' CHECK (testing_document(data)),
     UNIQUE (test_id, id),
@@ -698,6 +702,7 @@ CREATE TABLE test_questions (
     question_id uuid NOT NULL REFERENCES questions(id),
     sort_order integer NOT NULL CHECK (sort_order > 0),
     points numeric(12,4) CHECK (points > 0 AND points <> 'NaN'),
+    max_answer_attempts integer CHECK (max_answer_attempts > 0),
     is_required boolean NOT NULL DEFAULT false,
     data jsonb NOT NULL DEFAULT '{"schema_version":1}' CHECK (testing_document(data)),
     FOREIGN KEY (test_id, section_id) REFERENCES test_sections(test_id, id),
@@ -705,6 +710,7 @@ CREATE TABLE test_questions (
     UNIQUE (section_id, sort_order) DEFERRABLE
 );
 COMMENT ON COLUMN test_questions.points IS 'NULL означает использование default_points при публикации.';
+COMMENT ON COLUMN test_questions.max_answer_attempts IS 'NULL означает наследование числа попыток ответа из банка вопросов.';
 CREATE INDEX ix_test_questions_question ON test_questions(question_id, test_id);
 
 CREATE TABLE test_versions (
@@ -801,8 +807,19 @@ SELECT q.id, q.code, q.title, q.type, q.status, q.default_points,
     q.revision, q.created_at, q.updated_at, q.created_by, q.updated_by
 FROM questions q;
 
+-- Незаданный числовой порог допускается в конструкторе, но блокирует публикацию.
+CREATE FUNCTION testing_threshold_ready(mode text, percent_value numeric, points numeric, minimum numeric)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT CASE mode
+        WHEN 'none' THEN percent_value IS NULL AND points IS NULL
+        WHEN 'percent' THEN percent_value IS NOT NULL AND points IS NULL
+        WHEN 'points' THEN percent_value IS NULL AND points <= minimum
+        ELSE false
+    END IS TRUE
+$$;
+
 -- Состав сравниваем по размещениям, редакции вопросов отдельно от редакции теста.
-CREATE VIEW v_tests AS
+CREATE OR REPLACE VIEW v_tests AS
 SELECT t.id, t.code, t.name, t.status, t.access_mode,
     s.sections_count, s.questions_count, s.selected_questions_count,
     t.passing_percent, t.time_limit_seconds,
@@ -810,9 +827,18 @@ SELECT t.id, t.code, t.name, t.status, t.access_mode,
     (v.source_revision IS DISTINCT FROM t.revision OR d.structure_changed) AS has_unpublished_changes,
     d.changed_questions_count > 0 AS has_changed_questions,
     s.has_archived_questions, d.changed_questions_count,
-    (t.passing_percent IS NOT NULL AND s.sections_count > 0 AND s.valid) AS can_publish,
-    t.revision
+    (s.sections_count > 0 AND s.valid
+        AND testing_threshold_ready(m.passing_mode, t.passing_percent, t.passing_points, s.minimum_points)) AS can_publish,
+    t.revision, m.passing_mode, t.passing_points
 FROM tests t
+CROSS JOIN LATERAL (
+    -- У старого теста отсутствие процента всегда означает незавершённый порог.
+    -- Сравниваем версии как текст без приведений произвольного JSONB к integer.
+    SELECT CASE t.data->>'schema_version'
+        WHEN '1' THEN 'percent'
+        WHEN '2' THEN t.data->>'passing_mode'
+    END AS passing_mode
+) m
 LEFT JOIN LATERAL (
     SELECT version, published_at, source_revision, data FROM test_versions
     WHERE test_id = t.id ORDER BY version DESC LIMIT 1
@@ -822,14 +848,30 @@ CROSS JOIN LATERAL (
         coalesce(sum(n.total), 0)::bigint AS questions_count,
         coalesce(sum(coalesce(b.selection_count, n.total)), 0)::bigint AS selected_questions_count,
         coalesce(bool_or(n.archived), false) AS has_archived_questions,
-        bool_and(n.total > 0 AND n.active
-            AND (b.selection_count IS NULL OR b.selection_count BETWEEN n.required_count AND n.total)) AS valid
+        sum(n.minimum_points) AS minimum_points,
+        bool_and(n.total > 0 AND n.valid
+            AND (b.selection_count IS NULL OR b.selection_count BETWEEN n.required_count AND n.total)
+            AND CASE b.data->>'schema_version'
+                WHEN '1' THEN b.passing_points IS NULL
+                WHEN '2' THEN t.data->>'schema_version' = '2' AND testing_threshold_ready(
+                    b.data->>'passing_mode', b.passing_percent, b.passing_points, n.minimum_points)
+                ELSE false
+            END) AS valid
     FROM test_sections b
     CROSS JOIN LATERAL (
-        SELECT count(*) AS total, count(*) FILTER (WHERE i.is_required) AS required_count,
-            bool_or(q.status = 'archive') AS archived, bool_and(q.status = 'active') AS active
-        FROM test_questions i JOIN questions q ON q.id = i.question_id
-        WHERE i.section_id = b.id
+        SELECT count(*) AS total, count(*) FILTER (WHERE is_required) AS required_count,
+            bool_or(status = 'archive') AS archived, bool_and(valid) AS valid,
+            sum(effective_points) FILTER (WHERE b.selection_count IS NULL OR pos <= b.selection_count) AS minimum_points
+        FROM (
+            -- Сначала все обязательные вопросы, затем самые дешёвые до размера выборки.
+            SELECT i.is_required, q.status, coalesce(i.points, q.default_points) AS effective_points,
+                row_number() OVER (ORDER BY i.is_required DESC, coalesce(i.points, q.default_points)) AS pos,
+                q.status = 'active' AND q.data->>'schema_version' IN ('1','2')
+                    AND i.data->>'schema_version' = '1'
+                    AND (i.max_answer_attempts IS NULL OR t.data->>'schema_version' = '2') AS valid
+            FROM test_questions i JOIN questions q ON q.id = i.question_id
+            WHERE i.section_id = b.id
+        ) items
     ) n
     WHERE b.test_id = t.id
 ) s
