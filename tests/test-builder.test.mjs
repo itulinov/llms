@@ -5,6 +5,9 @@ import { createElement } from '../admin/node_modules/react/index.js'
 import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
 import { CardSession } from '../admin/src/App/useCardSession.js'
 import {
+    useAdminWorkspace
+} from '../admin/src/AdminWorkspace/useAdminWorkspace.js'
+import {
     getCellValue
 } from '../admin/src/AdminWorkspace/RecordTable/RecordRow/helpers.js'
 import { newQuestion } from '../admin/src/Questions/helpers.js'
@@ -208,6 +211,21 @@ function savedTest() {
         updated_by: 'admin'
     }
 }
+
+test('Справочник тестов использует одну колонку для всех режимов порога', () => {
+    function Workspace() {
+        const { entity, columns } = useAdminWorkspace({})
+        assert.equal(entity, 'tests')
+        const isThreshold = ([key]) => key.startsWith('passing_')
+        const thresholds = columns[entity].filter(isThreshold)
+        assert.deepEqual(thresholds, [['passing_mode', 'Проходной балл']])
+        return null
+    }
+    const value = { restored: { entity: 'tests' } }
+    const child = createElement(Workspace)
+    const provider = createElement(CardSession.Provider, { value }, child)
+    renderToStaticMarkup(provider)
+})
 
 test('Справочник различает режимы, нулевой и незаданный пороги', () => {
     for (const [mode, percent, points, expected] of [

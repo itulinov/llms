@@ -1,13 +1,13 @@
-import { useInfiniteList } from '../useInfiniteList'
+import { useInfiniteList } from '../useInfiniteList.js'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { CardSession } from '../App/useCardSession'
-import { parseTestJSON } from '../Tests/numbers'
-import { structureApi } from '../structure-api'
+import { CardSession } from '../App/useCardSession.js'
+import { parseTestJSON } from '../Tests/numbers.js'
+import { structureApi } from '../structure-api.js'
 import {
     focusAfterRemoval,
     getSectionEntities,
     getStatesAfterSave
-} from './helpers'
+} from './helpers.js'
 
 const entities = {
     collaborators: 'Сотрудники',

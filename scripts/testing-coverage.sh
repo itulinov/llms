@@ -1,4 +1,4 @@
-# Общая проверка для банка вопросов, публикаций и предпросмотра.
+# Общая проверка банка вопросов, конструктора, публикаций и предпросмотра.
 # Скрипт вызова задаёт обязательные файлы server и client. Общие файлы
 # shared_server и shared_client тоже должны присутствовать в отчётах,
 # но не могут повысить итоговый процент проверяемого модуля.
@@ -62,15 +62,25 @@ check_js_coverage() {
             n = split(files, names, " ")
             for (i = 1; i <= n; i++) stage[names[i]] = 1
         }
-        $1 == "SF" { file = $2 }
-        $1 == "LF" && $2 > 0 {
+        # Node пишет LH перед LF. Проверяем оба счётчика в конце записи.
+        $1 == "SF" { file = $2; lines = hits = -1 }
+        $1 == "LF" && $2 ~ /^[0-9]+$/ { lines = $2 + 0 }
+        $1 == "LH" && $2 ~ /^[0-9]+$/ { hits = $2 + 0 }
+        $1 == "end_of_record" && (file in required) {
             delete required[file]
-            if (file in stage) total += $2
+            if (lines <= 0 || hits < 0 || hits > lines) {
+                print "Некорректные счётчики LCOV для " file > "/dev/stderr"
+                invalid = 1
+                next
+            }
+            if (file in stage) {
+                total += lines
+                covered += hits
+            }
         }
-        $1 == "LH" && (file in stage) { covered += $2 }
         END {
             for (file in required) print "В профиле отсутствует " file > "/dev/stderr"
-            if (length(required) || !total) exit 1
+            if (invalid || length(required) || !total) exit 1
             printf "%s JavaScript: %d из %d строк (%.2f%%)\n", title, covered, total, 100 * covered / total
             if (100 * covered < 80 * total) exit 1
         }
