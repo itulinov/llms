@@ -32,9 +32,10 @@ function checkAnswer(answer) {
     }
 }
 
-function checkResult(result) {
+function checkResult(result, credited = false) {
     const scores = ['score', 'max_score', 'score_percent', 'is_passed']
-    onlyFields(result, [...scores, 'completion_message', 'grade', 'sections'])
+    onlyFields(result, [...scores, credited ? 'attempt_number' : 'completion_message',
+        'grade', 'sections'])
     for (const part of result.sections ?? []) {
         onlyFields(part, [...scores, 'name', 'review'])
         for (const row of part.review ?? []) {
@@ -54,8 +55,23 @@ function checkResult(result) {
 // собственный ввод, например текст при возврате на предыдущую позицию.
 function checkPlayer(response) {
     onlyFields(response, ['server_time', 'test_deadline', 'section_deadline',
-        'question_deadline', 'preview_id', 'state_version', 'state', 'result'])
-    const { state, result } = response
+        'question_deadline', 'preview_id', 'state_version', 'state', 'result',
+        'assignment', 'credited_result'])
+    const { state, result, assignment, credited_result: credit } = response
+    if (assignment) {
+        onlyFields(assignment, ['attempt_number', 'attempt_limit', 'attempts_remaining',
+            'can_start_next', 'next_attempt_at', 'is_final'])
+        assert.equal(result?.sections, undefined)
+        if (!assignment.is_final) {
+            assert.equal(credit?.sections, undefined)
+            assert.doesNotMatch(JSON.stringify(response),
+                /"(review|correct_answers|correct_conditions|is_correct|grading|explanation|feedback)":/)
+        }
+    }
+    if (credit) {
+        assert.ok(assignment && result)
+        checkResult(credit, true)
+    }
     if (!state) {
         assert.ok(result)
         assert.equal(response.question_deadline, undefined)
@@ -71,7 +87,12 @@ function checkPlayer(response) {
         'attempts_used', 'attempts_remaining', 'answer_locked', 'time_expired', 'section_expired'])
     onlyFields(state.display, ['show_section_name', 'show_question_number',
         'show_progress', 'show_timer'])
-    onlyFields(state.navigation, ['mode', 'allow_back', 'allow_skip'])
+    const navigation = ['mode', 'allow_back', 'allow_skip']
+    if (assignment) {
+        navigation.push('show_question_map')
+        assert.equal(typeof state.navigation.show_question_map, 'boolean')
+    }
+    onlyFields(state.navigation, navigation)
     const { question, answer } = state
     assert.equal(answer !== null, state.section_answered[state.position - 1])
     onlyFields(question, [...questionFields, 'hint', 'max_attempts'])
@@ -86,13 +107,13 @@ function checkPlayer(response) {
     }
 }
 
-function checkIssued(state, original) {
+function checkIssued(state, original, limit = original.data.settings.max_attempts) {
     const { type, data, content } = original
     const question = state.question
     assert.equal(question.type, type)
     assert.equal(question.content, content)
     assert.equal(question.hint, data.hint)
-    assert.equal(question.max_attempts, data.settings.max_attempts)
+    assert.equal(question.max_attempts, limit)
     function permutation(actual, expected) {
         const byId = (a, b) => a.id.localeCompare(b.id)
         assert.deepEqual(actual.toSorted(byId), expected.toSorted(byId))
@@ -134,6 +155,10 @@ function send(page, card, current, answer, target, expected) {
     return preview(page, card, body, expected)
 }
 
+function assignmentAction(page, card, { preview_id, state_version }, action, expected) {
+    return preview(page, card, { action, preview_id, state_version }, expected)
+}
+
 async function unavailable(page, card, { preview_id }) {
     const error = await preview(page, card, { action: 'state', preview_id }, 410)
     assert.equal(error.error, 'test_preview_expired')
@@ -147,7 +172,7 @@ function waitForAction(page, action) {
 async function readAction(pending) {
     const response = await pending
     assert.equal(response.status(), 200, await response.text())
-    if (response.request().postDataJSON().action === 'start') {
+    if (['start', 'next_attempt'].includes(response.request().postDataJSON().action)) {
         const timing = await response.headerValue('server-timing')
         assert.match(timing, /^preview;dur=\d+$/)
     }
@@ -187,6 +212,9 @@ async function click(view, label, action = 'move') {
     if (response.state) {
         const name = response.state.question.content
         await view.getByRole('heading', { name, exact: true }).waitFor()
+    } else if (response.assignment) {
+        const name = response.assignment.is_final ? 'Итог назначения' : 'Промежуточный результат'
+        await view.getByRole('heading', { name }).waitFor()
     } else {
         await view.getByText('Результат предпросмотра').waitFor()
     }
@@ -229,13 +257,127 @@ async function publishMixed(page, sql, choice) {
     return { card, bank }
 }
 
-function checkAttempts(response, original, used, locked, answer = null) {
+function checkAttempts(response, original, used, locked, answer = null,
+    limit = original.data.settings.max_attempts) {
     const { state } = response
-    checkIssued(state, original)
+    checkIssued(state, original, limit)
     assert.equal(state.attempts_used, used)
-    assert.equal(state.attempts_remaining, original.data.settings.max_attempts - used)
+    assert.equal(state.attempts_remaining, limit - used)
     assert.equal(state.answer_locked, locked)
     assert.deepEqual(state.answer, answer)
+}
+
+function checkRound(response, gap, number) {
+    assert.deepEqual(response.assignment, {
+        attempt_number: number, attempt_limit: 3, attempts_remaining: 3 - number,
+        is_final: false, can_start_next: false
+    })
+    checkAttempts(response, gap, 0, false, null, 2)
+    assert.equal(response.state.answered_count, 0)
+    assert.equal(response.state.time_expired, false)
+    const now = Date.parse(response.server_time)
+    assert.equal(Date.parse(response.test_deadline) - now, 300000)
+    assert.equal(Date.parse(response.section_deadline) - now, 180000)
+    assert.equal(Date.parse(response.question_deadline) - now, 90000)
+}
+
+async function repeatWalkthrough(page, gap) {
+    assert.equal(gap.data.settings.max_attempts, 3)
+    const part = section([gap], 1, { time_limit_seconds: 180 })
+    part.items[0].max_answer_attempts = 2
+    const card = await create(page, 'tests', {
+        name: 'Повторное прохождение', time_limit_seconds: 300, completion_period_days: 1,
+        passing_points: 1, sections: [part],
+        data: {
+            schema_version: 2, passing_mode: 'points', results: review,
+            attempts: { limit: 3, allow_after_pass: true, interval_seconds: 3600 }
+        }
+    })
+    await page.reload()
+    await button(page, 'Тестирование').click()
+    await button(page, 'Тесты').click()
+    const view = await open(page, card)
+    await view.getByText(/Засчитывается лучшая попытка/).waitFor()
+    const first = await click(view, 'Начать', 'start')
+    checkRound(first, gap, 1)
+    const input = view.getByRole('textbox')
+    async function answer(round, text, used, locked) {
+        await input.fill(text)
+        const accepted = await click(view, 'Ответить', 'attempt')
+        checkAttempts(accepted, gap, used, locked, { text }, 2)
+        assert.deepEqual(accepted.assignment, round.assignment)
+        assert.equal(accepted.question_deadline, round.question_deadline)
+    }
+    await answer(first, 'секунда', 1, false)
+    await answer(first, 'метр', 2, true)
+    const waiting = await click(view, 'Завершить попытку', 'finish')
+    assert.equal(waiting.result.is_passed, true)
+    assert.equal(waiting.credited_result.attempt_number, 1)
+    assert.equal(waiting.assignment.can_start_next, false)
+    const nextAt = waiting.assignment.next_attempt_at
+    assert.equal(Date.parse(nextAt) - Date.parse(waiting.server_time), 3600000)
+    const early = await assignmentAction(page, card, waiting, 'next_attempt', 400)
+    assert.equal(early.field, 'action')
+    assert.match(early.message, /Интервал/)
+    const again = await preview(page, card, { action: 'state', preview_id: first.preview_id })
+    assert.deepEqual(again, { ...waiting, server_time: again.server_time })
+    assert.equal(await view.getByRole('article').count(), 0)
+
+    const ready = await click(view, 'Перейти к следующей доступной попытке', 'advance_wait')
+    assert.equal(ready.server_time, nextAt)
+    assert.equal(ready.assignment.can_start_next, true)
+    assert.equal(ready.assignment.attempts_remaining, 2)
+    const second = await click(view, 'Следующая попытка', 'next_attempt')
+    checkRound(second, gap, 2)
+    assert.equal(second.preview_id, first.preview_id)
+    assert.equal(second.state_version, ready.state_version + 1)
+    assert.equal(second.state.question.item_id, first.state.question.item_id)
+    assert.ok(Date.parse(second.server_time) >= Date.parse(nextAt))
+    await view.getByText('Попытка прохождения 2 из 3').waitFor()
+    await view.getByText('Попытка ответа 1 из 2').waitFor()
+    assert.equal(await input.inputValue(), '')
+    const duplicate = await assignmentAction(page, card, ready, 'next_attempt', 409)
+    assert.equal(duplicate.error, 'test_preview_state_conflict')
+    await answer(second, 'секунда', 1, false)
+    await answer(second, 'час', 2, true)
+    const last = await click(view, 'Завершить попытку', 'finish')
+    assert.equal(last.result.is_passed, false)
+    assert.deepEqual(last.credited_result, waiting.credited_result)
+    assert.equal(last.assignment.attempts_remaining, 1)
+    await view.getByText('Засчитываемая попытка — 1').waitFor()
+    await view.getByText('Последняя попытка — 2').waitFor()
+    assert.equal(await view.getByRole('article').count(), 0)
+    await finalizeAndRestart(view, card, last, gap)
+}
+
+async function finalizeAndRestart(view, card, last, gap) {
+    const page = view.page()
+    await button(view, 'Завершить назначение').click()
+    const confirm = page.getByRole('dialog', { name: 'Завершить назначение?' })
+    const pending = waitForAction(page, 'finalize')
+    await button(confirm, 'Завершить назначение').click()
+    const final = await readAction(pending)
+    assert.equal(final.preview_id, last.preview_id)
+    assert.equal(final.assignment.is_final, true)
+    assert.equal(final.assignment.attempts_remaining, 0)
+    assert.deepEqual(final.result, last.result)
+    assert.equal(final.credited_result.attempt_number, 1)
+    const [row] = final.credited_result.sections[0].review
+    assert.deepEqual(row.answer, { text: 'метр' })
+    assert.deepEqual(row.correct_conditions, gap.data.answers.map(({ id, ...rule }) => rule))
+    assert.equal(row.explanation, gap.data.feedback.explanation)
+    await view.getByText('Результаты разделов за попытку 1').waitFor()
+    await view.getByText(gap.data.feedback.explanation).waitFor()
+
+    const fresh = await click(view, 'Запустить заново', 'start')
+    assert.notEqual(fresh.preview_id, final.preview_id)
+    assert.equal(fresh.state_version, 1)
+    checkRound(fresh, gap, 1)
+    await unavailable(page, card, final)
+    await button(view, 'Закрыть').click()
+    await button(page.getByRole('dialog', { name: 'Закрыть предпросмотр?' }), 'Закрыть').click()
+    await view.waitFor({ state: 'hidden' })
+    await closeCard(page)
 }
 
 async function retryText(view, gap, number) {
@@ -443,6 +585,7 @@ async function newTest(page, sql, question) {
     await button(page, 'Новая запись').click()
     const field = page.getByRole('textbox', { name: 'Название', exact: true })
     await field.fill(name)
+    await button(page, 'Шкалы').click()
     await page.getByRole('textbox', { name: 'Проходной балл (%)' }).fill('50')
     await button(page, 'Структура теста').click()
     await button(page, '+ Добавить вопросы').click()
@@ -524,18 +667,40 @@ async function sample(page, bank) {
     assert.equal(invalid.can_publish, false)
     const error = await start(page, invalid, 400)
     assert.equal(error.field, 'sections[0].selection_count')
-    const valid = section(bank, 1, {
-        selection_mode: 'random', selection_count: 3, order_mode: 'random'
-    })
-    valid.items[2].is_required = true
-    const card = await create(page, 'tests', {
-        name: 'Выборка', passing_percent: 75, sections: [valid],
-        data: { schema_version: 1, results: review }
-    })
-    // У двух допустимых вариантов может совпасть порядок вопросов.
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // Прежний формат выдаёт разбор сразу. В диагностическом тесте
+    // те же три варианта проходим внутри одного временного назначения.
+    for (const reselect of [null, false, true]) {
+        const valid = section(bank, 1, {
+            selection_mode: 'random', selection_count: 3, order_mode: 'random'
+        })
+        valid.items[2].is_required = true
+        const settings = reselect === null
+            ? { passing_percent: 75, data: { schema_version: 1, results: review } }
+            : { data: {
+                schema_version: 2, passing_mode: 'none', results: review,
+                attempts: { limit: 3, reselect_questions: reselect, result_policy: 'last' }
+            } }
+        const card = await create(page, 'tests', {
+            name: 'Выборка', sections: [valid], ...settings
+        })
+        if (reselect !== null) assert.equal(card.data.attempts.reselect_questions, reselect)
+        await checkSamples(page, card, bank, reselect)
+    }
+}
+
+async function checkSamples(page, card, bank, reselect) {
+    const [valid] = card.sections
+    let previous, firstSet
+    for (let attempt = 1; attempt <= 3; attempt++) {
         const issued = new Set()
-        let current = await start(page, card)
+        let current = previous && reselect !== null
+            ? await assignmentAction(page, card, previous, 'next_attempt')
+            : await start(page, card)
+        if (reselect !== null) {
+            assert.equal(current.assignment.attempt_number, attempt)
+            if (previous) assert.equal(current.preview_id, previous.preview_id)
+        }
+        let maximum = 0
         for (let position = 1; position <= 3; position++) {
             const { state } = current
             assert.equal(state.questions_count, 3)
@@ -545,18 +710,88 @@ async function sample(page, bank) {
             assert.ok(index >= 0)
             checkIssued(state, bank[index])
             issued.add(item)
+            maximum += bank[index].default_points
             const target = position < 3 ? { position: position + 1 } : null
             current = await send(page, card, current, null, target)
         }
+        previous = current
         assert.equal(issued.size, 3)
         assert.ok(issued.has(valid.items[2].id))
-        const answers = current.result.sections[0].review
-        assert.deepEqual(answers.map(a => a.item_id), [...issued])
-        for (const answer of answers) {
+        assert.equal(current.result.max_score, maximum)
+        if (reselect !== null) {
+            // Повторная выборка вправе совпасть с первой. При сохранении
+            // состава сравниваем UUID без учёта нового порядка выдачи.
+            firstSet ??= issued
+            if (!reselect) assert.deepEqual(issued, firstSet)
+            assert.equal(current.result.is_passed, undefined)
+            assert.equal(current.credited_result.is_passed, undefined)
+            assert.equal(current.credited_result.attempt_number, attempt)
+            assert.equal(current.credited_result.max_score, maximum)
+            assert.equal(current.assignment.is_final, attempt === 3)
+            assert.equal(current.assignment.can_start_next, attempt < 3)
+            if (attempt < 3) continue
+        }
+        const [part] = (current.credited_result ?? current.result).sections
+        assert.deepEqual(part.review.map(a => a.item_id), [...issued])
+        for (const answer of part.review) {
             assert.equal(answer.answer, null)
             assert.equal(answer.is_correct, null)
             assert.equal(answer.feedback, 'Пропущено')
         }
+    }
+}
+
+async function resultPolicies(page, [choice, , gap]) {
+    const right = { option_id: choice.data.answers[0].id }
+    const wrong = { option_id: choice.data.answers[1].id }
+    for (const [policy, improve] of [['best', false], ['best', true], ['last', true]]) {
+        const main = section([choice], 1, {
+            passing_points: 1.0001, data: { schema_version: 2, passing_mode: 'points' }
+        })
+        const practice = section([gap], 2)
+        main.items[0].points = 1.0001
+        practice.items[0].points = 8.9999
+        const card = await create(page, 'tests', {
+            name: 'Зачёт по разделу', passing_points: 1.0001, sections: [main, practice],
+            data: {
+                schema_version: 2, passing_mode: 'points', require_all_sections: true,
+                results: review, attempts: { limit: 2, result_policy: policy, allow_after_pass: improve }
+            }
+        })
+        // При best успех важнее процента. 10 % с пройденным обязательным
+        // разделом выигрывают у 90 % с проваленным разделом.
+        const startFirst = await start(page, card)
+        const next = await send(page, card, startFirst, right, { next_section: true })
+        const first = await send(page, card, next, null)
+        assert.equal(first.result.score, 1.0001)
+        assert.equal(first.result.is_passed, true)
+        assert.equal(first.assignment.can_start_next, improve)
+        assert.equal(first.assignment.is_final, !improve)
+        assert.equal(first.credited_result.attempt_number, 1)
+        if (!improve) {
+            assert.equal(first.assignment.attempts_remaining, 0)
+            assert.equal(first.credited_result.sections[0].is_passed, true)
+            const denied = await assignmentAction(page, card, first, 'next_attempt', 400)
+            assert.equal(denied.field, 'action')
+            assert.match(denied.message, /Назначение уже завершено/)
+            continue
+        }
+        const startSecond = await assignmentAction(page, card, first, 'next_attempt')
+        assert.equal(startSecond.preview_id, first.preview_id)
+        assert.equal(startSecond.assignment.attempt_number, 2)
+        const last = await send(page, card, startSecond, wrong, { next_section: true })
+        const second = await send(page, card, last, { text: 'метр' })
+        assert.equal(second.result.score, 8.9999)
+        assert.equal(second.result.is_passed, false)
+        assert.equal(second.assignment.is_final, true)
+        const best = policy === 'best'
+        const credit = second.credited_result
+        assert.equal(credit.attempt_number, best ? 1 : 2)
+        assert.equal(credit.is_passed, best)
+        assert.equal(credit.score, best ? 1.0001 : 8.9999)
+        assert.deepEqual(credit.sections.map(s => s.is_passed), [best, undefined])
+        assert.deepEqual(credit.sections.map(s => s.review[0].answer),
+            best ? [right, null] : [wrong, { text: 'метр' }])
     }
 }
 
@@ -645,6 +880,36 @@ async function resultSettings(page, choice, gap) {
     }
 }
 
+async function hiddenAssignment(page, choice) {
+    const card = await create(page, 'tests', {
+        name: 'Скрытый результат', completion_period_days: 1, passing_points: 1,
+        sections: [section([choice])],
+        data: {
+            schema_version: 2, passing_mode: 'points', results: { ...review, show_result: false },
+            completion_message: 'Готово',
+            attempts: { limit: 3, allow_after_pass: true, interval_seconds: 43200 }
+        }
+    })
+    const first = await start(page, card)
+    assert.equal(Date.parse(first.test_deadline) - Date.parse(first.server_time), 86400000)
+    const waiting = await send(page, card, first, { option_id: choice.data.answers[0].id })
+    assert.equal(waiting.assignment.attempts_remaining, 2)
+    const ready = await assignmentAction(page, card, waiting, 'advance_wait')
+    const second = await assignmentAction(page, card, ready, 'next_attempt')
+    assert.equal(second.test_deadline, first.test_deadline)
+    // После ещё одного интервала в 12 часов истекут сутки назначения.
+    const final = await send(page, card, second, { option_id: choice.data.answers[1].id })
+    assert.equal(final.assignment.attempt_number, 2)
+    assert.equal(final.assignment.is_final, true)
+    assert.equal(final.assignment.attempts_remaining, 0)
+    for (const response of [waiting, ready, final]) {
+        assert.deepEqual(response.result, { completion_message: 'Готово' })
+        assert.equal(response.credited_result, undefined)
+    }
+    await assignmentAction(page, card, final, 'advance_wait', 400)
+    await assignmentAction(page, card, final, 'next_attempt', 400)
+}
+
 async function deadlines(page, bank) {
     const card = await create(page, 'tests', {
         name: 'Проверка таймера', passing_percent: 75, time_limit_seconds: 5,
@@ -679,7 +944,11 @@ async function deadlines(page, bank) {
 
 async function editDuringPreview(page, editor, gap) {
     const card = await create(page, 'tests', {
-        name: 'Запущенное прохождение', passing_percent: 100, sections: [section([gap])]
+        name: 'Запущенное прохождение', passing_percent: 100, sections: [section([gap])],
+        data: {
+            schema_version: 2, passing_mode: 'percent', results: review,
+            attempts: { limit: 2, allow_after_pass: true }
+        }
     })
     const before = await start(page, card)
     const data = structuredClone(gap.data)
@@ -695,14 +964,22 @@ async function editDuringPreview(page, editor, gap) {
     const old = await send(page, card, same, { text: '  МЕТР  ' })
     assert.equal(old.result.score, gap.default_points)
     assert.equal(old.result.is_passed, true)
+    const second = await assignmentAction(page, card, old, 'next_attempt')
+    assert.equal(second.preview_id, before.preview_id)
+    checkIssued(second.state, gap)
+    const done = await send(page, card, second, { text: 'Секунда' })
+    assert.equal(done.result.is_passed, false)
+    assert.equal(done.result.max_score, gap.default_points)
+    assert.equal(done.credited_result.attempt_number, 1)
     const latest = await admin(page, 'tests/' + card.id)
     for (const text of ['секунда', ' Секунда ', 'Секунда']) {
         const next = await start(page, latest)
         assert.notEqual(next.preview_id, before.preview_id)
         checkIssued(next.state, changed)
-        const { result } = await send(page, latest, next, { text })
-        assert.equal(result.max_score, 5)
-        assert.equal(result.is_passed, text === 'Секунда')
+        const current = await send(page, latest, next, { text })
+        assert.equal(current.result.max_score, 5)
+        assert.equal(current.result.is_passed, text === 'Секунда')
+        await assignmentAction(page, latest, current, 'close', 204)
     }
 }
 
@@ -769,10 +1046,17 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     await mixedWalkthrough(page, mixed)
     assert.equal(learningHistory(sql), history)
     console.log('Проверены подсказка, повтор, возврат, исчерпание попыток, таймер вопроса и разбор')
+    await repeatWalkthrough(page, mixed.bank[0])
+    assert.equal(learningHistory(sql), history)
+    console.log('Проверены интервал, три таймера, повторное прохождение, итоговый разбор и запуск заново')
     await wrongAnswers(page, card, bank)
     await sample(page, bank)
+    await resultPolicies(page, bank)
+    assert.equal(learningHistory(sql), history)
+    console.log('Проверены диагностика, повторная выборка, обязательные разделы, best и last')
     await thresholds(page, bank)
     await resultSettings(page, bank[0], mixed.bank[0])
+    await hiddenAssignment(page, bank[0])
     console.log('Проверены ошибки, пропуски, выборки, пороги и настройки показа результата')
     await deadlines(page, bank)
     await editDuringPreview(page, editor, bank[2])

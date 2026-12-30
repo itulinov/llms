@@ -183,6 +183,13 @@ export function versionDetails(record, row) {
     }
 }
 
+export function repeatSettings() {
+    return {
+        limit: 4, allow_after_pass: true, interval_seconds: 90,
+        result_policy: 'last', reselect_questions: false
+    }
+}
+
 // В выдаче 2/2 и 3/3 лимиты есть у всех размещений, даже у вопроса
 // первой версии. Документы вопросов в административный ответ не входят.
 export function mixedVersionDetails(row, extended = false) {
@@ -203,10 +210,7 @@ export function mixedVersionDetails(row, extended = false) {
     const { settings } = details
     settings.schema_version = 2
     settings.passing_mode = 'points'
-    settings.attempts = {
-        limit: 4, allow_after_pass: true, interval_seconds: 90,
-        result_policy: 'last', reselect_questions: false
-    }
+    settings.attempts = repeatSettings()
     settings.navigation.show_question_map = true
     practice.settings.schema_version = 2
     practice.settings.passing_mode = 'points'
