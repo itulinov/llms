@@ -12,8 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Прогоняем через движок именно те строки, которые создаёт переход с 012.
-func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+// Общая исходная БД для проверок переходов с 012 и с 013. Активную
+// попытку можно перенести только через migrateAttempts с проверкой движком.
+func prepareAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) []byte {
+	t.Helper()
 	files, err := filepath.Glob("../postgres/migrations/*.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -49,9 +51,15 @@ func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	if _, err := pool.Exec(ctx, "CREATE TABLE public.schema_migrations(version text PRIMARY KEY)"); err != nil {
 		t.Fatal(err)
 	}
+	return sql
+}
+
+// Прогоняем через движок именно те строки, которые создаёт переход с 012.
+func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	sql := prepareAttemptUpgrade(t, ctx, pool)
 	// Оба варианта выданы, но полному баллу соответствует только второй.
 	var active string
-	err = pool.QueryRow(ctx, `UPDATE test_assignment_answers b SET
+	err := pool.QueryRow(ctx, `UPDATE test_assignment_answers b SET
 		answer=jsonb_set(answer,'{option_id}',b.data#>'{option_ids,0}')
 		FROM test_assignments a WHERE a.id=b.assignment_id AND a.status='in_progress'
 		AND b.position=1 RETURNING a.id::text`).Scan(&active)

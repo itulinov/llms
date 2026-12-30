@@ -238,6 +238,11 @@ func TestPostgresSessions(t *testing.T) {
 		})
 		testPostgresAttempts(t, ctx, newTestDatabase(t, ctx, raw))
 	})
+	t.Run("TestAssignments", func(t *testing.T) {
+		t.Run("Upgrade014", func(t *testing.T) {
+			testAssignmentUpgrade(t, ctx, newEmptyTestDatabase(t, ctx, raw))
+		})
+	})
 }
 
 // Выполняется только как дочерний процесс интеграционного теста.

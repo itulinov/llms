@@ -77,6 +77,15 @@ SQL
     echo 'Сохранность данных, диагностика и полный откат миграции 013 проверены'
 }
 
+check_fixture_013() {
+    # На копии 012 получаем реальные строки legacy. Без подтверждения
+    # движком активную попытку не фиксируем. Отдельно проверяем COMMIT
+    # и откат на заполненной БД в TestPostgresSessions/TestAssignments/Upgrade014.
+    cat postgres/tests/testing_upgrade_013.sql "$migration_013" postgres/tests/testing_upgrade_014.sql |
+        psql_db -d "$check_db" -c BEGIN -f - -c 'SELECT pg_temp.check_upgrade_014()' -c ROLLBACK
+    echo 'Контрольные данные заполненной схемы 013 проверены'
+}
+
 for file in postgres/migrations/*.sql; do
     if [[ $file == "$migration_012" ]]; then
         # Пробный переход 011 → 012 не оставляет данных в проверяемой БД.
@@ -85,6 +94,7 @@ for file in postgres/migrations/*.sql; do
         echo 'Сохранность данных при миграции 012 проверена'
     elif [[ $file == "$migration_013" ]]; then
         check_upgrade_013
+        check_fixture_013
     fi
     psql_db -d "$check_db" --single-transaction -f - < "$file"
 done
