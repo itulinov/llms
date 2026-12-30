@@ -27,22 +27,28 @@ const previewStart = `{"action":"start","revision":9007199254740993,"question_re
 // Клиент читает разбор как плоские поля JSON. В серверном playerReview
 // они сгруппированы в необязательный внутренний *playerSolution.
 type previewOutput struct {
-	PreviewID        string       `json:"preview_id"`
-	StateVersion     int64        `json:"state_version"`
-	ServerTime       time.Time    `json:"server_time"`
-	TestDeadline     *time.Time   `json:"test_deadline"`
-	SectionDeadline  *time.Time   `json:"section_deadline"`
-	QuestionDeadline *time.Time   `json:"question_deadline"`
-	State            *playerState `json:"state"`
-	Result           *struct {
-		playerScore
-		Sections []struct {
-			Review []struct {
-				playerSolution
-				Feedback string `json:"feedback"`
-			} `json:"review"`
-		} `json:"sections"`
-	} `json:"result"`
+	PreviewID        string               `json:"preview_id"`
+	StateVersion     int64                `json:"state_version"`
+	ServerTime       time.Time            `json:"server_time"`
+	TestDeadline     *time.Time           `json:"test_deadline"`
+	SectionDeadline  *time.Time           `json:"section_deadline"`
+	QuestionDeadline *time.Time           `json:"question_deadline"`
+	State            *playerState         `json:"state"`
+	Assignment       *playerAssignment    `json:"assignment"`
+	Result           *previewResultOutput `json:"result"`
+	CreditedResult   *previewResultOutput `json:"credited_result"`
+}
+
+type previewResultOutput struct {
+	AttemptNumber     int    `json:"attempt_number"`
+	CompletionMessage string `json:"completion_message"`
+	playerTotals
+	Sections []struct {
+		Review []struct {
+			playerSolution
+			Feedback string `json:"feedback"`
+		} `json:"review"`
+	} `json:"sections"`
 }
 
 type previewFixture struct {
@@ -129,7 +135,11 @@ func previewState(id string) string {
 }
 
 func previewClose(out previewOutput) string {
-	return fmt.Sprintf(`{"action":"close","preview_id":%q,"state_version":%d}`, out.PreviewID, out.StateVersion)
+	return previewAction(out, "close")
+}
+
+func previewAction(out previewOutput, action string) string {
+	return fmt.Sprintf(`{"action":%q,"preview_id":%q,"state_version":%d}`, action, out.PreviewID, out.StateVersion)
 }
 
 // "attempt" оставляет вопрос открытым, "finish" завершает тест,
@@ -382,6 +392,152 @@ func TestPreviewPreparationTime(t *testing.T) {
 	}
 	if timing := f.post(previewState(out.PreviewID)).Header().Get("Server-Timing"); timing != "" {
 		t.Fatalf("при повторном чтении вернулось время подготовки %q", timing)
+	}
+}
+
+func TestPreviewAssignmentRequests(t *testing.T) {
+	f := newAssignmentFixture(t)
+	out := f.ok(t, previewStart)
+	for _, action := range []string{"next_attempt", "advance_wait", "finalize"} {
+		command := previewAction(out, action)
+		prefix := fmt.Sprintf(`{"action":%q`, action)
+		invalid := func(body, field string) {
+			t.Helper()
+			checkQuestionHTTPError(t, f.post(body), 400, "test_validation_failed", field)
+		}
+		invalid(prefix+`}`, "preview_id")
+		invalid(prefix+`,"preview_id":"x"}`, "state_version")
+		invalid(strings.Replace(command, out.PreviewID, "", 1), "preview_id")
+		invalid(strings.Replace(command, `"state_version":1`, `"state_version":0`, 1), "state_version")
+		for _, field := range []string{"state_version", "attempt_number", "score", "is_passed", "credited_result",
+			"can_start_next", "assignment", "next_attempt_at", "interval_seconds", "answer", "item_id"} {
+			invalid(strings.TrimSuffix(command, "}")+`,"`+field+`":1}`, field)
+		}
+		invalid(command, "action") // Попытка ещё идёт.
+		checkQuestionHTTPError(t, f.post(strings.Replace(command, out.PreviewID, "unknown", 1)), 410, "test_preview_expired", "preview_id")
+		checkQuestionHTTPError(t, questionRequest(f.handler, "POST", builderCardPath+"/preview", command), 410, "test_preview_expired", "preview_id")
+		f.auth.u.ID = answerID2
+		checkQuestionHTTPError(t, f.post(command), 410, "test_preview_expired", "preview_id")
+		f.auth.u.ID = answerID1
+		f.auth.u.Role = "employee"
+		if w := f.post(command); w.Code != 403 {
+			t.Fatalf("%s доступно сотруднику, HTTP %d", action, w.Code)
+		}
+		f.auth.u.Role = "admin"
+		f.auth.err = pgx.ErrNoRows
+		if w := f.post(command); w.Code != 401 {
+			t.Fatalf("%s доступно без сессии, HTTP %d", action, w.Code)
+		}
+		f.auth.err = nil
+	}
+	if w := f.post(previewAction(out, "finalize") + strings.Repeat(" ", 1<<20)); w.Code != 413 {
+		t.Fatal("нарушен лимит размера запроса", w.Code)
+	}
+	if !reflect.DeepEqual(out, f.ok(t, previewState(out.PreviewID))) {
+		t.Fatal("отклонённые запросы изменили состояние")
+	}
+}
+
+func TestPreviewAssignmentHTTP(t *testing.T) {
+	f := newAssignmentFixture(t)
+	f.snapshot.Test.Data.Attempts.IntervalSeconds = 3600
+	f.snapshot.Test.Data.Results.ShowCorrectAnswers = false
+	f.snapshot.Test.Data.Results.ShowFeedback = false
+	first := f.ok(t, previewStart)
+	state := previewState(first.PreviewID)
+	read := func(w *httptest.ResponseRecorder) previewOutput {
+		t.Helper()
+		checkPlayerSecrets(t, w.Body.Bytes(), false, false)
+		return questionResult[previewOutput](t, w, 200)
+	}
+	check := func(out previewOutput, want string) {
+		t.Helper()
+		w := f.post(state)
+		if !reflect.DeepEqual(read(w), out) {
+			t.Fatal("state не восстановил ответ сервера")
+		}
+		fields := questionResult[map[string]json.RawMessage](t, w, 200)
+		checkBuilderJSON(t, fields["assignment"], want)
+		if out.State != nil && (fields["result"] != nil || fields["credited_result"] != nil) {
+			t.Fatal("вместе с вопросом выдан результат")
+		}
+	}
+	check(first, `{"attempt_number":1,"attempt_limit":3,"attempts_remaining":2,"can_start_next":false,"is_final":false}`)
+	done := read(f.post(previewSubmit(first, "finish", wrongChoice)))
+	check(done, `{"attempt_number":1,"attempt_limit":3,"attempts_remaining":2,"can_start_next":false,
+		"next_attempt_at":"2026-12-29T13:00:00Z","is_final":false}`)
+	checkQuestionResponse(t, f.post(previewAction(done, "next_attempt")), 400,
+		`{"error":"test_validation_failed","field":"action","message":"Интервал между попытками ещё не истёк"}`)
+	// Повторная доставка каждого запроса должна дать ровно один переход.
+	transition := func(from previewOutput, action string) previewOutput {
+		t.Helper()
+		body := previewAction(from, action)
+		var out previewOutput
+		for _, w := range f.concurrentRequests(body, 8) {
+			if w.Code == 200 && out.PreviewID == "" {
+				out = read(w)
+				continue
+			}
+			checkQuestionHTTPError(t, w, 409, "test_preview_state_conflict", "state_version")
+		}
+		if out.PreviewID != from.PreviewID || out.StateVersion != from.StateVersion+1 {
+			t.Fatalf("потерян переход %s", action)
+		}
+		checkQuestionHTTPError(t, f.post(body), 409, "test_preview_state_conflict", "state_version")
+		return out
+	}
+	ready := transition(done, "advance_wait")
+	check(ready, `{"attempt_number":1,"attempt_limit":3,"attempts_remaining":2,"can_start_next":true,"is_final":false}`)
+	checkQuestionHTTPError(t, f.post(previewAction(ready, "advance_wait")), 400, "test_validation_failed", "action")
+	second := transition(ready, "next_attempt")
+	check(second, `{"attempt_number":2,"attempt_limit":3,"attempts_remaining":1,"can_start_next":false,"is_final":false}`)
+	if second.State == nil || !second.ServerTime.Equal(f.now.Add(time.Hour)) || second.State.Answer != nil {
+		t.Fatal("неверный запуск после ожидания")
+	}
+	done = read(f.post(previewSubmit(second, "finish", wrongChoice)))
+	final := transition(done, "finalize")
+	check(final, `{"attempt_number":2,"attempt_limit":3,"attempts_remaining":0,"can_start_next":false,"is_final":true}`)
+	for _, action := range []string{"next_attempt", "finalize", "advance_wait"} {
+		checkQuestionHTTPError(t, f.post(previewAction(final, action)), 400, "test_validation_failed", "action")
+	}
+}
+
+func TestPreviewNextPreparationTime(t *testing.T) {
+	f := newAssignmentFixture(t)
+	f.snapshot.Test.Data.Attempts.IntervalSeconds = 3600
+	first := f.ok(t, previewStart)
+	done := f.ok(t, previewSubmit(first, "finish", wrongChoice))
+	ready := questionResult[previewOutput](t, f.post(previewAction(done, "advance_wait")), 200)
+	start := f.now
+	f.sessions.now = func() time.Time {
+		now := f.now
+		f.now = start.Add(250 * time.Millisecond)
+		return now
+	}
+	w := f.post(previewAction(ready, "next_attempt"))
+	second := questionResult[previewOutput](t, w, 200)
+	if timing := w.Header().Get("Server-Timing"); timing != "preview;dur=250" ||
+		!second.ServerTime.Equal(f.now.Add(time.Hour)) || !second.TestDeadline.Equal(second.ServerTime.Add(90*time.Second)) {
+		t.Fatalf("время подготовки %q не должно учитывать смоделированный час ожидания", timing)
+	}
+}
+
+func TestPreviewAssignmentCapacity(t *testing.T) {
+	f := newAssignmentFixture(t)
+	first := f.ok(t, previewStart)
+	done := f.ok(t, previewSubmit(first, "finish", wrongChoice))
+	for i := 1; i < maxPreviews; i++ {
+		f.ok(t, previewStart)
+	}
+	checkQuestionHTTPError(t, f.post(previewStart), 429, "test_preview_limit", "action")
+	// Повторная попытка использует уже занятое место в реестре.
+	second := f.nextAttempt(t, done)
+	if second.Assignment.AttemptNumber != 2 || len(f.sessions.entries) != maxPreviews {
+		t.Fatal("повторный запуск изменил число назначений")
+	}
+	f.now = f.now.Add(previewLifetime)
+	for _, action := range []string{"next_attempt", "advance_wait", "finalize"} {
+		checkQuestionHTTPError(t, f.post(previewAction(second, action)), 410, "test_preview_expired", "preview_id")
 	}
 }
 

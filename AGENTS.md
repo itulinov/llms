@@ -817,8 +817,20 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 `previewAssignment` хранит снимок, настройки выборки и прохождения, счётчик
 запусков и результаты последней и засчитанной попыток. `phase` различает
 активную попытку, ожидание, доступный повторный запуск и окончательный итог.
-Внутренние переходы `next_attempt`, `advance_wait` и `finalize` выполняет
-`previewSessions.apply`. HTTP-разбор этих трёх действий пока не подключён.
+Для `next_attempt`, `advance_wait` и `finalize` передавай в POST предпросмотра
+только `action`, `preview_id` и `state_version`. После `start` и `next_attempt`
+метрика `preview` в `Server-Timing` показывает реальную длительность подготовки.
+
+У конструктора версии 2 блок `assignment` содержит `attempt_number`,
+`attempt_limit`, `attempts_remaining`, `can_start_next` и `is_final`.
+Пока идёт ожидание, `next_attempt_at` задаёт момент следующего запуска.
+После окончательного завершения `attempts_remaining` равен нулю. Во время
+прохождения выдавай `state` без результатов. После попытки `result` содержит
+сводку последней попытки, а `credited_result` — `attempt_number` и разрешённые
+показатели засчитанной попытки. Только при `is_final` в `credited_result`
+доступны `sections` и разрешённый разбор. При `show_result: false`
+не выдавай `credited_result`. У конструктора версии 1 сохраняй прежний формат
+с единственным `result`, включая разрешённый разбор.
 
 Для конструктора версии 2 `setPeriod` считает `completion_period_days` полными
 сутками в UTC от первой попытки. При `hard` общий таймер ограничен сроком

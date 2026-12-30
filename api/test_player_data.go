@@ -3,7 +3,18 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 )
+
+// Счётчики прохождений независимы от попыток ответа в playerState.
+type playerAssignment struct {
+	AttemptNumber     int        `json:"attempt_number"`
+	AttemptLimit      int        `json:"attempt_limit"`
+	AttemptsRemaining int        `json:"attempts_remaining"`
+	CanStartNext      bool       `json:"can_start_next"`
+	NextAttemptAt     *time.Time `json:"next_attempt_at,omitempty"`
+	IsFinal           bool       `json:"is_final"`
+}
 
 // У textAnswer есть только id и text. Подсказку и лимит попыток
 // добавляем только при выдаче текущего вопроса, вне разбора.
@@ -142,10 +153,20 @@ type playerScore struct {
 	IsPassed     *bool      `json:"is_passed,omitempty"`
 }
 
+type playerTotals struct {
+	playerScore
+	Grade string `json:"grade,omitempty"`
+}
+
 type playerResult struct {
 	CompletionMessage string `json:"completion_message"`
-	playerScore
-	Grade    string                `json:"grade,omitempty"`
+	playerTotals
+	Sections []playerSectionResult `json:"sections,omitempty"`
+}
+
+type playerCreditedResult struct {
+	AttemptNumber int `json:"attempt_number"`
+	playerTotals
 	Sections []playerSectionResult `json:"sections,omitempty"`
 }
 

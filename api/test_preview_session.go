@@ -87,6 +87,7 @@ func (s *previewSessions) prepare(ctx context.Context, store testPreviewSource, 
 		clock: previewClock{real: now, model: now},
 		assignment: previewAssignment{
 			selection: v.variantSelection, settings: snapshot.Test.Data.attemptSettings(),
+			extended: snapshot.Test.Data.SchemaVersion == 2, showResult: snapshot.Test.Data.Results.ShowResult,
 			startBefore: boundary,
 		},
 	}
@@ -326,18 +327,21 @@ func (p *previewSession) advanceAndCheckExpiry(realNow time.Time) bool {
 
 func (p *previewSession) response(id string, now time.Time) *previewResponse {
 	out := &previewResponse{
-		PreviewID: id, StateVersion: p.version, ServerTime: now,
+		issuedAt: p.lastActivity, PreviewID: id, StateVersion: p.version, ServerTime: now,
 		TestDeadline: p.testDeadline, SectionDeadline: p.sectionDeadline,
+		Assignment: p.assignmentForPlayer(now),
 	}
 	if p.variant != nil {
 		out.QuestionDeadline = p.issueQuestion(now)
 		state := stateForPlayer(p.variant, p.answers, p.section, p.position)
 		state.setQuestionTimers(p.questionTimers)
 		out.State = &state
-	} else if p.assignment.final && p.assignment.latest == p.assignment.credited {
+	} else if !p.assignment.extended {
+		// Для конструктора версии 1 единственная попытка содержит весь разбор.
 		out.Result = p.assignment.creditedResult
 	} else {
 		out.Result = p.assignment.latestSummary
+		out.CreditedResult = p.assignment.creditForPlayer()
 	}
 	return out
 }

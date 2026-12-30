@@ -60,14 +60,18 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		q.Content, q.DefaultPoints = ptr("Новый вопрос"), "2.0000"
 		q.Data = validationInput(questionGapFill, textElement(answerID1, "Другой ответ"), "").Data
 		q = editor.save(t, ctx, q)
+		before = previewDatabaseState(t, ctx, pool)
 		w := start(t, card)
 		checkQuestionHTTPError(t, w, 409, "test_question_revision_conflict", "question_revisions")
 		checkBuilderJSON(t, questionResult[testConflict](t, w, 409), w.Body.String())
+		if before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("конфликт редакции вопроса изменил БД")
+		}
 		updated := getBuilderCard(t, ctx, editor, card.ID)
 		updated.Name = "Новая редакция теста"
 		updated = putBuilderCard(t, ctx, editor, updated)
-		checkQuestionHTTPError(t, start(t, card), 409, "test_revision_conflict", "revision")
 		before = previewDatabaseState(t, ctx, pool)
+		checkQuestionHTTPError(t, start(t, card), 409, "test_revision_conflict", "revision")
 		got := read(t, post(author, previewState(out.PreviewID)))
 		if !reflect.DeepEqual(got.State, out.State) {
 			t.Fatal("изменился запущенный вариант")
@@ -91,11 +95,14 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		card.Data.Attempts = &testAttempts{Limit: 2, ResultPolicy: "best", ReselectQuestions: true}
 		saved := putBuilderCard(t, ctx, author, *card)
 		post := requests(saved.ID)
+		before := previewDatabaseState(t, ctx, pool)
 		first := read(t, start(t, &saved))
 		done := read(t, post(author, previewSubmit(first, "finish", `{"text":"Ошибка"}`)))
-		session := sessions.entries[first.PreviewID]
-		if session.phase(now) != previewReady || session.assignment.started != 1 {
+		if !done.Assignment.CanStartNext || done.Assignment.AttemptNumber != 1 || done.CreditedResult.AttemptNumber != 1 {
 			t.Fatal("после ошибки должна быть доступна вторая попытка")
+		}
+		if before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("первая попытка изменила данные PostgreSQL")
 		}
 
 		// Меняем и эталон, и стоимость, и правила прохождения между попытками.
@@ -106,22 +113,23 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		current.Data.Attempts.Limit = 1
 		current.Name = "Другие правила"
 		current = putBuilderCard(t, ctx, editor, current)
-		before := previewDatabaseState(t, ctx, pool)
+		before = previewDatabaseState(t, ctx, pool)
 		independent := read(t, start(t, &current))
 		if independent.PreviewID == first.PreviewID || independent.State.Question.Content != *q.Content ||
-			independent.State.Name != current.Name || independent.StateVersion != 1 {
+			independent.State.Name != current.Name || independent.StateVersion != 1 || independent.Assignment.AttemptLimit != 1 {
 			t.Fatal("новое назначение не использовало свежую редакцию")
 		}
-		in := previewRequest{action: "next_attempt", id: first.PreviewID, version: done.StateVersion}
-		if _, err := sessions.apply(session.owner, in); err != nil {
-			t.Fatal(err)
-		}
+		command := previewAction(done, "next_attempt")
+		checkQuestionHTTPError(t, post(editor, command), 410, "test_preview_expired", "preview_id")
+		started := read(t, post(author, command))
+		checkQuestionHTTPError(t, post(author, command), 409, "test_preview_state_conflict", "state_version")
 		second := read(t, post(author, previewState(first.PreviewID)))
-		if !reflect.DeepEqual(second.State, first.State) || second.StateVersion != done.StateVersion+1 {
+		if !reflect.DeepEqual(second, started) || !reflect.DeepEqual(second.State, first.State) ||
+			second.StateVersion != done.StateVersion+1 || second.Assignment.AttemptNumber != 2 || second.CreditedResult != nil {
 			t.Fatal("повторное прохождение не сохранило исходный снимок")
 		}
 		done = read(t, post(author, previewSubmit(second, "finish", `{"text":"  Эталон  с пробелами "}`)))
-		if done.Result.Score != "9.8765" || !*done.Result.IsPassed || session.assignment.credited.number != 2 {
+		if done.Result.Score != "9.8765" || !*done.Result.IsPassed || done.CreditedResult.AttemptNumber != 2 || !done.Assignment.IsFinal {
 			t.Fatal("изменение банка затронуло проверку или выбор результата")
 		}
 		if got := read(t, post(author, previewState(independent.PreviewID))); !reflect.DeepEqual(got, independent) {
@@ -147,20 +155,16 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		id := first.PreviewID
 		due := now.Add(48 * time.Hour)
 		done := read(t, post(author, previewSubmit(first, "finish", `{"text":"Ошибка"}`)))
-		session := sessions.entries[id]
-		if session.phase(now) != previewWaiting {
+		if done.Assignment.CanStartNext || !done.Assignment.NextAttemptAt.Equal(due.Add(-4*time.Second)) {
 			t.Fatal("потерян интервал из сохранённой карточки")
 		}
-		in := previewRequest{id: id, action: "advance_wait", version: done.StateVersion}
-		ready, err := sessions.apply(session.owner, in)
-		if err != nil || !ready.ServerTime.Equal(due.Add(-4*time.Second)) {
-			t.Fatalf("ошибка моделирования интервала: %+v, %v", ready, err)
+		checkQuestionHTTPError(t, post(author, previewAction(done, "next_attempt")), 400, "test_validation_failed", "action")
+		ready := read(t, post(author, previewAction(done, "advance_wait")))
+		if !ready.ServerTime.Equal(*done.Assignment.NextAttemptAt) || !ready.Assignment.CanStartNext ||
+			ready.Assignment.AttemptsRemaining != 2 || ready.Assignment.NextAttemptAt != nil {
+			t.Fatal("ошибка моделирования интервала")
 		}
-		in.action, in.version = "next_attempt", ready.StateVersion
-		if _, err := sessions.apply(session.owner, in); err != nil {
-			t.Fatal(err)
-		}
-		next := read(t, post(author, previewState(id)))
+		next := read(t, post(author, previewAction(ready, "next_attempt")))
 		if next.State.Display.ShowTimer || !next.TestDeadline.Equal(due) || !next.ServerTime.Equal(ready.ServerTime) {
 			t.Fatal("повторный запуск не учёл остаток срока назначения")
 		}
@@ -168,7 +172,7 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		late := previewSubmit(next, "finish", `{"text":"  Эталон  с пробелами "}`)
 		checkQuestionHTTPError(t, post(author, late), 409, "test_preview_state_conflict", "state_version")
 		done = read(t, post(author, previewState(id)))
-		if !session.assignment.final || session.assignment.started != 2 || done.Result.Score != "0.0000" ||
+		if !done.Assignment.IsFinal || done.Assignment.AttemptNumber != 2 || done.Result.Score != "0.0000" ||
 			!done.ServerTime.Equal(due) || before != previewDatabaseState(t, ctx, pool) {
 			t.Fatal("запоздалый ответ изменил итог или предпросмотр записал данные в PostgreSQL")
 		}
@@ -234,6 +238,51 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		sessions.cleanup()
 		checkQuestionHTTPError(t, post(author, previewState(out.PreviewID)), 410, "test_preview_expired", "preview_id")
 		unchanged()
+	})
+
+	t.Run("AssignmentReview", func(t *testing.T) {
+		current, q := singleSnapshotTest(t, ctx, store, author)
+		q.Data = json.RawMessage(gapDocumentV2)
+		author.save(t, ctx, q)
+		card := getBuilderCard(t, ctx, author, current.ID)
+		card.Data.SchemaVersion, card.Data.PassingMode = 2, "percent"
+		card.Data.Attempts = &testAttempts{Limit: 3, ResultPolicy: "best", AllowAfterPass: true}
+		card.Data.Results.ShowCorrectAnswers, card.Data.Results.ShowFeedback = true, true
+		card = putBuilderCard(t, ctx, author, card)
+		post := requests(card.ID)
+		before := previewDatabaseState(t, ctx, pool)
+		out := read(t, start(t, &card))
+		for i, answer := range []string{`{"text":"Учебник"}`, `{"text":"Ошибка"}`} {
+			if i > 0 {
+				out = read(t, post(author, previewAction(out, "next_attempt")))
+			}
+			checkAttempts(t, out, 73, 0, false)
+			out = read(t, post(author, previewSubmit(out, "attempt", answer)))
+			checkAttempts(t, out, 73, 1, i == 0)
+			out = read(t, post(author, previewSubmit(out, "finish", "null")))
+			if out.Assignment.AttemptNumber != i+1 || !out.Assignment.CanStartNext ||
+				out.CreditedResult.AttemptNumber != 1 || out.CreditedResult.Score != "9.8765" ||
+				len(out.CreditedResult.Sections) != 0 || len(out.Result.Sections) != 0 {
+				t.Fatal("неверная сводка или преждевременный разбор")
+			}
+		}
+		command := previewAction(out, "finalize")
+		checkQuestionHTTPError(t, post(editor, command), 410, "test_preview_expired", "preview_id")
+		final := questionResult[previewOutput](t, post(author, command), 200)
+		checkQuestionHTTPError(t, post(author, command), 409, "test_preview_state_conflict", "state_version")
+		got := questionResult[previewOutput](t, post(author, previewState(out.PreviewID)), 200)
+		if !reflect.DeepEqual(final, got) || !final.Assignment.IsFinal || final.Result.Score != "0.0000" ||
+			len(final.Result.Sections) != 0 || final.CreditedResult.AttemptNumber != 1 || !*final.CreditedResult.IsPassed {
+			t.Fatal("не удалось восстановить раздельные итоги последней и лучшей попыток")
+		}
+		review := final.CreditedResult.Sections[0].Review[0]
+		if review.Answer.Text != "Учебник" || review.Feedback != "Да" || review.Explanation == "" ||
+			len(review.CorrectConditions) != 2 || review.CorrectConditions[0].Operator != "contains" {
+			t.Fatal("потерян разбор лучшей попытки")
+		}
+		if before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("завершение назначения с разбором изменило учебные данные")
+		}
 	})
 
 	t.Run("Attempts", func(t *testing.T) {
@@ -430,15 +479,20 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 			t.Fatal(err)
 		}
 		card := getBuilderCard(t, ctx, author, current.ID)
+		before := previewDatabaseState(t, ctx, pool)
 		checkQuestionResponse(t, start(t, &card), 400, `{
 			"error":"test_validation_failed","field":"sections[0].items[0].question_id",
 			"question_id":"`+q.ID+`","message":"Проверьте данные вопроса в банке вопросов"
 		}`)
+		if before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("ошибка чтения вопроса изменила данные PostgreSQL")
+		}
 	})
 
 	t.Run("AdminSession", func(t *testing.T) {
 		current, _ := singleSnapshotTest(t, ctx, store, author)
 		post := requests(current.ID)
+		before := previewDatabaseState(t, ctx, pool)
 		out := read(t, start(t, current))
 		state := previewState(out.PreviewID)
 		checkQuestionHTTPError(t, post(editor, state), 410, "test_preview_expired", "preview_id")
@@ -458,6 +512,9 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		checkQuestionHTTPError(t, post(other, previewClose(out)), 410, "test_preview_expired", "preview_id")
 		attempt := previewSubmit(out, "attempt", `{"text":"текст"}`)
 		checkQuestionHTTPError(t, post(other, attempt), 410, "test_preview_expired", "preview_id")
+		for _, action := range []string{"next_attempt", "advance_wait", "finalize"} {
+			checkQuestionHTTPError(t, post(other, previewAction(out, action)), 410, "test_preview_expired", "preview_id")
+		}
 		read(t, post(author, state))
 		if _, err := pool.Exec(ctx, `UPDATE auth_sessions SET created_at=now()-interval '2 hours',
 			expires_at=now()-interval '1 hour' WHERE account_id=$1`, id); err != nil {
@@ -465,6 +522,9 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		}
 		if w := post(author, state); w.Code != 401 {
 			t.Fatal("предпросмотр доступен после истечения сессии", w.Code)
+		}
+		if before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("проверка владельца изменила учебные данные")
 		}
 	})
 }

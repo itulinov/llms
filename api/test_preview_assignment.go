@@ -14,13 +14,14 @@ const (
 // Назначение переживает смену вариантов. selection хранит исходный
 // снимок и, при необходимости, состав первой выборки без порядка выдачи.
 type previewAssignment struct {
-	selection          variantSelection
-	settings           testAttempts
-	started            int
-	dueAt              *time.Time
-	startBefore        time.Time
-	finishedAt, nextAt time.Time
-	final              bool
+	selection            variantSelection
+	settings             testAttempts
+	extended, showResult bool
+	started              int
+	dueAt                *time.Time
+	startBefore          time.Time
+	finishedAt, nextAt   time.Time
+	final                bool
 
 	latest, credited              *testAttemptResult
 	latestSummary, creditedResult *playerResult
@@ -108,6 +109,39 @@ func (p *previewSession) phase(now time.Time) previewPhase {
 	}
 }
 
+func (p *previewSession) assignmentForPlayer(now time.Time) *playerAssignment {
+	a := &p.assignment
+	if !a.extended {
+		return nil
+	}
+	phase := p.phase(now)
+	out := &playerAssignment{
+		AttemptNumber: a.started, AttemptLimit: a.settings.Limit,
+		CanStartNext: phase == previewReady, IsFinal: a.final,
+	}
+	if !a.final {
+		out.AttemptsRemaining = a.settings.Limit - a.started
+	}
+	if phase == previewWaiting {
+		// После снятия блокировки следующий запрос может очистить nextAt.
+		next := a.nextAt
+		out.NextAttemptAt = &next
+	}
+	return out
+}
+
+// При скрытом результате даже номер лучшей попытки позволяет сравнить ответы.
+func (a *previewAssignment) creditForPlayer() *playerCreditedResult {
+	if !a.showResult {
+		return nil
+	}
+	out := &playerCreditedResult{AttemptNumber: a.credited.number, playerTotals: a.creditedResult.playerTotals}
+	if a.final {
+		out.Sections = a.creditedResult.Sections
+	}
+	return out
+}
+
 // Решение о продолжении принимает complete по результату предыдущей
 // попытки. До успешной сборки не меняем ни номер, ни результат.
 func (p *previewSession) nextVariant(now time.Time, shuffle variantShuffle) (*testVariant, *testError) {
@@ -154,8 +188,7 @@ func (p *previewSession) complete(at time.Time) {
 	if a.credited == a.latest {
 		full := resultForPlayer(p.variant, p.answers, result)
 		a.creditedResult = &full
-		summary = full
-		summary.Sections = nil
+		summary = playerResult{CompletionMessage: full.CompletionMessage, playerTotals: full.playerTotals}
 	} else {
 		summary = resultSummaryForPlayer(&p.variant.snapshot.Test.Data, result.testScore)
 	}

@@ -30,14 +30,17 @@ type previewRequest struct {
 }
 
 type previewResponse struct {
-	PreviewID        string        `json:"preview_id"`
-	StateVersion     int64         `json:"state_version"`
-	ServerTime       time.Time     `json:"server_time"`
-	TestDeadline     *time.Time    `json:"test_deadline,omitempty"`
-	SectionDeadline  *time.Time    `json:"section_deadline,omitempty"`
-	QuestionDeadline *time.Time    `json:"question_deadline,omitempty"`
-	State            *playerState  `json:"state,omitempty"`
-	Result           *playerResult `json:"result,omitempty"`
+	issuedAt         time.Time             // Реальное время выдачи для Server-Timing, без сдвига advance_wait.
+	PreviewID        string                `json:"preview_id"`
+	StateVersion     int64                 `json:"state_version"`
+	ServerTime       time.Time             `json:"server_time"`
+	TestDeadline     *time.Time            `json:"test_deadline,omitempty"`
+	SectionDeadline  *time.Time            `json:"section_deadline,omitempty"`
+	QuestionDeadline *time.Time            `json:"question_deadline,omitempty"`
+	Assignment       *playerAssignment     `json:"assignment,omitempty"`
+	State            *playerState          `json:"state,omitempty"`
+	Result           *playerResult         `json:"result,omitempty"`
+	CreditedResult   *playerCreditedResult `json:"credited_result,omitempty"`
 }
 
 func readPreviewRequest(r *http.Request) (previewRequest, *testError) {
@@ -56,7 +59,7 @@ func readPreviewRequest(r *http.Request) (previewRequest, *testError) {
 		var problem *testError
 		in.revisions, problem = readSnapshotRevisions(root)
 		return in, problem
-	case "state", "attempt", "move", "finish", "close":
+	case "state", "attempt", "move", "finish", "next_attempt", "advance_wait", "finalize", "close":
 		root.readRequired("preview_id", &in.id)
 	default:
 		return in, invalidTestField("action", "Неизвестное действие предпросмотра")
@@ -138,15 +141,14 @@ func registerTestPreview(mux *http.ServeMux, a *authService, store testPreviewSo
 		owner := previewOwner{id, ctx.Value(userKey{}).(user).ID, ctx.Value(sessionHashKey{}).([32]byte)}
 		var out *previewResponse
 		var err error
+		var started time.Time
+		if in.action == "start" || in.action == "next_attempt" {
+			started = sessions.now()
+		}
 		if in.action == "start" {
-			started := sessions.now()
 			out, err = sessions.start(ctx, store, owner, in.revisions)
 			if err != nil {
 				err = previewStartError(err)
-			} else {
-				// Подготовка варианта до запуска таймеров не расходует время ответа.
-				preparation := out.ServerTime.Sub(started).Milliseconds()
-				w.Header().Set("Server-Timing", "preview;dur="+strconv.FormatInt(preparation, 10))
 			}
 		} else {
 			out, err = sessions.apply(owner, in)
@@ -160,6 +162,10 @@ func registerTestPreview(mux *http.ServeMux, a *authService, store testPreviewSo
 			if out == nil {
 				reply(w, http.StatusNoContent, nil)
 				return
+			}
+			if !started.IsZero() {
+				preparation := out.issuedAt.Sub(started).Milliseconds()
+				w.Header().Set("Server-Timing", "preview;dur="+strconv.FormatInt(preparation, 10))
 			}
 			reply(w, http.StatusOK, out)
 		default:

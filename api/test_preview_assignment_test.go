@@ -85,6 +85,10 @@ func TestPreviewAssignmentWaiting(t *testing.T) {
 		t.Fatal("повторный запуск до границы интервала")
 	}
 	f.now = f.now.Add(time.Nanosecond)
+	ready := f.ok(t, previewState(id))
+	if !ready.Assignment.CanStartNext || ready.Assignment.NextAttemptAt != nil || ready.StateVersion != done.StateVersion {
+		t.Fatal("чтение на границе интервала должно открыть запуск и сохранить версию")
+	}
 	resumed, err := f.sessions.apply(owner, next)
 	if err != nil || resumed.State == nil || resumed.PreviewID != id || resumed.StateVersion != done.StateVersion+1 {
 		t.Fatalf("не удалось продолжить назначение: %v", err)
@@ -354,17 +358,13 @@ func TestPreviewAssignmentLongIntervals(t *testing.T) {
 	checkQuestionHTTPError(t, f.post(previewState(id)), 410, "test_preview_expired", "preview_id")
 }
 
-// Переход внутри реестра, без расширения HTTP-протокола.
 func (f *previewFixture) nextAttempt(t *testing.T, done previewOutput) previewOutput {
 	t.Helper()
-	id := done.PreviewID
-	p := f.sessions.entries[id]
-	in := previewRequest{action: "next_attempt", id: id, version: done.StateVersion}
-	out, err := f.sessions.apply(p.owner, in)
-	if err != nil || out.State == nil || out.Result != nil || out.PreviewID != id || out.StateVersion != in.version+1 {
-		t.Fatalf("ошибка запуска следующей попытки: %+v, %v", out, err)
+	out := f.ok(t, previewAction(done, "next_attempt"))
+	if out.State == nil || out.CreditedResult != nil || out.PreviewID != done.PreviewID || out.StateVersion != done.StateVersion+1 {
+		t.Fatalf("ошибка запуска следующей попытки: %+v", out)
 	}
-	return f.ok(t, previewState(id))
+	return out
 }
 
 func TestPreviewAssignmentCredit(t *testing.T) {
@@ -407,14 +407,20 @@ func TestPreviewAssignmentCredit(t *testing.T) {
 				t.Fatalf("неверная итоговая попытка или сохранён снимок: %+v", a)
 			}
 			if tc.hidden {
+				if out.CreditedResult != nil {
+					t.Fatal("раскрыт выбор скрытого результата")
+				}
 				checkBuilderJSON(t, a.creditedResult, `{"completion_message":"Готово"}`)
 				checkBuilderJSON(t, a.latestSummary, `{"completion_message":"Готово"}`)
 				return
 			}
-			if out.Result.Score != "0.0000" || a.creditedResult.Score != pointsForPlayer(a.credited.score) {
+			credit := out.CreditedResult
+			if out.Result.Score != "0.0000" || len(out.Result.Sections) != 0 || credit == nil ||
+				credit.AttemptNumber != tc.want || credit.Score != pointsForPlayer(a.credited.score) ||
+				(credit.IsPassed == nil) != tc.diagnostic || (out.Result.IsPassed == nil) != tc.diagnostic {
 				t.Fatal("перепутаны результаты последней и засчитанной попыток")
 			}
-			review := a.creditedResult.Sections[0].Review[0]
+			review := credit.Sections[0].Review[0]
 			if *review.IsCorrect != (tc.want == 1) || (review.Answer.OptionID == answerID1) != (tc.want == 1) {
 				t.Fatal("разбор не соответствует засчитанной попытке")
 			}
@@ -548,7 +554,9 @@ func TestPreviewAssignmentAccessAndCleanup(t *testing.T) {
 	in := previewRequest{action: "finalize", id: id, version: done.StateVersion}
 	final, err := f.sessions.apply(p.owner, in)
 	if err != nil || final.StateVersion != in.version+1 || p.phase(f.now) != previewFinal ||
-		final.Result != p.assignment.creditedResult || p.assignment.selection.snapshot != nil || !p.assignment.nextAt.IsZero() {
+		final.Result != p.assignment.latestSummary || final.CreditedResult == nil ||
+		!reflect.DeepEqual(final.CreditedResult.Sections, p.assignment.creditedResult.Sections) ||
+		p.assignment.selection.snapshot != nil || !p.assignment.nextAt.IsZero() {
 		t.Fatalf("ошибка добровольного завершения назначения во время ожидания: %v", err)
 	}
 	if _, err := f.sessions.apply(p.owner, in); err != errPreviewConflict {
