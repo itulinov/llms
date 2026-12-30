@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useCardSnapshot, useRestoredCard } from '../App/useCardSession.js'
 import { useCardError } from '../RecordCard/useCardError.js'
 import {
@@ -12,11 +12,11 @@ import {
 } from './helpers.js'
 import {
     changeSection,
-    changeTestFields,
     getSectionRemoval,
     moveSection,
     removeSection
 } from './sections.js'
+import { getTestSummary } from './summary.js'
 import {
     mergeTestQuestions,
     placeQuestions,
@@ -54,6 +54,9 @@ export function useTest(props) {
     const requests = useRef(null)
     const { saved, original, draft, questions } = state
     const card = draft ?? original
+    const summary = useMemo(() => {
+        return card && getTestSummary(card, questions)
+    }, [card, questions])
     const dirty = Boolean(draft)
     const locate = (form, field) => findTestField(form, field, card)
     const validation = useCardError(setPage, onUnauthorized, locate)
@@ -92,7 +95,7 @@ export function useTest(props) {
     function update(name, value, selected) {
         setState(previous => {
             const before = previous.draft ?? previous.original
-            const next = changeTestFields(before, { [name]: value })
+            const next = { ...before, [name]: value }
             const changed = isTestChanged(previous.original, next)
             const questions = selected
                 ? mergeTestQuestions(previous.questions, selected)
@@ -268,7 +271,7 @@ export function useTest(props) {
         ...actions,
         historyRevision, onHistory, onUnauthorized,
         saved, card, draft, questions, update, updateData, save, busy, dirty,
-        picker, openPicker, openQuestion,
+        summary, picker, openPicker, openQuestion,
         prompt, error, errorId, form, notice, showInvalidField,
         page, setPage, addSection, editSection, reorderSection, confirmRemoval
     }

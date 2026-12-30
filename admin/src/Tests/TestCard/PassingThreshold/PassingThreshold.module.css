@@ -1,0 +1,32 @@
+.group {
+    composes: group from '../Settings.module.css';
+}
+
+fieldset.group {
+    max-width: 100%;
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid #e1e7f0;
+}
+
+.row {
+    composes: row from '../Settings.module.css';
+}
+
+.field {
+    composes: field from '../Settings.module.css';
+}
+
+.field select {
+    width: 100%;
+}
+
+.hint {
+    composes: hint from '../Settings.module.css';
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+}
+
+.warning {
+    color: #91520c;
+}

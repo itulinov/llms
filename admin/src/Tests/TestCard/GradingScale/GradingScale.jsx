@@ -1,11 +1,14 @@
 import React from "react"
 import Button from '../../../Button'
 import Flag from '../Flag'
+import PassingRule from './PassingRule'
 import BoundaryRow from './BoundaryRow'
 import { useBoundaries } from './useBoundaries'
 import styles from './GradingScale.module.css'
 
-export default function GradingScale({ data, updateData }) {
+export default function GradingScale({ model }) {
+    const { updateData } = model
+    const { data } = model.card
     const scale = data.grading_scale
     const { editor, add, edit, remove } = useBoundaries(scale, updateData)
     const hidden = !scale.enabled && !scale.boundaries.length
@@ -13,18 +16,9 @@ export default function GradingScale({ data, updateData }) {
         ? 'Начните с 0%. Вводите границы по возрастанию с точностью до сотых.'
         : 'Шкала отключена. Границы сохранятся для следующего включения.'
 
-    function changeRequirement(event) {
-        updateData({ require_all_sections: event.target.checked })
-    }
-
     return (
         <div className={styles.scale} ref={editor}>
-            <label className={styles.flag}>
-                <input type="checkbox" name="require_all_sections"
-                    checked={data.require_all_sections}
-                    onChange={changeRequirement} />
-                Требовать прохождения всех разделов с заданным проходным баллом
-            </label>
+            <PassingRule model={model} />
             <Flag group="grading_scale" name="enabled" data={data}
                 label="Использовать шкалу оценок" updateData={updateData} />
             <p>Оценка по шкале не влияет на проходной балл теста и разделов.</p>

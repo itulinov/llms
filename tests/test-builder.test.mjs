@@ -7,6 +7,7 @@ import { CardSession } from '../admin/src/App/useCardSession.js'
 import { newQuestion } from '../admin/src/Questions/helpers.js'
 import { useQuestionUsage } from '../admin/src/Questions/useQuestionUsage.js'
 import { getSavedMessages, getTestSummary } from '../admin/src/Tests/summary.js'
+import { getPassingRule } from '../admin/src/Tests/gradingScale.js'
 import {
     getSummaryFields
 } from '../admin/src/Tests/TestCard/TestStructure/Summary/helpers.js'
@@ -293,6 +294,13 @@ test('Меню и переход к ошибке учитывают текущи
         ['sections[1].time_limit_seconds', main.id],
         ['sections[2].name', 'sections'],
         ['sections[1].items[0].points', 'structure'],
+        ['sections[1].items[2].max_answer_attempts', 'structure'],
+        ['sections[1].data.passing_mode', main.id],
+        ['sections[0].passing_points', extra.id],
+        ['sections[1].passing_percent', main.id],
+        ['data.passing_mode', 'scale'],
+        ['passing_percent', 'scale'],
+        ['passing_points', 'scale'],
         ['data.deadline_policy', 'attempts'],
         ['data.navigation.mode', 'navigation'],
         ['data.navigation.show_question_map', 'navigation'],
@@ -355,6 +363,21 @@ test('Для отключённой настройки фокус переход
         assert.equal(findTestField(form, path, card), parent)
         input.disabled = false
         assert.equal(findTestField(form, path, card), input)
+    }
+})
+
+test('Для ошибки неактивного порога выбирается список режимов', () => {
+    const card = getTestDraft(newTest())
+    const mode = { name: 'passing_mode', dataset: {} }
+    const page = {
+        querySelectorAll: () => [mode],
+        querySelector(selector) {
+            return selector === '[name="passing_mode"]' ? mode : null
+        }
+    }
+    const form = { querySelector: () => page }
+    for (const path of ['data.passing_mode', 'sections[0].passing_points']) {
+        assert.equal(findTestField(form, path, card), mode)
     }
 })
 
@@ -1761,11 +1784,75 @@ test('Суммы разделов, точность, проценты и фор�
     assert.equal(fields['Предварительная готовность'], 'Готов')
     const first = Object.fromEntries(getSummaryFields(sections[0]))
     assert.equal(first['Длительность'], '1 мин 1 с')
-    assert.equal(first['Проходной балл'], undefined)
+    assert.equal(first['Проходной балл'], 'Без проходного балла')
     const second = Object.fromEntries(getSummaryFields(sections[1]))
     assert.equal(second['Длительность'], '0,25 мин')
     assert.equal(second['Проходной балл'], '90,5 %')
     assert.equal(second['Баллы к выдаче'], '0,0001')
+})
+
+test('Сводки различают отсутствие порога, пустое поле и точное число', () => {
+    const { card, section, questions } = summaryFixture()
+    for (const [mode, input, expected] of [
+        ['none', '', 'Без проходного балла'],
+        ['percent', '', 'Не задан (%)'],
+        ['percent', '0', '0 %'],
+        ['points', '', 'Не задан (баллы)'],
+        ['points', '0', '0 баллов'],
+        ['points', '1', '1 балл'],
+        ['points', '2', '2 балла'],
+        ['points', '11', '11 баллов'],
+        ['points', '22', '22 балла'],
+        ['points', '99999999999999.9999', '99999999999999,9999 балла']
+    ]) {
+        for (const row of [card, section]) {
+            row.data.passing_mode = mode
+            row.passing_percent = row.passing_points = input
+        }
+        const { test, sections } = getTestSummary(card, questions)
+        for (const summary of [test, sections[0]]) {
+            const fields = Object.fromEntries(getSummaryFields(summary))
+            assert.equal(fields['Проходной балл'], expected)
+            assert.equal(fields['Баллы к выдаче'], '0,5334–1,7678')
+            assert.equal(summary.thresholdWarning, summary.warnings[0] ?? '')
+        }
+    }
+})
+
+test('Пояснение на вкладке шкал учитывает только применимые пороги', () => {
+    const { card, section, questions } = summaryFixture()
+    card.data.grading_scale.enabled = true
+    section.passing_points = '0'
+    section.passing_percent = '0'
+    card.passing_points = '0'
+    for (const global of ['none', 'percent', 'points']) {
+        card.data.passing_mode = global
+        for (const local of ['none', 'percent', 'points']) {
+            section.data.passing_mode = local
+            for (const required of [false, true]) {
+                const summary = getTestSummary(card, questions)
+                const rule = getPassingRule(summary, required)
+                const overall = global !== 'none'
+                const individual = local !== 'none'
+                const combined = individual && required
+                assert.equal(rule.includes('общего порога'), overall, rule)
+                assert.equal(rule.includes('пройти все разделы'), combined, rule)
+                assert.equal(rule.includes('отдельно'), individual && !required)
+                const diagnostic = !overall && !combined
+                assert.equal(rule.includes('Диагностический тест'), diagnostic)
+                if (diagnostic) {
+                    assert.match(rule, /«Пройден».*«Не пройден»/)
+                }
+            }
+        }
+    }
+    card.passing_points = ''
+    const missing = getTestSummary(card, questions)
+    assert.doesNotMatch(getPassingRule(missing, false), /Диагностический/)
+    card.data.passing_mode = 'none'
+    section.passing_points = ''
+    const incomplete = getTestSummary(card, questions)
+    assert.match(getPassingRule(incomplete, true), /Проверьте.*раздел/)
 })
 
 test('Сумма десятитысячных точна и за пределами безопасного целого', () => {
@@ -1829,7 +1916,7 @@ test('Локальные предупреждения пересчитывают
     assert.match(sections[1].warnings[0], /нет вопросов/)
     assert.match(test.warnings[0], /проходной балл теста/)
     const fields = Object.fromEntries(getSummaryFields(test))
-    assert.equal(fields['Проходной балл'], '—')
+    assert.equal(fields['Проходной балл'], 'Не задан (%)')
     assert.equal(fields['Предварительная готовность'], 'Не готов')
     original.passing_percent = '110'
     assert.match(getTestSummary(original, questions).test.warnings[0], /100/)
@@ -2173,18 +2260,25 @@ test('Обычная правка старой карточки сохраняе
     assert.equal(getTestSummary(original, questions).test.ready, true)
 })
 
-test('В старой форме раздела ноль задаёт порог, очистка снимает его', () => {
+test('Очистка процента старого раздела сохраняет явно выбранный режим', () => {
     const { card: saved } = getBuilderExamples()
     const card = getTestDraft(saved)
-    const id = card.sections[1].id
-    for (const [input, expected] of [['0', 0], ['', null]]) {
-        const fields = { passing_percent: input }
+    const { id, data } = card.sections[1]
+    const percent = { ...data, passing_mode: 'percent' }
+    const edit = fields => {
         card.sections = changeSection(card.sections, id, fields)
-        const body = getTestBody(card, saved)
-        assert.equal(body.data.schema_version, 1)
-        assert.equal(body.sections[1].passing_percent, expected)
-        assert.equal(body.sections[1].data.schema_version, 1)
+        return getTestBody(card, saved)
     }
+    const zero = edit({ data: percent, passing_percent: '0' })
+    assert.equal(zero.data.schema_version, 1)
+    assert.equal(zero.sections[1].passing_percent, 0)
+    const missing = edit({ passing_percent: '' })
+    assert.equal(missing.data.schema_version, 2)
+    assert.equal(missing.sections[1].data.passing_mode, 'percent')
+    assert.equal(missing.sections[1].passing_percent, null)
+    const removed = edit({ data })
+    assert.equal(removed.data.schema_version, 1)
+    assert.equal(removed.sections[1].passing_percent, null)
     assert.equal(isTestChanged(getTestDraft(saved), card), false)
 })
 
@@ -2328,6 +2422,46 @@ test('Лимит размещения сохраняется при обмене
     const next = getTestBody(draft, body)
     assert.equal(next.data.schema_version, 2)
     assert.equal(next.sections[0].items[0].max_answer_attempts, null)
+})
+
+test('Неверный лимит ответа снимает готовность без потери диапазона', () => {
+    const { card, section, questions } = summaryFixture()
+    const [item] = section.items
+    item.max_answer_attempts = '2,5'
+    const summary = getTestSummary(card, questions)
+    assert.equal(summary.test.ready, false)
+    assert.equal(summary.test.minimum, 5334n)
+    assert.match(summary.sections[0].warnings[0], /попыток.*Вопрос 1/)
+    item.max_answer_attempts = ''
+    assert.equal(getTestSummary(card, questions).test.ready, true)
+})
+
+test('Перенос и замена сохраняют лимит до возврата к актуальному банку', () => {
+    const saved = savedTest()
+    const card = getTestDraft(saved)
+    const [section] = card.sections
+    const [item] = section.items
+    const current = { id: item.question_id, status: 'active' }
+    const other = { id: crypto.randomUUID(), status: 'active' }
+    assert.equal(getPlacementAttempts(item, current).value, '1')
+    item.max_answer_attempts = '6'
+    const target = getSectionDraft(newTestSection('Практика'))
+    card.sections.push(target)
+    const move = { section, id: item.id, targetId: target.id }
+    const moved = movePlacement(card.sections, move)
+    const picker = { sectionId: target.id, current }
+    card.sections = placeQuestions(moved, picker, [other])
+    const [updated] = card.sections[1].items
+    assert.equal(updated.id, item.id)
+    assert.equal(updated.question_id, other.id)
+    other.default_max_answer_attempts = 9
+    assert.equal(getPlacementAttempts(updated, other).value, '6')
+    const body = getTestBody(card, saved)
+    assert.equal(body.sections[1].items[0].max_answer_attempts, 6)
+    updated.max_answer_attempts = ''
+    assert.equal(getPlacementAttempts(updated, other).value, '9')
+    const next = getTestBody(card, saved)
+    assert.equal(next.sections[1].items[0].max_answer_attempts, null)
 })
 
 test('Серверные настройки проверяются вместе с версией и режимом', () => {

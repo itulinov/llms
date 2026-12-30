@@ -14,7 +14,7 @@ import SavedState from './SavedState'
 import styles from './TestPanels.module.css'
 
 export default function TestPanels({ model, sections }) {
-    const { card, saved, update, updateData, page, editSection } = model
+    const { card, saved, update, updateData, page } = model
     const hideGeneral = page !== 'general'
     const state = <SavedState saved={saved} />
     const generalState = hideGeneral ? null : state
@@ -28,17 +28,16 @@ export default function TestPanels({ model, sections }) {
         navigation: <NavigationSettings {...settings} />,
         sections: <Sections model={model} />,
         structure: <TestStructure model={model}>{structureState}</TestStructure>,
-        scale: <GradingScale {...settings} />,
+        scale: <GradingScale model={model} />,
         feedback: <FeedbackSettings {...settings} />,
         description: <Description {...settings} />,
         publications: page === 'publications' && <Publications model={model} />
     }
-    const options = { parent: card.data.navigation, editSection }
     const entries = Object.entries(sections)
     const panels = entries.map(([id, item]) => {
         const hidden = page !== id
         const panel = item.nested
-            ? <SectionSettings section={item.section} {...options} />
+            ? <SectionSettings item={item} model={model} />
             : content[id]
         return (
             <div key={id} hidden={hidden} data-page={id} tabIndex={-1}>

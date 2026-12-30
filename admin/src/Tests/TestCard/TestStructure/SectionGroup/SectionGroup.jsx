@@ -35,6 +35,7 @@ export default function SectionGroup(props) {
                         <th>Тип вопроса</th>
                         <th>Баллы</th>
                         <th>Источник баллов</th>
+                        <th>Попытки ответа</th>
                         <th>Обязательный</th>
                         <th>Статус</th>
                         <th>Действия</th>

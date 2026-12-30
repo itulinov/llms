@@ -2,10 +2,6 @@
     max-width: 640px;
 }
 
-.flag {
-    composes: flag from '../Flag/Flag.module.css';
-}
-
 .scale p {
     margin: 4px 0;
     line-height: 1.5;

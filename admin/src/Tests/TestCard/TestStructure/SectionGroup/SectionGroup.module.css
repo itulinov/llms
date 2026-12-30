@@ -36,14 +36,15 @@
 
 .group th:first-child { width: 78px; }
 .group th:nth-child(2) { width: 8%; }
-.group th:nth-child(4) { width: 13%; }
-.group th:nth-child(5) { width: 126px; }
-.group th:nth-child(6) { width: 98px; }
-.group th:nth-child(7) { width: 118px; }
-.group th:nth-child(8) { width: 90px; }
+.group th:nth-child(4) { width: 12%; }
+.group th:nth-child(5) { width: 132px; }
+.group th:nth-child(6) { width: 92px; }
+.group th:nth-child(7) { width: 144px; }
+.group th:nth-child(8) { width: 118px; }
+.group th:nth-child(9) { width: 90px; }
 .group th:last-child { width: 192px; }
 
-@container (max-width: 1030px) {
+@container (max-width: 1160px) {
     .group table:not([hidden]),
     .group tbody {
         display: block;

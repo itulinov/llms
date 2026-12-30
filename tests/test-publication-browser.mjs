@@ -237,6 +237,7 @@ async function checkNewPreview(browser) {
     const { card, page, calls, start } = context
     await page.setViewportSize({ width: 360, height: 640 })
     await field(card, 'Название').fill('Пробный запуск')
+    await button(card, 'Шкалы').click()
     await field(card, 'Проходной балл (%)').fill('0')
     const structure = button(card, 'Структура теста')
     await structure.click()

@@ -34,8 +34,6 @@ export default function GeneralFields({ card, update }) {
                         {options}
                     </Select>
                 </label>
-                <CardField {...fields} name="passing_percent"
-                    label="Проходной балл (%)" />
             </div>
             <label className={styles.access}>
                 <input type="checkbox" name="access_mode"

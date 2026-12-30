@@ -7,11 +7,12 @@ export function getTestPages(card) {
         navigation: { label: 'Навигация' },
         sections: { label: 'Разделы' }
     }
-    for (const section of card.sections) {
+    for (const [index, section] of card.sections.entries()) {
         const label = getSectionName(section)
         pages[section.id] = {
             label,
             section,
+            index,
             nested: true,
             description: 'Раздел теста'
         }
@@ -48,7 +49,8 @@ export function getTestPageByField(card, field) {
         return field.includes('.items') ? 'structure' : 'sections'
     }
 
-    if (/^data\.(grading_scale|require_all_sections)/.test(field)) {
+    if (field === 'passing_percent' || field === 'passing_points' ||
+        /^data\.(grading_scale|require_all_sections|passing_mode)/.test(field)) {
         return 'scale'
     }
 
@@ -108,6 +110,9 @@ export function findTestField(form, field, card) {
 
             return control
         }
+    }
+    if (key === 'passing_percent' || key === 'passing_points') {
+        return page.querySelector('[name="passing_mode"]')
     }
     return page.hasAttribute('tabindex') ? page : null
 }

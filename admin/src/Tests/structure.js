@@ -127,8 +127,9 @@ export function getPlacementPoints(item, question) {
 }
 
 export function getPlacementAttempts(item, question) {
-    const limit = question.default_max_answer_attempts
-    return getPlacementValue(item.max_answer_attempts, limit)
+    const limit = question.default_max_answer_attempts ?? 1
+    const attempts = getPlacementValue(item.max_answer_attempts, limit)
+    return { ...attempts, limit }
 }
 
 // Сопоставляем вопросы по UUID, даже если размещения обменялись местами.

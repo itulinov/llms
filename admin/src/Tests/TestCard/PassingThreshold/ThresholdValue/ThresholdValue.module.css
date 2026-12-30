@@ -1,0 +1,17 @@
+.value {
+    min-width: 0;
+}
+
+.value label {
+    width: min(100%, 204px);
+}
+
+.value input {
+    font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 700px) {
+    .value label {
+        width: 100%;
+    }
+}

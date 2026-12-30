@@ -30,6 +30,7 @@ function fixture() {
         is_required: true, points: 2.5, data: { schema_version: 1 },
         question_title: 'Инструктаж', question_type: 'multiple_choice',
         question_code: null, question_status: 'active', question_revision: 10,
+        default_max_answer_attempts: 1, max_answer_attempts: null,
         default_points: 1, effective_points: 2.5, points_source: 'test'
     })
     return {
@@ -71,6 +72,7 @@ function questionOptions(count) {
         type: types[index % types.length],
         status: 'active',
         revision: 1,
+        default_max_answer_attempts: index + 1,
         default_points: index + 0.125
     }))
 }
@@ -84,6 +86,7 @@ function withQuestionInfo(item, question) {
         question_revision: question.revision,
         question_status: question.status,
         default_points: question.default_points,
+        default_max_answer_attempts: question.default_max_answer_attempts,
         effective_points: item.points ?? question.default_points,
         points_source: item.points === null ? 'question' : 'test'
     }
@@ -277,10 +280,12 @@ async function checkCreate(browser) {
     await status.selectOption('active')
     await access.check()
     await checkGuard(page, true)
+    assert.ok(await field(card, 'Проходной балл (%)').isHidden())
+    await button(nav, 'Шкалы').click()
     await field(card, 'Проходной балл (%)').fill('100,01')
     await button(nav, 'Описание').click()
     await save.click()
-    await checkError(card, 'Проходной балл (%)', /от 0 до 100/)
+    await checkError(card, 'Проходной балл (%)', /от 0 до 100/, 'Шкалы')
     await field(card, 'Проходной балл (%)').fill('0')
     await button(nav, 'Прохождение').click()
     for (const [label, invalid, valid, message] of [
@@ -659,8 +664,10 @@ async function checkGradingScale(browser) {
 
     await button(page, 'Новая запись').click()
     await field(card, 'Название').fill(name)
+    await scale.click()
     await threshold.fill('75')
     await button(card, 'Основной').click()
+    await combo(card, 'Режим проходного балла').selectOption('percent')
     await threshold.fill('60,01')
     await scale.click()
     assert.ok(!await required.isChecked())
@@ -716,7 +723,6 @@ async function checkGradingScale(browser) {
     assert.deepEqual(body.data.grading_scale, { enabled: true, boundaries })
 
     await enabled.uncheck()
-    await button(card, 'Общие сведения').click()
     await threshold.fill('80')
     await finish.click()
     await card.waitFor({ state: 'hidden' })
@@ -757,6 +763,116 @@ async function checkGradingScale(browser) {
         enabled: true,
         boundaries: [boundaries[0], { percent: 100, grade: 'Максимум' }]
     })
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkThresholds(browser) {
+    const { page, card, record, writes, errors } = await openAdmin(browser)
+    const [, safety] = record.sections
+    record.sections = [safety]
+    record.sections_count = 1
+    const source = row(page, title)
+    await source.dblclick()
+    const scale = button(card, 'Шкалы')
+    const section = button(card, safety.name)
+    const save = button(card, 'Сохранить')
+    const mode = combo(card, 'Режим проходного балла')
+    const points = field(card, 'Порог в баллах')
+    const percent = field(card, 'Проходной балл (%)')
+    const required = card.getByRole('checkbox', { name: /Требовать прохождения/ })
+    const active = card.locator('[data-page]:visible')
+    const exceeds = /превышает минимальную сумму/
+    const diagnostic = /Диагностический тест.*«Пройден».*«Не пройден»/
+    await scale.click()
+    assert.equal(await mode.inputValue(), 'percent')
+    assert.deepEqual(await mode.locator('option').allTextContents(), [
+        'Без проходного балла', 'В процентах', 'В баллах'
+    ])
+    await active.getByText(/общего порога \(0 %\)/).waitFor()
+    await mode.selectOption('none')
+    assert.ok(await percent.isHidden())
+    assert.ok(await points.isHidden())
+    await active.getByText(diagnostic).waitFor()
+    await required.check()
+    await active.getByText(diagnostic).waitFor()
+    await section.click()
+    assert.equal(await mode.inputValue(), 'none')
+    await mode.selectOption('points')
+    await points.fill('2,50001')
+    await scale.click()
+    await save.click()
+    await checkError(card, 'Порог в баллах', /четырёх знаков/, safety.name)
+    await points.fill('2,5001')
+    await active.getByText(exceeds).waitFor()
+    await button(card, 'Разделы').click()
+    const table = card.getByRole('table', { name: 'Разделы теста' })
+    await table.getByText(exceeds).waitFor()
+    const cells = await table.locator('tbody td').allTextContents()
+    assert.deepEqual(cells.slice(6, 8), ['2,5001 балла', '2,5'])
+    await section.click()
+    await points.fill('0')
+    await scale.click()
+    await active.getByText(/нужно пройти все разделы с порогом/).waitFor()
+    await required.uncheck()
+    await active.getByText(/Диагностический тест.*отдельно/).waitFor()
+    await required.check()
+    await mode.selectOption('points')
+    assert.equal(await points.inputValue(), '')
+    await active.getByText('Не задан проходной балл теста').waitFor()
+    await points.fill('-1')
+    await button(card, 'Описание').click()
+    await save.click()
+    await checkError(card, 'Порог в баллах', /четырёх знаков/, 'Шкалы')
+    await points.fill('2,5001')
+    await active.getByText(exceeds).waitFor()
+    await mode.selectOption('percent')
+    assert.equal(await percent.inputValue(), '0')
+    await mode.selectOption('points')
+    assert.equal(await points.inputValue(), '2,5001')
+    await button(card, 'Структура теста').click()
+    const test = card.getByRole('group', { name: 'Сводка по тесту' })
+    await test.getByText(exceeds).waitFor()
+    await test.getByText('2,5001 балла').waitFor()
+    await test.getByText('Не готов').waitFor()
+    await active.getByText('0 баллов', { exact: true }).waitFor()
+    await field(card, 'Баллы').fill('2,5001')
+    await test.getByText('Готов', { exact: true }).waitFor()
+    assert.ok(await test.getByText(exceeds).isHidden())
+    await scale.click()
+    await active.getByText(/общего порога.*и пройти все разделы/).waitFor()
+    const problem = { field: 'passing_points', message: 'Проверьте порог' }
+    await page.route('**/api/admin/tests/*', route =>
+        route.fulfill({ status: 400, json: problem }), { times: 1 })
+    await section.click()
+    await save.click()
+    await checkError(card, 'Порог в баллах', problem.message, 'Шкалы')
+    await button(card, 'Сохранить и закрыть').click()
+    await card.waitFor({ state: 'hidden' })
+    const [{ body }] = writes
+    assert.equal(body.passing_points, 2.5001)
+    assert.equal(body.passing_percent, null)
+    assert.equal(body.data.require_all_sections, true)
+    assert.equal(body.sections[0].passing_points, 0)
+    await source.dblclick()
+    await scale.click()
+    assert.equal(await mode.inputValue(), 'points')
+    assert.equal(await points.inputValue(), '2.5001')
+    await mode.selectOption('none')
+    await section.click()
+    assert.equal(await points.inputValue(), '0')
+    await mode.selectOption('none')
+    await scale.click()
+    await active.getByText(diagnostic).waitFor()
+    await save.click()
+    await card.getByText('Тест сохранён').waitFor()
+    const final = writes[1].body
+    assert.equal(final.data.require_all_sections, true)
+    for (const row of [final, final.sections[0]]) {
+        assert.equal(row.data.passing_mode, 'none')
+        assert.equal(row.passing_percent, null)
+        assert.equal(row.passing_points, null)
+    }
     assert.deepEqual(errors, [])
     await page.close()
 }
@@ -866,8 +982,8 @@ async function checkSectionSettings(browser) {
     const table = card.getByRole('table', { name: 'Разделы теста' })
     assert.deepEqual(await table.getByRole('columnheader').allTextContents(), [
         'Порядок', 'Код', 'Название', 'Всего вопросов', 'К выдаче',
-        'Обязательных вопросов', 'Проходной балл (%)', 'Длительность (мин.)',
-        'Действия'
+        'Обязательных вопросов', 'Проходной балл', 'Баллы к выдаче',
+        'Длительность (мин.)', 'Действия'
     ])
     await button(table, 'Открыть раздел «Безопасность»').click()
     const save = button(card, 'Сохранить')
@@ -895,6 +1011,7 @@ async function checkSectionSettings(browser) {
     assert.ok(await count.isHidden())
     await selection.selectOption('random')
     assert.equal(await order.inputValue(), 'sequential')
+    await combo(card, 'Режим проходного балла').selectOption('percent')
     for (const [key, invalid, valid, message] of [
         [countLabel, '', '2', /количество выдаваемых/],
         [countLabel, '1.1', '2', /целое число/],
@@ -935,8 +1052,8 @@ async function checkSectionSettings(browser) {
     await list.click()
     const practice = table.getByRole('row').filter({ hasText: label })
     const cells = await practice.locator('td').allTextContents()
-    assert.deepEqual(cells.slice(0, 8), [
-        '2', 'П-2', label + warning, '2', '3', '2', '0', '1.5'
+    assert.deepEqual(cells.slice(0, 9), [
+        '2', 'П-2', label + warning, '2', '3', '2', '0 %', '—', '1.5'
     ])
     assert.ok(await button(practice, 'Переместить ниже').isDisabled())
     await button(practice, 'Переместить выше').click()
@@ -1420,7 +1537,7 @@ async function checkPicker(browser) {
     const headers = await main.getByRole('columnheader').allTextContents()
     assert.deepEqual(headers, [
         'Порядок', 'Код', 'Заголовок', 'Тип вопроса', 'Баллы',
-        'Источник баллов', 'Обязательный', 'Статус', 'Действия'
+        'Источник баллов', 'Попытки ответа', 'Обязательный', 'Статус', 'Действия'
     ])
     const labels = Object.values(getQuestionTypeLabels())
     for (const [index, option] of selected.entries()) {
@@ -1429,7 +1546,7 @@ async function checkPicker(browser) {
         assert.deepEqual(text.slice(0, 4), [
             String(index + 1), option.code, option.title, labels[index]
         ])
-        assert.equal(text[7], 'Активный')
+        assert.equal(text[8], 'Активный')
     }
     const [first] = selected
     const json = {
@@ -1504,8 +1621,11 @@ async function checkPlacements(browser) {
         name: 'Обязательный'
     })
     const points = scope => field(scope, 'Баллы')
+    const attempts = scope => field(scope, 'Количество попыток ответа')
+    const revert = scope => button(scope, 'Вернуть попытки из вопроса')
     const inherited = async (scope, value) => {
-        await scope.getByText('Из вопроса').waitFor()
+        const source = scope.locator('[data-label="Источник баллов"]')
+        await source.getByText('Из вопроса').waitFor()
         assert.equal(await points(scope).inputValue(), String(value))
         await points(scope).focus()
         const hint = await points(scope).getAttribute('placeholder')
@@ -1514,6 +1634,17 @@ async function checkPlacements(browser) {
         assert.equal(await points(scope).inputValue(), String(value))
     }
     await inherited(first, a.default_points)
+    assert.equal(await attempts(second).inputValue(), '2')
+    assert.ok(await revert(second).isHidden())
+    await attempts(second).fill('0')
+    await button(card, 'Шкалы').click()
+    await button(card, 'Сохранить').click()
+    await card.getByRole('alert').filter({ hasText: /целое число/ }).waitFor()
+    assert.equal(await structure.getAttribute('aria-current'), 'page')
+    assert.ok(await attempts(second).evaluate(node => node.matches(':focus')))
+    await attempts(second).fill('6')
+    await attempts(placement(safety, original)).fill('7')
+    await second.getByText('Вернуть 2 из банка').waitFor()
     await points(second).fill('0')
     await button(card, 'Описание').click()
     await button(card, 'Сохранить и закрыть').click()
@@ -1522,7 +1653,8 @@ async function checkPlacements(browser) {
     assert.ok(await points(second).evaluate(node => node.matches(':focus')))
     await points(second).fill('7,4321')
     await required(second).check()
-    await second.getByText('Из теста').waitFor()
+    const source = second.locator('[data-label="Источник баллов"]')
+    await source.getByText('Из теста').waitFor()
     assert.ok(await button(first, 'Переместить выше').isDisabled())
     assert.ok(await button(third, 'Переместить ниже').isDisabled())
     await button(second, 'Переместить выше').click()
@@ -1542,6 +1674,9 @@ async function checkPlacements(browser) {
     const [last] = two.items
     assert.equal(last.id, record.sections[1].items[0].id)
     assert.equal(last.points, 2.5)
+    assert.equal(last.max_answer_attempts, 7)
+    assert.equal(left.max_answer_attempts, null)
+    assert.equal(right.max_answer_attempts, 6)
     assert.equal(left.question_id, a.id)
     assert.equal(right.question_id, b.id)
     assert.equal(right.points, 7.4321)
@@ -1561,8 +1696,10 @@ async function checkPlacements(browser) {
     assert.ok(await required(placement(main, original)).isChecked())
     assert.equal(await points(placement(safety, a)).inputValue(), '2.5')
     original.default_points = 9
+    original.default_max_answer_attempts = 8
     original.revision++
     b.default_points = 10
+    b.default_max_answer_attempts = 9
     b.revision++
     await save.click()
     await saved.waitFor()
@@ -1576,12 +1713,19 @@ async function checkPlacements(browser) {
         { ...last, question_id: a.id }
     ])
     await inherited(second, 10)
+    assert.equal(await attempts(second).inputValue(), '9')
     const custom = placement(main, original)
+    assert.equal(await attempts(custom).inputValue(), '6')
+    await custom.getByText('Вернуть 8 из банка').waitFor()
+    await revert(custom).click()
+    assert.equal(await attempts(custom).inputValue(), '8')
     assert.equal(await points(custom).inputValue(), '7.4321')
     await button(custom, 'Вернуть баллы из вопроса').click()
     await inherited(custom, 9)
     await replace(safety, a, d, 'Заменить')
     const moved = placement(safety, d)
+    assert.equal(await attempts(moved).inputValue(), '7')
+    await moved.getByText('Вернуть 4 из банка').waitFor()
     assert.ok(await required(moved).isChecked())
     assert.equal(await points(moved).inputValue(), '2.5')
     await combo(moved, 'Перенести в раздел').selectOption(one.id)
@@ -1594,11 +1738,13 @@ async function checkPlacements(browser) {
     assert.deepEqual(final.items, [
         swapped[0],
         { ...last, question_id: d.id, sort_order: 2 },
-        { ...swapped[1], points: null, sort_order: 3 }
+        { ...swapped[1], points: null, max_answer_attempts: null, sort_order: 3 }
     ])
     await row(page, title).dblclick()
     await structure.click()
     await inherited(custom, 9)
+    assert.equal(await attempts(custom).inputValue(), '8')
+    assert.equal(await attempts(placement(main, d)).inputValue(), '7')
     assert.equal(await points(placement(main, d)).inputValue(), '2.5')
     assert.deepEqual(errors, [])
     await page.close()
@@ -1613,6 +1759,7 @@ async function checkSummary(browser) {
     await row(page, title).dblclick()
     await card.getByText(/неопубликованные изменения/).waitFor()
     await button(card, 'Основной').click()
+    await combo(card, 'Режим проходного балла').selectOption('percent')
     await field(card, 'Проходной балл (%)').fill('85')
     await field(card, 'Длительность (мин.)').fill('1,5')
     await combo(card, 'Выбор вопросов').selectOption('random')
@@ -1681,6 +1828,8 @@ async function mockQuestion(page, question, record) {
         if (request.method() === 'PUT') {
             const body = request.postDataJSON()
             Object.assign(json, body, { revision: body.revision + 1 })
+            const limit = body.data.settings.max_attempts ?? 1
+            json.default_max_answer_attempts = limit
             Object.assign(question, json)
             if (record) {
                 const safety = record.sections[1]
@@ -1782,6 +1931,8 @@ async function checkQuestionRefresh(browser, creating) {
         record.revision++
         record.name = 'Правки коллеги'
     }
+    await button(nested, 'Дополнительно').click()
+    await field(nested, 'Количество попыток ответа').fill('5')
     // Возвращаемся к работе в тесте до ответа на фоновый GET.
     const refresh = Promise.withResolvers()
     const path = creating ? 'questions/' + question.id : 'tests/' + record.id
@@ -1824,6 +1975,8 @@ async function checkQuestionRefresh(browser, creating) {
     }
     assert.equal(writes.length, 0)
     const updated = placement(main, question)
+    const attempts = field(updated, 'Количество попыток ответа')
+    assert.equal(await attempts.inputValue(), '5')
     await updated.getByText('К-24').waitFor()
     await updated.getByText('Множественный выбор').waitFor()
     assert.ok(await updated.getByRole('checkbox').isChecked())
@@ -1934,6 +2087,11 @@ async function checkMobileStructure(browser) {
         assert.ok(await control.evaluate(size) >= 42)
     }
     await item.getByRole('checkbox').tap()
+    const attempts = field(item, 'Количество попыток ответа')
+    await attempts.fill('2147483647')
+    assert.ok(await item.evaluate(fits))
+    await button(item, 'Вернуть попытки из вопроса').tap()
+    assert.equal(await attempts.inputValue(), '1')
     const points = field(item, 'Баллы')
     await points.fill('0,0001')
     await button(item, 'Вернуть баллы из вопроса').tap()
@@ -1997,6 +2155,9 @@ async function checkMobile(browser) {
     await card.getByRole('radio', { name: /После запуска/ }).tap()
     assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth))
     await button(card, 'Шкалы').tap()
+    await combo(card, 'Режим проходного балла').selectOption('points')
+    await field(card, 'Порог в баллах').fill('99999999999999,9999')
+    assert.ok(await card.locator('[data-page]:visible').evaluate(fits))
     const label = 'Использовать шкалу оценок'
     const scale = card.getByRole('checkbox', { name: label })
     await scale.tap()
@@ -2049,6 +2210,7 @@ try {
     await checkDisplay(browser)
     console.log('PASS Firefox: отображение, навигация, результаты и время')
     await checkGradingScale(browser)
+    await checkThresholds(browser)
     console.log('PASS Firefox: шкала, пороги, фокус и повторное открытие')
     await checkDescription(browser)
     console.log('PASS Firefox: описание, переносы строк и сохранение с вкладки')

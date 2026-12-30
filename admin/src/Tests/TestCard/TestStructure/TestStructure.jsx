@@ -1,5 +1,4 @@
 import React from "react"
-import { getTestSummary } from '../../summary'
 import SectionGroup from './SectionGroup'
 import Summary from './Summary'
 import { useStructure } from './useStructure'
@@ -8,7 +7,7 @@ import styles from './TestStructure.module.css'
 export default function TestStructure({ model, children }) {
     const { card, questions } = model
     const { root, actions } = useStructure(model)
-    const { test, sections } = getTestSummary(card, questions)
+    const { test, sections } = model.summary
 
     return (
         <div className={styles.structure} ref={root}>

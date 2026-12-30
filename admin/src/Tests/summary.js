@@ -1,18 +1,79 @@
 import {
     parsePassingPointUnits,
+    parseTestInteger,
     parseTestPercent,
     parseTestPointUnits
 } from './numbers.js'
 import { getPassingModes, getSectionSummary } from './sections.js'
 import { getPlacementPoints } from './structure.js'
 
-function getThresholdByMode(row, warnings, subject) {
+export function formatPoints(units) {
+    if (units === null) {
+        return '—'
+    }
+    const whole = units / 10000n
+    const remainder = String(units % 10000n)
+    const padded = remainder.padStart(4, '0')
+    const fraction = padded.replace(/0+$/, '')
+    return fraction ? whole + ',' + fraction : String(whole)
+}
+
+export function formatRange({ minimum, maximum }) {
+    const low = formatPoints(minimum)
+    if (minimum === maximum) {
+        return low
+    }
+    const high = formatPoints(maximum)
+    return low + '–' + high
+}
+
+function getPointLabelByUnits(units) {
+    if (units % 10000n) {
+        return 'балла'
+    }
+
+    const lastTwo = units / 10000n % 100n
+    if (lastTwo >= 11n && lastTwo <= 14n) {
+        return 'баллов'
+    }
+
+    const last = lastTwo % 10n
+    if (last === 1n) {
+        return 'балл'
+    }
+
+    return last >= 2n && last <= 4n ? 'балла' : 'баллов'
+}
+
+export function getThresholdTextByMode({ passingMode, passing, passingPoints }) {
+    const modes = getPassingModes()
+    if (passingMode === modes.none) {
+        return 'Без проходного балла'
+    }
+
+    if (passingMode === modes.points) {
+        if (passingPoints === null) {
+            return 'Не задан (баллы)'
+        }
+        const value = formatPoints(passingPoints)
+        const label = getPointLabelByUnits(passingPoints)
+        return value + ' ' + label
+    }
+
+    const percent = String(passing)
+    return passing === null ? 'Не задан (%)' : percent.replace('.', ',') + ' %'
+}
+
+function getThresholdByMode(row, subject) {
     const modes = getPassingModes()
     const passingMode = row.data.passing_mode
-    const threshold = { passingMode, passing: null, passingPoints: null }
+    const threshold = {
+        passingMode, passing: null, passingPoints: null, thresholdWarning: ''
+    }
     if (passingMode === modes.none) {
         return threshold
     }
+
     try {
         if (passingMode === modes.points) {
             threshold.passingPoints = parsePassingPointUnits(row.passing_points)
@@ -20,26 +81,26 @@ function getThresholdByMode(row, warnings, subject) {
             threshold.passing = parseTestPercent(row.passing_percent)
         }
         if (threshold.passing === null && threshold.passingPoints === null) {
-            warnings.push('Не задан проходной балл ' + subject)
+            threshold.thresholdWarning = 'Не задан проходной балл ' + subject
         }
     } catch (error) {
         if (!(error instanceof RangeError)) {
             throw error
         }
-        warnings.push(error.message)
+        threshold.thresholdWarning = error.message
     }
     return threshold
 }
 
-function checkMinimum(summary) {
+function checkThreshold(summary) {
     const { minimum, passingPoints, inactive, empty } = summary
-    if (inactive || empty || !minimum || passingPoints === null) {
-        return
+    const valid = !inactive && !empty && minimum > 0n
+    if (valid && passingPoints !== null && passingPoints > minimum) {
+        summary.thresholdWarning = 'Проходной балл превышает минимальную ' +
+            'сумму баллов варианта'
     }
-    if (passingPoints > minimum) {
-        const message = 'Проходной балл превышает минимальную сумму ' +
-            'баллов варианта'
-        summary.warnings.push(message)
+    if (summary.thresholdWarning) {
+        summary.warnings.push(summary.thresholdWarning)
     }
 }
 
@@ -105,10 +166,19 @@ function summarizeSection(section, questions) {
             inactive++
             warnings.push('Неактивный вопрос «' + question.title + '»')
         }
+        try {
+            parseTestInteger(item.max_answer_attempts, 'max_answer_attempts')
+        } catch (error) {
+            if (!(error instanceof RangeError)) {
+                throw error
+            }
+            warnings.push('Проверьте лимит попыток ответа на вопрос «' +
+                question.title + '»')
+        }
     }
-    const threshold = getThresholdByMode(section, warnings, 'раздела')
+    const threshold = getThresholdByMode(section, 'раздела')
     const summary = { ...counts, ...scores, ...threshold, inactive, duration }
-    checkMinimum(summary)
+    checkThreshold(summary)
     return summary
 }
 
@@ -118,7 +188,7 @@ function add(a, b) {
 
 export function getTestSummary(card, questions) {
     const warnings = []
-    const threshold = getThresholdByMode(card, warnings, 'теста')
+    const threshold = getThresholdByMode(card, 'теста')
     const sections = card.sections.map(row => summarizeSection(row, questions))
     const test = {
         count: sections.length, empty: 0, total: 0, selected: 0, required: 0,
@@ -139,7 +209,7 @@ export function getTestSummary(card, questions) {
         test.minimum = add(test.minimum, section.minimum)
         test.maximum = add(test.maximum, section.maximum)
     }
-    checkMinimum(test)
+    checkThreshold(test)
     const incomplete = sections.some(section => section.warnings.length > 0)
     if (incomplete) {
         warnings.push('Проверьте предупреждения в разделах')

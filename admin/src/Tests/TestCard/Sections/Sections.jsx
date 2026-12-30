@@ -18,7 +18,8 @@ export default function Sections({ model }) {
                         <th>Всего вопросов</th>
                         <th>К выдаче</th>
                         <th>Обязательных вопросов</th>
-                        <th>Проходной балл (%)</th>
+                        <th>Проходной балл</th>
+                        <th>Баллы к выдаче</th>
                         <th>Длительность (мин.)</th>
                         <th>Действия</th>
                     </tr>
@@ -26,6 +27,7 @@ export default function Sections({ model }) {
                 <tbody>
                     {card.sections.map((section, index) => (
                         <SectionRow key={section.id} section={section}
+                            summary={model.summary.sections[index]}
                             index={index} last={last} actions={actions} />
                     ))}
                 </tbody>
