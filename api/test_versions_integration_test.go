@@ -31,7 +31,43 @@ func testPostgresVersions(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	store := pgTestStore{pool}
 	author, editor := versionAdmins(t, ctx, store)
 	t.Run("History", func(t *testing.T) { testVersionHistory(t, ctx, store, author, editor) })
+	t.Run("HistoryV3", func(t *testing.T) { testVersionHistoryV3(t, ctx, store, author, editor) })
 	t.Run("Damaged", func(t *testing.T) { testDamagedVersions(t, ctx, store, author) })
+}
+
+func testVersionHistoryV3(t *testing.T, ctx context.Context, store pgTestStore, author, editor questionAdmin) {
+	card, q := singleSnapshotTest(t, ctx, store, author)
+	q.Data = json.RawMessage(gapDocumentV2)
+	q = editor.save(t, ctx, q)
+	published := extendSnapshotCard(t, ctx, author, *card)
+	first := publishForRestore(t, ctx, author, &published, card.ID)
+
+	current := getBuilderCard(t, ctx, editor, card.ID)
+	current.Data.Attempts.Limit = 9
+	current.Data.Navigation.ShowQuestionMap = nil
+	current.Data.PassingMode, current.PassingPoints = "none", nil
+	current.Sections[0].Items[0].MaxAnswerAttempts = nil
+	updated := putBuilderCard(t, ctx, editor, current)
+	q.Data = json.RawMessage(strings.Replace(gapDocumentV2, `"max_attempts":73`, `"max_attempts":2`, 1))
+	editor.save(t, ctx, q)
+
+	checkVersionPrivacy(t, ctx, editor, card.ID, "1")
+	w := editor.request(ctx, "GET", testsPath+"/"+card.ID+"/versions/1", nil)
+	got := questionResult[testVersionDetails](t, w, 200)
+	checkBuilderJSON(t, got, w.Body.String())
+	if got.testPublication != first || !reflect.DeepEqual(got.Settings, published.Data) ||
+		!reflect.DeepEqual(got.Sections[0].Settings, published.Sections[0].Data) {
+		t.Fatal("в историю попали текущие настройки конструктора")
+	}
+	for _, field := range []string{`"passing_points":9.8765`, `"passing_points":0.0000`, `"max_answer_attempts":5`,
+		`"default_max_answer_attempts":73`, `"effective_max_answer_attempts":5`} {
+		if !strings.Contains(w.Body.String(), field) {
+			t.Errorf("в исторической карточке нет %s", field)
+		}
+	}
+	if getBuilderCard(t, ctx, editor, card.ID).Revision != updated.Revision {
+		t.Fatal("просмотр публикации изменил конструктор")
+	}
 }
 
 func checkVersionPrivacy(t *testing.T, ctx context.Context, admin questionAdmin, id, version string) {
@@ -118,6 +154,9 @@ func testVersionHistory(t *testing.T, ctx context.Context, store pgTestStore, au
 	checkVersionPrivacy(t, ctx, editor, card.ID, "2")
 	updated := details("2")
 	newItem := updated.Sections[0].Items[0]
+	if newItem.DefaultMaxAnswerAttempts == nil || *newItem.DefaultMaxAnswerAttempts != 73 {
+		t.Fatal("не восстановлен лимит банка из публикации 2/2")
+	}
 	if !updated.IsLatest || updated.testPublication != second || updated.Name != original.Name ||
 		newItem.QuestionRevision != q.Revision || *newItem.QuestionContent != *q.Content || newItem.EffectivePoints != q.DefaultPoints {
 		t.Fatalf("потеряны зафиксированные данные второй версии: %+v", updated)
@@ -186,7 +225,7 @@ func insertDamagedVersions(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		(test_id, version, source_revision, published_by, published_by_login, data)
 		SELECT test_id, broken.version, source_revision, published_by, published_by_login, broken.data
 		FROM test_versions p CROSS JOIN LATERAL (VALUES
-			(2, jsonb_set(p.data, '{schema_version}', '3')),
+			(2, jsonb_set(p.data, '{schema_version}', '4')),
 			(3, jsonb_set(p.data, '{grading_engine_version}', '3')),
 			(4, jsonb_set(p.data, '{test,id}', to_jsonb(gen_random_uuid()))),
 			(5, jsonb_set(p.data, '{test,revision}', to_jsonb(p.source_revision+1))),

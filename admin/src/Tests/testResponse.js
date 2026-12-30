@@ -2,9 +2,21 @@ import {
     getQuestionStatusLabels,
     getQuestionTypeLabels
 } from '../Questions/helpers.js'
-import { getDeadlinePolicies, getTestStatusLabels } from './helpers.js'
+import {
+    getDeadlinePolicies,
+    getResultPolicies,
+    getTestBody,
+    getTestDraft,
+    getTestStatusLabels,
+    isTestChanged
+} from './helpers.js'
 import { getScaleError } from './gradingScale.js'
-import { isTestInteger } from './numbers.js'
+import { getPassingModes } from './sections.js'
+import {
+    getTestNumberText,
+    isTestInteger,
+    parsePassingPointUnits
+} from './numbers.js'
 import { getNewerQuestion } from './structure.js'
 import { getQuestionTypes } from '../Questions/answers.js'
 import {
@@ -74,12 +86,43 @@ function hasMetadata(record) {
         (record.updated_by === null || isText(record.updated_by))
 }
 
+function isPassingPoints(value) {
+    if (!Number.isFinite(value) && !JSON.isRawJSON(value)) {
+        return false
+    }
+    const text = getTestNumberText(value)
+    try {
+        return parsePassingPointUnits(text) !== null
+    } catch (error) {
+        if (!(error instanceof RangeError)) {
+            throw error
+        }
+        return false
+    }
+}
+
+function hasThreshold(row, data) {
+    const { passing_percent, passing_points } = row
+    const map = data.navigation?.show_question_map
+    if (data.schema_version === 1) {
+        return data.passing_mode === undefined && data.attempts === undefined &&
+            map === undefined && passing_points == null
+    }
+    const modes = getPassingModes()
+    const mode = data.passing_mode
+    return data.schema_version === 2 && isText(mode) &&
+        Object.hasOwn(modes, mode) && (map == null || isFlag(map)) &&
+        (passing_percent === null || mode === modes.percent) &&
+        (passing_points == null || mode === modes.points &&
+            isPassingPoints(passing_points))
+}
+
 function hasFields(row, data) {
     const { name, code, passing_percent, time_limit_seconds } = row
     return isText(name) && name.trim() && (code === null || isText(code)) &&
         (passing_percent === null || isPercent(passing_percent)) &&
         (time_limit_seconds === null || isTestInteger(time_limit_seconds)) &&
-        data?.schema_version === 1 && isText(data.instructions)
+        isText(data?.instructions) && hasThreshold(row, data)
 }
 
 function hasNavigation(nav, inherit) {
@@ -95,13 +138,28 @@ function hasDisplay(display) {
         isFlag(display.show_progress) && isFlag(display.show_timer)
 }
 
+function hasAttempts(data) {
+    if (data.schema_version === 1) {
+        return true
+    }
+    const rules = getResultPolicies()
+    const attempts = data.attempts
+    const seconds = attempts?.interval_seconds
+    const policy = attempts?.result_policy
+    return isTestInteger(attempts?.limit) && isFlag(attempts.allow_after_pass) &&
+        (seconds === 0 || isTestInteger(seconds)) &&
+        isText(policy) && Object.hasOwn(rules, policy) &&
+        isFlag(attempts.reselect_questions)
+}
+
 function hasSettings(data) {
     const { deadline_policy, display, results, grading_scale } = data
     const policies = getDeadlinePolicies()
     const policy = isText(deadline_policy) &&
         Object.hasOwn(policies, deadline_policy)
     const texts = isText(data.description) && isText(data.completion_message)
-    return policy && texts && hasNavigation(data.navigation, false) &&
+    return policy && texts && hasAttempts(data) &&
+        hasNavigation(data.navigation, false) &&
         hasDisplay(display) &&
         isFlag(results?.show_result) && isFlag(results.show_points) &&
         isFlag(results.show_percent) && isFlag(results.show_grade) &&
@@ -144,15 +202,77 @@ function hasQuestion(item, types, statuses) {
         item.effective_points === (item.points ?? item.default_points)
 }
 
+function hasPlacement(item, version) {
+    const inherited = item.default_max_answer_attempts
+    const override = item.max_answer_attempts
+    return item.data?.schema_version === 1 &&
+        (inherited === undefined || isTestInteger(inherited)) &&
+        (override == null || version === 2 && isTestInteger(override))
+}
+
+function hasPublishedThreshold(row, section = false) {
+    const { settings } = row
+    if (settings.schema_version === 1) {
+        return section || row.passing_percent !== null
+    }
+
+    const modes = getPassingModes()
+    if (settings.passing_mode === modes.points) {
+        return row.passing_points != null
+    }
+
+    return settings.passing_mode === modes.none || row.passing_percent !== null
+}
+
+function getPublishedItemCheck(record) {
+    // В административной выдаче нет документа вопроса, эталонов
+    // и произвольных параметров размещения.
+    const fields = new Set([
+        'id', 'sort_order', 'is_required', 'question_id', 'question_code',
+        'question_title', 'question_type', 'question_content', 'question_status',
+        'question_revision', 'points', 'points_source', 'default_points',
+        'effective_points', 'default_max_answer_attempts', 'max_answer_attempts',
+        'effective_max_answer_attempts'
+    ])
+    // В 1/1 оба лимита отсутствуют. В 2/2 и 3/3 они есть у всех
+    // размещений, в том числе у вопросов версии 1 до случайной выборки.
+    const extended = record.settings.schema_version === 2
+    const first = record.sections[0]?.items?.[0]
+    const limits = extended || first?.default_max_answer_attempts !== undefined
+
+    return function checkItem(item) {
+        const keys = Object.keys(item)
+        const content = item.question_content
+        if (!keys.every(key => fields.has(key)) ||
+            content !== null && !isText(content)) {
+            return false
+        }
+        const inherited = item.default_max_answer_attempts
+        const override = item.max_answer_attempts
+        const effective = item.effective_max_answer_attempts
+        if (!limits) {
+            return inherited === undefined && effective === undefined &&
+                override == null
+        }
+        const expected = override ?? inherited
+        return isTestInteger(inherited) && effective === expected &&
+            (override == null || extended && isTestInteger(override))
+    }
+}
+
 function hasStructure(record, historical) {
     const ids = new Set()
     const questions = new Set()
     const types = getQuestionTypeLabels()
     const statuses = getQuestionStatusLabels()
+    const settings = historical ? record.settings : record.data
     let selected = 0
     if (!hasOrderedRows(record.sections, ids)) {
         return false
     }
+    const checkItem = historical
+        ? getPublishedItemCheck(record)
+        : item => hasPlacement(item, settings.schema_version)
     for (const section of record.sections) {
         const { selection_count, selection_mode, order_mode } = section
         const selection = selection_mode === 'all' && selection_count === null ||
@@ -160,16 +280,20 @@ function hasStructure(record, historical) {
         const order = order_mode === 'sequential' || order_mode === 'random'
         const data = historical ? section.settings : section.data
         if (!selection || !order || !hasFields(section, data) ||
+            data.schema_version > settings.schema_version ||
+            data.attempts !== undefined ||
             !hasNavigation(data.navigation, true) ||
             !hasOrderedRows(section.items, ids)) {
             return false
         }
+        if (historical && (!hasPublishedThreshold(section, true) ||
+            section.data !== undefined || !section.items.length ||
+            selection_count > section.items.length)) {
+            return false
+        }
         selected += selection_count ?? section.items.length
         for (const item of section.items) {
-            const content = historical
-                ? isText(item.question_content) || item.question_content === null
-                : item.data?.schema_version === 1
-            if (!content || questions.has(item.question_id) ||
+            if (!checkItem(item) || questions.has(item.question_id) ||
                 !hasQuestion(item, types, statuses)) {
                 return false
             }
@@ -196,39 +320,42 @@ function hasTestFields(record, data) {
         hasFields(record, data) && hasSettings(data)
 }
 
-export function checkTestResponse(record, expectedId) {
+function hasDowngrade(previous, record) {
+    if (!previous || previous.data.schema_version === 1) {
+        return false
+    }
+    if (record.data.schema_version === 1) {
+        return true
+    }
+    const extended = new Set()
+    for (const section of previous.sections) {
+        if (section.data.schema_version === 2) {
+            extended.add(section.id)
+        }
+    }
+    return record.sections.some(section =>
+        section.data.schema_version === 1 && extended.has(section.id))
+}
+
+export function checkTestResponse(record, expectedId, previous) {
     const valid = isTestUUID(record?.id) &&
         (!expectedId || record.id === expectedId) &&
         hasMetadata(record) && hasTestFields(record, record.data) &&
-        hasStructure(record, false)
+        hasStructure(record, false) && !hasDowngrade(previous, record)
     if (!valid) {
         throw new Error('Не удалось прочитать карточку теста.')
     }
 }
 
-// Успешный POST или PUT должен вернуть отправленный состав и правки.
-// В ответе дополнительно есть сведения банка вопросов и публикации,
-// а порядок ключей объектов после записи в JSONB может измениться.
-function hasInput(record, input) {
-    if (input === record) {
-        return true
-    }
-    if (!input || !record || typeof input !== 'object' ||
-        typeof record !== 'object') {
-        return false
-    }
-    if (Array.isArray(input)) {
-        return Array.isArray(record) && record.length === input.length &&
-            input.every((item, index) => hasInput(record[index], item))
-    }
-    const keys = Object.keys(input)
-    return keys.every(key => hasInput(record[key], input[key]))
-}
-
+// Восстанавливаем опущенные Go поля с null только в известных местах.
+// Дополнительные параметры размещений сравниваем целиком, включая null.
 export function checkTestWrite(record, id, body) {
     checkTestResponse(record, id)
     const { revision, ...input } = body
-    if (record.revision < (revision ?? 1) || !hasInput(record, input)) {
+    const draft = getTestDraft(record)
+    const saved = getTestBody(draft, record)
+    delete saved.revision
+    if (record.revision < (revision ?? 1) || isTestChanged(saved, input)) {
         throw new Error('В ответе сервера отсутствуют отправленные изменения.')
     }
 }
@@ -287,7 +414,8 @@ export function checkVersionDetails(record, row) {
     if (!hasVersion(record) || record.id !== row.id ||
         record.test_id !== row.test_id || record.version !== row.version ||
         record.source_revision !== row.source_revision ||
-        !hasTestFields(record, record.settings) || !hasStructure(record, true)) {
+        record.data !== undefined || !hasTestFields(record, record.settings) ||
+        !hasPublishedThreshold(record) || !hasStructure(record, true)) {
         throw new Error('Не удалось прочитать версию теста.')
     }
 }
@@ -404,6 +532,66 @@ function hasAttemptState(state) {
         (!answer_locked || answered || expired)
 }
 
+function hasAssignment(response, record) {
+    const { data } = record
+    const { assignment, state, credited_result, server_time } = response
+    if (data.schema_version === 1) {
+        return assignment === undefined && credited_result === undefined
+    }
+    if (!assignment || !data.attempts) {
+        return false
+    }
+    const {
+        attempt_number,
+        attempt_limit,
+        attempts_remaining,
+        can_start_next,
+        next_attempt_at,
+        start_before,
+        is_final,
+        ...extra
+    } = assignment
+    const remaining = attempt_limit - attempt_number
+    const fields = Object.keys(extra)
+    if (fields.length ||
+        !isTestInteger(attempt_number) || !isTestInteger(attempt_limit) ||
+        attempt_limit !== data.attempts.limit || remaining < 0 ||
+        attempts_remaining !== (is_final ? 0 : remaining) ||
+        !isFlag(can_start_next) || !isFlag(is_final)) {
+        return false
+    }
+    const needsBoundary = can_start_next && record.completion_period_days != null
+    if (needsBoundary) {
+        // Для require_full_time сервер учитывает ещё и доли миллисекунды.
+        if (!isTimestamp(start_before) ||
+            Date.parse(start_before) < Date.parse(server_time)) {
+            return false
+        }
+    }
+    if (!needsBoundary && start_before !== undefined) {
+        return false
+    }
+    if (state) {
+        return !can_start_next && !is_final && next_attempt_at === undefined &&
+            credited_result === undefined
+    }
+    if (is_final) {
+        return !can_start_next && next_attempt_at === undefined
+    }
+    if (!remaining) {
+        return false
+    }
+    if (can_start_next) {
+        return next_attempt_at === undefined
+    }
+
+    const interval = data.attempts.interval_seconds
+    const delay = Date.parse(next_attempt_at) - Date.parse(server_time)
+    // Даты в Go могут отличаться на долю миллисекунды.
+    return isTimestamp(next_attempt_at) && interval > 0 &&
+        delay >= 0 && delay <= interval * 1000
+}
+
 export function checkPreviewStart(response, record, questions) {
     const state = response?.state
     const question = state?.question
@@ -413,7 +601,7 @@ export function checkPreviewStart(response, record, questions) {
     const newer = item && getNewerQuestion(item, questions)
     const type = newer?.type ?? item?.question_type
     const valid = isText(response?.preview_id) && response.preview_id.trim() &&
-        !('result' in response) &&
+        !('result' in response) && hasAssignment(response, record) &&
         isRevision(response.state_version) && isTimestamp(response.server_time) &&
         (response.test_deadline == null || isTimestamp(response.test_deadline)) &&
         (response.section_deadline == null ||
@@ -423,6 +611,8 @@ export function checkPreviewStart(response, record, questions) {
         (state.section_name === undefined || isText(state.section_name)) &&
         isText(state.section_instructions) &&
         hasDisplay(state.display) && hasNavigation(state.navigation, false) &&
+        (state.navigation.show_question_map === undefined ||
+            isFlag(state.navigation.show_question_map)) &&
         Array.isArray(flags) && flags.every(isFlag) &&
         isTestInteger(state.position) && state.position <= flags.length &&
         state.sections_count === record.sections.length &&
@@ -528,5 +718,97 @@ export function checkPreviewResult(result) {
             result.sections.every(hasSectionResult))
     if (!valid) {
         throw new Error('Не удалось прочитать результат предпросмотра.')
+    }
+}
+
+function hasPassingThreshold(row) {
+    return row.passing_percent != null || row.passing_points != null
+}
+
+function getScoreKeys(settings, passed, graded = false) {
+    const fields = passed ? ['is_passed'] : []
+    if (settings.show_points) {
+        fields.push('score', 'max_score')
+    }
+    if (settings.show_percent) {
+        fields.push('score_percent')
+    }
+    if (settings.show_grade && graded) {
+        fields.push('grade')
+    }
+    return fields
+}
+
+function hasVisibleFields(row, required, extra) {
+    const keys = Object.keys(row)
+    return required.every(key => Object.hasOwn(row, key)) &&
+        keys.every(key => required.includes(key) || extra.includes(key))
+}
+
+function hasVisibleSection(section, settings, source) {
+    const passed = hasPassingThreshold(source)
+    const required = getScoreKeys(settings, passed)
+    if (!hasSectionResult(section) ||
+        !hasVisibleFields(section, required, ['name', 'review'])) {
+        return false
+    }
+    if (!section.review) {
+        return true
+    }
+    if (!settings.show_correct_answers && !settings.show_feedback) {
+        return false
+    }
+    return section.review.every(row =>
+        (settings.show_correct_answers || row.answer === undefined) &&
+        (settings.show_feedback || row.feedback === undefined &&
+            row.explanation === undefined))
+}
+
+function sameIndicator(a, b) {
+    return a === b || JSON.isRawJSON(a) && JSON.isRawJSON(b) &&
+        a.rawJSON === b.rawJSON
+}
+
+function hasCreditedResult(response, record) {
+    const { assignment, result, credited_result: credit } = response
+    const { results, attempts, require_all_sections, grading_scale } = record.data
+    if (!results.show_result) {
+        const keys = Object.keys(result)
+        return keys.length === 1 && credit === undefined
+    }
+    const policies = getResultPolicies()
+    const latest = assignment.attempt_number
+    const number = credit?.attempt_number
+    const passed = hasPassingThreshold(record) ||
+        require_all_sections && record.sections.some(hasPassingThreshold)
+    const required = getScoreKeys(results, passed, grading_scale.enabled)
+    if (!isTestInteger(number) || number > latest || !hasScore(credit) ||
+        attempts.result_policy === policies.last && number !== latest ||
+        !hasVisibleFields(result, required, ['completion_message']) ||
+        !hasVisibleFields(credit, required, ['attempt_number', 'sections'])) {
+        return false
+    }
+    if (number === latest &&
+        !required.every(key => sameIndicator(result[key], credit[key]))) {
+        return false
+    }
+    const { sections } = credit
+    if (!assignment.is_final) {
+        return sections === undefined
+    }
+    const count = record.sections.length
+    const valid = (row, i) => hasVisibleSection(row, results, record.sections[i])
+    return Array.isArray(sections) && sections.length === count &&
+        sections.every(valid)
+}
+
+export function checkPreviewOutcome(response, record) {
+    checkPreviewResult(response.result)
+    if (!hasAssignment(response, record) ||
+        response.test_deadline !== undefined ||
+        response.section_deadline !== undefined ||
+        response.question_deadline !== undefined ||
+        response.assignment && !hasCreditedResult(response, record)) {
+        throw new Error('Не удалось прочитать итог назначения предпросмотра.')
     }
 }

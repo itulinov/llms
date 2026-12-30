@@ -1,0 +1,4 @@
+.flag {
+    composes: flag from '../../Flag/Flag.module.css';
+    margin-top: 8px;
+}

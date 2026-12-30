@@ -33,6 +33,37 @@ func TestStructureDiffUnchanged(t *testing.T) {
 	}
 }
 
+func TestBuilderExtendedComparisons(t *testing.T) {
+	a, b := testNumber("99999999999999.9999"), testNumber("999999999999999999e-4")
+	compare := func(want bool) {
+		t.Helper()
+		if sameTestFields(testInput{PassingPoints: &a}, testInput{PassingPoints: &b}) != want ||
+			sameTestSection(testSection{PassingPoints: &a}, testSection{PassingPoints: &b}) != want {
+			t.Errorf("сравнение порогов %s и %s, ожидалось %t", a, b, want)
+		}
+	}
+	compare(true)
+	b = "99999999999999.9998"
+	compare(false)
+	a, b = "0.0000", "0"
+	compare(true)
+	if sameTestFields(testInput{}, testInput{PassingPoints: &a}) ||
+		sameTestSection(testSection{}, testSection{PassingPoints: &b}) {
+		t.Fatal("незаданный порог совпал с нулевым")
+	}
+
+	first, second := 1, 1
+	x := testPlacement{testItem: testItem{MaxAnswerAttempts: &first}}
+	y := testPlacement{testItem: testItem{MaxAnswerAttempts: &second}}
+	if !sameTestPlacement(x, y) || sameTestPlacement(x, testPlacement{}) {
+		t.Fatal("индивидуальная попытка и наследование должны различаться")
+	}
+	second++
+	if sameTestPlacement(x, y) {
+		t.Fatal("изменение только лимита попыток ответа не замечено")
+	}
+}
+
 func TestStructureDiffMoveReplaceDelete(t *testing.T) {
 	saved := checkBuilderInput(t, []byte(builderInputJSON), "").Sections
 	first, second := saved[0].Items[0], saved[0].Items[1]

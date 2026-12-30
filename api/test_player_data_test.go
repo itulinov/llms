@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"math"
 	"slices"
 	"testing"
@@ -25,7 +26,8 @@ func checkPlayerSecrets(t *testing.T, raw []byte, solutions, feedback bool) {
 	forbidden := []string{
 		`"data":`, `"comment":`, `"grading":`, `"case_sensitive":`, `"trim_spaces":`, `"correct_order":`, `"shuffle_answers":`,
 		`"settings":`, `"extra":`, `"question_id":`, `"default_points":`, `"effective_points":`,
-		`"grading_scale":`, `"passing_percent":`, "Заметка", "Заголовок", "Литература",
+		`"grading_scale":`, `"passing_percent":`, `"passing_points":`, `"passing_mode":`,
+		`"attempts":`, `"result_policy":`, `"allow_after_pass":`, "Заметка", "Заголовок", "Литература",
 	}
 	if !solutions {
 		forbidden = append(forbidden, `"is_correct":`, `"correct_answers":`, `"correct_conditions":`, `"operator":`,
@@ -74,7 +76,9 @@ func TestPlayerState(t *testing.T) {
 					t.Fatalf("лишнее поле %s в состоянии: %s", key, raw)
 				}
 			}
-			if state.SectionInstructions != section.source.Data.Instructions || state.Navigation != section.navigation ||
+			legacyNav := section.navigation
+			legacyNav.ShowQuestionMap = nil
+			if state.SectionInstructions != section.source.Data.Instructions || state.Navigation != legacyNav ||
 				state.Answer != answers[item.source.ID].answer || state.Position != j+1 || state.QuestionNumber != i*3+j+1 {
 				t.Fatalf("изменилось состояние вопроса: %s", raw)
 			}
@@ -90,6 +94,62 @@ func TestPlayerState(t *testing.T) {
 			} else if q.MaxChoices != nil {
 				t.Fatalf("ограничение выбора у %s", q.Type)
 			}
+		}
+	}
+}
+
+func TestPlayerQuestionMap(t *testing.T) {
+	show, hide := true, false
+	s := variantSnapshotV3(t, false)
+	for _, tc := range []struct {
+		mode     string
+		parent   *bool
+		override *string
+		section  *bool
+		wantMode string
+		wantMap  bool
+	}{
+		{"free", nil, nil, nil, "free", true},
+		{"sequential", nil, nil, nil, "sequential", false},
+		{"free", nil, ptr("sequential"), nil, "sequential", false},
+		{"sequential", nil, ptr("free"), nil, "free", true},
+		{"free", &show, ptr("sequential"), nil, "sequential", true},
+		{"sequential", &hide, ptr("free"), nil, "free", false},
+		{"free", &show, nil, &hide, "free", false},
+		{"sequential", &hide, nil, &show, "sequential", true},
+	} {
+		s.Test.Data.Navigation = testNavigation{Mode: tc.mode, ShowQuestionMap: tc.parent}
+		s.Sections[0].Data.Navigation = testNavigationOverrides{Mode: tc.override, ShowQuestionMap: tc.section}
+		before := builderJSON(t, s)
+		v := resultVariant(t, s)
+		nav := stateForPlayer(v, nil, 0, 0).Navigation
+		if nav.Mode != tc.wantMode || nav.ShowQuestionMap == nil || *nav.ShowQuestionMap != tc.wantMap {
+			t.Errorf("тест %s, раздел %s: ожидалась видимость %t, получено %s", tc.mode, tc.wantMode, tc.wantMap, builderJSON(t, nav))
+		}
+		if !bytes.Equal(before, builderJSON(t, s)) {
+			t.Fatal("вычисление навигации изменило настройки снимка")
+		}
+	}
+}
+
+func TestPlayerPlacementAttempts(t *testing.T) {
+	s := variantSnapshotV3(t, true)
+	first := &s.Sections[0]
+	first.SelectionMode, first.SelectionCount, first.OrderMode = "all", nil, "sequential"
+	v := resultVariant(t, s)
+	for i, limit := range []int{2, 1, 73, 1, 1, 1} {
+		state := stateForPlayer(v, nil, i/3, i%3)
+		raw := builderJSON(t, state)
+		checkPlayerSecrets(t, raw, false, false)
+		if bytes.Contains(raw, []byte("max_answer_attempts")) {
+			t.Fatalf("раскрыты настройки размещения: %s", raw)
+		}
+		if limit == 1 {
+			if state.Question.MaxAttempts != 0 || state.AttemptsUsed != nil || state.AttemptsRemaining != nil || state.AnswerLocked != nil {
+				t.Errorf("лишние счётчики у вопроса %d: %s", i+1, raw)
+			}
+		} else {
+			checkAttempts(t, previewOutput{State: &state}, limit, 0, false)
 		}
 	}
 }
@@ -113,6 +173,80 @@ func TestPlayerResultSettings(t *testing.T) {
 	})
 }
 
+func playerResultSettings(mask int) testResults {
+	return testResults{
+		ShowResult: mask&1 != 0, ShowPoints: mask&2 != 0, ShowPercent: mask&4 != 0,
+		ShowGrade: mask&8 != 0, ShowCorrectAnswers: mask&16 != 0, ShowFeedback: mask&32 != 0,
+	}
+}
+
+func TestPlayerAssignmentResultSettings(t *testing.T) {
+	f := newPreviewFixture(t)
+	s := variantSnapshotV3(t, false)
+	s.Test.Data.PassingMode, s.Test.PassingPercent = "none", nil
+	s.Test.Data.RequireAllSections = false
+	s.Sections = s.Sections[:1]
+	section := &s.Sections[0]
+	section.SelectionMode, section.SelectionCount = "all", nil
+	section.Items = section.Items[2:] // Текстовый вопрос версии 2 с объяснением.
+	one := 1
+	section.Items[0].MaxAnswerAttempts, section.Items[0].EffectiveMaxAnswerAttempts = &one, one
+	f.snapshot = s
+
+	for mask := range 64 {
+		settings := playerResultSettings(mask)
+		s.Test.Data.Results = settings
+		start := f.ok(t, previewStart)
+		check := func(body string, final bool) previewOutput {
+			t.Helper()
+			w := f.post(body)
+			out := questionResult[previewOutput](t, w, 200)
+			if out.Assignment.IsFinal != final || out.Assignment.CanStartNext == final {
+				t.Fatal("настройки результата изменили доступность повторного прохождения")
+			}
+			raw := w.Body.Bytes()
+			solutions := final && settings.ShowResult && settings.ShowCorrectAnswers
+			feedback := final && settings.ShowResult && settings.ShowFeedback
+			checkPlayerSecrets(t, raw, solutions, feedback)
+			if !settings.ShowResult {
+				fields := questionResult[map[string]json.RawMessage](t, w, 200)
+				checkBuilderJSON(t, fields["result"], `{"completion_message":"Готово"}`)
+				if len(fields) != 5 || fields["credited_result"] != nil {
+					t.Fatalf("лишние данные при скрытом результате: %s", raw)
+				}
+				return out
+			}
+			credit := out.CreditedResult
+			if credit == nil || credit.AttemptNumber != 1 || credit.playerTotals != out.Result.playerTotals ||
+				credit.IsPassed != nil || (credit.Score != "") != settings.ShowPoints ||
+				(credit.MaxScore != "") != settings.ShowPoints || (credit.ScorePercent != "") != settings.ShowPercent ||
+				(credit.Grade != "") != settings.ShowGrade || len(out.Result.Sections) != 0 || (len(credit.Sections) != 0) != final {
+				t.Fatalf("неверная сводка диагностического теста при настройках %+v: %s", settings, raw)
+			}
+			for _, field := range []struct {
+				key   string
+				allow bool
+			}{
+				{`"review":`, solutions || feedback}, {`"feedback":`, feedback},
+				{`"answer":`, solutions}, {`"correct_conditions":`, solutions}, {"Учебник", solutions},
+				{`"explanation":`, solutions && feedback},
+			} {
+				if bytes.Contains(raw, []byte(field.key)) != field.allow {
+					t.Fatalf("неверная видимость %s при настройках %+v: %s", field.key, settings, raw)
+				}
+			}
+			return out
+		}
+		done := check(previewSubmit(start, "finish", `{"text":"Мой ответ"}`), false)
+		check(previewState(start.PreviewID), false)
+		final := check(previewAction(done, "finalize"), true)
+		check(previewState(start.PreviewID), true)
+		if w := f.post(previewClose(final)); w.Code != 204 {
+			t.Fatal("не удалось закрыть предпросмотр", w.Code)
+		}
+	}
+}
+
 func checkPlayerResultSettings(t *testing.T, v *testVariant, conditions, explanations int) {
 	t.Helper()
 	first := v.sections[0].items
@@ -122,10 +256,7 @@ func checkPlayerResultSettings(t *testing.T, v *testVariant, conditions, explana
 	}
 	result := calculateTestResult(v, answers)
 	for mask := range 64 {
-		settings := testResults{
-			ShowResult: mask&1 != 0, ShowPoints: mask&2 != 0, ShowPercent: mask&4 != 0,
-			ShowGrade: mask&8 != 0, ShowCorrectAnswers: mask&16 != 0, ShowFeedback: mask&32 != 0,
-		}
+		settings := playerResultSettings(mask)
 		v.snapshot.Test.Data.Results = settings
 		out := resultForPlayer(v, answers, result)
 		if !settings.ShowResult {
@@ -182,6 +313,32 @@ func TestPlayerHiddenResultMessage(t *testing.T) {
 	checkBuilderJSON(t, resultForPlayer(v, nil, result), `{"completion_message":" Спасибо! "}`)
 }
 
+func TestPlayerDiagnosticResult(t *testing.T) {
+	s := variantSnapshotV3(t, true)
+	s.Test.Data.PassingMode, s.Test.PassingPercent = "none", nil
+	s.Test.Data.RequireAllSections = false
+	s.Test.Data.Display.ShowSectionName = false
+	s.Test.Data.Results = defaultTestData().Results
+	zero := testNumber("0")
+	first := &s.Sections[0]
+	first.Data.PassingMode, first.PassingPercent, first.PassingPoints = "points", nil, &zero
+	v := resultVariant(t, s)
+	result := calculateTestResult(v, nil)
+	checkBuilderJSON(t, resultForPlayer(v, nil, result), `{
+		"completion_message":"Готово","score":0.0000,"max_score":100000039.5059,
+		"score_percent":0.00,"grade":"Повторить",
+		"sections":[
+			{"is_passed":true,"score":0.0000,"max_score":100000009.8764,"score_percent":0.00},
+			{"score":0.0000,"max_score":29.6295,"score_percent":0.00}
+		]
+	}`)
+	s.Test.Data.Results = testResults{ShowResult: true}
+	checkBuilderJSON(t, resultForPlayer(v, nil, result),
+		`{"completion_message":"Готово","sections":[{"is_passed":true},{}]}`)
+	s.Test.Data.Results.ShowResult = false
+	checkBuilderJSON(t, resultForPlayer(v, nil, result), `{"completion_message":"Готово"}`)
+}
+
 func TestPlayerResultNumbers(t *testing.T) {
 	v := playerVariant(t)
 	data := &v.snapshot.Test.Data
@@ -197,10 +354,10 @@ func TestPlayerResultNumbers(t *testing.T) {
 		]
 	}`)
 	threshold := testNumber("75")
-	score := calculateTestScore(74999, 100000, &threshold, testGradingScale{})
+	score := calculateTestScore(74999, 100000, &threshold, nil, testGradingScale{})
 	checkBuilderJSON(t, scoreForPlayer(score, data.Results),
 		`{"is_passed":false,"score":7.4999,"max_score":10.0000,"score_percent":75.00}`)
-	score = calculateTestScore(math.MaxInt64-1, math.MaxInt64, nil, testGradingScale{})
+	score = calculateTestScore(math.MaxInt64-1, math.MaxInt64, nil, nil, testGradingScale{})
 	checkBuilderJSON(t, scoreForPlayer(score, data.Results),
 		`{"score":922337203685477.5806,"max_score":922337203685477.5807,"score_percent":100.00}`)
 }

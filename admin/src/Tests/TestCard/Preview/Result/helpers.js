@@ -4,6 +4,37 @@ import {
     getTextOperatorLabels
 } from '../../../../Questions/conditions.js'
 
+export function getResultView({ result, assignment, credited_result: credit }) {
+    if (!assignment) {
+        const title = 'Результат предпросмотра'
+        const scores = [{ result, label: '' }]
+        const sections = result.sections ?? []
+        return { title, scores, sections, diagnostic: '' }
+    }
+
+    const title = assignment.is_final
+        ? 'Итог назначения'
+        : 'Промежуточный результат'
+    if (!credit) {
+        return { title, scores: [], sections: [], diagnostic: '' }
+    }
+
+    const diagnostic = credit.is_passed == null
+        ? 'Диагностический тест завершён.'
+        : ''
+    const latest = assignment.attempt_number
+    const same = latest === credit.attempt_number
+    const label = same
+        ? 'Засчитывается последняя попытка — ' + latest
+        : 'Засчитываемая попытка — ' + credit.attempt_number
+    const scores = [{ label, result: credit }]
+    if (!same) {
+        scores.push({ label: 'Последняя попытка — ' + latest, result })
+    }
+    const sections = assignment.is_final ? credit.sections : []
+    return { title, scores, sections, diagnostic }
+}
+
 function decimal(value) {
     const text = JSON.isRawJSON(value) ? value.rawJSON : String(value)
     return text.replace('.', ',')

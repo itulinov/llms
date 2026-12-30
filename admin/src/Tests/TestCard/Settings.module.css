@@ -1,0 +1,55 @@
+.group {
+    min-width: 0;
+    max-width: 720px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.group > legend {
+    width: 100%;
+    padding: 0 0 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid #e1e7f0;
+    font-weight: 600;
+    color: #202b3b;
+}
+
+.row {
+    composes: group from '../../RecordCard/Fields.module.css';
+}
+
+.group .row {
+    align-items: flex-end;
+    padding: 0;
+    margin: 0;
+    border: 0;
+}
+
+.field {
+    display: block;
+    min-width: 0;
+}
+
+.field select {
+    display: block;
+    max-width: 100%;
+    min-height: 28px;
+    margin-top: 4px;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    color: #202b3b;
+    background: white;
+}
+
+.hint {
+    margin: 8px 0 0;
+    line-height: 1.5;
+}
+
+@media (max-width: 700px) {
+    .field select {
+        width: 100%;
+    }
+}

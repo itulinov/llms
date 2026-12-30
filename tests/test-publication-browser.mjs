@@ -5,6 +5,7 @@ import { getTestQuestions } from '../admin/src/Tests/helpers.js'
 import { server } from './admin-browser-server.mjs'
 import {
     history,
+    mixedVersionDetails,
     preview,
     publication,
     publishedTest,
@@ -237,6 +238,7 @@ async function checkNewPreview(browser) {
     const { card, page, calls, start } = context
     await page.setViewportSize({ width: 360, height: 640 })
     await field(card, 'Название').fill('Пробный запуск')
+    await button(card, 'Шкалы').click()
     await field(card, 'Проходной балл (%)').fill('0')
     const structure = button(card, 'Структура теста')
     await structure.click()
@@ -506,6 +508,110 @@ async function checkHistory(browser) {
     await close(context)
 }
 
+async function metrics(list) {
+    return list.evaluate(node => {
+        const fields = Array.from(node.querySelectorAll('dt'), label => {
+            return [label.textContent, label.nextElementSibling.textContent]
+        })
+        return Object.fromEntries(fields)
+    })
+}
+
+async function checkExtendedHistory(browser) {
+    const context = await open(browser, false, 3)
+    const { page, card, calls, rows } = context
+    await button(card, 'Прохождение').click()
+    const limit = field(card, 'Количество попыток')
+    await limit.fill('9')
+    await button(card, 'Публикации').click()
+    const reads = []
+    let corrupted = true
+    await page.route('**/versions/*', route => {
+        const number = Number(route.request().url().split('/').at(-1))
+        const row = rows.find(item => item.version === number)
+        reads.push(number)
+        const extended = (row.restored_from_version ?? number) === 1
+        const details = mixedVersionDetails(row, extended)
+        if (corrupted) {
+            details.sections[0].items[0].correct_answers = ['Закрытый эталон']
+            corrupted = false
+        }
+        if (extended) {
+            details.passing_points = JSON.rawJSON('99999999999999.9999')
+        }
+        const body = JSON.stringify(details)
+        return route.fulfill({ contentType: 'application/json', body })
+    })
+    const mixed = dialog(page, 'Версия 2')
+    await button(versionRow(card, 2), 'Просмотр').click()
+    await mixed.getByRole('alert').waitFor()
+    assert.equal(await mixed.locator('article').count(), 0)
+    assert.doesNotMatch(await mixed.innerText(), /Закрытый эталон/)
+    await button(mixed, 'Повторить').click()
+    await mixed.locator('summary').click()
+    const old = await metrics(mixed.locator('details dl'))
+    assert.equal(old['Попыток прохождения'], '1')
+    assert.equal(old['Засчитываемый результат'], 'Лучшая попытка')
+    const items = mixed.locator('li dl')
+    assert.equal((await metrics(items.first()))['Попыток ответа'], '1')
+    assert.equal((await metrics(items.nth(1)))['Попыток ответа'], '7')
+    await page.keyboard.press('Escape')
+
+    async function inspect(number) {
+        const view = button(versionRow(card, number), 'Просмотр')
+        await view.click()
+        const details = dialog(page, 'Версия ' + number)
+        await details.locator('summary').click()
+        const summary = await metrics(details.locator('article > dl'))
+        assert.equal(summary['Проходной балл'], '99999999999999,9999 балла')
+        const settings = await metrics(details.locator('details dl'))
+        assert.equal(settings['Попыток прохождения'], '4')
+        assert.equal(settings['Засчитываемый результат'], 'Последняя попытка')
+        assert.equal(settings['Улучшение результата'], 'Да')
+        assert.equal(settings['Интервал между попытками'], '90 с')
+        assert.equal(settings['Повторная выборка вопросов'], 'Нет')
+        assert.equal(settings['Карта вопросов'], 'Видна')
+        const sections = details.locator('section > dl')
+        const inherited = await metrics(sections.first())
+        assert.equal(inherited['Карта вопросов'], 'Видна (как в тесте)')
+        const practice = await metrics(sections.last())
+        assert.equal(practice['Карта вопросов'], 'Скрыта')
+        assert.equal(practice['Проходной балл'], '0 баллов')
+        const numeric = await metrics(details.locator('li dl').nth(1))
+        assert.equal(numeric['Попыток ответа'], '2')
+        assert.equal(numeric['Источник лимита'], 'Тест (в банке — 7)')
+        assert.doesNotMatch(await details.innerText(), /Закрытый эталон/)
+        await page.setViewportSize({ width: 360, height: 640 })
+        const article = details.locator('article')
+        const fits = await article.evaluate(node => {
+            return node.scrollWidth <= node.clientWidth
+        })
+        assert.ok(fits)
+        await page.setViewportSize({ width: 1280, height: 720 })
+        await page.keyboard.press('Escape')
+        await focused(view)
+    }
+    await inspect(1)
+    assert.deepEqual(calls, [])
+    const restore = button(versionRow(card, 1), 'Восстановить')
+    const prompt = dialog(page, 'Восстановить версию 1?')
+    context.next = route => route.abort()
+    await restore.click()
+    await button(prompt, 'Восстановить').click()
+    await card.getByRole('alert').filter({ hasText: /связаться/ }).waitFor()
+    await restore.click()
+    await button(prompt, 'Восстановить').click()
+    await inspect(4)
+    assert.deepEqual(reads, [2, 2, 1, 4])
+    assert.deepEqual(calls.map(call => call.method), ['POST', 'POST'])
+    assert.match(calls[0].pathname, /\/versions\/1\/restore$/)
+    assert.ok(calls[0].key)
+    assert.deepEqual(calls[1], calls[0])
+    await button(card, 'Прохождение').click()
+    assert.equal(await limit.inputValue(), '9')
+    await close(context)
+}
+
 async function checkHistoryChange(browser) {
     const context = await open(browser, false, 53)
     const { card, record, reads } = context
@@ -694,6 +800,8 @@ try {
     console.log('PASS Firefox: загрузка, ошибка, повтор и первая публикация')
     await checkHistory(browser)
     console.log('PASS Firefox: пагинация и историческая версия только для чтения')
+    await checkExtendedHistory(browser)
+    console.log('PASS Firefox: лимиты и пороги 2/2 и 3/3, повтор восстановления')
     await checkHistoryChange(browser)
     console.log('PASS Firefox: конкурирующая публикация между страницами истории')
     await checkRestorePageBoundary(browser)

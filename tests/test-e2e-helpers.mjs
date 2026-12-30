@@ -89,12 +89,25 @@ export function publishTest(page, card) {
 
 // Сверяем все размещения до выборки. Равенство JSONB проверяем в PostgreSQL,
 // чтобы преобразование чисел в JavaScript не скрыло потерю точности.
-export function checkMixedSnapshot(sql, card, version) {
+export function checkMixedSnapshot(sql, card, version, format = 2) {
     const snapshot = JSON.parse(sql(`SELECT data FROM test_versions
         WHERE test_id = '${card.id}' AND version = ${version}`))
-    assert.equal(snapshot.schema_version, 2)
-    assert.equal(snapshot.grading_engine_version, 2)
+    assert.equal(snapshot.schema_version, format)
+    assert.equal(snapshot.grading_engine_version, format)
     assert.equal(snapshot.test.revision, card.revision)
+    if (format === 3) {
+        assert.equal(snapshot.sections.length, card.sections.length)
+        const sources = [card, ...card.sections]
+        for (const [index, row] of [snapshot.test, ...snapshot.sections].entries()) {
+            const source = sources[index]
+            assert.equal(row.id, source.id)
+            assert.equal(row.passing_percent, source.passing_percent)
+            assert.equal(row.passing_points, source.passing_points ?? null)
+            const data = structuredClone(source.data)
+            if (data.schema_version === 2) data.navigation.show_question_map ??= null
+            assert.deepEqual(row.data, data)
+        }
+    }
     const items = snapshot.sections.flatMap(s => s.items)
     const expected = card.sections.flatMap(s => s.items)
     assert.deepEqual(items.map(i => i.id), expected.map(i => i.id))
@@ -106,6 +119,11 @@ export function checkMixedSnapshot(sql, card, version) {
         assert.equal(item.question.id, source.question_id)
         assert.equal(item.question.revision, source.question_revision)
         assert.equal(item.effective_points, source.effective_points)
+        if (format === 3) {
+            assert.equal(item.max_answer_attempts, source.max_answer_attempts ?? null)
+            assert.equal(item.effective_max_answer_attempts,
+                source.max_answer_attempts ?? source.default_max_answer_attempts)
+        }
     }
     assert.equal(sql(`SELECT count(*) FROM test_versions v
         CROSS JOIN LATERAL jsonb_array_elements(v.data->'sections') s

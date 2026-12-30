@@ -9,7 +9,7 @@ import {
     isTestUUID
 } from './testResponse.js'
 
-export async function readTest(id, signal) {
+export async function readTest(id, signal, previous) {
     signal.throwIfAborted()
     if (!isTestUUID(id)) {
         throw new Error('Некорректный идентификатор теста.')
@@ -18,7 +18,7 @@ export async function readTest(id, signal) {
     const options = { parse: parseTestJSON }
     const record = await structureApi(path, 'GET', undefined, signal, options)
     signal.throwIfAborted()
-    checkTestResponse(record, id)
+    checkTestResponse(record, id, previous)
     return record
 }
 
@@ -29,7 +29,7 @@ export async function readRelatedQuestions(saved, item, signal) {
     const placed = items.some(row => row.id === item.id) &&
         items.some(row => row.question_id === id)
     if (saved.id && placed) {
-        const record = await readTest(saved.id, signal)
+        const record = await readTest(saved.id, signal, saved)
         const questions = getTestQuestions(record)
         if (questions[id]) {
             return { record, questions }
@@ -40,7 +40,11 @@ export async function readRelatedQuestions(saved, item, signal) {
     // Из карточки банка берём только открытые для конструктора поля.
     const record = await readQuestion(id, signal)
     const { code, title, type, status, revision, default_points } = record
-    const question = { id, code, title, type, status, revision, default_points }
+    const default_max_answer_attempts = record.data.settings.max_attempts ?? 1
+    const question = {
+        id, code, title, type, status, revision, default_points,
+        default_max_answer_attempts
+    }
     return { questions: { [id]: question } }
 }
 
@@ -54,14 +58,14 @@ export function getReloadPrompt() {
     }
 }
 
-export async function resolveConflict(id, minimum, ask, signal) {
+export async function resolveConflict(saved, minimum, ask, signal) {
     const prompt = getReloadPrompt()
     const reload = await ask(prompt)
     if (!reload) {
         return {}
     }
 
-    const record = await readTest(id, signal)
+    const record = await readTest(saved.id, signal, saved)
     if (record.revision < minimum) {
         throw new Error('Получена устаревшая редакция теста.')
     }
@@ -79,7 +83,7 @@ async function recoverCreation(problem, ask, signal) {
     // Более позднее добавление строк отличаем по времени транзакции.
     const first = 1 + record.sections_count + record.questions_count
     if (record.revision !== first || record.created_at !== record.updated_at) {
-        return resolveConflict(id, record.revision, ask, signal)
+        return resolveConflict(record, record.revision, ask, signal)
     }
     return { record, written: false, keepDraft: true }
 }
@@ -104,7 +108,7 @@ async function writeTest({ saved, card, ask }, signal) {
             return recoverCreation(problem, ask, signal)
         }
         if (problem.code === 'test_revision_conflict') {
-            return resolveConflict(saved.id, saved.revision + 1, ask, signal)
+            return resolveConflict(saved, saved.revision + 1, ask, signal)
         }
         throw problem
     }

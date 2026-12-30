@@ -2,21 +2,29 @@ import { useEffectEvent, useLayoutEffect, useState } from 'react'
 import { getRemaining } from '../../../preview.js'
 
 export function useTimer(response, refresh, disabled) {
-    const [remaining, setRemaining] = useState(() => getRemaining(response, 0))
+    const initial = () => response ? getRemaining(response, 0) : {}
+    const [remaining, setRemaining] = useState(initial)
     const expire = useEffectEvent(refresh)
 
     useLayoutEffect(() => {
+        if (!response) {
+            return
+        }
         const { otherDeadlines, ...current } = response
         const { test_deadline, section_deadline, question_deadline } = current
-        const question = response.state.time_expired ? null : question_deadline
-        const deadlines = [test_deadline, section_deadline, question]
+        const question = response.state?.time_expired ? null : question_deadline
+        const wait = response.assignment?.next_attempt_at
+        const before = response.assignment?.start_before
+        const deadlines = [test_deadline, section_deadline, question, wait]
         const active = deadlines.filter(Boolean)
         const start = Date.parse(response.server_time)
         const limits = active.map(end => Date.parse(end) - start)
         // Пока ждём state по другой позиции, продолжаем отсчёт для
         // текущего вопроса, раздела и теста без параллельных запросов.
-        const other = !disabled && otherDeadlines?.[0]?.deadline
-        const refreshAt = other ? Date.parse(other) - start : Infinity
+        const deadline = before ?? otherDeadlines?.[0]?.deadline
+        const refreshAt = deadline && !disabled
+            ? Date.parse(deadline) - start
+            : Infinity
         let timer
 
         function stop() {
@@ -24,13 +32,15 @@ export function useTimer(response, refresh, disabled) {
             document.removeEventListener('visibilitychange', tick)
         }
 
-        function tick() {
+        function tick(event) {
             clearTimeout(timer)
             const elapsed = performance.now() - response.timerOrigin
             const next = getRemaining(current, elapsed)
             setRemaining(next)
-            const refreshDue = next.expired || elapsed >= refreshAt
-            if (refreshDue || (!limits.length && !other)) {
+            // Во сне устройства performance.now() мог не продвинуться.
+            const resumed = event && (wait || before) && !document.hidden
+            const refreshDue = next.expired || elapsed >= refreshAt || resumed
+            if (refreshDue || (!limits.length && refreshAt === Infinity)) {
                 stop()
                 if (refreshDue && !disabled) {
                     expire()
@@ -38,7 +48,7 @@ export function useTimer(response, refresh, disabled) {
                 return
             }
 
-            // У трёх таймеров могут различаться доли секунды.
+            // У таймеров могут различаться доли секунды.
             const delays = limits.map(end => (end - elapsed) % 1000 || 1000)
             const nearest = Math.min(refreshAt - elapsed, ...delays)
             const delay = Math.ceil(nearest)
@@ -53,5 +63,5 @@ export function useTimer(response, refresh, disabled) {
         return stop
     }, [response, disabled])
 
-    return remaining
+    return response ? remaining : {}
 }

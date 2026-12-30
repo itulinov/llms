@@ -3,7 +3,19 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 )
+
+// Счётчики прохождений независимы от попыток ответа в playerState.
+type playerAssignment struct {
+	AttemptNumber     int        `json:"attempt_number"`
+	AttemptLimit      int        `json:"attempt_limit"`
+	AttemptsRemaining int        `json:"attempts_remaining"`
+	CanStartNext      bool       `json:"can_start_next"`
+	NextAttemptAt     *time.Time `json:"next_attempt_at,omitempty"`
+	StartBefore       *time.Time `json:"start_before,omitempty"`
+	IsFinal           bool       `json:"is_final"`
+}
 
 // У textAnswer есть только id и text. Подсказку и лимит попыток
 // добавляем только при выдаче текущего вопроса, вне разбора.
@@ -99,6 +111,10 @@ func stateForPlayer(v *testVariant, answers testAnswers, sectionIndex, itemIndex
 		Question:            questionForPlayer(item),
 		Answer:              grade.answer,
 	}
+	// В снимках 1/1 и 2/2 клиент определяет видимость карты по mode.
+	if v.snapshot.SchemaVersion < 3 {
+		state.Navigation.ShowQuestionMap = nil
+	}
 	state.Question.Hint = playerText(item.source.Question.Data.Hint)
 	if limit := item.maxAttempts(); limit > 1 {
 		remaining := limit - grade.attemptsUsed
@@ -129,7 +145,8 @@ func stateForPlayer(v *testVariant, answers testAnswers, sectionIndex, itemIndex
 }
 
 // testNumber сохраняет точную десятичную запись. Пустое значение
-// скрывает поле, а явный ноль остаётся в JSON.
+// скрывает поле, а явный ноль остаётся в JSON. У диагностического теста
+// и раздела без порога is_passed отсутствует даже при показе баллов.
 type playerScore struct {
 	Score        testNumber `json:"score,omitempty"`
 	MaxScore     testNumber `json:"max_score,omitempty"`
@@ -137,10 +154,20 @@ type playerScore struct {
 	IsPassed     *bool      `json:"is_passed,omitempty"`
 }
 
+type playerTotals struct {
+	playerScore
+	Grade string `json:"grade,omitempty"`
+}
+
 type playerResult struct {
 	CompletionMessage string `json:"completion_message"`
-	playerScore
-	Grade    string                `json:"grade,omitempty"`
+	playerTotals
+	Sections []playerSectionResult `json:"sections,omitempty"`
+}
+
+type playerCreditedResult struct {
+	AttemptNumber int `json:"attempt_number"`
+	playerTotals
 	Sections []playerSectionResult `json:"sections,omitempty"`
 }
 
@@ -190,8 +217,7 @@ func scoreForPlayer(score testScore, settings testResults) playerScore {
 	return out
 }
 
-func resultForPlayer(v *testVariant, answers testAnswers, result testResult) playerResult {
-	data := &v.snapshot.Test.Data
+func resultSummaryForPlayer(data *snapshotTestData, score testScore) playerResult {
 	out := playerResult{CompletionMessage: data.CompletionMessage}
 	settings := data.Results
 	if !settings.ShowResult {
@@ -200,12 +226,25 @@ func resultForPlayer(v *testVariant, answers testAnswers, result testResult) pla
 		}
 		return out
 	}
-	out.playerScore = scoreForPlayer(result.testScore, settings)
+	out.playerScore = scoreForPlayer(score, settings)
 	if settings.ShowGrade {
-		out.Grade = result.grade
+		out.Grade = score.grade
 	}
-	for i, section := range v.sections {
-		part := playerSectionResult{playerScore: scoreForPlayer(result.sections[i], settings)}
+	return out
+}
+
+func resultForPlayer(v *testVariant, answers testAnswers, result testResult) playerResult {
+	data := &v.snapshot.Test.Data
+	out := resultSummaryForPlayer(data, result.testScore)
+	settings := data.Results
+	if !settings.ShowResult {
+		return out
+	}
+	out.Sections = make([]playerSectionResult, len(result.sections))
+	for i, score := range result.sections {
+		section := &v.sections[i]
+		part := &out.Sections[i]
+		part.playerScore = scoreForPlayer(score, settings)
 		if data.Display.ShowSectionName {
 			part.Name = section.source.Name
 		}
@@ -215,7 +254,6 @@ func resultForPlayer(v *testVariant, answers testAnswers, result testResult) pla
 				part.Review = append(part.Review, reviewForPlayer(item, answers[item.source.ID], settings))
 			}
 		}
-		out.Sections = append(out.Sections, part)
 	}
 	return out
 }

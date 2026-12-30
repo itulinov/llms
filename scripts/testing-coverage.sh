@@ -1,4 +1,4 @@
-# Общая проверка для банка вопросов, публикаций и предпросмотра.
+# Общая проверка банка вопросов, конструктора, публикаций и предпросмотра.
 # Скрипт вызова задаёт обязательные файлы server и client. Общие файлы
 # shared_server и shared_client тоже должны присутствовать в отчётах,
 # но не могут повысить итоговый процент проверяемого модуля.
@@ -31,12 +31,21 @@ check_go_coverage() {
     awk -v title="$1" -v files="${server[*]}" -v shared="${shared_server[*]}" '
         BEGIN {
             n = split(files " " shared, names)
-            for (i = 1; i <= n; i++) required["corporate-lms/api/" names[i] ".go"] = 1
+            for (i = 1; i <= n; i++) {
+                file = "corporate-lms/api/" names[i] ".go"
+                tracked[file] = required[file] = 1
+            }
             n = split(files, names)
             for (i = 1; i <= n; i++) stage["corporate-lms/api/" names[i] ".go"] = 1
         }
         {
             split($1, path, ":")
+            if (!(path[1] in tracked)) next
+            if (NF != 3 || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) {
+                print "Некорректные счётчики Go для " path[1] > "/dev/stderr"
+                invalid = 1
+                next
+            }
             if ($2 > 0) delete required[path[1]]
             if (path[1] in stage) {
                 total += $2
@@ -45,7 +54,7 @@ check_go_coverage() {
         }
         END {
             for (file in required) print "В профиле отсутствует " file > "/dev/stderr"
-            if (length(required) || !total) exit 1
+            if (invalid || length(required) || !total) exit 1
             printf "%s Go: %d из %d операторов (%.2f%%)\n", title, covered, total, 100 * covered / total
             if (100 * covered < 80 * total) exit 1
         }
@@ -62,15 +71,25 @@ check_js_coverage() {
             n = split(files, names, " ")
             for (i = 1; i <= n; i++) stage[names[i]] = 1
         }
-        $1 == "SF" { file = $2 }
-        $1 == "LF" && $2 > 0 {
+        # Node пишет LH перед LF. Проверяем оба счётчика в конце записи.
+        $1 == "SF" { file = $2; lines = hits = -1 }
+        $1 == "LF" && $2 ~ /^[0-9]+$/ { lines = $2 + 0 }
+        $1 == "LH" && $2 ~ /^[0-9]+$/ { hits = $2 + 0 }
+        $1 == "end_of_record" && (file in required) {
             delete required[file]
-            if (file in stage) total += $2
+            if (lines <= 0 || hits < 0 || hits > lines) {
+                print "Некорректные счётчики LCOV для " file > "/dev/stderr"
+                invalid = 1
+                next
+            }
+            if (file in stage) {
+                total += lines
+                covered += hits
+            }
         }
-        $1 == "LH" && (file in stage) { covered += $2 }
         END {
             for (file in required) print "В профиле отсутствует " file > "/dev/stderr"
-            if (length(required) || !total) exit 1
+            if (invalid || length(required) || !total) exit 1
             printf "%s JavaScript: %d из %d строк (%.2f%%)\n", title, covered, total, 100 * covered / total
             if (100 * covered < 80 * total) exit 1
         }

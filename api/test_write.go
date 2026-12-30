@@ -31,11 +31,11 @@ func (s pgTestStore) create(ctx context.Context, in testInput, key string) (*tes
 	createID := creationID("tests", actor.ID, key)
 	return s.write(ctx, func(tx pgx.Tx) (*testCard, error) {
 		var id string
-		err := tx.QueryRow(ctx, `INSERT INTO tests (id, code, name, status, access_mode, passing_percent,
+		err := tx.QueryRow(ctx, `INSERT INTO tests (id, code, name, status, access_mode, passing_percent, passing_points,
 			time_limit_seconds, completion_period_days, result_validity_days, data)
-			VALUES (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6::text::numeric, $7, $8, $9, $10)
+			VALUES (coalesce($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6::text::numeric, $7::text::numeric, $8, $9, $10, $11)
 			ON CONFLICT (id) DO NOTHING RETURNING id::text`,
-			createID, in.Code, in.Name, in.Status, in.AccessMode, in.PassingPercent,
+			createID, in.Code, in.Name, in.Status, in.AccessMode, in.PassingPercent, in.PassingPoints,
 			in.TimeLimitSeconds, in.CompletionPeriodDays, in.ResultValidityDays, in.Data).Scan(&id)
 		retry := errors.Is(err, pgx.ErrNoRows)
 		if retry {
@@ -44,10 +44,14 @@ func (s pgTestStore) create(ctx context.Context, in testInput, key string) (*tes
 			return nil, err
 		}
 		if len(in.Sections) == 0 {
+			data := testSectionData{SchemaVersion: in.Data.SchemaVersion}
+			if data.SchemaVersion == 2 {
+				data.PassingMode = "none"
+			}
 			in.Sections = []testSection{{
 				ID:   creationID("test_sections", id, "main").String(),
 				Name: "Основной", SortOrder: 1, SelectionMode: "all", OrderMode: "sequential",
-				Data: testSectionData{SchemaVersion: 1}, Items: []testItem{},
+				Data: data, Items: []testItem{},
 			}}
 		}
 		changes, err := diffTestStructure(nil, in.Sections)
@@ -121,11 +125,14 @@ func testCreationFields(in testInput) testInput {
 }
 
 func compareTestCreation(ctx context.Context, tx pgx.Tx, card *testCard, in testInput) error {
-	// JSONB сравнивает десятичные числа точно, независимо от формата записи,
-	// и учитывает вложенные дополнительные параметры каждого размещения.
+	if !sameTestFields(card.testInput, in) {
+		return testCreationConflict(card.ID)
+	}
+	// JSONB точно сравнивает пороги разделов, баллы, лимиты размещений
+	// и вложенные дополнительные параметры, независимо от записи чисел.
 	var same bool
 	err := tx.QueryRow(ctx, "SELECT $1::jsonb = $2::jsonb",
-		testCreationFields(card.testInput), testCreationFields(in)).Scan(&same)
+		testCreationFields(card.testInput).Sections, testCreationFields(in).Sections).Scan(&same)
 	if err != nil {
 		return err
 	}
@@ -173,6 +180,9 @@ func (s pgTestStore) update(ctx context.Context, id string, request testUpdateIn
 		if problem != nil {
 			return nil, problem
 		}
+		if in.Data.SchemaVersion < saved.Data.SchemaVersion {
+			return nil, invalidTestField("data.schema_version", "Нельзя понизить версию сохранённого документа теста")
+		}
 		changes, err := diffTestStructure(saved.Sections, in.Sections)
 		if err != nil {
 			return nil, err
@@ -184,9 +194,9 @@ func (s pgTestStore) update(ctx context.Context, id string, request testUpdateIn
 		// Поэтому основные поля записываем первыми и только при изменениях.
 		if !sameTestFields(*saved, *in) {
 			tag, err := tx.Exec(ctx, `UPDATE tests SET code=$3, name=$4, status=$5, access_mode=$6,
-				passing_percent=$7::text::numeric, time_limit_seconds=$8, completion_period_days=$9,
-				result_validity_days=$10, data=$11 WHERE id=$1 AND revision=$2`,
-				id, request.revision, in.Code, in.Name, in.Status, in.AccessMode, in.PassingPercent,
+				passing_percent=$7::text::numeric, passing_points=$8::text::numeric, time_limit_seconds=$9,
+				completion_period_days=$10, result_validity_days=$11, data=$12 WHERE id=$1 AND revision=$2`,
+				id, request.revision, in.Code, in.Name, in.Status, in.AccessMode, in.PassingPercent, in.PassingPoints,
 				in.TimeLimitSeconds, in.CompletionPeriodDays, in.ResultValidityDays, in.Data)
 			if err != nil {
 				return nil, err
@@ -204,7 +214,7 @@ func (s pgTestStore) update(ctx context.Context, id string, request testUpdateIn
 }
 
 func sameTestFields(a, b testInput) bool {
-	if !sameTestNumber(a.PassingPercent, b.PassingPercent) {
+	if !sameTestNumber(a.PassingPercent, b.PassingPercent) || !sameTestNumber(a.PassingPoints, b.PassingPoints) {
 		return false
 	}
 	if !slices.EqualFunc(a.Data.GradingScale.Boundaries, b.Data.GradingScale.Boundaries, func(x, y testGradeBoundary) bool {
@@ -214,6 +224,7 @@ func sameTestFields(a, b testInput) bool {
 	}
 	a.Sections, b.Sections = nil, nil
 	a.PassingPercent, b.PassingPercent = nil, nil
+	a.PassingPoints, b.PassingPoints = nil, nil
 	a.Data.GradingScale.Boundaries, b.Data.GradingScale.Boundaries = nil, nil
 	return reflect.DeepEqual(a, b)
 }

@@ -5,6 +5,7 @@ import {
     getQuestionTypeLabels
 } from '../../../../Questions/helpers'
 import PlacementActions from './PlacementActions'
+import PlacementAttempts from './PlacementAttempts'
 import PlacementPoints from './PlacementPoints'
 import styles from './PlacementRow.module.css'
 
@@ -35,6 +36,8 @@ export default function PlacementRow(props) {
             </td>
             <td data-label="Тип вопроса">{type}</td>
             <PlacementPoints path={path} edit={edit} item={item}
+                question={question} />
+            <PlacementAttempts path={path} edit={edit} item={item}
                 question={question} />
             <td data-label="Обязательный">
                 <input type="checkbox" name={required} checked={item.is_required}

@@ -19,7 +19,7 @@
 }
 
 .list th:nth-child(3) {
-    width: 23%;
+    width: 18%;
 }
 
 @container (max-width: 930px) {

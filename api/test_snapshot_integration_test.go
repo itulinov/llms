@@ -84,6 +84,22 @@ func singleSnapshotTest(t *testing.T, ctx context.Context, store pgTestStore, au
 	return card, q
 }
 
+func extendSnapshotCard(t *testing.T, ctx context.Context, author questionAdmin, card testCard) testCard {
+	t.Helper()
+	total, part := testNumber("9.8765"), testNumber("0.0000")
+	show, hide, limit := true, false, 5
+	card.Data.SchemaVersion, card.Data.PassingMode = 2, "points"
+	card.PassingPercent, card.PassingPoints = nil, &total
+	card.Data.Attempts = &testAttempts{Limit: 3, AllowAfterPass: true, IntervalSeconds: 61, ResultPolicy: "last"}
+	card.Data.Navigation.ShowQuestionMap = &show
+	section := &card.Sections[0]
+	section.Data.SchemaVersion, section.Data.PassingMode = 2, "points"
+	section.PassingPercent, section.PassingPoints = nil, &part
+	section.Data.Navigation.ShowQuestionMap = &hide
+	section.Items[0].MaxAnswerAttempts = &limit
+	return putBuilderCard(t, ctx, author, card)
+}
+
 func testSnapshotReady(t *testing.T, ctx context.Context, store pgTestStore, author questionAdmin) {
 	fixture, _ := snapshotFixture(t)
 	in := testCreationFields(fixture.testInput)

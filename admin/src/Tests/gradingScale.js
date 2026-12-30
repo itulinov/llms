@@ -1,4 +1,43 @@
 import { parseTestPercent } from './numbers.js'
+import { getPassingModes } from './sections.js'
+import { getThresholdTextByMode } from './summary.js'
+
+export function getPassingRule({ test, sections }, required) {
+    const modes = getPassingModes()
+    const overall = test.passingMode !== modes.none
+    const local = sections.filter(row => row.passingMode !== modes.none)
+    if (overall && test.passing === null && test.passingPoints === null) {
+        return 'Укажите порог или выберите «Без проходного балла».'
+    }
+
+    if (required && local.some(row => row.thresholdWarning)) {
+        return 'Проверьте проходные баллы в настройках разделов.'
+    }
+
+    const combined = required && local.length > 0
+    const conditions = []
+    if (overall) {
+        const value = getThresholdTextByMode(test)
+        conditions.push('достичь общего порога (' + value + ')')
+    }
+    if (combined) {
+        conditions.push('пройти все разделы с порогом')
+    }
+
+    const rule = conditions.length
+        ? 'Для прохождения нужно ' + conditions.join(' и ') + '.'
+        : 'Диагностический тест. Отметки «Пройден» и «Не пройден» не ставятся.'
+    if (local.length && !required) {
+        return rule + ' Результаты разделов рассчитываются отдельно ' +
+            'и не влияют на прохождение теста.'
+    }
+
+    if (required && !local.length) {
+        return rule + ' В разделах нет проходных баллов.'
+    }
+
+    return rule
+}
 
 const boundariesField = 'data.grading_scale.boundaries'
 

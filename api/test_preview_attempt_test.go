@@ -126,6 +126,70 @@ func TestPreviewAttemptNavigation(t *testing.T) {
 	}
 }
 
+func TestPreviewPlacementNavigation(t *testing.T) {
+	f := newPreviewFixture(t)
+	f.snapshot = variantSnapshotV3(t, false)
+	show, hide, seconds := true, false, 5
+	f.snapshot.Test.Data.Navigation = testNavigation{Mode: "free", AllowSkip: true, ShowQuestionMap: &hide}
+	first := &f.snapshot.Sections[0]
+	first.SelectionMode, first.SelectionCount, first.OrderMode = "all", nil, "sequential"
+	first.Data.Navigation = testNavigationOverrides{
+		Mode: ptr("sequential"), AllowBack: &show, AllowSkip: &hide, ShowQuestionMap: &show,
+	}
+	first.Items[2].Question.Data.Settings.TimeLimitSeconds = &seconds
+	out := f.ok(t, previewStart)
+	deny := func(target, answer, field string) {
+		t.Helper()
+		checkQuestionHTTPError(t, f.post(previewSubmit(out, target, answer)), 400, "test_validation_failed", field)
+	}
+
+	// Карта видна, но не даёт перескочить через вопрос или раздел.
+	if visible := out.State.Navigation.ShowQuestionMap; visible == nil || !*visible {
+		t.Fatal("раздел должен включить карту")
+	}
+	checkAttempts(t, out, 2, 0, false)
+	deny("2", rightChoice, "answer")
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", wrongChoice), wrongChoice)
+	deny("3", "null", "position")
+	deny("next", "null", "position")
+	deny("finish", "null", "action")
+	out = f.ok(t, previewSubmit(out, "2", "null"))
+	multi := answerIDs("option_ids", answerID1)
+	out = f.expectAnswer(t, previewSubmit(out, "1", multi), wrongChoice)
+	checkAttempts(t, out, 2, 1, false)
+	// Теперь на второй вопрос уже ответили. Переход на третий
+	// по-прежнему запрещён именно последовательным режимом.
+	deny("3", "null", "position")
+	out = f.expectAnswer(t, previewSubmit(out, "attempt", wrongChoice), wrongChoice)
+	checkAttempts(t, out, 2, 2, true)
+	deny("attempt", rightChoice, "answer")
+	out = f.expectAnswer(t, previewSubmit(out, "2", "null"), multi)
+	out = f.ok(t, previewSubmit(out, "3", multi))
+	end := f.now.Add(5 * time.Second)
+	checkQuestionTimer(t, out, end, false, false)
+	deny("next", "null", "answer")
+	f.now = end
+	out = f.ok(t, previewState(out.PreviewID))
+	checkQuestionTimer(t, out, end, true, true)
+	checkAttempts(t, out, 73, 0, true)
+	out = f.ok(t, previewSubmit(out, "next", "null"))
+
+	// Скрытая карта не запрещает свободный переход. Размещение
+	// числового вопроса оставляет одну попытку, ответ уходит с move.
+	if visible := out.State.Navigation.ShowQuestionMap; visible == nil || *visible ||
+		out.State.SectionNumber != 2 || out.State.AnsweredCount != 2 || out.QuestionDeadline != nil {
+		t.Fatalf("нарушен переход в следующий раздел: %s", builderJSON(t, out.State))
+	}
+	deny("attempt", `{"value":0}`, "action")
+	deny("next", "null", "action")
+	out = f.ok(t, previewSubmit(out, "3", `{"value":0}`))
+	deny("1", "null", "position")
+	out = f.ok(t, previewSubmit(out, "finish", "null"))
+	if out.Result == nil || out.Result.Score != "9.8765" {
+		t.Fatalf("после пропуска должен засчитаться числовой ответ: %+v", out.Result)
+	}
+}
+
 func TestPreviewAttemptDeadline(t *testing.T) {
 	f := newAttemptFixture(t, 3)
 	f.snapshot.Sections = f.snapshot.Sections[:1]

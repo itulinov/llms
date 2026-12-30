@@ -1,6 +1,6 @@
 // PostgreSQL возвращает numeric без экспоненты, иногда с нулями справа.
-// Числа, которые Number изменил бы при записи, допустимы только внутри
-// дополнительных данных размещения. Передаём их исходные литералы в PUT.
+// У больших порогов, сумм и параметров размещения сохраняем исходный
+// литерал, если Number изменил бы его при повторной записи.
 export function parseTestJSON(text) {
     return JSON.parse(text, (key, value, context) => {
         if (typeof value !== 'number') {
@@ -21,15 +21,17 @@ export function parseTestJSON(text) {
     })
 }
 
+export function getTestNumberText(value) {
+    return JSON.isRawJSON(value) ? value.rawJSON : String(value ?? '')
+}
+
 function invalid(field, message) {
     const error = new RangeError(message)
     error.field = field
     throw error
 }
 
-// Сначала проверяем запись, затем собираем целое число сотых или
-// десятитысячных. В допустимых диапазонах все такие целые точны в Number.
-function decimalUnits(input, scale, field, message) {
+function decimalDigits(input, scale, field, message) {
     const parts = /^\+?(\d*)(?:[.,](\d*))?$/.exec(input)
     if (!parts || (!parts[1] && !parts[2])) {
         invalid(field, message)
@@ -39,7 +41,11 @@ function decimalUnits(input, scale, field, message) {
     if (fraction.length > scale) {
         invalid(field, message)
     }
-    const digits = whole + fraction.padEnd(scale, '0')
+    return whole + fraction.padEnd(scale, '0')
+}
+
+function decimalUnits(input, scale, field, message) {
+    const digits = decimalDigits(input, scale, field, message)
     const units = Number(digits)
     if (!Number.isSafeInteger(units)) {
         invalid(field, message)
@@ -81,13 +87,42 @@ export function parseTestPoints(input, field) {
     return units === null ? null : units / 10000
 }
 
+// numeric(18,4) может превышать безопасное целое Number уже после
+// переноса десятичной точки. Для сравнения с суммой нужны все 18 цифр.
+export function parsePassingPointUnits(input, field = 'passing_points') {
+    const source = input.trim()
+    if (!source) {
+        return null
+    }
+    const message = 'Укажите порог от 0 до 99999999999999,9999 балла ' +
+        'с точностью до четырёх знаков'
+    const digits = decimalDigits(source, 4, field, message)
+    const significant = digits.replace(/^0+/, '')
+    if (significant.length > 18) {
+        invalid(field, message)
+    }
+    return BigInt(significant || '0')
+}
+
+export function parsePassingPoints(input, field) {
+    const units = parsePassingPointUnits(input, field)
+    if (units === null) {
+        return null
+    }
+    const whole = units / 10000n
+    const remainder = String(units % 10000n)
+    const fraction = remainder.padStart(4, '0')
+    const literal = whole + '.' + fraction
+    return parseTestJSON(literal)
+}
+
 export function isTestInteger(value) {
     return Number.isInteger(value) && value > 0 && value <= 2147483647
 }
 
-export function parseTestInteger(input, field) {
+export function parseTestInteger(input, field, required = false) {
     const source = input.trim()
-    if (!source) {
+    if (!source && !required) {
         return null
     }
 
@@ -96,6 +131,34 @@ export function parseTestInteger(input, field) {
         invalid(field, 'Укажите целое число от 1 до 2147483647')
     }
     return value
+}
+
+function getIntervalUnits() {
+    return { seconds: 1n, minutes: 60n, hours: 3600n, days: 86400n }
+}
+
+export function parseTestInterval(input, unit = 'seconds') {
+    const field = 'data.attempts.interval_seconds'
+    const message = 'Укажите интервал от 0 до 2147483647 целых секунд'
+    const source = input.trim()
+    const parts = /^\+?(\d*)(?:[.,](\d*))?$/.exec(source)
+    const units = getIntervalUnits()
+    if (!parts || !parts[1] && !parts[2] || !Object.hasOwn(units, unit)) {
+        invalid(field, message)
+    }
+    const whole = parts[1].replace(/^0+/, '')
+    const fraction = (parts[2] ?? '').replace(/0+$/, '')
+    // 1/128 суток = 0,0078125 суток. Более мелкая конечная дробь
+    // ни в одной из доступных единиц не даст целого числа секунд.
+    if (whole.length > 10 || fraction.length > 7) {
+        invalid(field, message)
+    }
+    const numerator = BigInt(whole + fraction) * units[unit]
+    const scale = 10n ** BigInt(fraction.length)
+    if (numerator % scale !== 0n || numerator / scale > 2147483647n) {
+        invalid(field, message)
+    }
+    return Number(numerator / scale)
 }
 
 export function formatTestMinutes(seconds) {

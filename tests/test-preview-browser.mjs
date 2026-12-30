@@ -102,10 +102,9 @@ async function serve(route, context) {
     return route.fulfill({ json: { items: [], total: 0 } })
 }
 
-async function open(browser) {
+async function open(browser, record = recordForPlayer()) {
     const page = await browser.newPage()
     page.setDefaultTimeout(5000)
-    const record = recordForPlayer()
     const context = { record, page, errors: [], calls: [], replies: [] }
     page.on('pageerror', error => context.errors.push(error.message))
     await page.route('**/api/**', route => serve(route, context))
@@ -403,7 +402,7 @@ async function attemptEditors(browser) {
     await go(context, 'Начать', current)
     await page.setViewportSize({ width: 340, height: 640 })
     for (const [index, edit] of editors.entries()) {
-        await view.getByText('Попытка 1 из 2').waitFor()
+        await view.getByText('Попытка ответа 1 из 2').waitFor()
         await view.getByText('Осталось попыток — 2').waitFor()
         assert.equal(await submit.isDisabled(), index !== 5)
         await edit()
@@ -452,7 +451,7 @@ async function attemptLimits(browser) {
     const retry = attemptStep(context, 2, 0, [{ option_id: 'c' }], 1)
     retry.state.navigation = navigation
     await submitAttempt(context, retry, true)
-    await view.getByText('Попытка 2 из 2').waitFor()
+    await view.getByText('Попытка ответа 2 из 2').waitFor()
     await view.getByText('Можно ответить ещё раз.').waitFor()
     assert.ok(await next.isEnabled() && await second.isEnabled())
     assert.ok(await button(view, 'Позиция 3, без ответа').isDisabled())
@@ -516,12 +515,12 @@ async function attemptNavigation(browser) {
     await button(view, 'Позиция 1, без ответа').click()
     replies.push(attemptStep(context, 5, 0, answers))
     await button(prompt, 'Перейти').click()
-    await view.getByText('Попытка 1 из 2').waitFor()
+    await view.getByText('Попытка ответа 1 из 2').waitFor()
     assert.ok(!await radio.isChecked())
     assert.equal(calls.at(-1).answer, null)
     const back = attemptStep(context, 6, 2, answers, 1)
     await go(context, 'Позиция 3, есть ответ', back)
-    await view.getByText('Попытка 2 из 2').waitFor()
+    await view.getByText('Попытка ответа 2 из 2').waitFor()
     assert.equal(await input.inputValue(), gap.text)
     assert.ok(await input.isEditable())
     const sent = await go(context, 'Назад', attemptStep(context, 7, 1, answers))
@@ -554,11 +553,11 @@ async function attemptRecovery(browser) {
     await submit.click()
     await alert.filter({ hasText: /не выполнен/ }).waitFor()
     assert.equal(await input.inputValue(), '0,5')
-    await view.getByText('Попытка 1 из 2').waitFor()
+    await view.getByText('Попытка ответа 1 из 2').waitFor()
     const answers = [null, null, null, number]
     replies.push('offline', attemptStep(context, 3, 3, answers, 1))
     await submit.click()
-    await view.getByText('Попытка 2 из 2').waitFor()
+    await view.getByText('Попытка ответа 2 из 2').waitFor()
     assert.ok(await input.isEditable())
     assert.equal(calls.at(-2).state_version, 2)
     assert.deepEqual(calls.at(-2).answer, number)
@@ -898,7 +897,7 @@ async function hintsAndTimers(browser) {
     await toggle.click()
     await fit(view)
     assert.equal(calls.length, 1)
-    await view.getByText('Попытка 1 из 2').waitFor()
+    await view.getByText('Попытка ответа 1 из 2').waitFor()
     await page.clock.fastForward(1000)
     const radios = view.getByRole('radio')
     await radios.first().check()
@@ -1202,9 +1201,12 @@ async function reviewModes(browser) {
         [true, true, true], [true, true, false], [true, false, true],
         [true, false, false], [false, false, false]
     ]) {
-        await go(context, begin, step(context, 1, 5, answers))
+        const initial = step(context, 1, 5, answers)
+        initial.preview_id = crypto.randomUUID()
+        await go(context, begin, initial)
         const result = playerResult(record, show, solutions, feedback)
-        await go(context, 'Завершить тест', { ...response(2), result })
+        const final = response(2, initial.preview_id)
+        await go(context, 'Завершить тест', { ...final, result })
         begin = 'Пройти ещё раз'
         await view.getByText('Тест завершён.').waitFor()
         const rows = view.getByRole('article')
@@ -1275,10 +1277,433 @@ async function recovery(browser) {
     await close(context)
 }
 
+function repeatedTest({ hidden = false, diagnostic = false } = {}) {
+    const record = recordForPlayer()
+    const { data } = record
+    data.schema_version = 2
+    data.passing_mode = diagnostic ? 'none' : 'percent'
+    data.require_all_sections = false
+    data.attempts = {
+        limit: diagnostic ? 2 : 3, interval_seconds: 60,
+        allow_after_pass: !diagnostic, reselect_questions: false,
+        result_policy: diagnostic ? 'last' : 'best'
+    }
+    data.display.show_progress = false
+    data.display.show_timer = false
+    data.results.show_result = !hidden
+    data.results.show_correct_answers = true
+    data.navigation = { ...nav, show_question_map: false }
+    if (diagnostic) {
+        record.passing_percent = null
+        record.sections[0].passing_percent = null
+    }
+    const [section] = record.sections
+    section.items = [section.items[0]]
+    section.items[0].max_answer_attempts = 2
+    record.sections = [section]
+    record.sections_count = 1
+    record.questions_count = 1
+    record.selected_questions_count = 1
+    return record
+}
+
+function assignment(record, attempt_number, is_final = false) {
+    const attempt_limit = record.data.attempts.limit
+    const attempts_remaining = is_final ? 0 : attempt_limit - attempt_number
+    return {
+        attempt_number, attempt_limit, attempts_remaining,
+        is_final, can_start_next: false
+    }
+}
+
+const availableAt = '2026-12-29T10:01:00Z'
+
+function round(context, version, attempt, answer) {
+    const answers = answer ? [answer] : []
+    const used = answer ? 1 : 0
+    const locked = answer?.option_id === single.option_id
+    const data = attemptStep(context, version, 0, answers, used, locked)
+    data.assignment = assignment(context.record, attempt)
+    if (attempt === 2) {
+        data.server_time = availableAt
+    }
+    Object.assign(data.state, {
+        sections_count: 1, questions_count: 1, section_answered: [!!answer],
+        navigation: context.record.data.navigation
+    })
+    data.state.question.hint = 'Вспомните таблицу сложения.'
+    return data
+}
+
+function outcome(record, version, number, phase) {
+    const { data } = record
+    const final = phase === 'final'
+    const output = response(version)
+    output.assignment = assignment(record, number, final)
+    if (phase === 'ready' || number === 2) {
+        output.server_time = availableAt
+    }
+    if (phase === 'waiting') {
+        output.assignment.next_attempt_at = number === 1
+            ? availableAt
+            : '2026-12-29T10:02:00Z'
+    }
+    output.assignment.can_start_next = phase === 'ready'
+    if (phase === 'ready') {
+        output.assignment.start_before = '2027-01-05T10:00:00Z'
+    }
+    output.result = { completion_message: data.completion_message }
+    if (!data.results.show_result) {
+        return output
+    }
+
+    const first = { score: 2, max_score: 2, score_percent: 100, grade: 'Отлично' }
+    const second = { score: 0, max_score: 2, score_percent: 0, grade: 'Плохо' }
+    if (data.passing_mode !== 'none') {
+        first.is_passed = true
+        second.is_passed = false
+    }
+    Object.assign(output.result, number === 1 ? first : second)
+    const best = data.attempts.result_policy === 'best' || number === 1
+    output.credited_result = best
+        ? { ...first, attempt_number: 1 }
+        : { ...second, attempt_number: 2 }
+    if (final) {
+        const row = {
+            ...issued(record, 0), answer: best ? single : { option_id: 'b' },
+            correct_answers: [single], is_correct: best,
+            explanation: 'Сумма двух двоек.', feedback: 'Повторите сложение.'
+        }
+        const section = {
+            name: 'Основной', score: best ? 2 : 0, max_score: 2,
+            score_percent: best ? 100 : 0, review: [row]
+        }
+        if (record.sections[0].passing_percent != null) {
+            section.is_passed = best
+        }
+        output.credited_result.sections = [section]
+    }
+    return output
+}
+
+async function focusOn(locator) {
+    await locator.waitFor()
+    assert.ok(await locator.evaluate(node => node === document.activeElement))
+}
+
+async function firstResult(context) {
+    const { record, view, replies, calls } = context
+    const limit = record.data.attempts.limit
+    await view.getByText('Попыток прохождения — ' + limit).waitFor()
+    await view.getByText(/Интервал между попытками — 01:00/).waitFor()
+    assert.deepEqual(calls, [])
+    await go(context, 'Начать', round(context, 1, 1))
+    await focusOn(view.getByRole('heading', { name: 'Два плюс два' }))
+    await view.getByText('Попытка прохождения 1 из ' + limit).waitFor()
+    await view.getByText('Попытка ответа 1 из 2').waitFor()
+    await button(view, 'Подсказка').press('Enter')
+    await view.getByText('Вспомните таблицу сложения.').waitFor()
+    await view.getByRole('radio').first().check()
+    await submitAttempt(context, round(context, 2, 1, single))
+    replies.push(outcome(record, 3, 1, 'waiting'))
+    await button(view, 'Завершить попытку').press('Enter')
+    await focusOn(view.getByRole('heading', { name: 'Промежуточный результат' }))
+    await view.getByText(record.data.completion_message).waitFor()
+    await view.getByText('Осталось прохождений — ' + (limit - 1)).waitFor()
+    const timer = view.getByRole('timer')
+    await timer.getByText(/До следующей попытки — 0/).waitFor()
+    assert.equal(calls.at(-1).action, 'finish')
+    assert.equal(await view.getByRole('article').count(), 0)
+    assert.doesNotMatch(await view.innerText(), /объяснение|сумма двух двоек/i)
+    assert.ok(!await button(view, 'Следующая попытка').isVisible())
+    await fit(view)
+}
+
+const skipWait = 'Перейти к следующей доступной попытке'
+
+async function cancelAction(context, label) {
+    const { page, view, calls } = context
+    const before = calls.length
+    const trigger = button(view, label)
+    await trigger.press('Enter')
+    const prompt = dialog(page, label + '?')
+    await prompt.waitFor()
+    await page.keyboard.press('Escape')
+    await prompt.waitFor({ state: 'hidden' })
+    await focusOn(trigger)
+    assert.equal(calls.length, before)
+}
+
+async function repeatedAttempts(browser) {
+    const record = repeatedTest()
+    const context = await open(browser, record)
+    const { page, view, calls, replies } = context
+    await page.setViewportSize({ width: 320, height: 640 })
+    await view.getByText(/Засчитывается лучшая попытка/).waitFor()
+    await fit(view)
+    await firstResult(context)
+    await view.getByText('Засчитывается последняя попытка — 1').waitFor()
+    await cancelAction(context, 'Завершить назначение')
+    await cancelAction(context, 'Запустить заново')
+    replies.push(outcome(record, 4, 1, 'ready'))
+    await button(view, skipWait).press('Enter')
+    await focusOn(button(view, 'Следующая попытка'))
+    assert.deepEqual(calls.at(-1), {
+        action: 'advance_wait', preview_id: 'first', state_version: 3
+    })
+    assert.equal(await view.getByRole('timer').count(), 0)
+    const request = await go(context, 'Следующая попытка', round(context, 5, 2))
+    assert.deepEqual(request, {
+        action: 'next_attempt', preview_id: 'first', state_version: 4
+    })
+    await focusOn(view.getByRole('heading', { name: 'Два плюс два' }))
+    await view.getByText('Попытка прохождения 2 из 3').waitFor()
+    await view.getByText('Попытка ответа 1 из 2').waitFor()
+    assert.equal(await view.locator('input:checked').count(), 0)
+    assert.equal(await button(view, 'Подсказка').getAttribute('aria-expanded'),
+        'false')
+    await fit(view)
+    await view.getByRole('radio').nth(1).check()
+    await submitAttempt(context, round(context, 6, 2, { option_id: 'b' }))
+    await view.getByText('Попытка ответа 2 из 2').waitFor()
+    replies.push(outcome(record, 7, 2, 'waiting'))
+    await button(view, 'Завершить попытку').click()
+    const credit = view.getByRole('region', { name: 'Засчитываемая попытка — 1' })
+    const latest = view.getByRole('region', { name: 'Последняя попытка — 2' })
+    await credit.getByText('Тест пройден').waitFor()
+    await latest.getByText('Тест не пройден').waitFor()
+    await view.getByText('Осталось прохождений — 1').waitFor()
+    assert.equal(await view.getByRole('article').count(), 0)
+    await button(view, 'Завершить назначение').click()
+    const confirm = dialog(page, 'Завершить назначение?')
+    await confirm.getByText(/Оставшиеся попытки станут недоступны/).waitFor()
+    replies.push(outcome(record, 8, 2, 'final'))
+    await button(confirm, 'Завершить назначение').press('Enter')
+    await focusOn(view.getByRole('heading', { name: 'Итог назначения' }))
+    assert.deepEqual(calls.at(-1), {
+        action: 'finalize', preview_id: 'first', state_version: 7
+    })
+    await credit.getByText('2 из 2').waitFor()
+    await latest.getByText('0 из 2').waitFor()
+    await view.getByText('Результаты разделов за попытку 1').waitFor()
+    const review = view.getByRole('article')
+    await review.getByText('Сумма двух двоек.').waitFor()
+    await review.getByText('Повторите сложение.').waitFor()
+    assert.deepEqual(await review.locator('dd').allTextContents(),
+        ['Четыре', 'Четыре'])
+    for (const name of [skipWait, 'Следующая попытка', 'Завершить назначение']) {
+        assert.ok(!await button(view, name).isVisible())
+    }
+    await fit(view)
+    const restart = { ...round(context, 1, 1), preview_id: 'second' }
+    await go(context, 'Запустить заново', restart)
+    assert.deepEqual(calls.at(-2), {
+        action: 'close', state_version: 8, preview_id: 'first'
+    })
+    assert.deepEqual(calls.at(-1), calls[0])
+    await view.getByText('Попытка прохождения 1 из 3').waitFor()
+    await page.keyboard.press('Escape')
+    await button(dialog(page, 'Закрыть предпросмотр?'), 'Закрыть').click()
+    await close(context)
+    assert.equal(calls.at(-1).preview_id, 'second')
+}
+
+async function diagnosticAttempts(browser) {
+    const record = repeatedTest({ diagnostic: true })
+    const context = await open(browser, record)
+    const { view, page, calls, replies } = context
+    await view.getByText(/Засчитывается последняя попытка.*ухудшить/).waitFor()
+    await view.getByText(/Диагностический тест/).waitFor()
+    await pauseClock(page)
+    await firstResult(context)
+    await page.clock.fastForward(59000)
+    await view.getByText('До следующей попытки — 00:01').waitFor()
+    await button(view, 'Завершить назначение').press('Enter')
+    const prompt = dialog(page, 'Завершить назначение?')
+    await prompt.waitFor()
+    // Окончание интервала не должно закрыть диалог за пользователя.
+    const ready = outcome(record, 3, 1, 'ready')
+    replies.push(ready)
+    await page.clock.fastForward(1000)
+    assert.ok(await prompt.isVisible())
+    await page.keyboard.press('Escape')
+    await button(view, 'Следующая попытка').waitFor()
+    assert.deepEqual(calls.at(-1), { action: 'state', preview_id: 'first' })
+    const next = await go(context, 'Следующая попытка', round(context, 4, 2))
+    assert.equal(next.state_version, 3)
+    await view.getByRole('radio').nth(1).check()
+    await submitAttempt(context, round(context, 5, 2, { option_id: 'b' }))
+    replies.push(outcome(record, 6, 2, 'final'))
+    await button(view, 'Завершить попытку').press('Enter')
+    await view.getByText('Итог назначения').waitFor()
+    await view.getByText('Диагностический тест завершён.').waitFor()
+    await view.getByText('Засчитывается последняя попытка — 2').waitFor()
+    await view.getByRole('region').getByText('0 из 2').waitFor()
+    await view.getByText('Плохо').waitFor()
+    assert.doesNotMatch(await view.innerText(), /пройден|Отлично|2 из 2/i)
+    const review = view.getByRole('article')
+    const answers = await review.locator('dd').allTextContents()
+    assert.deepEqual(answers, ['Пять', 'Четыре'])
+    assert.ok(!await button(view, 'Завершить назначение').isVisible())
+    await page.clock.resume()
+    await page.keyboard.press('Escape')
+    await close(context)
+}
+
+async function readyTimeout(browser) {
+    const record = repeatedTest()
+    record.completion_period_days = 1
+    record.time_limit_seconds = 86400 - 70
+    record.data.deadline_policy = 'require_full_time'
+    const context = await open(browser, record)
+    const { view, page, calls, replies } = context
+    await pauseClock(page)
+    await firstResult(context)
+    const ready = outcome(record, 4, 1, 'ready')
+    ready.assignment.start_before = '2026-12-29T10:01:10.000000001Z'
+    replies.push(ready)
+    await button(view, skipWait).press('Enter')
+    await button(view, 'Следующая попытка').waitFor()
+    const final = outcome(record, 5, 1, 'final')
+    final.server_time = '2026-12-29T10:01:10.001Z'
+    replies.push(final)
+    await page.clock.fastForward(9999)
+    assert.equal(calls.at(-1).action, 'advance_wait')
+    await page.clock.fastForward(2)
+    await view.getByText('Итог назначения').waitFor()
+    assert.deepEqual(calls.at(-1), { action: 'state', preview_id: 'first' })
+    assert.ok(await button(view, 'Следующая попытка').isHidden())
+    await view.getByRole('article').getByText('Сумма двух двоек.').waitFor()
+    await page.clock.resume()
+    await button(view, 'Закрыть').click()
+    await close(context)
+}
+
+async function hiddenAttempts(browser) {
+    const record = repeatedTest({ hidden: true })
+    const context = await open(browser, record)
+    const { view, page, calls, replies } = context
+    async function checkHidden() {
+        const text = await view.innerText()
+        assert.ok(text.includes(record.data.completion_message))
+        assert.doesNotMatch(text, /пройден|засчитыва|диагностич|баллы|оценка|%/i)
+        assert.equal(await view.locator('article, dl, h3').count(), 0)
+    }
+    await firstResult(context)
+    await checkHidden()
+    await button(view, 'Запустить заново').press('Enter')
+    const prompt = dialog(page, 'Запустить заново?')
+    await prompt.getByText(/назначение и его результаты будут потеряны/).waitFor()
+    const preview_id = 'replacement'
+    replies.push({ ...round(context, 1, 1), preview_id })
+    await button(prompt, 'Запустить заново').press('Enter')
+    await view.getByText('Попытка прохождения 1 из 3').waitFor()
+    assert.deepEqual(calls.at(-2), {
+        action: 'close', preview_id: 'first', state_version: 3
+    })
+    assert.deepEqual(calls.at(-1), calls[0])
+    await button(view, 'Завершить попытку').click()
+    const finish = dialog(page, 'Завершить попытку?')
+    await finish.getByText(/Вопросов без ответа — 1/).waitFor()
+    replies.push({ ...outcome(record, 2, 1, 'waiting'), preview_id })
+    await button(finish, 'Завершить попытку').click()
+    await view.getByText('Промежуточный результат').waitFor()
+    await checkHidden()
+    await button(view, 'Завершить назначение').click()
+    const confirm = dialog(page, 'Завершить назначение?')
+    replies.push({ ...outcome(record, 3, 1, 'final'), preview_id })
+    await button(confirm, 'Завершить назначение').click()
+    await view.getByText('Итог назначения').waitFor()
+    await checkHidden()
+    await button(view, 'Закрыть').click()
+    await close(context)
+    assert.equal(calls.at(-1).preview_id, preview_id)
+}
+
+async function questionMap(browser) {
+    const record = recordForPlayer()
+    record.data.schema_version = 2
+    record.data.passing_mode = 'percent'
+    record.data.attempts = repeatedTest().data.attempts
+    const compact = {
+        ...nav, show_question_map: false, allow_skip: false, allow_back: false
+    }
+    const sequential = { ...nav, mode: 'sequential', show_question_map: true }
+    record.data.navigation = compact
+    const second = record.sections[1].data
+    Object.assign(second, {
+        schema_version: 2, passing_mode: 'none', navigation: sequential
+    })
+    const context = await open(browser, record)
+    const { view, page, calls, replies } = context
+    function position(index, answers = []) {
+        const navigation = index < 3 ? compact : sequential
+        const current = step(context, index + 1, index, answers, { navigation })
+        current.assignment = assignment(record, 1)
+        return current
+    }
+
+    await page.setViewportSize({ width: 320, height: 640 })
+    await go(context, 'Начать', position(0))
+    const map = view.getByRole('group', { name: 'Карта вопросов' })
+    const jump = view.getByRole('combobox', { name: 'Перейти к вопросу' })
+    assert.ok(!await map.isVisible() && await jump.isDisabled())
+    await view.getByRole('radio').first().check()
+    const options = jump.locator('option:enabled')
+    assert.deepEqual(await options.allTextContents(), ['Позиция 2, без ответа'])
+    await fit(view)
+    replies.push(position(1, [single]))
+    await jump.selectOption('2')
+    await view.getByText('Чётные числа').waitFor()
+    assert.equal(calls.at(-1).position, 2)
+    assert.deepEqual(calls.at(-1).answer, single)
+    assert.ok(await jump.isDisabled())
+    await view.getByRole('checkbox').first().check()
+    await view.getByRole('checkbox').last().check()
+    assert.deepEqual(await options.allTextContents(), ['Позиция 3, без ответа'])
+    const answers = [single, multiple]
+    replies.push(position(2, answers))
+    await jump.selectOption('3')
+    await view.getByRole('textbox').fill(gap.text)
+    answers.push(gap)
+    await go(context, 'Завершить раздел', position(3, answers))
+    assert.ok(!await jump.isVisible())
+    assert.equal(await map.getByRole('button').count(), 3)
+    assert.equal(await map.locator('button:enabled').count(), 0)
+    await button(map, 'Позиция 1, без ответа').waitFor()
+    await view.getByRole('textbox').fill('0,5')
+    answers.push(number)
+    await go(context, 'Далее', position(4, answers))
+    const accepted = button(map, 'Позиция 1, есть ответ')
+    assert.equal(await accepted.getAttribute('data-answered'), 'true')
+    const current = button(map, 'Позиция 2, без ответа')
+    assert.equal(await current.getAttribute('aria-current'), 'step')
+    const expired = position(5, answers)
+    expired.state.section_expired = [false, true, false]
+    await go(context, 'Пропустить', expired)
+    const timedOut = button(map, 'Позиция 2, без ответа, время истекло')
+    assert.equal(await timedOut.getAttribute('data-expired'), 'true')
+    assert.equal(await map.locator('button:enabled').count(), 0)
+    await fit(view)
+    await page.keyboard.press('Escape')
+    await button(dialog(page, 'Закрыть предпросмотр?'), 'Закрыть').click()
+    await close(context)
+}
+
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 let browser
 try {
     browser = await firefox.launch()
+    await questionMap(browser)
+    console.log('PASS Firefox: компактный выбор и карта вопросов раздела')
+    await hiddenAttempts(browser)
+    console.log('PASS Firefox: скрытый результат и отказ от текущего назначения')
+    await diagnosticAttempts(browser)
+    console.log('PASS Firefox: интервал, диагностика и последняя попытка')
+    await readyTimeout(browser)
+    console.log('PASS Firefox: автоматический итог при истечении срока запуска')
+    await repeatedAttempts(browser)
+    console.log('PASS Firefox: прохождения, ожидание, лучший результат и разбор')
     await attemptEditors(browser)
     console.log('PASS Firefox: отправка и блокировка всех шести редакторов')
     await attemptLimits(browser)

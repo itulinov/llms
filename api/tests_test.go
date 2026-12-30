@@ -32,15 +32,16 @@ func (s *fakeTestStore) list(_ context.Context, q string, limit, offset int) (te
 	zero := testNumber("0")
 	return testPage[testListItem]{Items: []testListItem{{
 		ID: answerID1, Name: "Основы", Status: "active", SectionsCount: 1,
-		QuestionsCount: 4, SelectedQuestionsCount: 2, PassingPercent: &zero,
+		QuestionsCount: 4, SelectedQuestionsCount: 2, PassingMode: "percent", PassingPercent: &zero,
 	}}, Total: 3}, s.err
 }
 
 func (s *fakeTestStore) questionOptions(_ context.Context, q string, limit, offset int) (testPage[testQuestionOption], error) {
 	s.q, s.limit, s.offset = q, limit, offset
+	attempts := 3
 	return testPage[testQuestionOption]{Items: []testQuestionOption{{
 		questionListItem: questionListItem{ID: answerID2, Title: "Столица", Type: questionGapFill, Status: questionActive},
-		Code:             ptr("Q1"), Revision: 7, DefaultPoints: "1.2345",
+		Code:             ptr("Q1"), Revision: 7, DefaultPoints: "1.2345", DefaultMaxAnswerAttempts: &attempts,
 	}}, Total: 1}, s.err
 }
 
@@ -115,14 +116,14 @@ func TestBuilderHTTPRead(t *testing.T) {
 	}
 	checkQuestionResponse(t, get("/admin/tests?q=+abc+&limit=1&offset=2"), 200, `{"items":[{
 		"id":"`+answerID1+`","name":"Основы","code":null,"status":"active","sections_count":1,
-		"questions_count":4,"selected_questions_count":2,"passing_percent":0,
+		"questions_count":4,"selected_questions_count":2,"passing_mode":"percent","passing_percent":0,"passing_points":null,
 		"published_version":null,"published_at":null}],"total":3}`)
 	if store.q != "abc" || store.limit != 1 || store.offset != 2 {
 		t.Fatalf("параметры списка: %+v", store)
 	}
 	checkQuestionResponse(t, get(optionsPath+"?q=+%25+"), 200, `{"items":[{
 		"id":"`+answerID2+`","code":"Q1","title":"Столица","type":"gap_fill",
-		"status":"active","revision":7,"default_points":1.2345}],"total":1}`)
+		"status":"active","revision":7,"default_points":1.2345,"default_max_answer_attempts":3}],"total":1}`)
 	if store.q != "%" || store.limit != 25 || store.offset != 0 {
 		t.Fatalf("параметры поиска вопросов: %+v", store)
 	}
@@ -183,15 +184,27 @@ func TestBuilderHTTPCreate(t *testing.T) {
 		{`{"name":" "}`, "name"}, {`{"name":"Т","status":""}`, "status"},
 		{`{"name":"Т","access_mode":null}`, "access_mode"}, {`{"name":"Т","data":null}`, "data"},
 		{`{"name":"Т","sections":null}`, "sections"}, {`{"name":"Т","revision":1}`, "revision"},
+		{`{"name":"Т","data":{"schema_version":2}}`, "data.passing_mode"},
+		{`{"name":"Т","data":{"schema_version":2,"passing_mode":"none","attempts":{"limit":0}}}`, "data.attempts.limit"},
+		{`{"name":"Т","data":{"schema_version":2,"passing_mode":"percent"},"passing_points":0}`, "passing_points"},
 		{strings.Replace(builderInputJSON, `"points":1.25`, `"points":0`, 1), builderFirstItem + "points"},
 	} {
 		checkQuestionHTTPError(t, post(tc.body), 400, "test_validation_failed", tc.field)
 	}
-	checkQuestionHTTPError(t, post(`{"name":"Т","data":{"schema_version":2}}`), 400,
+	checkQuestionHTTPError(t, post(`{"name":"Т","data":{"schema_version":3}}`), 400,
 		"test_unsupported_schema_version", "data.schema_version")
 	if store.created != nil {
 		t.Fatal("некорректный запрос передан в хранилище")
 	}
+
+	const extended = `{"name":"Т","passing_points":99999999999999.9999,
+		"data":{"schema_version":2,"passing_mode":"points","attempts":{"limit":3},"navigation":{"show_question_map":false}}}`
+	v2 := questionResult[testCard](t, post(extended), 201)
+	if store.created == nil || !reflect.DeepEqual(v2.testInput, *store.created) || v2.passingMode() != "points" ||
+		v2.Data.attemptSettings().Limit != 3 || v2.Data.Navigation.ShowQuestionMap == nil || *v2.Data.Navigation.ShowQuestionMap {
+		t.Fatalf("изменились настройки версии 2: %s", builderJSON(t, v2))
+	}
+	checkBuilderJSON(t, v2.PassingPoints, "99999999999999.9999")
 
 	w := post(builderInputJSON, strings.ToUpper(answerID1))
 	card := questionResult[testCard](t, w, 201)
@@ -237,7 +250,9 @@ func TestBuilderHTTPUpdate(t *testing.T) {
 	body := `{"revision":9007199254740993,` + builderInputJSON[1:]
 	for _, tc := range []struct{ from, to, field string }{
 		{`"points":1.25`, `"points":0`, builderFirstItem + "points"},
+		{`"points":1.25`, `"max_answer_attempts":2`, builderFirstItem + "max_answer_attempts"},
 		{`"points":1.25`, `"question_revision":9`, builderFirstItem + "question_revision"},
+		{`"points":1.25`, `"default_max_answer_attempts":2`, builderFirstItem + "default_max_answer_attempts"},
 		{`"code":"Т-01"`, `"can_publish":true`, "can_publish"},
 		{`"status":"active"`, `"status":"old"`, "status"},
 	} {
@@ -248,6 +263,15 @@ func TestBuilderHTTPUpdate(t *testing.T) {
 		card.Revision != store.revision+1 || card.UpdatedBy == nil || *card.UpdatedBy != "editor" ||
 		!reflect.DeepEqual(card.testInput, *checkBuilderInput(t, []byte(builderInputJSON), "")) {
 		t.Fatalf("потеряны поля PUT или редакция: %+v", card)
+	}
+	extended := strings.NewReplacer(
+		`"passing_percent":0`, `"passing_points":99999999999999.9999`,
+		`"passing_percent":65.25`, `"passing_points":0`,
+		`"points":1.25`, `"points":1.25,"max_answer_attempts":1`,
+	).Replace(builderV2Input("points", "points"))
+	updated := questionResult[testCard](t, put(`{"revision":4,`+extended[1:]), 200)
+	if updated.Revision != 5 || !reflect.DeepEqual(updated.testInput, *checkBuilderInput(t, []byte(extended), "")) {
+		t.Fatalf("PUT потерял поля версии 2: %s", builderJSON(t, updated))
 	}
 	store.err = errTestRevisionConflict
 	checkQuestionHTTPError(t, put(body), 409, "test_revision_conflict", "revision")

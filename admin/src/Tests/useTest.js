@@ -1,14 +1,14 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useCardSnapshot, useRestoredCard } from '../App/useCardSession.js'
 import { useCardError } from '../RecordCard/useCardError.js'
 import {
     getSectionDraft,
-    getTestDraft,
     getTestQuestions,
     getTestState,
     isTestChanged,
     newTest,
-    newTestSection
+    newTestSection,
+    restoreTestState
 } from './helpers.js'
 import {
     changeSection,
@@ -16,6 +16,7 @@ import {
     moveSection,
     removeSection
 } from './sections.js'
+import { getTestSummary } from './summary.js'
 import {
     mergeTestQuestions,
     placeQuestions,
@@ -31,9 +32,7 @@ import { usePublication } from './usePublication.js'
 
 function initialState(id, restored) {
     if (restored) {
-        const { saved, draft, questions } = restored
-        const original = getTestDraft(saved)
-        return { saved, original, draft, questions }
+        return restoreTestState(restored)
     }
     if (id) {
         return {}
@@ -55,6 +54,9 @@ export function useTest(props) {
     const requests = useRef(null)
     const { saved, original, draft, questions } = state
     const card = draft ?? original
+    const summary = useMemo(() => {
+        return card && getTestSummary(card, questions)
+    }, [card, questions])
     const dirty = Boolean(draft)
     const locate = (form, field) => findTestField(form, field, card)
     const validation = useCardError(setPage, onUnauthorized, locate)
@@ -104,8 +106,13 @@ export function useTest(props) {
         setNotice('')
     }
 
+    function updateData(changes) {
+        update('data', { ...card.data, ...changes })
+    }
+
     function addSection() {
-        const section = newTestSection('Новый раздел')
+        const version = saved.data.schema_version
+        const section = newTestSection('Новый раздел', version)
         const next = getSectionDraft(section)
         update('sections', [...card.sections, next])
         setPage(next.id)
@@ -263,8 +270,8 @@ export function useTest(props) {
     return {
         ...actions,
         historyRevision, onHistory, onUnauthorized,
-        saved, card, draft, questions, update, save, busy, dirty,
-        picker, openPicker, openQuestion,
+        saved, card, draft, questions, update, updateData, save, busy, dirty,
+        summary, picker, openPicker, openQuestion,
         prompt, error, errorId, form, notice, showInvalidField,
         page, setPage, addSection, editSection, reorderSection, confirmRemoval
     }

@@ -1,14 +1,17 @@
 import React from "react"
 import Button from '../../../../Button'
-import { getSectionName, getSectionSummary } from '../../../sections'
+import { getSectionName } from '../../../sections'
+import { formatRange, getThresholdTextByMode } from '../../../summary'
 import styles from './SectionRow.module.css'
 
-export default function SectionRow({ section, index, last, actions }) {
+export default function SectionRow(props) {
+    const { section, index, last, actions, summary } = props
     const { id } = section
     const code = section.code || '—'
-    const percent = section.passing_percent || '—'
+    const threshold = getThresholdTextByMode(summary)
+    const range = formatRange(summary)
     const minutes = section.time_limit_minutes || '—'
-    const { total, selected, required, warnings } = getSectionSummary(section)
+    const { total, selected, required, warnings } = summary
     const warning = warnings.join('\n')
     const count = selected ?? '—'
     const name = getSectionName(section)
@@ -35,7 +38,8 @@ export default function SectionRow({ section, index, last, actions }) {
             <td data-label="Всего вопросов">{total}</td>
             <td data-label="К выдаче">{count}</td>
             <td data-label="Обязательных вопросов">{required}</td>
-            <td data-label="Проходной балл (%)">{percent}</td>
+            <td data-label="Проходной балл">{threshold}</td>
+            <td data-label="Баллы к выдаче">{range}</td>
             <td data-label="Длительность (мин.)">{minutes}</td>
             <td>
                 <div className={styles.actions}>

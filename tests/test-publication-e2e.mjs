@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { button, runAdminE2E } from './admin-e2e.mjs'
 import {
     admin, changeQuestion, checkMixedSnapshot, create, learningHistory, prepareBank, request,
-    revisions, secondAdmin, section, seedAssignments
+    publishTest, revisions, secondAdmin, section, seedAssignments
 } from './test-e2e-helpers.mjs'
-import { extendedQuestionData } from './test-publication-fixtures.mjs'
+import { extendedQuestionData, repeatSettings } from './test-publication-fixtures.mjs'
 
 function publicationBody(card) {
     return { ...revisions(card), expected_published_version: card.published_version }
@@ -150,6 +150,35 @@ async function retryAndRace(page, editor, sql, card, changed, text) {
     assert.deepEqual(await admin(page, path, operation, 201), repeated)
 }
 
+function versionRow(table, number) {
+    return table.getByRole('row').filter({
+        has: table.page().locator('strong', { hasText: new RegExp('^' + number + '$') })
+    })
+}
+
+async function restoreFromHistory(card, id, number, latest) {
+    const page = card.page()
+    const table = card.getByRole('table', { name: 'История публикаций' })
+    await button(versionRow(table, number), 'Восстановить').click()
+    const prompt = page.getByRole('dialog', { name: 'Восстановить версию ' + number + '?' })
+    const path = 'tests/' + id + '/versions/' + number + '/restore'
+    const pending = page.waitForResponse(r => r.url().endsWith(path))
+    await button(prompt, 'Восстановить').click()
+    const response = await pending
+    assert.equal(response.status(), 201)
+    const key = response.request().headers()['idempotency-key']
+    assert.ok(key)
+    const body = { expected_published_version: latest }
+    assert.deepEqual(response.request().postDataJSON(), body)
+    const repeated = await create(page, path, body, key)
+    assert.deepEqual(repeated, await response.json())
+    await card.getByText('Создана версия ' + (latest + 1) + ' на основе версии ' + number).waitFor()
+    const row = versionRow(table, latest + 1)
+    await row.waitFor()
+    assert.equal(await row.getAttribute('aria-current'), 'true')
+    return repeated
+}
+
 async function restoreWithDraft(page, sql, current, first) {
     const before = builder(sql)
     const row = page.getByRole('row', { name: current.name, exact: true })
@@ -163,27 +192,12 @@ async function restoreWithDraft(page, sql, current, first) {
     await name.fill(draft)
     await button(card, 'Публикации').click()
     const table = card.getByRole('table', { name: 'История публикаций' })
-    const source = table.getByRole('row').filter({
-        has: page.locator('strong', { hasText: /^1$/ })
-    })
-    await button(source, 'Просмотр').click()
+    await button(versionRow(table, 1), 'Просмотр').click()
     const details = page.getByRole('dialog', { name: 'Версия 1', exact: true })
     await details.getByText(first.data.test.name, { exact: true }).waitFor()
     await details.getByText(first.data.sections[0].items[0].question.content).waitFor()
     await button(details, 'Закрыть версию').click()
-    await button(source, 'Восстановить').click()
-    const prompt = page.getByRole('dialog', { name: 'Восстановить версию 1?' })
-    const path = 'tests/' + current.id + '/versions/1/restore'
-    const pending = page.waitForResponse(r => r.url().endsWith(path))
-    await button(prompt, 'Восстановить').click()
-    const response = await pending
-    assert.equal(response.status(), 201)
-    const key = response.request().headers()['idempotency-key']
-    const body = { expected_published_version: 3 }
-    const repeated = await create(page, path, body, key)
-    assert.deepEqual(repeated, await response.json())
-    await card.getByText('Создана версия 4 на основе версии 1').waitFor()
-    await table.locator('tr[aria-current="true"] strong', { hasText: /^4$/ }).waitFor()
+    const repeated = await restoreFromHistory(card, current.id, 1, 3)
     await button(card, 'Общие сведения').click()
     assert.equal(await name.inputValue(), draft)
     assert.equal(builder(sql), before)
@@ -218,6 +232,131 @@ async function restoreMixed(page, sql, card) {
     for (const number of [2, 5]) {
         const details = await admin(page, path + '/' + number)
         assert.equal(details.version, number)
+        assert.equal(details.settings.schema_version, 1)
+        assert.equal(details.settings.attempts, undefined)
+        assert.equal(details.sections[0].items[2].effective_max_answer_attempts, 3)
+        assert.doesNotMatch(JSON.stringify(details),
+            /"(answers|grading|operator|hint|feedback|explanation|comment|max_attempts)":/)
+    }
+    assert.equal(builder(sql), before)
+}
+
+async function checkUnreachable(page, sql, card, fields) {
+    assert.equal(card.can_publish, false)
+    assert.deepEqual(card.warnings.map(w => w.field), fields)
+    assert.equal(sql(`SELECT can_publish FROM v_tests WHERE id = '${card.id}'`), 'f')
+    const path = 'tests/' + card.id
+    const start = { method: 'POST', body: { action: 'start', ...revisions(card) } }
+    for (const [action, options] of [['publish', publish(card)], ['preview', start]]) {
+        const error = await admin(page, path + '/' + action, options, 400)
+        assert.equal(error.error, 'test_validation_failed')
+        assert.equal(error.field, fields[0])
+        assert.match(error.message, /превышает минимальную сумму/)
+    }
+    assert.equal(sql('SELECT count(*) FROM test_versions'), '6')
+}
+
+async function viewExtended(table, number) {
+    const page = table.page()
+    await button(versionRow(table, number), 'Просмотр').click()
+    const details = page.getByRole('dialog', { name: 'Версия ' + number, exact: true })
+    await details.locator('summary').click()
+    for (const value of ['8,125 балла', '4,125 балла', 'Последняя попытка', '90 с',
+        'Тест (в банке — 5)']) {
+        await details.getByText(value, { exact: true }).waitFor()
+    }
+    await button(details, 'Закрыть версию').click()
+}
+
+async function restoreExtended(page, editor, sql, card, fields, question) {
+    const path = 'tests/' + card.id
+    await changeQuestion(editor, question, { status: 'active' })
+    const sections = structuredClone(fields.sections)
+    // Обязательный вопрос за 3,125 плюс один из двух за 1 или 2,5.
+    // Ещё 4 балла даёт второй раздел. Оба порога равны минимуму.
+    const main = sections[0]
+    main.selection_mode = 'random'
+    main.selection_count = 2
+    main.items[0].is_required = true
+    main.items[2].max_answer_attempts = 2
+    main.passing_points = 4.125
+    main.data = {
+        schema_version: 2, passing_mode: 'points', navigation: { show_question_map: false }
+    }
+    const body = {
+        ...fields, sections, revision: card.revision, passing_percent: null, passing_points: 8.125,
+        data: {
+            schema_version: 2, passing_mode: 'points', attempts: repeatSettings(),
+            require_all_sections: true, navigation: { mode: 'free', show_question_map: true }
+        }
+    }
+    const extended = await admin(page, path, { method: 'PUT', body })
+    assert.equal(extended.can_publish, true)
+    const source = await publishTest(page, extended)
+    assert.equal(source.version, 6)
+    checkMixedSnapshot(sql, extended, 6, 3)
+    const original = version(sql, 6)
+
+    // Стоимость самого дешёвого необязательного вопроса уменьшается
+    // на одну десятитысячную. Более дорогой вариант по-прежнему проходит.
+    const gap = await admin(editor, 'questions/' + main.items[2].question_id)
+    const data = structuredClone(gap.data)
+    data.settings.max_attempts = 7
+    await changeQuestion(editor, gap, { data, default_points: 0.9999 })
+    const stale = await admin(page, path)
+    assert.equal(stale.revision, extended.revision)
+    assert.equal(stale.changed_questions_count, 1)
+    const sectionField = 'sections[0].passing_points'
+    await checkUnreachable(page, sql, stale, ['passing_points', sectionField])
+
+    body.revision = stale.revision
+    body.passing_points = 8
+    body.data.attempts.result_policy = 'best'
+    body.data.require_all_sections = false
+    main.items[2].max_answer_attempts = null
+    const changed = await admin(editor, path, { method: 'PUT', body })
+    assert.equal(changed.sections[0].items[2].default_max_answer_attempts, 7)
+    await checkUnreachable(page, sql, changed, [sectionField])
+
+    // После исправления порога выпускаем новую редакцию. Из истории
+    // возвращаем прежнюю вместе с её лимитами, баллами и правилами зачёта.
+    main.passing_points = 4
+    body.revision = changed.revision
+    const fixed = await admin(editor, path, { method: 'PUT', body })
+    assert.equal(fixed.can_publish, true)
+    const latest = await publishTest(editor, fixed)
+    assert.equal(latest.version, 7)
+    checkMixedSnapshot(sql, fixed, 7, 3)
+    const seventh = version(sql, 7)
+    const before = builder(sql)
+    await button(editor, 'Тестирование').click()
+    await button(editor, 'Тесты').click()
+    await editor.getByRole('row', { name: fixed.name, exact: true }).dblclick()
+    const dialog = editor.locator('dialog[open]').first()
+    await button(dialog, 'Публикации').click()
+    const table = dialog.getByRole('table', { name: 'История публикаций' })
+    await viewExtended(table, 6)
+    const restored = await restoreFromHistory(dialog, card.id, 6, 7)
+    assert.equal(restored.version, 8)
+    assert.equal(restored.restored_from_version_id, source.id)
+    assert.equal(restored.source_revision, extended.revision)
+    await viewExtended(table, 8)
+    assert.equal(version(sql, 6), original)
+    assert.equal(version(sql, 7), seventh)
+    assert.equal(sql(`SELECT a.data::text = b.data::text FROM test_versions a, test_versions b
+        WHERE a.version = 6 AND b.version = 8`), 't')
+    for (const number of [6, 8]) {
+        const details = await admin(page, path + '/versions/' + number)
+        assert.deepEqual(details.settings, extended.data)
+        assert.equal(details.passing_points, 8.125)
+        assert.equal(details.sections[0].passing_points, 4.125)
+        assert.deepEqual(details.sections[0].settings, extended.sections[0].data)
+        const item = details.sections[0].items[2]
+        assert.equal(item.question_revision, gap.revision)
+        assert.equal(item.effective_points, 1)
+        assert.equal(item.default_max_answer_attempts, 5)
+        assert.equal(item.max_answer_attempts, 2)
+        assert.equal(item.effective_max_answer_attempts, 2)
         assert.doesNotMatch(JSON.stringify(details),
             /"(answers|grading|operator|hint|feedback|explanation|comment|max_attempts)":/)
     }
@@ -277,7 +416,9 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     assert.equal(learningHistory(sql), history)
     console.log('Проверены конфликты редакций, потеря ответа и одновременная публикация')
 
-    await changeQuestion(editor, changed, { status: 'archive', confirmation: { tests_count: 1 } })
+    const question = await changeQuestion(editor, changed, {
+        status: 'archive', confirmation: { tests_count: 1 }
+    })
     const archived = await admin(page, 'tests/' + card.id)
     assert.equal(archived.can_publish, false)
     const error = await admin(page, 'tests/' + card.id + '/publish', publish(archived), 400)
@@ -291,6 +432,10 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     await restoreMixed(page, sql, archived)
     await checkAccess(page, await admin(page, 'tests/' + card.id))
     assert.equal(sql('SELECT count(*) FROM test_versions'), '5')
+    const fifth = version(sql, 5)
+    await restoreExtended(page, editor, sql, archived, fields, question)
+    console.log('Проверены восстановление 1/1, 2/2 и 3/3 и достижимость порогов после изменения банка')
+    assert.equal(version(sql, 5), fifth)
     assert.equal(version(sql, 4), fourth)
     assert.deepEqual([1, 2, 3].map(n => version(sql, n)), previous)
     assert.equal(version(sql, 1), original)

@@ -1,5 +1,7 @@
 import { newAnswerId as newUUID } from '../Questions/answers.js'
 import { structureApi } from '../structure-api.js'
+import { parseTestJSON } from './numbers.js'
+import { parsePreviewStart } from './preview.js'
 import { getMissingNameError } from './TestCard/helpers.js'
 import { getPlacementField, getQuestionRevisions } from './structure.js'
 import {
@@ -142,7 +144,8 @@ export function getVersionPageInfo(page, path, offset) {
 
 export async function readVersion(row, signal) {
     const path = 'tests/' + row.test_id + '/versions/' + row.version
-    const record = await structureApi(path, 'GET', undefined, signal)
+    const options = { parse: parseTestJSON }
+    const record = await structureApi(path, 'GET', undefined, signal, options)
     signal.throwIfAborted()
     checkVersionDetails(record, row)
     return record
@@ -182,7 +185,7 @@ async function updatePublication(params, record, publication, signal) {
     // При повторе запроса опубликованная версия может быть уже не последней.
     // Ошибка дополнительного чтения не отменяет подтверждённую публикацию.
     try {
-        const latest = await readTest(record.id, signal)
+        const latest = await readTest(record.id, signal, record)
         if (latest.revision >= record.revision &&
             latest.published_version >= publication.version) {
             refreshVersion(params, record, latest, message)
@@ -224,7 +227,7 @@ export async function runRestore(params, signal) {
             problem.code !== conflicts.operation)) {
             throw problem
         }
-        const latest = await readTest(saved.id, signal)
+        const latest = await readTest(saved.id, signal, saved)
         if (latest.revision < saved.revision ||
             latest.published_version < saved.published_version) {
             throw new Error('Получена устаревшая редакция теста.')
@@ -237,19 +240,6 @@ export async function runRestore(params, signal) {
     }
 }
 
-// Прокси может убрать Server-Timing или добавить собственные метрики.
-function parsePreviewStart(text, headers) {
-    const data = JSON.parse(text)
-    const timing = headers.get('Server-Timing') ?? ''
-    const metric = /(?:^|,)\s*preview;dur=(\d+)\s*(?:,|$)/.exec(timing)
-    const preparationMs = Number(metric?.[1])
-    if (!Number.isSafeInteger(preparationMs)) {
-        return data
-    }
-
-    return { ...data, preparationMs }
-}
-
 function openPreview(params, record, revisions, signal) {
     const { questions } = params
     const path = 'tests/' + record.id + '/preview'
@@ -258,12 +248,18 @@ function openPreview(params, record, revisions, signal) {
         revision: record.revision,
         question_revisions: revisions
     }
+    let previousId
     // Время начинает идти только после чтения инструкции и нажатия «Начать».
     async function start() {
         const options = { parse: parsePreviewStart }
         const result = await structureApi(path, 'POST', body, signal, options)
         signal.throwIfAborted()
         checkPreviewStart(result, record, questions)
+        if (result.preview_id === previousId || result.state_version !== 1 ||
+            result.assignment && result.assignment.attempt_number !== 1) {
+            throw new Error('Не удалось начать новое назначение предпросмотра.')
+        }
+        previousId = result.preview_id
         return result
     }
 
@@ -332,7 +328,7 @@ async function handleConflict(params, record, problem, signal) {
     if (code === conflicts.revision) {
         const minimum = record.revision + 1
         const { ask } = params
-        const result = await resolveConflict(record.id, minimum, ask, signal)
+        const result = await resolveConflict(record, minimum, ask, signal)
         if (result.record && !signal.aborted) {
             params.onSaved(result, [])
         }
@@ -341,7 +337,7 @@ async function handleConflict(params, record, problem, signal) {
 
     if (code === conflicts.questions || code === conflicts.version ||
         code === conflicts.operation) {
-        const latest = await readTest(record.id, signal)
+        const latest = await readTest(record.id, signal, record)
         if (latest.revision > record.revision) {
             const prompt = getReloadPrompt()
             const accepted = await params.ask(prompt)

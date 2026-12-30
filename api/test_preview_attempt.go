@@ -1,16 +1,27 @@
 package main
 
-import "bytes"
+import (
+	"bytes"
+	"time"
+)
 
-func (item *variantItem) maxAttempts() int {
-	settings := item.source.Question.Data.Settings.attemptSettings
-	if settings == nil {
-		return 1
-	}
-	return settings.MaxAttempts
+type previewAttempt struct {
+	variant                       *testVariant
+	answers                       testAnswers
+	extraTextBytes                int
+	section, position             int
+	testDeadline, sectionDeadline *time.Time
+	questionTimers                map[int]previewQuestionTimer
 }
 
-func (p *previewSession) attempt(item *variantItem, in previewRequest) *testError {
+func (item *variantItem) maxAttempts() int {
+	if attempts := item.source.snapshotAnswerAttempts; attempts != nil {
+		return attempts.EffectiveMaxAnswerAttempts
+	}
+	return item.source.Question.defaultMaxAnswerAttempts()
+}
+
+func (p *previewAttempt) attempt(item *variantItem, in previewRequest) *testError {
 	if p.questionTimers[p.position].expired {
 		return invalidTestField("answer", "Время ответа истекло")
 	}
@@ -36,7 +47,7 @@ func (p *previewSession) attempt(item *variantItem, in previewRequest) *testErro
 
 // После истечения времени или при нескольких попытках null означает
 // переход с текущим результатом. В остальных случаях это пропуск.
-func (p *previewSession) answerBeforeMove(section *variantSection, item *variantItem, in previewRequest) *testError {
+func (p *previewAttempt) answerBeforeMove(section *variantSection, item *variantItem, in previewRequest) *testError {
 	expired := p.questionTimers[p.position].expired
 	if expired || item.maxAttempts() > 1 {
 		if problem := item.checkItemID(in.itemID); problem != nil {
@@ -75,7 +86,7 @@ func previewExtraTextBytes(item *variantItem, answer *testAnswer) int {
 }
 
 // Заменяем ответ вместе со счётчиком только после всех проверок.
-func (p *previewSession) saveAnswer(item *variantItem, grade *gradedAnswer) *testError {
+func (p *previewAttempt) saveAnswer(item *variantItem, grade *gradedAnswer) *testError {
 	previous := p.answers[item.source.ID].answer
 	extra := p.extraTextBytes - previewExtraTextBytes(item, previous) + previewExtraTextBytes(item, grade.answer)
 	if extra > maxPreviewExtraTextBytes {

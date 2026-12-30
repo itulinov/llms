@@ -1,0 +1,16 @@
+.map,
+.select {
+    margin-bottom: 18px;
+}
+.map {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+.select {
+    max-width: 100%;
+    color: #29508c;
+    border: 1px solid #b6c8e3;
+    border-radius: 8px;
+    background: white;
+}

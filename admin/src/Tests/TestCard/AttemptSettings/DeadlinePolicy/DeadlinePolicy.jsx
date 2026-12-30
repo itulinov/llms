@@ -13,8 +13,8 @@ export default function DeadlinePolicy({ value, updateData }) {
     }
 
     return (
-        <fieldset>
-            <legend>Политика времени</legend>
+        <fieldset className={styles.policy}>
+            <legend>Политика окончания времени</legend>
             <label className={styles.option}>
                 <input type="radio" name="deadline_policy" value={policies.hard}
                     checked={hard} onChange={change} />
@@ -34,8 +34,7 @@ export default function DeadlinePolicy({ value, updateData }) {
                 не меньше времени, чем отведено на тест
             </label>
             <p className={styles.hint} hidden={hard}>
-                Если задан срок прохождения, укажите длительность теста
-                на вкладке «Общие сведения».
+                Если задан срок прохождения, укажите длительность теста.
             </p>
         </fieldset>
     )

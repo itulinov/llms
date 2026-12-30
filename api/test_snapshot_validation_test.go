@@ -127,6 +127,42 @@ func TestSnapshotSource(t *testing.T) {
 	}
 }
 
+func TestSnapshotLockedPoints(t *testing.T) {
+	card := &testCard{testInput: *checkBuilderInput(t, []byte(builderInputJSON), "")}
+	section := &card.Sections[0]
+	card.Data.SchemaVersion, card.Data.PassingMode, card.PassingPercent = 2, "points", nil
+	section.Data.SchemaVersion, section.Data.PassingMode, section.PassingPercent = 2, "points", nil
+	threshold := testNumber("6.25")
+	card.PassingPoints, section.PassingPoints = &threshold, &threshold
+	var source []snapshotSourceQuestion
+	for i, item := range section.Items {
+		section.Items[i].TestQuestionInfo = &TestQuestionInfo{
+			QuestionStatus: questionActive, DefaultPoints: "10", EffectivePoints: "10",
+		}
+		source = append(source, snapshotSourceQuestion{item.QuestionID, 2, questionSamples()[i]})
+	}
+	// Первое размещение стоит 1,25 независимо от банка, второе наследует баллы.
+	source[0].DefaultPoints, source[1].DefaultPoints = "0.0001", "4.9999"
+	before := builderJSON(t, card)
+	if got, problem := validateSnapshotSource(card, source); got != nil || problem == nil || problem.Field != "passing_points" {
+		t.Fatalf("принят недостижимый общий порог при изменении банка: %v", problem)
+	}
+	card.PassingPoints = nil
+	card.Data.PassingMode = "none"
+	if got, problem := validateSnapshotSource(card, source); got != nil || problem == nil || problem.Field != "sections[0].passing_points" {
+		t.Fatalf("принят недостижимый порог раздела: %v", problem)
+	}
+	card.PassingPoints, card.Data.PassingMode = &threshold, "points"
+	source[1].DefaultPoints = "5"
+	got, problem := validateSnapshotSource(card, source)
+	if problem != nil || got.Sections[0].Items[0].EffectivePoints != "1.25" || got.Sections[0].Items[1].EffectivePoints != "5" {
+		t.Fatalf("ошибка проверки границы по заблокированным редакциям: %v", problem)
+	}
+	if !bytes.Equal(before, builderJSON(t, card)) {
+		t.Fatal("проверка изменила сведения карточки")
+	}
+}
+
 func TestSnapshotInvalidSource(t *testing.T) {
 	const second = "sections[0].items[1]."
 	for _, tc := range []struct {

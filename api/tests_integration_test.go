@@ -87,6 +87,7 @@ func testPostgresTests(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	t.Run("Lists", func(t *testing.T) { testBuilderLists(t, ctx, admin) })
+	t.Run("ExtendedList", func(t *testing.T) { testBuilderExtendedList(t, ctx, admin) })
 	t.Run("Card", func(t *testing.T) { testBuilderCard(t, ctx, admin) })
 	t.Run("QuestionChanges", func(t *testing.T) { testBuilderQuestionChanges(t, ctx, pool, admin) })
 	t.Run("StoredDocuments", func(t *testing.T) { testBuilderStoredDocuments(t, ctx, pool, admin) })
@@ -99,6 +100,8 @@ func testPostgresTests(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Run("ConcurrentEditors", func(t *testing.T) { testBuilderEditors(t, ctx, pool, admin, editor) })
 	t.Run("ConcurrentPlacements", func(t *testing.T) { testBuilderPlacements(t, ctx, pool, admin, bank) })
 	t.Run("ConcurrentReplacements", func(t *testing.T) { testBuilderReplacements(t, ctx, pool, admin, editor, bank) })
+	t.Run("Extended", func(t *testing.T) { testBuilderExtended(t, ctx, admin, editor, bank) })
+	t.Run("OptionLimits", func(t *testing.T) { testBuilderOptionLimits(t, ctx, pool, admin) })
 	t.Run("Published", func(t *testing.T) { testBuilderPublished(t, ctx, pool, admin) })
 }
 
@@ -108,11 +111,11 @@ func testBuilderLists(t *testing.T, ctx context.Context, admin questionAdmin) {
 	checkQuestionResponse(t, tests, 200, `{"total":4,"items":[{
 		"id":"`+publishedTestID+`","name":"alpha","code":"T%_\\A","status":"active",
 		"sections_count":2,"questions_count":3,"selected_questions_count":2,
-		"passing_percent":73.25,"published_version":1,"published_at":"2026-12-05T11:00:00Z"}]}`)
+		"passing_mode":"percent","passing_percent":73.25,"passing_points":null,"published_version":1,"published_at":"2026-12-05T11:00:00Z"}]}`)
 	options := admin.request(ctx, "GET", optionsPath+"?limit=1", nil)
 	checkQuestionResponse(t, options, 200, `{"total":3,"items":[{
 		"id":"`+gapQuestionID+`","title":"base","code":"Q%_\\B","type":"gap_fill",
-		"status":"active","revision":1,"default_points":3.4567}]}`)
+		"status":"active","revision":1,"default_points":3.4567,"default_max_answer_attempts":1}]}`)
 
 	check := func(path, q string, limit, offset, total int, want ...string) {
 		t.Helper()
@@ -134,6 +137,8 @@ func testBuilderLists(t *testing.T, ctx context.Context, admin questionAdmin) {
 	check(testsPath, "AlPhA", 1, 1, 2, "ALPHA")
 	check(testsPath, "", 2, 5, 4)
 	check(testsPath, "Закрытый", 50, 0, 1, "ALPHA")
+	check(testsPath, "Не задан", 50, 0, 3, "ALPHA", "Beta", "Zulu")
+	check(testsPath, "Без общего порога", 50, 0, 0)
 	check(testsPath, "Черновик", 50, 0, 1, "Beta")
 	check(testsPath, "Архивный", 50, 0, 1, "Zulu")
 	for _, q := range []string{"t%", "Активный", "73.25", "73,25", "2026-12-05", "05.12.2026"} {
@@ -164,7 +169,8 @@ func getBuilderCard(t *testing.T, ctx context.Context, admin questionAdmin, id s
 	card := questionResult[testCard](t, w, 200)
 	checkBuilderJSON(t, card, w.Body.String())
 	for _, forbidden := range []string{"Скрытый эталон", "Скрытый отзыв", "Закрытый снимок",
-		"Формулировка", `"answers"`, `"grading"`, `"case_sensitive"`, `"feedback"`} {
+		"Формулировка", `"answers"`, `"grading"`, `"case_sensitive"`, `"feedback"`,
+		`"operator"`, `"hint"`, `"comment"`, "Учебник", "оглавлением", "предисловии"} {
 		if strings.Contains(w.Body.String(), forbidden) {
 			t.Fatalf("в карточке найдено запрещённое значение %q", forbidden)
 		}
@@ -331,7 +337,7 @@ func testBuilderQuestionChanges(t *testing.T, ctx context.Context, pool *pgxpool
 	options := admin.request(ctx, "GET", optionsPath+"?q="+url.QueryEscape("Обновлённый"), nil)
 	checkQuestionResponse(t, options, 200, `{"total":1,"items":[{
 		"id":"`+gapQuestionID+`","title":"Обновлённый","code":"Q%_\\B","type":"gap_fill",
-		"status":"active","revision":2,"default_points":6.7891}]}`)
+		"status":"active","revision":2,"default_points":6.7891,"default_max_answer_attempts":1}]}`)
 }
 
 func testBuilderStoredDocuments(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin) {
@@ -340,6 +346,10 @@ func testBuilderStoredDocuments(t *testing.T, ctx context.Context, pool *pgxpool
 			"sections[0].items[1].data.schema_version", "test_unsupported_schema_version"},
 		{"test_sections", "test_id=$1 AND sort_order=10", `{"schema_version":1,"navigation":{"allow_back":0}}`,
 			"sections[0].data.navigation.allow_back", "test_validation_failed"},
+		{"test_sections", "test_id=$1 AND sort_order=10", `{"schema_version":2,"passing_mode":"percent"}`,
+			"sections[0].data.schema_version", "test_validation_failed"},
+		{"tests", "id=$1", `{"schema_version":2,"passing_mode":"none"}`,
+			"passing_percent", "test_validation_failed"},
 		{"tests", "id=$1", `{"schema_version":3}`,
 			"data.schema_version", "test_unsupported_schema_version"},
 	} {
@@ -367,6 +377,28 @@ func testBuilderStoredDocuments(t *testing.T, ctx context.Context, pool *pgxpool
 			}
 			problem := questionResult[testError](t, w, 400)
 			checkTestProblem(t, &problem, tc.code, tc.field)
+		})
+	}
+	for _, tc := range []struct{ table, column, where, field string }{
+		{"test_questions", "max_answer_attempts", "sort_order=8", "sections[0].items[1].max_answer_attempts"},
+		{"test_sections", "passing_points", "sort_order=30", "sections[1].passing_points"},
+	} {
+		t.Run(tc.column, func(t *testing.T) {
+			card := getBuilderCard(t, ctx, admin, publishedTestID)
+			update := "UPDATE " + tc.table + " SET " + tc.column + "=$2 WHERE test_id=$1 AND " + tc.where
+			if _, err := pool.Exec(ctx, update, card.ID, 5); err != nil {
+				t.Fatal(err)
+			}
+			if err := pool.QueryRow(ctx, "SELECT revision FROM tests WHERE id=$1", card.ID).Scan(&card.Revision); err != nil {
+				t.Fatal(err)
+			}
+			card.Name = "Не записывать"
+			checkQuestionHTTPError(t, admin.request(ctx, "GET", testsPath+"/"+card.ID, nil), 400, "test_validation_failed", tc.field)
+			checkQuestionHTTPError(t, builderEdit(t, admin, card)(ctx), 400, "test_validation_failed", tc.field)
+			tag, err := pool.Exec(ctx, update+" AND "+tc.column+"=5", card.ID, nil)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("изменилось значение %s при отклонённом PUT: %v, %v", tc.column, tag, err)
+			}
 		})
 	}
 }
@@ -957,8 +989,15 @@ func builderItem(testID, questionID string) testItem {
 func testBuilderEditors(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin, editor questionAdmin) {
 	first := questionResult[testCard](t, admin.request(ctx, "POST", testsPath, []byte(simpleTestBody)), 201)
 	second := getBuilderCard(t, ctx, editor, first.ID)
-	first.Name, first.Sections[0].Name = admin.login, admin.login
-	second.Name, second.Sections[0].Name = editor.login, editor.login
+	// Оба редактора одновременно переводят исходный тест версии 1 на разные пороги.
+	edit := func(card *testCard, name string, points testNumber) {
+		card.Name, card.Sections[0].Name = name, name
+		card.Data.SchemaVersion, card.Data.PassingMode, card.PassingPoints = 2, "points", &points
+		section := &card.Sections[0]
+		section.Data.SchemaVersion, section.Data.PassingMode, section.PassingPoints = 2, "points", &points
+	}
+	edit(&first, admin.login, "90071992547409.1234")
+	edit(&second, editor.login, "90071992547409.1235")
 	results := blockedRequests(t, ctx, pool, "SELECT id FROM tests WHERE id=$1 FOR UPDATE", []any{first.ID},
 		builderEdit(t, admin, first), builderEdit(t, editor, second))
 	if results[0].Code != 200 {
@@ -971,6 +1010,12 @@ func testBuilderEditors(t *testing.T, ctx context.Context, pool *pgxpool.Pool, a
 		!reflect.DeepEqual(winner, getBuilderCard(t, ctx, admin, first.ID)) {
 		t.Fatalf("правки двух редакторов смешались: %s", results[0].Body)
 	}
+	want := first.PassingPoints
+	if winner.Name == second.Name {
+		want = second.PassingPoints
+	}
+	checkBuilderJSON(t, winner.PassingPoints, string(*want))
+	checkBuilderJSON(t, winner.Sections[0].PassingPoints, string(*want))
 }
 
 func testBuilderPlacements(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin, bank questionAdmin) {
@@ -1147,5 +1192,217 @@ func testBuilderPublished(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 	closed := putBuilderCard(t, ctx, admin, saved)
 	if closed.Revision != saved.Revision+1 || closed.Status != "closed" || snapshot() != before {
 		t.Fatal("смена статуса затронула публикацию, назначения, ответы или результаты")
+	}
+	closed.Data.SchemaVersion, closed.Data.PassingMode = 2, "none"
+	updated := putBuilderCard(t, ctx, admin, closed)
+	if updated.Revision != closed.Revision+1 || updated.Sections[0].Data.SchemaVersion != 1 || snapshot() != before {
+		t.Fatal("переход на версию 2 изменил старый раздел, публикацию или прохождения")
+	}
+}
+
+func testBuilderExtendedList(t *testing.T, ctx context.Context, admin questionAdmin) {
+	create := func(name, mode, points string) testCard {
+		t.Helper()
+		body := fmt.Sprintf(`{"name":%q,"data":{"schema_version":2,"passing_mode":%q},"passing_points":%s}`, name, mode, points)
+		return questionResult[testCard](t, admin.request(ctx, "POST", testsPath, []byte(body)), 201)
+	}
+	large := create("Предел", "points", "99999999999999.9999")
+	diagnostic := create("Диагностика", "none", "null")
+	pending := create("Ожидает", "points", "null")
+	search := func(query string) testPage[testListItem] {
+		t.Helper()
+		w := admin.request(ctx, "GET", testsPath+"?limit=100&q="+url.QueryEscape(query), nil)
+		page := questionResult[testPage[testListItem]](t, w, 200)
+		checkBuilderJSON(t, page, w.Body.String())
+		return page
+	}
+	for _, query := range []string{"99999999999999,9999", "99999999999999.9999"} {
+		page := search(query)
+		if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != large.ID {
+			t.Fatalf("поиск по точному порогу %q: %+v", query, page)
+		}
+		checkBuilderJSON(t, page.Items[0], `{"id":"`+large.ID+`","name":"Предел","code":null,"status":"draft",
+			"sections_count":1,"questions_count":0,"selected_questions_count":0,"passing_mode":"points",
+			"passing_percent":null,"passing_points":99999999999999.9999,"published_version":null,"published_at":null}`)
+	}
+	for _, tc := range []struct{ query, want, exclude string }{
+		{"Без общего порога", diagnostic.ID, pending.ID},
+		{"Не задан", pending.ID, diagnostic.ID},
+		{"В баллах", large.ID, diagnostic.ID},
+	} {
+		page := search(tc.query)
+		found := false
+		for _, item := range page.Items {
+			if item.ID == tc.exclude {
+				t.Errorf("поиск %q вернул лишний тест %s", tc.query, item.Name)
+			}
+			found = found || item.ID == tc.want
+		}
+		if !found {
+			t.Errorf("поиск %q пропустил тест %s", tc.query, tc.want)
+		}
+	}
+	if s := diagnostic.Sections[0]; s.Data.SchemaVersion != 2 || s.Data.PassingMode != "none" {
+		t.Fatalf("автоматический раздел теста версии 2: %+v", s)
+	}
+}
+
+func testBuilderOptionLimits(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin) {
+	// Несовместимый JSONB банка не должен ломать весь список или попадать в выдачу.
+	for _, tc := range []struct{ data, want string }{
+		{`{"schema_version":2}`, "1"},
+		{`{"schema_version":2,"settings":{"max_attempts":2147483647}}`, "2147483647"},
+		{`{"schema_version":2,"settings":{"max_attempts":2147483648}}`, "null"},
+		{`{"schema_version":2,"settings":{"max_attempts":1.5}}`, "null"},
+		{`{"schema_version":2,"settings":{"max_attempts":{"text":"Скрытый эталон"}}}`, "null"},
+		{`{"schema_version":2,"settings":[]}`, "null"},
+		{`{"schema_version":3,"settings":{"max_attempts":42}}`, "null"},
+	} {
+		var id string
+		err := pool.QueryRow(ctx, `INSERT INTO questions(title, status, content, data)
+			VALUES ('Проверка лимита', 'active', 'Формулировка', $1) RETURNING id::text`, tc.data).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := admin.request(ctx, "GET", optionsPath+"?q="+url.QueryEscape("Проверка лимита"), nil)
+		page := questionResult[testPage[testQuestionOption]](t, w, 200)
+		checkBuilderJSON(t, page, w.Body.String())
+		if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != id {
+			t.Fatalf("выдача для %s: %s", tc.data, w.Body)
+		}
+		checkBuilderJSON(t, page.Items[0].DefaultMaxAnswerAttempts, tc.want)
+		if _, err := pool.Exec(ctx, "UPDATE questions SET status='archive' WHERE id=$1", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func testBuilderExtended(t *testing.T, ctx context.Context, admin, editor, bank questionAdmin) {
+	q := questionWithData(questionGapFill, gapDocumentV2)
+	q.Title = "Расширенный вопрос"
+	extended := bank.create(t, ctx, q)
+	legacy := bank.create(t, ctx, questionSamples()[0])
+	options := admin.request(ctx, "GET", optionsPath+"?q="+url.QueryEscape(q.Title), nil)
+	checkQuestionResponse(t, options, 200, `{"total":1,"items":[{
+		"id":"`+extended.ID+`","title":"Расширенный вопрос","code":null,"type":"gap_fill",
+		"status":"active","revision":1,"default_points":1,"default_max_answer_attempts":73}]}`)
+	in := checkBuilderInput(t, []byte(builderV2Input("percent", "percent")), "")
+	in.Data.PassingMode, in.PassingPercent = "points", nil
+	total, threshold, limit := testNumber("99999999999999.9998"), testNumber("90071992547409.9999"), 2147483647
+	in.PassingPoints = &total
+	in.Data.Attempts = &testAttempts{Limit: 3, AllowAfterPass: true, IntervalSeconds: 17, ResultPolicy: "last"}
+	in.Data.Navigation.ShowQuestionMap = new(bool)
+	s := &in.Sections[0]
+	s.ID = creationID("section", extended.ID, "first").String()
+	s.Data.PassingMode, s.PassingPercent, s.PassingPoints = "points", nil, &threshold
+	show := true
+	s.Data.Navigation.ShowQuestionMap = &show
+	for i, id := range []string{extended.ID, legacy.ID} {
+		s.Items[i].ID = creationID("item", s.ID, id).String()
+		s.Items[i].QuestionID = id
+	}
+	s.Items[0].MaxAnswerAttempts = &limit
+	body := string(builderJSON(t, in))
+	post := func(data string) *httptest.ResponseRecorder {
+		return admin.requestWithKey(ctx, "POST", testsPath, []byte(data), extended.ID)
+	}
+	first := questionResult[testCard](t, post(body), 201)
+	if first.Revision != 4 || !reflect.DeepEqual(first, getBuilderCard(t, ctx, editor, first.ID)) ||
+		!reflect.DeepEqual(first.Data, in.Data) || !reflect.DeepEqual(first.Sections[0].Data, s.Data) {
+		t.Fatalf("карточка после создания: %s", builderJSON(t, first))
+	}
+	checkBuilderJSON(t, first.PassingPoints, string(total))
+	checkBuilderJSON(t, first.Sections[0].PassingPoints, string(threshold))
+	checkBuilderJSON(t, first.Sections[0].Items[0].MaxAnswerAttempts, "2147483647")
+	checkBuilderJSON(t, first.Sections[0].Items[1].MaxAnswerAttempts, "null")
+	checkBuilderJSON(t, first.Sections[0].Items[0].DefaultMaxAnswerAttempts, "73")
+	checkBuilderJSON(t, first.Sections[0].Items[1].DefaultMaxAnswerAttempts, "1")
+	for _, change := range [][2]string{
+		{string(total), "99999999999999.9999"}, {string(threshold), "90071992547409.9998"},
+		{"2147483647", "2147483646"}, {"2147483647", "null"}, {"last", "best"},
+	} {
+		checkTestCreationConflict(t, post(strings.Replace(body, change[0], change[1], 1)), first.ID)
+	}
+	equivalent := strings.Replace(body, string(total), "999999999999999998e-4", 1)
+	equivalent = strings.Replace(equivalent, string(threshold), "900719925474099999e-4", 1)
+	if !reflect.DeepEqual(questionResult[testCard](t, post(equivalent), 201), first) {
+		t.Fatal("повтор POST с эквивалентными порогами изменил карточку")
+	}
+	request := testCard{testInput: *checkBuilderInput(t, []byte(equivalent), ""), ID: first.ID, Revision: first.Revision}
+	if !reflect.DeepEqual(putBuilderCard(t, ctx, editor, request), first) {
+		t.Fatal("эквивалентные баллы изменили редакцию, дату или автора")
+	}
+
+	// Лимит банка меняется без записи теста и не входит в сравнение повтора POST.
+	extended.Data = json.RawMessage(strings.Replace(gapDocumentV2, `"max_attempts":73`, `"max_attempts":5`, 1))
+	bank.save(t, ctx, extended)
+	retry := questionResult[testCard](t, post(body), 201)
+	checkBuilderJSON(t, retry.Sections[0].Items[0].DefaultMaxAnswerAttempts, "5")
+	checkBuilderJSON(t, retry.Sections[0].Items[0].MaxAnswerAttempts, "2147483647")
+	if retry.Revision != first.Revision || !retry.UpdatedAt.Equal(first.UpdatedAt) ||
+		!reflect.DeepEqual(putBuilderCard(t, ctx, editor, first), retry) {
+		t.Fatal("обновление лимита банка изменило тест")
+	}
+	testBuilderDowngrade(t, ctx, editor, retry)
+	testBuilderExtendedEdits(t, ctx, editor, retry)
+	if got := bank.read(t, ctx, extended.ID); got.Revision != 2 {
+		t.Fatal("изменение размещений затронуло банк вопросов")
+	}
+}
+
+func testBuilderDowngrade(t *testing.T, ctx context.Context, editor questionAdmin, saved testCard) {
+	next := getBuilderCard(t, ctx, editor, saved.ID)
+	section := &next.Sections[0]
+	section.Data, section.PassingPoints = testSectionData{SchemaVersion: 1}, nil
+	checkQuestionHTTPError(t, builderEdit(t, editor, next)(ctx), 400, "test_validation_failed", "sections[0].data.schema_version")
+	next.Data, next.PassingPoints, section.Items[0].MaxAnswerAttempts = defaultTestData(), nil, nil
+	checkQuestionHTTPError(t, builderEdit(t, editor, next)(ctx), 400, "test_validation_failed", "data.schema_version")
+	next.Revision--
+	checkQuestionHTTPError(t, builderEdit(t, editor, next)(ctx), 409, "test_revision_conflict", "revision")
+	if !reflect.DeepEqual(saved, getBuilderCard(t, ctx, editor, saved.ID)) {
+		t.Fatal("понижение версии изменило сохранённую карточку")
+	}
+}
+
+func testBuilderExtendedEdits(t *testing.T, ctx context.Context, editor questionAdmin, card testCard) {
+	save := func(delta int64) {
+		t.Helper()
+		saved := putBuilderCard(t, ctx, editor, card)
+		if saved.Revision != card.Revision+delta || saved.UpdatedBy == nil || *saved.UpdatedBy != editor.login {
+			t.Fatalf("прирост редакции %d вместо %d, редактор %v", saved.Revision-card.Revision, delta, saved.UpdatedBy)
+		}
+		card = saved
+	}
+	*card.PassingPoints, *card.Sections[0].PassingPoints = "99999999999999.9999", "90071992547409.9998"
+	save(2)
+	checkBuilderJSON(t, card.PassingPoints, "99999999999999.9999")
+	checkBuilderJSON(t, card.Sections[0].PassingPoints, "90071992547409.9998")
+	*card.Sections[0].Items[0].MaxAnswerAttempts = 2
+	save(1)
+	moved, other := card.Sections[0].Items[0], card.Sections[0].Items[1]
+	card.Sections[0].Items = card.Sections[0].Items[1:]
+	card.Sections = append(card.Sections, testSection{
+		ID: creationID("section", card.ID, "second").String(), Name: "Второй", SortOrder: 2,
+		SelectionMode: "all", OrderMode: "sequential", Data: testSectionData{SchemaVersion: 1}, Items: []testItem{moved},
+	})
+	save(2)
+	checkBuilderJSON(t, card.Sections[1].Items[0].MaxAnswerAttempts, "2")
+	card.Sections[0].Items[0].QuestionID, card.Sections[1].Items[0].QuestionID = moved.QuestionID, other.QuestionID
+	save(4)
+	a, b := card.Sections[0].Items[0], card.Sections[1].Items[0]
+	if a.ID != other.ID || a.MaxAnswerAttempts != nil || b.ID != moved.ID || b.QuestionID != other.QuestionID {
+		t.Fatal("обмен вопросов изменил настройки размещений")
+	}
+	checkBuilderJSON(t, a.DefaultMaxAnswerAttempts, "5")
+	checkBuilderJSON(t, b.DefaultMaxAnswerAttempts, "1")
+	checkBuilderJSON(t, b.MaxAnswerAttempts, "2")
+	checkBuilderJSON(t, b.Data, `{"schema_version":1,"extra":[12345678901234567]}`)
+	card.Sections[1].Items[0].MaxAnswerAttempts = nil
+	card.Data.PassingMode, card.PassingPoints = "none", nil
+	card.Sections[0].Data.PassingMode, card.Sections[0].PassingPoints = "none", nil
+	save(3)
+	if !card.CanPublish || card.PassingPoints != nil || card.Sections[0].PassingPoints != nil ||
+		card.Sections[1].Items[0].MaxAnswerAttempts != nil {
+		t.Fatal("пороги или индивидуальный лимит не сброшены")
 	}
 }

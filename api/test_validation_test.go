@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -68,6 +69,9 @@ func TestBuilderInput(t *testing.T) {
 	if !reflect.DeepEqual(in, again) {
 		t.Fatalf("изменились пустые поля: %s", builderJSON(t, again))
 	}
+	if again.passingMode() != "percent" || again.Sections[0].passingMode() != "none" {
+		t.Fatal("пустой процент в версии 1 оставляет общий порог незаполненным и отключает порог раздела")
+	}
 }
 
 func TestBuilderInputTypes(t *testing.T) {
@@ -102,7 +106,7 @@ func TestBuilderInputTypes(t *testing.T) {
 	}
 	for i, field := range []string{"data", "sections[0].data", builderFirstItem + "data"} {
 		parts := strings.Split(builderInputJSON, `"schema_version":1`)
-		raw := strings.Join(parts[:i+1], `"schema_version":1`) + `"schema_version":2` +
+		raw := strings.Join(parts[:i+1], `"schema_version":1`) + `"schema_version":3` +
 			strings.Join(parts[i+1:], `"schema_version":1`)
 		in, problem := validateTestInput(readTestRoot([]byte(raw)), false)
 		checkTestProblem(t, problem, "test_unsupported_schema_version", field+".schema_version")
@@ -228,7 +232,7 @@ func TestBuilderStatusReadinessAndPublication(t *testing.T) {
 					saved := checkBuilderInput(t, builderJSON(t, in), "")
 					card := testCard{testInput: *saved, CanPublish: ready}
 					for i := range card.Sections[0].Items {
-						card.Sections[0].Items[i].TestQuestionInfo = &TestQuestionInfo{QuestionStatus: questionActive}
+						card.Sections[0].Items[i].TestQuestionInfo = &TestQuestionInfo{QuestionStatus: questionActive, DefaultPoints: "1"}
 					}
 					if published {
 						card.PublishedVersion = &version
@@ -450,7 +454,7 @@ func TestBuilderSelectionAndWarnings(t *testing.T) {
 				t.Fatalf("к выдаче %d, ожидалось %d", got, tc.count)
 			}
 			for i := range card.Sections[0].Items {
-				card.Sections[0].Items[i].TestQuestionInfo = &TestQuestionInfo{QuestionStatus: questionActive}
+				card.Sections[0].Items[i].TestQuestionInfo = &TestQuestionInfo{QuestionStatus: questionActive, DefaultPoints: "1"}
 			}
 			var want []testWarning
 			if tc.warning != "" {
@@ -460,6 +464,50 @@ func TestBuilderSelectionAndWarnings(t *testing.T) {
 				t.Fatalf("получены предупреждения %v, ожидались %v", got, want)
 			}
 		})
+	}
+}
+
+func TestBuilderThresholdWarnings(t *testing.T) {
+	zero, equal, above := testNumber("0"), testNumber("6.2500"), testNumber("6.2501")
+	maximum := testNumber("99999999999999.9999")
+	for _, tc := range []struct {
+		mode            string
+		percent, points *testNumber
+		field           string
+	}{
+		{"none", nil, nil, ""},
+		{"percent", nil, nil, "passing_percent"},
+		{"percent", &zero, nil, ""},
+		{"points", nil, nil, "passing_points"},
+		{"points", nil, &zero, ""},
+		{"points", nil, &equal, ""},
+		{"points", nil, &above, "passing_points"},
+		{"points", nil, &maximum, "passing_points"},
+	} {
+		for _, section := range []bool{false, true} {
+			in := checkBuilderInput(t, []byte(builderInputJSON), "")
+			s := &in.Sections[0]
+			in.Data.SchemaVersion, in.Data.PassingMode, in.PassingPercent = 2, "none", nil
+			s.Data.SchemaVersion, s.Data.PassingMode, s.PassingPercent = 2, "none", nil
+			field := tc.field
+			if section {
+				s.Data.PassingMode, s.PassingPercent, s.PassingPoints = tc.mode, tc.percent, tc.points
+				if field != "" {
+					field = "sections[0]." + field
+				}
+			} else {
+				in.Data.PassingMode, in.PassingPercent, in.PassingPoints = tc.mode, tc.percent, tc.points
+			}
+			// Даже недостижимый порог не мешает сохранить черновик.
+			card := testCard{testInput: *checkBuilderInput(t, builderJSON(t, in), "")}
+			for i := range card.Sections[0].Items {
+				card.Sections[0].Items[i].TestQuestionInfo = &TestQuestionInfo{QuestionStatus: questionActive, DefaultPoints: "5"}
+			}
+			warnings := card.publicationWarnings()
+			if field == "" && len(warnings) != 0 || field != "" && (len(warnings) != 1 || warnings[0].Field != field) {
+				t.Errorf("%s, раздел %t: ожидалось поле %q, получено %v", tc.mode, section, field, warnings)
+			}
+		}
 	}
 }
 
@@ -508,6 +556,14 @@ func TestBuilderPostgresReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var id string
+	var actor user
+	if err := db.QueryRow(ctx, "SELECT t.id::text, a.id::text, a.login FROM tests t CROSS JOIN accounts a").
+		Scan(&id, &actor.ID, &actor.Login); err != nil {
+		t.Fatal(err)
+	}
+	ctx = context.WithValue(ctx, userKey{}, actor)
+	store := pgTestStore{db}
 	for _, step := range []struct {
 		sql, status      string
 		ready, published bool
@@ -532,28 +588,199 @@ func TestBuilderPostgresReadiness(t *testing.T) {
 		if _, err := db.Exec(ctx, step.sql); err != nil {
 			t.Fatal(err)
 		}
-		var card testCard
-		var section testSection
-		err := db.QueryRow(ctx, `
-			SELECT t.status, t.passing_percent::text, t.can_publish, t.published_version, t.published_at,
-			       t.selected_questions_count, s.selection_count, (SELECT coalesce(jsonb_agg(jsonb_build_object(
-			         'is_required', i.is_required, 'question_status', q.status)), '[]'::jsonb)
-			         FROM test_questions i JOIN questions q ON q.id=i.question_id WHERE i.section_id=s.id)
-			FROM v_tests t JOIN test_sections s ON s.test_id=t.id`).
-			Scan(&card.Status, &card.PassingPercent, &card.CanPublish, &card.PublishedVersion,
-				&card.PublishedAt, &card.SelectedQuestionsCount, &section.SelectionCount, &section.Items)
+		card, err := store.read(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		card.Sections = []testSection{section}
+		section := card.Sections[0]
 		if got := section.selectedCount(); int64(got) != card.SelectedQuestionsCount {
 			t.Fatalf("после %s к выдаче %d, в v_tests %d", step.sql, got, card.SelectedQuestionsCount)
 		}
-		warnings := card.publicationWarnings()
+		warnings := card.Warnings
 		if card.Status != step.status || card.CanPublish != step.ready || (len(warnings) == 0) != card.CanPublish ||
 			(card.PublishedVersion != nil) != step.published || (card.PublishedAt != nil) != step.published ||
 			(step.published && *card.PublishedVersion != 1) {
 			t.Fatalf("после %s получено %s, предупреждения %v", step.sql, builderJSON(t, card), warnings)
 		}
 	}
+	t.Run("Thresholds", func(t *testing.T) {
+		testPostgresThresholds(t, ctx, store, id)
+	})
+}
+
+func testPostgresThresholds(t *testing.T, ctx context.Context, store pgTestStore, id string) {
+	// Первый раздел выдаёт обязательные 3 балла и один из вопросов на 5, 7, 9.
+	// Второй добавляет 0,0001 ко всем вариантам.
+	_, err := store.pool.Exec(ctx, `
+		UPDATE tests SET passing_percent=NULL, passing_points=8.0001, data='{"schema_version":2,"passing_mode":"points"}';
+		UPDATE test_questions SET points=3 WHERE sort_order=1;
+		UPDATE test_questions SET is_required=false WHERE sort_order=2;
+		UPDATE questions SET default_points=5 WHERE title='Б';
+		INSERT INTO test_sections(test_id, name, sort_order) SELECT id, 'Второй', 2 FROM tests;
+		WITH added AS (
+			INSERT INTO questions(title, content, status, default_points)
+			VALUES ('В','В','active',7), ('Г','Г','active',9), ('Д','Д','active',0.0001) RETURNING id, title
+		)
+		INSERT INTO test_questions(test_id, section_id, question_id, sort_order)
+		SELECT s.test_id, s.id, q.id, row_number() OVER (ORDER BY q.title)+2
+		FROM test_sections s JOIN added q ON s.sort_order=CASE WHEN q.title='Д' THEN 2 ELSE 1 END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.pool.Exec(ctx, "UPDATE questions SET type='gap_fill', data=$1", gapDocumentV2); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct{ sql, field string }{
+		{`UPDATE questions SET default_points=0.0001 WHERE title='А'`, ""},
+		{`UPDATE tests SET passing_points=8.0002`, "passing_points"},
+		{`UPDATE test_sections SET selection_count=5 WHERE sort_order=1`, "sections[0].selection_count"},
+		{`UPDATE test_sections SET selection_count=2 WHERE sort_order=1`, "passing_points"},
+		{`UPDATE tests SET passing_points=8.0001`, ""},
+		{`UPDATE questions SET default_points=4.9999 WHERE title='Б'`, "passing_points"},
+		{`UPDATE tests SET passing_points=NULL, data='{"schema_version":2,"passing_mode":"none"}'`, ""},
+		{`UPDATE test_sections SET passing_points=8, data='{"schema_version":2,"passing_mode":"points"}' WHERE sort_order=1`, "sections[0].passing_points"},
+		{`UPDATE questions SET default_points=5 WHERE title='Б'`, ""},
+		{`UPDATE test_sections SET passing_points=NULL WHERE sort_order=1`, "sections[0].passing_points"},
+		{`UPDATE test_sections SET passing_points=0 WHERE sort_order=1`, ""},
+		{`UPDATE test_sections SET data='{"schema_version":2,"passing_mode":"percent"}' WHERE sort_order=2`, "sections[1].passing_percent"},
+		{`UPDATE test_sections SET passing_percent=0 WHERE sort_order=2`, ""},
+	} {
+		if _, err := store.pool.Exec(ctx, step.sql); err != nil {
+			t.Fatal(err)
+		}
+		card, err := store.read(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready := step.field == ""
+		if card.CanPublish != ready || (len(card.Warnings) == 0) != ready ||
+			(!ready && (len(card.Warnings) != 1 || card.Warnings[0].Field != step.field)) {
+			t.Fatalf("после %s ожидалось поле %q, v_tests.can_publish=%t, Go %v", step.sql, step.field, card.CanPublish, card.Warnings)
+		}
+		expected := expectedSnapshot(card)
+		_, err = store.previewSnapshot(ctx, id, expected)
+		if ready {
+			if err != nil {
+				t.Fatalf("после %s отказано в предпросмотре: %v", step.sql, err)
+			}
+			continue
+		}
+		input := testPublishInput{snapshotRevisions: expected, ExpectedPublishedVersion: card.PublishedVersion}
+		_, publishErr := store.publish(ctx, id, input, answerID1)
+		for _, failure := range []error{err, publishErr} {
+			var problem *testError
+			if !errors.As(failure, &problem) || problem.Field != step.field {
+				t.Fatalf("после %s под блокировкой ожидалось поле %s, получено %v", step.sql, step.field, failure)
+			}
+		}
+	}
+	checkPublicationCount(t, ctx, store.pool, id, 1)
+}
+
+func builderV2Input(rootMode, sectionMode string) string {
+	raw := builderInputJSON
+	for _, mode := range []string{rootMode, sectionMode} {
+		raw = strings.Replace(raw, minimalTestDocument, `{"schema_version":2,"passing_mode":"`+mode+`"}`, 1)
+	}
+	return raw
+}
+
+func TestBuilderV2Thresholds(t *testing.T) {
+	for _, tc := range []struct{ mode, percent, points, field string }{
+		{"none", "null", "null", ""},
+		{"none", "0", "null", "passing_percent"},
+		{"none", "null", "0", "passing_points"},
+		{"percent", "null", "null", ""},
+		{"percent", "0", "null", ""},
+		{"percent", "100.00", "null", ""},
+		{"percent", "100.01", "null", "passing_percent"},
+		{"percent", "0.001", "null", "passing_percent"},
+		{"percent", "0", "1", "passing_points"},
+		{"percent", "null", "1", "passing_points"},
+		{"points", "null", "null", ""},
+		{"points", "0", "null", "passing_percent"},
+		{"points", "1", "1", "passing_percent"},
+		{"points", "null", "0", ""},
+		{"points", "null", "0.0001", ""},
+		{"points", "null", "99999999999999.9999", ""},
+		{"points", "null", "999999999999999999e-4", ""},
+		{"points", "null", "100000000000000", "passing_points"},
+		{"points", "null", "-0.0001", "passing_points"},
+		{"points", "null", "1.00000", "passing_points"},
+		{"points", "null", "1e-5", "passing_points"},
+		{"points", "null", "1e2147483647", "passing_points"},
+		{"points", "null", `"1"`, "passing_points"},
+		{"points", "null", "false", "passing_points"},
+	} {
+		t.Run(tc.mode+"/"+tc.percent+"/"+tc.points, func(t *testing.T) {
+			for _, section := range []bool{false, true} {
+				raw := builderV2Input(tc.mode, "percent")
+				original, field := `"passing_percent":0`, tc.field
+				if section {
+					raw = builderV2Input("percent", tc.mode)
+					original = `"passing_percent":65.25`
+					if field != "" {
+						field = "sections[0]." + field
+					}
+				}
+				raw = strings.Replace(raw, original, `"passing_percent":`+tc.percent+`,"passing_points":`+tc.points, 1)
+				in := checkBuilderInput(t, []byte(raw), field)
+				if in == nil {
+					continue
+				}
+				mode, percent, points := in.passingMode(), in.PassingPercent, in.PassingPoints
+				if section {
+					s := &in.Sections[0]
+					mode, percent, points = s.passingMode(), s.PassingPercent, s.PassingPoints
+				}
+				if mode != tc.mode {
+					t.Fatalf("режим %s, ожидался %s", mode, tc.mode)
+				}
+				checkBuilderJSON(t, percent, tc.percent)
+				checkBuilderJSON(t, points, tc.points)
+				saved := builderJSON(t, in)
+				if got := checkBuilderInput(t, saved, ""); !reflect.DeepEqual(in, got) {
+					t.Fatalf("изменились настройки после чтения: %s", saved)
+				}
+			}
+		})
+	}
+}
+
+func TestBuilderV2PlacementLimits(t *testing.T) {
+	// Раздел первой версии может содержать индивидуальный лимит в тесте второй версии.
+	raw := strings.Replace(builderInputJSON, minimalTestDocument, `{"schema_version":2,"passing_mode":"percent"}`, 1)
+	const field = builderFirstItem + "max_answer_attempts"
+	for _, tc := range []struct{ value, field string }{
+		{"null", ""}, {"1", ""}, {"2147483647", ""},
+		{"0", field}, {"-1", field}, {"2147483648", field}, {"1.5", field}, {`"2"`, field}, {"false", field},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			body := strings.Replace(raw, `"points":1.25`, `"max_answer_attempts":`+tc.value, 1)
+			in := checkBuilderInput(t, []byte(body), tc.field)
+			if in == nil {
+				return
+			}
+			again := checkBuilderInput(t, builderJSON(t, in), "")
+			item := again.Sections[0].Items[0]
+			checkBuilderJSON(t, item.MaxAnswerAttempts, tc.value)
+			checkBuilderJSON(t, item.Data, `{"schema_version":1,"extra":[12345678901234567]}`)
+		})
+	}
+}
+
+func TestBuilderVersionCombinations(t *testing.T) {
+	for _, tc := range []struct{ from, to, field string }{
+		{`"passing_percent":0`, `"passing_points":0`, "passing_points"},
+		{`"passing_percent":65.25`, `"passing_points":1`, "sections[0].passing_points"},
+		{`"time_limit_seconds":30,"data":{"schema_version":1}`, `"data":{"schema_version":2,"passing_mode":"percent"}`, "sections[0].data.schema_version"},
+		{`"points":1.25`, `"max_answer_attempts":1`, builderFirstItem + "max_answer_attempts"},
+		{`"points":1.25`, `"max_answer_attempts":null`, ""},
+		{`"passing_percent":0`, `"passing_points":null`, ""},
+	} {
+		raw := strings.Replace(builderInputJSON, tc.from, tc.to, 1)
+		checkBuilderInput(t, []byte(raw), tc.field)
+	}
+	_, problem := parseTestQuestionData([]byte(`{"schema_version":2,"extra":1}`), "data")
+	checkTestProblem(t, problem, "test_unsupported_schema_version", "data.schema_version")
 }

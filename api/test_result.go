@@ -13,7 +13,7 @@ type testScore struct {
 	score    int64
 	maxScore int64
 	percent  int64
-	passed   *bool // nil для раздела без проходного балла
+	passed   *bool // nil для диагностического теста или раздела без порога
 	grade    string
 }
 
@@ -22,11 +22,19 @@ type testResult struct {
 	sections []testScore
 }
 
+// В снимках 1/1 и 2/2 нет блока абсолютного порога.
+func (t *snapshotThreshold) passingPoints() *testNumber {
+	if t == nil {
+		return nil
+	}
+	return t.PassingPoints
+}
+
 func calculateTestResult(v *testVariant, answers testAnswers) testResult {
 	test := &v.snapshot.Test
 	result := testResult{sections: make([]testScore, len(v.sections))}
 	var total int64
-	allPassed := true
+	hasSectionThreshold, allPassed := false, true
 	for i, section := range v.sections {
 		var score int64
 		for _, item := range section.items {
@@ -35,31 +43,39 @@ func calculateTestResult(v *testVariant, answers testAnswers) testResult {
 			score += answers[item.source.ID].score
 		}
 		total += score
-		part := calculateTestScore(score, section.maxPoints, section.source.PassingPercent, testGradingScale{})
+		part := calculateTestScore(score, section.maxPoints,
+			section.source.PassingPercent, section.source.passingPoints(), testGradingScale{})
 		result.sections[i] = part
-		if part.passed != nil && !*part.passed {
-			allPassed = false
+		if part.passed != nil {
+			hasSectionThreshold = true
+			allPassed = allPassed && *part.passed
 		}
 	}
-	result.testScore = calculateTestScore(total, v.maxPoints, test.PassingPercent, test.Data.GradingScale)
-	if test.Data.RequireAllSections && !allPassed {
-		*result.passed = false
+	result.testScore = calculateTestScore(total, v.maxPoints, test.PassingPercent, test.passingPoints(), test.Data.GradingScale)
+	if test.Data.RequireAllSections && hasSectionThreshold {
+		passed := allPassed && (result.passed == nil || *result.passed)
+		result.passed = &passed
 	}
 	return result
 }
 
 // У проверенного варианта 0 <= score <= maxScore и maxScore > 0.
 // Произведение может занимать больше 64 бит, частное всегда в 0..10000.
-func calculateTestScore(score, maxScore int64, passing *testNumber, scale testGradingScale) testScore {
+func calculateTestScore(score, maxScore int64, passingPercent, passingPoints *testNumber, scale testGradingScale) testScore {
 	hi, lo := bits.Mul64(uint64(score), 10000)
 	units, remainder := bits.Div64(hi, lo, uint64(maxScore))
 	result := testScore{score: score, maxScore: maxScore, percent: int64(units)}
 
-	// Все пороги снимка — целые числа сотых. Для сравнения с ними
-	// достаточно целой части частного без округления.
-	if passing != nil {
-		threshold, _ := testPercent(*passing)
+	// В проверенном снимке задан максимум один порог. Для процентного
+	// порога и шкалы достаточно целой части частного без округления.
+	switch {
+	case passingPercent != nil:
+		threshold, _ := testPercent(*passingPercent)
 		passed := result.percent >= threshold
+		result.passed = &passed
+	case passingPoints != nil:
+		threshold, _ := testPassingPoints(*passingPoints)
+		passed := score >= threshold
 		result.passed = &passed
 	}
 	if scale.Enabled {

@@ -1,0 +1,16 @@
+.settings {
+    max-width: 600px;
+}
+
+.mode {
+    composes: field from '../Settings.module.css';
+    margin-bottom: 6px;
+}
+
+.settings > label:last-of-type {
+    margin-top: 10px;
+}
+
+.hint {
+    composes: hint from '../Settings.module.css';
+}

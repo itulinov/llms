@@ -11,3 +11,8 @@
 .timers span {
     white-space: nowrap;
 }
+.wait {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    color: #214587;
+}

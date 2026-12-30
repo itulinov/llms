@@ -1,0 +1,17 @@
+.feedback {
+    max-width: 720px;
+}
+
+.hint {
+    composes: hint from '../Settings.module.css';
+    margin-left: 22px;
+}
+
+.message {
+    composes: fields from '../Description/Description.module.css';
+    margin-top: 20px;
+}
+
+.feedback .message {
+    gap: 0;
+}

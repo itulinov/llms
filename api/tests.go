@@ -48,16 +48,19 @@ type testListItem struct {
 	SectionsCount          int64       `json:"sections_count"`
 	QuestionsCount         int64       `json:"questions_count"`
 	SelectedQuestionsCount int64       `json:"selected_questions_count"`
+	PassingMode            string      `json:"passing_mode"`
 	PassingPercent         *testNumber `json:"passing_percent"`
+	PassingPoints          *testNumber `json:"passing_points"`
 	PublishedVersion       *int        `json:"published_version"`
 	PublishedAt            *time.Time  `json:"published_at"`
 }
 
 type testQuestionOption struct {
 	questionListItem
-	Code          *string        `json:"code"`
-	Revision      int64          `json:"revision"`
-	DefaultPoints questionPoints `json:"default_points"`
+	Code                     *string        `json:"code"`
+	Revision                 int64          `json:"revision"`
+	DefaultPoints            questionPoints `json:"default_points"`
+	DefaultMaxAnswerAttempts *int           `json:"default_max_answer_attempts,omitempty"`
 }
 
 type testPage[T any] struct {

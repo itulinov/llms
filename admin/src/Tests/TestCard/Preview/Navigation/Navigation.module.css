@@ -3,14 +3,10 @@
     margin-top: 12px;
     padding-top: 20px;
 }
-.buttons,
-.positions {
+.buttons {
     display: flex;
     flex-wrap: wrap;
     gap: 10px;
-}
-.positions:not(:empty) {
-    margin-bottom: 20px;
 }
 .nav .secondary {
     background: white;
@@ -31,9 +27,6 @@
     .nav {
         margin-top: 6px;
         padding-top: 14px;
-    }
-    .positions:not(:empty) {
-        margin-bottom: 14px;
     }
 }
 @media (max-width: 560px) {

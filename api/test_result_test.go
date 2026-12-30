@@ -2,8 +2,88 @@ package main
 
 import (
 	"math"
+	"reflect"
 	"testing"
 )
+
+func TestResultPassingModes(t *testing.T) {
+	s := variantSnapshotV3(t, true)
+	answers := make(testAnswers)
+	// В каждом разделе набран 1 балл из 2, всего 2 из 4.
+	for i := range s.Sections {
+		section := &s.Sections[i]
+		section.Data.SchemaVersion = 2
+		section.SelectionMode, section.SelectionCount = "all", nil
+		section.Items = section.Items[:2]
+		for j := range section.Items {
+			section.Items[j].EffectivePoints = "1"
+		}
+		answers[section.Items[0].ID] = gradedAnswer{score: 10000}
+	}
+	s.Test.Data.GradingScale.Boundaries[1].Percent = "50"
+	yes, no := true, false
+	half, overHalf := testNumber("50"), testNumber("50.01")
+	one, overOne := testNumber("1"), testNumber("1.0001")
+	two, overTwo := testNumber("2"), testNumber("2.0001")
+	type threshold struct {
+		mode            string
+		percent, points *testNumber
+		passed          *bool
+	}
+	none := threshold{mode: "none"}
+	percentOK := threshold{"percent", &half, nil, &yes}
+	percentFail := threshold{"percent", &overHalf, nil, &no}
+	sectionOK := threshold{"points", nil, &one, &yes}
+	sectionFail := threshold{"points", nil, &overOne, &no}
+	totalOK := threshold{"points", nil, &two, &yes}
+	totalFail := threshold{"points", nil, &overTwo, &no}
+
+	for _, tc := range []struct {
+		name                 string
+		total, first, second threshold
+		wantWithSections     *bool
+	}{
+		{"нет порогов", none, none, none, nil},
+		{"только процент раздела", none, percentOK, none, &yes},
+		{"только баллы раздела", none, none, sectionFail, &no},
+		{"разделы пройдены", none, sectionOK, percentOK, &yes},
+		{"не пройден первый раздел", none, percentFail, sectionOK, &no},
+		{"не пройден второй раздел", none, percentOK, sectionFail, &no},
+		{"только общий процент", percentOK, none, none, &yes},
+		{"общий процент не достигнут", percentFail, sectionOK, percentOK, &no},
+		{"процент и баллы достигнуты", percentOK, percentOK, sectionOK, &yes},
+		{"процент достигнут, баллы нет", percentOK, sectionFail, none, &no},
+		{"только общие баллы", totalOK, none, none, &yes},
+		{"общих баллов недостаточно", totalFail, percentOK, sectionOK, &no},
+		{"все пороги в баллах", totalOK, sectionOK, sectionOK, &yes},
+		{"недостаточно баллов раздела", totalOK, sectionOK, sectionFail, &no},
+		{"баллы достигнуты, процент нет", totalOK, percentFail, none, &no},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.Test.Data.PassingMode, s.Test.PassingPercent, s.Test.PassingPoints = tc.total.mode, tc.total.percent, tc.total.points
+			for i, part := range []threshold{tc.first, tc.second} {
+				section := &s.Sections[i]
+				section.Data.PassingMode, section.PassingPercent, section.PassingPoints = part.mode, part.percent, part.points
+			}
+			for _, requireAll := range []bool{false, true} {
+				s.Test.Data.RequireAllSections = requireAll
+				got := calculateTestResult(resultVariant(t, s), answers)
+				if got.score != 20000 || got.maxScore != 40000 || got.percent != 5000 || got.grade != "Зачёт" {
+					t.Errorf("require_all_sections=%t: неверный результат %+v", requireAll, got)
+				}
+				statuses := []*bool{got.passed, got.sections[0].passed, got.sections[1].passed}
+				want := []*bool{tc.total.passed, tc.first.passed, tc.second.passed}
+				if requireAll {
+					want[0] = tc.wantWithSections
+				}
+				if !reflect.DeepEqual(statuses, want) {
+					t.Errorf("require_all_sections=%t: успешность теста и разделов %s, ожидалось %s",
+						requireAll, builderJSON(t, statuses), builderJSON(t, want))
+				}
+			}
+		})
+	}
+}
 
 func TestResultPercentAndGrade(t *testing.T) {
 	scale := testGradingScale{Enabled: true, Boundaries: []testGradeBoundary{
@@ -32,15 +112,40 @@ func TestResultPercentAndGrade(t *testing.T) {
 		{2, 3, "66.67", false, 6667, "Начало"},
 		{1, 1, "100", true, 10000, "Отлично"},
 	} {
-		got := calculateTestScore(tc.score, tc.maxScore, &tc.threshold, scale)
+		got := calculateTestScore(tc.score, tc.maxScore, &tc.threshold, nil, scale)
 		if got.passed == nil || *got.passed != tc.passed || got.percent != tc.percent || got.grade != tc.grade {
 			t.Errorf("%d/%d при пороге %s: получено %+v, ожидалось %+v", tc.score, tc.maxScore, tc.threshold, got, tc)
 		}
 	}
 	scale.Enabled = false
-	got := calculateTestScore(1, 1, nil, scale)
+	got := calculateTestScore(1, 1, nil, nil, scale)
 	if got.passed != nil || got.grade != "" || got.percent != 10000 {
 		t.Errorf("раздел без порога, шкала отключена: %+v", got)
+	}
+}
+
+func TestResultAbsoluteThreshold(t *testing.T) {
+	scale := testGradingScale{Enabled: true, Boundaries: []testGradeBoundary{
+		{Percent: "0", Grade: "Начало"}, {Percent: "75", Grade: "Зачёт"},
+	}}
+	for _, tc := range []struct {
+		score, maxScore int64
+		threshold       testNumber
+		passed          bool
+		percent         int64
+		grade           string
+	}{
+		{0, 10000, "0", true, 0, "Начало"},
+		{0, 10000, "0.0001", false, 0, "Начало"},
+		{74995, 100000, "7.4995", true, 7500, "Начало"},
+		{75000, 100000, "7.5001", false, 7500, "Зачёт"},
+		{999_999_999_999_999_998, 1_000_000_000_000_000_000, "99999999999999.9999", false, 10000, "Зачёт"},
+		{999_999_999_999_999_999, 1_000_000_000_000_000_000, "99999999999999.9999", true, 10000, "Зачёт"},
+	} {
+		got := calculateTestScore(tc.score, tc.maxScore, nil, &tc.threshold, scale)
+		if got.passed == nil || *got.passed != tc.passed || got.percent != tc.percent || got.grade != tc.grade {
+			t.Errorf("%d/%d при пороге %s баллов: получено %+v, ожидалось %+v", tc.score, tc.maxScore, tc.threshold, got, tc)
+		}
 	}
 }
 
@@ -54,14 +159,14 @@ func TestResultLargeProducts(t *testing.T) {
 		{Percent: "0", Grade: "Нет"}, {Percent: threshold, Grade: "Да"},
 	}}
 	for _, delta := range []int64{-1, 0, 1} {
-		got := calculateTestScore(boundary+delta, maximum, &threshold, scale)
+		got := calculateTestScore(boundary+delta, maximum, &threshold, nil, scale)
 		want := delta >= 0
 		if got.percent != 7500 || *got.passed != want || (got.grade == "Да") != want {
 			t.Fatalf("смещение %d: %+v", delta, got)
 		}
 	}
 	threshold = "100"
-	got := calculateTestScore(math.MaxInt64-1, math.MaxInt64, &threshold, testGradingScale{})
+	got := calculateTestScore(math.MaxInt64-1, math.MaxInt64, &threshold, nil, testGradingScale{})
 	if got.percent != 10000 || *got.passed {
 		t.Fatalf("округление у верхней границы: %+v", got)
 	}
@@ -112,7 +217,7 @@ func TestResultConditionPoints(t *testing.T) {
 
 func TestResultAttemptPoints(t *testing.T) {
 	v := resultVariant(t, newAttemptFixture(t, 3).snapshot)
-	p := previewSession{variant: v, answers: make(testAnswers)}
+	p := previewAttempt{variant: v, answers: make(testAnswers)}
 	choice, number := &v.sections[0].items[0], &v.sections[1].items[0]
 	// Проверяем результат в том числе между попытками, когда тест
 	// может завершиться по времени или по инициативе пользователя.

@@ -36,6 +36,7 @@ function newPlacement(option) {
         question_id: option.id,
         is_required: false,
         points: '',
+        max_answer_attempts: '',
         data: { schema_version: 1 }
     }
 }
@@ -114,11 +115,24 @@ export function movePlacement(sections, { section, id, offset, targetId }) {
     return changeSection(sections, section.id, { items })
 }
 
-export function getPlacementPoints(item, question) {
-    const inherited = !item.points.trim()
+function getPlacementValue(input, fallback) {
+    const inherited = !input.trim()
     const source = inherited ? 'Из вопроса' : 'Из теста'
-    const value = inherited ? String(question.default_points) : item.points
+    const value = inherited ? String(fallback ?? '—') : input
     return { inherited, source, value }
+}
+
+export function getPlacementPoints(item, question) {
+    return getPlacementValue(item.points, question.default_points)
+}
+
+export function getPlacementAttempts(item, question) {
+    const limit = question.default_max_answer_attempts
+    const attempts = getPlacementValue(item.max_answer_attempts, limit)
+    if (limit == null && attempts.inherited) {
+        return { ...attempts, source: 'Лимит банка неизвестен', limit }
+    }
+    return { ...attempts, limit }
 }
 
 // Сопоставляем вопросы по UUID, даже если размещения обменялись местами.

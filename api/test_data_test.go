@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"reflect"
-	"regexp"
 	"testing"
 )
 
@@ -40,25 +38,8 @@ func checkBuilderJSON(t *testing.T, value any, want string) {
 }
 
 func TestBuilderREADME(t *testing.T) {
-	readme, err := os.ReadFile("../README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	blocks := regexp.MustCompile("(?ms)^```json test-builder ([a-z-]+)\\r?\\n(.+?)^```\\r?$")
-	examples := make(map[string]json.RawMessage)
-	for _, block := range blocks.FindAllSubmatch(readme, -1) {
-		name, raw := string(block[1]), block[2]
-		if examples[name] != nil || !json.Valid(raw) {
-			t.Fatalf("повторный или некорректный пример %q в README.md", name)
-		}
-		examples[name] = raw
-	}
-	for _, name := range []string{"minimal", "settings", "section-inherited", "section-overrides",
-		"item-inherited", "item-custom", "scale", "card"} {
-		if examples[name] == nil {
-			t.Fatalf("в README.md нет примера %q", name)
-		}
-	}
+	examples := readmeTestExamples(t, "test-builder", "minimal", "settings", "section-inherited",
+		"section-overrides", "item-inherited", "item-custom", "scale", "card")
 
 	checkBuilderJSON(t, examples["minimal"], minimalTestDocument)
 	for _, name := range []string{"minimal", "settings"} {
@@ -93,6 +74,36 @@ func TestBuilderREADME(t *testing.T) {
 	}
 	for i, name := range []string{"item-inherited", "item-custom"} {
 		checkBuilderJSON(t, in.Sections[i].Items[0], string(examples[name]))
+	}
+}
+
+func readmeExtendedBuilder(t *testing.T) *testInput {
+	t.Helper()
+	raw := readmeTestExamples(t, "test-builder", "extended")["extended"]
+	in, problem := validateTestInput(readTestRoot(raw), true)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if len(in.Sections) != 1 || len(in.Sections[0].Items) != 1 {
+		t.Fatal("в тесте «Меры длины» нужен один раздел с одним вопросом")
+	}
+	return in
+}
+
+func TestExtendedBuilderREADME(t *testing.T) {
+	in := readmeExtendedBuilder(t)
+	section := in.Sections[0]
+	item := section.Items[0]
+	want := testAttempts{Limit: 3, AllowAfterPass: true, IntervalSeconds: 60, ResultPolicy: "best"}
+	if in.Data.SchemaVersion != 2 || in.Data.attemptSettings() != want ||
+		in.passingMode() != "points" || in.PassingPoints == nil || *in.PassingPoints != "1.2500" ||
+		section.Data.SchemaVersion != 2 || section.passingMode() != "none" ||
+		item.MaxAnswerAttempts == nil || *item.MaxAnswerAttempts != 1 {
+		t.Fatal("проверьте пороги и независимые лимиты прохождения и ответа в README")
+	}
+	again := checkBuilderInput(t, builderJSON(t, in), "")
+	if !reflect.DeepEqual(in, again) {
+		t.Fatal("настройки версии 2 изменились при повторном чтении")
 	}
 }
 
@@ -188,6 +199,7 @@ func TestBuilderPlacementDocuments(t *testing.T) {
 	for _, raw := range []string{
 		minimalTestDocument,
 		`{"schema_version":1,"label":"\\u0000"}`,
+		`{"schema_version":1,"attempts":[{"n":1e400},{"n":1234567890123456789.00000000001}],"max_answer_attempts":0}`,
 		`{"schema_version":1,"flag":false,"extra":{"text":"  Текст  ","values":[null,9007199254740993,0.00000000001]}}`,
 	} {
 		buf := []byte(raw)
@@ -202,6 +214,7 @@ func TestBuilderPlacementDocuments(t *testing.T) {
 		`{"schema_version":1,"\u0000":true}`,
 		`{"schema_version":1,"extra":[{"key":"a\u0000b"}]}`,
 		`{"schema_version":1,"extra":{"\u0000":42}}`,
+		`{"schema_version":1,"extra":[{"key":1,"k\u0065y":2}]}`,
 	} {
 		data, problem := parseTestQuestionData([]byte(raw), "data")
 		checkTestProblem(t, problem, "test_validation_failed", "data")
@@ -231,7 +244,7 @@ func TestBuilderInvalidDocuments(t *testing.T) {
 		{`[]`, invalid, "data"},
 		{`{}`, version, "data.schema_version"},
 		{`{"schema_version":0}`, version, "data.schema_version"},
-		{`{"schema_version":2,"future":true}`, version, "data.schema_version"},
+		{`{"schema_version":3,"future":true}`, version, "data.schema_version"},
 		{`{"schema_version":"1"}`, invalid, "data.schema_version"},
 		{`{"schema_version":1.0}`, invalid, "data.schema_version"},
 		{`{"schema_version":null}`, invalid, "data.schema_version"},
@@ -255,6 +268,9 @@ func TestBuilderInvalidDocuments(t *testing.T) {
 func TestBuilderInvalidSettings(t *testing.T) {
 	for _, tc := range []struct{ fragment, field string }{
 		{`"other":false`, "other"},
+		{`"passing_mode":"percent"`, "passing_mode"},
+		{`"attempts":{}`, "attempts"},
+		{`"navigation":{"show_question_map":null}`, "navigation.show_question_map"},
 		{`"description":null`, "description"},
 		{`"instructions":"до\u0000после"`, "instructions"},
 		{`"completion_message":1`, "completion_message"},
@@ -282,6 +298,8 @@ func TestBuilderInvalidSettings(t *testing.T) {
 	}
 	for _, tc := range []struct{ fragment, field string }{
 		{`"instructions":false`, "instructions"},
+		{`"passing_mode":"none"`, "passing_mode"},
+		{`"navigation":{"show_question_map":true}`, "navigation.show_question_map"},
 		{`"navigation":null`, "navigation"},
 		{`"navigation":{"mode":"random"}`, "navigation.mode"},
 		{`"navigation":{"allow_back":"false"}`, "navigation.allow_back"},
@@ -293,5 +311,110 @@ func TestBuilderInvalidSettings(t *testing.T) {
 		if section != nil {
 			t.Fatal("ожидался отказ от чтения раздела")
 		}
+	}
+}
+
+const builderAttemptsJSON = `{"limit":1,"allow_after_pass":false,"interval_seconds":0,"result_policy":"best","reselect_questions":true}`
+
+func TestBuilderV2Documents(t *testing.T) {
+	legacy := defaultTestData()
+	checkBuilderJSON(t, legacy.attemptSettings(), builderAttemptsJSON)
+	for _, tc := range []struct{ mode, attempts, want string }{
+		{"percent", "", builderAttemptsJSON},
+		{"points", `,"attempts":{"limit":2147483647,"interval_seconds":2147483647}`,
+			`{"limit":2147483647,"allow_after_pass":false,"interval_seconds":2147483647,"result_policy":"best","reselect_questions":true}`},
+		// Отключённые в интерфейсе настройки остаются в документе.
+		{"none", `,"attempts":{"limit":1,"allow_after_pass":true,"interval_seconds":600,"result_policy":"last","reselect_questions":false}`,
+			`{"limit":1,"allow_after_pass":true,"interval_seconds":600,"result_policy":"last","reselect_questions":false}`},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			raw := `{"schema_version":2,"passing_mode":"` + tc.mode + `"` + tc.attempts + `}`
+			data, problem := parseTestData([]byte(raw))
+			if problem != nil {
+				t.Fatal(problem)
+			}
+			if data.SchemaVersion != 2 || data.PassingMode != tc.mode {
+				t.Fatalf("потеряна версия или режим: %s", builderJSON(t, data))
+			}
+			checkBuilderJSON(t, data.Attempts, tc.want)
+			checkBuilderJSON(t, data.attemptSettings(), tc.want)
+			again, problem := parseTestData(builderJSON(t, data))
+			if problem != nil || !reflect.DeepEqual(again, data) {
+				t.Fatalf("изменились настройки: %+v, %v", again, problem)
+			}
+		})
+	}
+}
+
+func TestBuilderV2QuestionMap(t *testing.T) {
+	for _, value := range []string{"null", "true", "false"} {
+		raw := []byte(`{"schema_version":2,"passing_mode":"none","navigation":{"mode":"free","show_question_map":` + value + `}}`)
+		test, problem := parseTestData(raw)
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		section, problem := parseTestSectionData(raw, "sections[0].data")
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		checkBuilderJSON(t, test.Navigation.ShowQuestionMap, value)
+		checkBuilderJSON(t, section.Navigation.ShowQuestionMap, value)
+		again, problem := parseTestData(builderJSON(t, test))
+		if problem != nil || !reflect.DeepEqual(again, test) {
+			t.Fatalf("изменились настройки теста: %+v, %v", again, problem)
+		}
+		saved, problem := parseTestSectionData(builderJSON(t, section), "sections[0].data")
+		if problem != nil || !reflect.DeepEqual(saved, section) {
+			t.Fatalf("изменились настройки раздела: %+v, %v", saved, problem)
+		}
+	}
+}
+
+func TestBuilderV2InvalidSettings(t *testing.T) {
+	const invalid = "test_validation_failed"
+	for _, tc := range []struct{ fragment, field string }{
+		{``, "passing_mode"},
+		{`,"passing_mode":null`, "passing_mode"},
+		{`,"passing_mode":true`, "passing_mode"},
+		{`,"passing_mode":""`, "passing_mode"},
+		{`,"passing_mode":"absolute"`, "passing_mode"},
+		{`,"passing_mode":"none","passing_mode":"percent"`, "passing_mode"},
+		{`,"passing_mode":"points","future":1`, "future"},
+		{`,"passing_mode":"none","navigation":{"show_question_map":"false"}`, "navigation.show_question_map"},
+		{`,"passing_mode":"none","navigation":{"show_question_map":0}`, "navigation.show_question_map"},
+		{`,"passing_mode":"none","navigation":{"show_question_map":true,"show_question_map":null}`, "navigation.show_question_map"},
+	} {
+		t.Run(tc.fragment, func(t *testing.T) {
+			raw := []byte(`{"schema_version":2` + tc.fragment + `}`)
+			data, problem := parseTestData(raw)
+			checkTestProblem(t, problem, invalid, "data."+tc.field)
+			section, problem := parseTestSectionData(raw, "sections[1].data")
+			checkTestProblem(t, problem, invalid, "sections[1].data."+tc.field)
+			if data != nil || section != nil {
+				t.Fatal("неверные настройки приняты")
+			}
+		})
+	}
+	const prefix = `{"schema_version":2,"passing_mode":"none","attempts":`
+	_, problem := parseTestSectionData([]byte(prefix+builderAttemptsJSON+"}"), "sections[1].data")
+	checkTestProblem(t, problem, invalid, "sections[1].data.attempts")
+	for _, tc := range []struct{ value, field string }{
+		{`null`, ""}, {`[]`, ""}, {`false`, ""},
+		{`{"limit":0}`, ".limit"}, {`{"limit":-1}`, ".limit"}, {`{"limit":2147483648}`, ".limit"},
+		{`{"limit":"2"}`, ".limit"}, {`{"limit":1.5}`, ".limit"}, {`{"limit":null}`, ".limit"},
+		{`{"limit":2,"l\u0069mit":3}`, ".limit"}, {`{"Limit":2}`, ".Limit"},
+		{`{"interval_seconds":-1}`, ".interval_seconds"}, {`{"interval_seconds":2147483648}`, ".interval_seconds"},
+		{`{"interval_seconds":1.5}`, ".interval_seconds"}, {`{"interval_seconds":null}`, ".interval_seconds"},
+		{`{"allow_after_pass":0}`, ".allow_after_pass"}, {`{"allow_after_pass":null}`, ".allow_after_pass"},
+		{`{"result_policy":"first"}`, ".result_policy"}, {`{"result_policy":null}`, ".result_policy"},
+		{`{"reselect_questions":"true"}`, ".reselect_questions"}, {`{"reselect_questions":null}`, ".reselect_questions"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			data, problem := parseTestData([]byte(prefix + tc.value + "}"))
+			checkTestProblem(t, problem, invalid, "data.attempts"+tc.field)
+			if data != nil {
+				t.Fatal("неверные настройки попыток приняты")
+			}
+		})
 	}
 }

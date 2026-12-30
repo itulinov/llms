@@ -1,12 +1,13 @@
-import { useInfiniteList } from '../useInfiniteList'
+import { useInfiniteList } from '../useInfiniteList.js'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { CardSession } from '../App/useCardSession'
-import { structureApi } from '../structure-api'
+import { CardSession } from '../App/useCardSession.js'
+import { parseTestJSON } from '../Tests/numbers.js'
+import { structureApi } from '../structure-api.js'
 import {
     focusAfterRemoval,
     getSectionEntities,
     getStatesAfterSave
-} from './helpers'
+} from './helpers.js'
 
 const entities = {
     collaborators: 'Сотрудники',
@@ -32,7 +33,7 @@ const columns = {
         ['sections_count', 'Разделов'],
         ['questions_count', 'Вопросов'],
         ['selected_questions_count', 'К выдаче'],
-        ['passing_percent', 'Проходной балл (%)'],
+        ['passing_mode', 'Проходной балл'],
         ['published_version', 'Последняя публикация']
     ],
     questions: [
@@ -117,6 +118,7 @@ export function useAdminWorkspace(props) {
     const path = entity ? entity + query : null
     const result = useInfiniteList(path, {
         slot: entity,
+        parse: entity === 'tests' ? parseTestJSON : undefined,
         revision: state?.revision,
         delay: state?.q ? 300 : 0,
         onUnauthorized

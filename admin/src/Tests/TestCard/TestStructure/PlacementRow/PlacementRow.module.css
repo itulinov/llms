@@ -42,7 +42,7 @@
     accent-color: #295cb5;
 }
 
-@container (max-width: 1030px) {
+@container (max-width: 1160px) {
     .row {
         display: grid;
         gap: 6px;

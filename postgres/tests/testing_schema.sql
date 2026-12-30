@@ -1,4 +1,4 @@
--- Запуск после всех миграций в пустой временной базе.
+-- Общий сценарий на схеме 011 перед миграцией 012 и повторно после всех миграций.
 SET LOCAL plpgsql.check_asserts = on;
 SET LOCAL lms.actor_login = 'author';
 
@@ -183,3 +183,183 @@ BEGIN
     ASSERT (SELECT count(*)=6 AND count(answer)=1 FROM test_assignment_answers WHERE assignment_id=aid);
 END;
 $$;
+
+\if :{?before_012}
+-- Один старый тест готов к публикации, у второго заполнен состав, но нет порога.
+UPDATE questions SET status='active' WHERE status='archive';
+INSERT INTO test_questions(test_id,section_id,question_id,sort_order)
+SELECT s.test_id,s.id,q.id,1 FROM test_sections s JOIN tests t ON t.id=s.test_id
+CROSS JOIN questions q WHERE t.name='Другой' AND q.type='order';
+
+-- В представлении SELECT * фиксирует состав колонок до ALTER TABLE.
+-- Сравниваем все прежние поля, включая редакции, авторство и результаты.
+CREATE TEMP VIEW legacy_data AS
+SELECT
+    (SELECT jsonb_agg(r ORDER BY id) FROM (SELECT * FROM questions) r) AS questions,
+    (SELECT jsonb_agg(r ORDER BY id) FROM (SELECT * FROM tests) r) AS tests,
+    (SELECT jsonb_agg(r ORDER BY id) FROM (SELECT * FROM test_sections) r) AS sections,
+    (SELECT jsonb_agg(r ORDER BY id) FROM (SELECT * FROM test_questions) r) AS items,
+    (SELECT jsonb_agg(r ORDER BY id) FROM (SELECT * FROM test_versions) r) AS versions,
+    (SELECT jsonb_agg(r ORDER BY id) FROM (SELECT * FROM test_assignments) r) AS assignments,
+    (SELECT jsonb_agg(r ORDER BY id) FROM (SELECT * FROM test_assignment_answers) r) AS answers,
+    (SELECT jsonb_agg(r ORDER BY id) FROM (SELECT * FROM v_tests) r) AS list;
+CREATE TEMP TABLE before_012 AS TABLE legacy_data;
+
+CREATE FUNCTION pg_temp.check_upgrade_012() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    ASSERT (SELECT old = current FROM before_012 old CROSS JOIN legacy_data current),
+        'Миграция изменила данные или прежние показатели v_tests';
+    ASSERT (SELECT count(*)=2 AND bool_and(can_publish=(passing_percent IS NOT NULL)) FROM v_tests);
+    ASSERT NOT EXISTS (SELECT FROM tests WHERE passing_points IS NOT NULL);
+    ASSERT NOT EXISTS (SELECT FROM test_sections WHERE passing_points IS NOT NULL);
+    ASSERT NOT EXISTS (SELECT FROM test_questions WHERE max_answer_attempts IS NOT NULL);
+END;
+$$;
+\else
+
+DO $$
+DECLARE
+    t uuid;
+    s uuid;
+    extra uuid;
+    q uuid;
+    rev bigint;
+    relation text;
+    doc jsonb;
+BEGIN
+    FOREACH relation IN ARRAY ARRAY['tests','test_sections'] LOOP
+        PERFORM pg_temp.reject(format('UPDATE %I SET passing_percent=NULL, passing_points=-0.0001', relation));
+        PERFORM pg_temp.reject(format('UPDATE %I SET passing_percent=NULL, passing_points=''NaN''', relation));
+        PERFORM pg_temp.reject(format('UPDATE %I SET passing_percent=NULL, passing_points=100000000000000', relation), '22003');
+        PERFORM pg_temp.reject(format('UPDATE %I SET passing_percent=0, passing_points=0', relation));
+    END LOOP;
+    PERFORM pg_temp.reject('UPDATE test_questions SET max_answer_attempts=0');
+    PERFORM pg_temp.reject('UPDATE test_questions SET max_answer_attempts=-1');
+
+    INSERT INTO tests(name,status) VALUES ('Пороги','archive') RETURNING id INTO t;
+    INSERT INTO test_sections(test_id,name,sort_order,selection_mode,selection_count)
+        VALUES (t,'Выборка',1,'random',2) RETURNING id INTO s;
+    -- Самый дешёвый необязательный вопрос наследует баллы банка.
+    WITH bank AS (
+        INSERT INTO questions(title,default_points,status,content)
+        SELECT cost::text,cost,'active','Вопрос' FROM unnest(ARRAY[3,5,7,9]) cost
+        RETURNING id, default_points
+    )
+    INSERT INTO test_questions(test_id,section_id,question_id,sort_order,is_required)
+    SELECT t,s,id,row_number() OVER (ORDER BY default_points DESC),default_points=3 FROM bank;
+    SELECT question_id INTO STRICT q FROM test_questions WHERE section_id=s AND sort_order=3;
+
+    -- Версия 1 требует общий процент, у раздела порог необязателен.
+    ASSERT (SELECT NOT can_publish AND passing_mode='percent' FROM v_tests WHERE id=t);
+    UPDATE tests SET passing_percent=0 WHERE id=t;
+    ASSERT (SELECT can_publish AND status='archive' FROM v_tests WHERE id=t);
+    UPDATE test_questions SET max_answer_attempts=1 WHERE test_id=t AND question_id=q;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_questions SET max_answer_attempts=NULL WHERE test_id=t AND question_id=q;
+    UPDATE test_sections SET data='{"schema_version":2,"passing_mode":"none"}' WHERE id=s;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE tests SET passing_percent=NULL, data='{"schema_version":2,"passing_mode":"none"}' WHERE id=t;
+    ASSERT (SELECT can_publish AND passing_mode='none' AND passing_points IS NULL FROM v_tests WHERE id=t);
+    UPDATE tests SET passing_percent=0 WHERE id=t;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE tests SET data='{"schema_version":2,"passing_mode":"percent"}' WHERE id=t;
+    ASSERT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE tests SET passing_percent=NULL WHERE id=t;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE tests SET passing_points=0 WHERE id=t;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE tests SET data='{"schema_version":2,"passing_mode":"points"}' WHERE id=t;
+    ASSERT (SELECT can_publish AND passing_mode='points' AND passing_points=0 FROM v_tests WHERE id=t);
+    UPDATE tests SET passing_points=NULL WHERE id=t;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE tests SET passing_points=99999999999999.9999 WHERE id=t;
+    ASSERT (SELECT NOT can_publish AND passing_points=99999999999999.9999 FROM v_tests WHERE id=t);
+
+    UPDATE tests SET passing_points=8 WHERE id=t;
+    UPDATE test_sections SET data='{"schema_version":2,"passing_mode":"points"}' WHERE id=s;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET passing_points=8 WHERE id=s;
+    ASSERT (SELECT can_publish AND selected_questions_count=2 FROM v_tests WHERE id=t);
+    UPDATE test_sections SET passing_points=8.0001 WHERE id=s;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET passing_points=0 WHERE id=s;
+    ASSERT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE tests SET passing_points=8.0001 WHERE id=t;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET passing_points=NULL, data='{"schema_version":2,"passing_mode":"percent"}' WHERE id=s;
+    UPDATE tests SET passing_points=8 WHERE id=t;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET passing_percent=0 WHERE id=s;
+    ASSERT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET data='{"schema_version":2,"passing_mode":"none"}' WHERE id=s;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET passing_percent=NULL WHERE id=s;
+    ASSERT (SELECT can_publish FROM v_tests WHERE id=t);
+
+    SELECT revision INTO rev FROM tests WHERE id=t;
+    UPDATE questions SET default_points=4.9999 WHERE id=q;
+    ASSERT (SELECT NOT can_publish AND revision=rev FROM v_tests WHERE id=t);
+    UPDATE test_questions SET points=5,max_answer_attempts=2147483647 WHERE test_id=t AND question_id=q;
+    ASSERT (SELECT can_publish AND revision=rev+1 FROM v_tests WHERE id=t);
+    UPDATE questions SET default_points=1 WHERE id=q;
+    ASSERT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_questions SET points=NULL,max_answer_attempts=NULL WHERE test_id=t AND question_id=q;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+
+    -- Обязательный вопрос дороже остальных. Минимальная сумма равна 9 + 1.
+    UPDATE test_questions SET is_required=(sort_order=1) WHERE section_id=s;
+    UPDATE tests SET passing_points=10 WHERE id=t;
+    ASSERT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET selection_count=1 WHERE id=s;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE tests SET passing_points=9 WHERE id=t;
+    ASSERT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_questions SET is_required=true WHERE section_id=s AND sort_order=2;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET selection_count=5 WHERE id=s;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET selection_count=2 WHERE id=s;
+
+    -- Два обязательных вопроса дают 16, второй раздел целиком добавляет 2,5.
+    INSERT INTO test_sections(test_id,name,sort_order,passing_percent)
+        VALUES (t,'Все вопросы',2,100) RETURNING id INTO extra;
+    INSERT INTO questions(title,status,content) VALUES ('Дополнительный','active','Вопрос') RETURNING id INTO q;
+    INSERT INTO test_questions(test_id,section_id,question_id,sort_order,points)
+        VALUES (t,extra,q,1,2.5);
+    UPDATE tests SET passing_points=18.5 WHERE id=t;
+    ASSERT (SELECT can_publish AND selected_questions_count=3 FROM v_tests WHERE id=t);
+    UPDATE tests SET passing_points=18.5001 WHERE id=t;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE tests SET passing_points=NULL, data='{"schema_version":2,"passing_mode":"none"}' WHERE id=t;
+    UPDATE test_sections SET passing_percent=NULL, passing_points=2.5 WHERE id=extra;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET data='{"schema_version":2,"passing_mode":"points"}' WHERE id=extra;
+    ASSERT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET passing_points=2.5001 WHERE id=extra;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_sections SET passing_points=2.5 WHERE id=extra;
+
+    -- Неизвестные версии и неверный тип режима не должны ломать чтение списка.
+    UPDATE questions SET data='{"schema_version":3}' WHERE id=q;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE questions SET data='{"schema_version":2}' WHERE id=q;
+    ASSERT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_questions SET data='{"schema_version":2}' WHERE section_id=extra;
+    ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+    UPDATE test_questions SET data='{"schema_version":1,"custom":true}' WHERE section_id=extra;
+    FOREACH doc IN ARRAY ARRAY[
+        '{"schema_version":999999999999999999999999,"passing_mode":"none"}'::jsonb,
+        '{"schema_version":2}', '{"schema_version":2,"passing_mode":null}',
+        '{"schema_version":2,"passing_mode":["none"]}', '{"schema_version":2,"passing_mode":"other"}'
+    ] LOOP
+        UPDATE tests SET data=doc WHERE id=t;
+        ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+        UPDATE tests SET data='{"schema_version":2,"passing_mode":"none"}' WHERE id=t;
+        UPDATE test_sections SET data=doc WHERE id=s;
+        ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
+        UPDATE test_sections SET data='{"schema_version":2,"passing_mode":"none"}' WHERE id=s;
+        ASSERT (SELECT can_publish FROM v_tests WHERE id=t);
+    END LOOP;
+END;
+$$;
+\endif

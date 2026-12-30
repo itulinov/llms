@@ -1,3 +1,7 @@
+.attempt {
+    font-weight: 600;
+    color: #214587;
+}
 .progress {
     flex: 1 1 200px;
 }

@@ -45,3 +45,41 @@ expect_failure check_go_coverage "${go_profile/search/other}" "нет общег
 expect_failure check_js_coverage "${js_profile/structure-api/other}" "нет общего файла"
 expect_failure check_go_coverage "${go_profile/2 0/0 0}" "пустой файл"
 expect_failure check_js_coverage "${js_profile/LF:2/LF:0}" "пустой файл"
+expect_failure check_go_coverage "${go_profile/100 1/0 0}" "пустой общий файл"
+expect_failure check_go_coverage "${go_profile/8 3/8 broken}" "нечисловой счётчик выполнений"
+expect_failure check_go_coverage "${go_profile/100 1/100}" "пропущен счётчик общего файла"
+expect_failure check_go_coverage "${go_profile/2 0/2 -1}" "отрицательное число выполнений"
+expect_failure check_go_coverage "${go_profile/8 3/8.5 3}" "дробное число операторов"
+expect_failure check_go_coverage "${go_profile/8 3/8 3 1}" "лишний столбец"
+expect_failure check_go_coverage "$go_profile"$'\ncorporate-lms/api/search.go:2.1,3.1 1 bad' "повреждён следующий блок"
+expect_failure check_js_coverage "${js_profile/LF:100/LF:0}" "пустой общий файл"
+expect_failure check_js_coverage "${js_profile/LH:0/}" "нет числа выполненных строк"
+expect_failure check_js_coverage "${js_profile/LH:8/LH:9}" "выполнено больше строк, чем есть"
+expect_failure check_js_coverage "${js_profile/end_of_record/}" "незаконченная запись LCOV"
+
+# 79,999% округляется до 80,00% только при выводе.
+below_go=${go_profile/8 3/79999 3}
+below_js=${js_profile/LF:8/LF:99998}
+expect_failure check_go_coverage "${below_go/2 0/20001 0}" "79,999%"
+expect_failure check_js_coverage "${below_js/LH:8/LH:79999}" "79,999%"
+
+# Сверяем списки самих скриптов с исходниками. Каждая единица логики
+# конструктора, публикаций и предпросмотра входит в расчёт ровно один раз.
+report_files() (
+    source "scripts/check-test-$1-coverage.sh"
+    printf 'api/%s.go\n' "${server[@]}"
+    printf '%s\n' "${client[@]}"
+)
+
+source_files() {
+    find api -maxdepth 1 -name 'test*.go' ! -name '*_test.go'
+    find admin/src/Tests -name '*.js' ! -name index.js
+}
+
+builder=$(report_files builder)
+publication=$(report_files publication)
+diff -u <(source_files | sort) <(printf '%s\n' "$builder" "$publication" | sort)
+grep -Fx 'api/test_threshold.go' <<<"$builder"
+grep -Fx 'api/test_attempt_result.go' <<<"$publication"
+grep -Fx 'api/test_preview_assignment.go' <<<"$publication"
+grep -Fx 'admin/src/Tests/TestCard/Preview/Introduction/helpers.js' <<<"$publication"

@@ -17,10 +17,63 @@ func testPostgresRestore(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 	store := pgTestStore{pool}
 	author, editor := versionAdmins(t, ctx, store)
 	t.Run("History", func(t *testing.T) { testRestoreHistory(t, ctx, store, author, editor) })
+	t.Run("HistoryV3", func(t *testing.T) { testRestoreHistoryV3(t, ctx, store, author, editor) })
 	t.Run("Conflicts", func(t *testing.T) { testRestoreConflicts(t, ctx, store, author) })
 	t.Run("Damaged", func(t *testing.T) { testRestoreDamaged(t, ctx, store, author) })
 	t.Run("Concurrent", func(t *testing.T) { testConcurrentRestore(t, ctx, store, author, editor) })
 	t.Run("SharedKey", func(t *testing.T) { testConcurrentRestoreKey(t, ctx, store, author) })
+}
+
+func testRestoreHistoryV3(t *testing.T, ctx context.Context, store pgTestStore, author, editor questionAdmin) {
+	card, q := singleSnapshotTest(t, ctx, store, author)
+	first := publishForRestore(t, ctx, author, card, card.ID)
+	current := extendSnapshotCard(t, ctx, author, *card)
+	second := publishForRestore(t, ctx, author, &current, first.ID)
+	// У старого вопроса одна попытка. Новая редакция банка и текущий
+	// конструктор не должны влиять на проверку ни одной из двух версий.
+	q.Data = []byte(gapDocumentV2)
+	editor.save(t, ctx, q)
+	current.Data.Attempts.ResultPolicy = "best"
+	current = putBuilderCard(t, ctx, editor, current)
+
+	// Повреждение фактического лимита и несовместимый алгоритм должны
+	// блокировать и просмотр, и копирование исходного документа.
+	_, err := store.pool.Exec(ctx, `INSERT INTO test_versions
+		(test_id, version, source_revision, published_by, published_by_login, data)
+		SELECT test_id, broken.version, source_revision, published_by, published_by_login, broken.data
+		FROM test_versions p CROSS JOIN LATERAL (VALUES
+			(3, jsonb_set(p.data, '{sections,0,items,0,effective_max_answer_attempts}', '1')),
+			(4, jsonb_set(p.data, '{grading_engine_version}', '2'))
+		) broken(version, data) WHERE p.id=$1`, second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, code := range []string{"test_snapshot_invalid", "test_unsupported_grading_engine_version"} {
+		path := fmt.Sprintf("%s/%s/versions/%d", testsPath, card.ID, i+3)
+		checkQuestionHTTPError(t, author.request(ctx, "GET", path, nil), 400, code, "version")
+		checkQuestionHTTPError(t, restoreRequest(author, card.ID, i+3, 4, second.ID)(ctx), 400, code, "version")
+	}
+	checkPublicationCount(t, ctx, store.pool, card.ID, 4)
+	for i, source := range []testPublication{first, second} {
+		call := restoreRequest(editor, card.ID, source.Version, 4+i, source.ID)
+		restored := questionResult[testPublication](t, call(ctx), 201)
+		if retry := questionResult[testPublication](t, call(ctx), 201); !reflect.DeepEqual(retry, restored) {
+			t.Fatal("повтор восстановления создал другую версию")
+		}
+		var same bool
+		var schema int
+		err := store.pool.QueryRow(ctx, `SELECT src.data::text = dst.data::text AND src.source_revision = dst.source_revision,
+			(src.data->>'schema_version')::int FROM test_versions src JOIN test_versions dst ON dst.restored_from_version_id=src.id
+			WHERE src.id=$1 AND dst.id=$2`, source.ID, restored.ID).Scan(&same, &schema)
+		if err != nil || !same || schema != []int{1, 3}[i] || restored.SourceRevision != source.SourceRevision {
+			t.Fatalf("при восстановлении публикации %d изменился исходный документ или редакция: %v", source.Version, err)
+		}
+	}
+	checkPublicationCount(t, ctx, store.pool, card.ID, 6)
+	if after := getBuilderCard(t, ctx, author, card.ID); after.Revision != current.Revision ||
+		!reflect.DeepEqual(after.testInput, current.testInput) {
+		t.Fatal("восстановление изменило текущий конструктор")
+	}
 }
 
 func restoreRequest(admin questionAdmin, id string, version, expected int, key string) func(context.Context) *httptest.ResponseRecorder {

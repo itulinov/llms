@@ -11,16 +11,9 @@ import styles from './Preview.module.css'
 export default function Preview({ session }) {
     const { record } = session
     const player = usePreview(session)
-    const { dialog, busy, dismiss, begin, prompt, error, refresh } = player
+    const { dialog, busy, dismiss, prompt, error, refresh } = player
     const title = 'Предпросмотр «' + record.name + '»'
     const hideRetry = !player.retry
-    const intro = !player.response && (
-        <Introduction record={record} begin={begin} busy={busy} />
-    )
-    const question = player.state && <Question player={player} />
-    const result = player.result && (
-        <Result result={player.result} begin={begin} busy={busy} />
-    )
 
     return (
         <dialog ref={dialog} className={styles.dialog} aria-label={title}
@@ -38,9 +31,9 @@ export default function Preview({ session }) {
                     <Button type="button" onClick={refresh} disabled={busy}
                         hidden={hideRetry}>Обновить состояние</Button>
                 </div>
-                {intro}
-                {question}
-                {result}
+                <Introduction record={record} player={player} />
+                <Question key={player.attemptKey} player={player} />
+                <Result player={player} />
             </div>
             <ConfirmationDialog prompt={prompt} />
         </dialog>
