@@ -51,7 +51,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_write.go`, `api/test_structure.go` | Транзакции, повтор POST и синхронизация разделов и размещений |
 | `api/test_snapshot.go`, `api/test_snapshot_read.go`, `api/test_snapshot_validation.go` | Формат снимка, блокировки, редакции и проверка готовности |
 | `api/test_publish.go`, `api/test_versions.go`, `api/test_restore.go` | Выпуск, история, чтение и восстановление версий |
-| `api/test_variant.go`, `api/test_grading.go`, `api/test_result.go` | Формирование варианта, проверка ответов и расчёт результата |
+| `api/test_variant.go`, `api/test_grading.go` | Формирование варианта и проверка ответов |
+| `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go`, `api/test_preview_attempt.go` | Выдача проигрывателю, API, состояния предпросмотра и попытки ответа |
 | `api/go.mod`, `api/go.sum` | Go-модуль `corporate-lms/api`, зависимости pgx v5 |
 | `api/Dockerfile` | Сборка Go в `golang:1.24-alpine`, запуск бинарника непривилегированным пользователем в Alpine |
@@ -772,8 +773,16 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 или исторический лимит вопроса в 1/1 и 2/2.
 
 `gradeTestAnswer` проверяет UUID текущего размещения и ответ одного из шести
-типов. `calculateTestResult` сравнивает пороги до округления. Для выдачи
-используй `stateForPlayer` и `resultForPlayer`. Непустую подсказку передавай
+типов. `calculateTestResult` сравнивает баллы и проценты до округления.
+При `require_all_sections` учитывай все разделы с порогами даже без общего
+порога. Если применимых порогов нет, оставляй `passed` равным nil. В JSON
+такого теста поле `is_passed` отсутствует. Шкала действует независимо от порогов.
+
+Передавай в `testAttempts.creditedResult` ранее засчитанный результат и
+очередную завершённую попытку. Правило `last` выбирает последнюю попытку,
+`best` учитывает сначала успешность, затем точную долю баллов. При равенстве
+остаётся предыдущая попытка целиком. Для выдачи используй `stateForPlayer`
+и `resultForPlayer`. Непустую подсказку передавай
 только в `state.question.hint` текущего вопроса. В ошибках запуска для
 повреждённых данных вопроса указывай размещение и UUID вопроса.
 

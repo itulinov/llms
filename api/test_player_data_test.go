@@ -240,6 +240,32 @@ func TestPlayerHiddenResultMessage(t *testing.T) {
 	checkBuilderJSON(t, resultForPlayer(v, nil, result), `{"completion_message":" Спасибо! "}`)
 }
 
+func TestPlayerDiagnosticResult(t *testing.T) {
+	s := variantSnapshotV3(t, true)
+	s.Test.Data.PassingMode, s.Test.PassingPercent = "none", nil
+	s.Test.Data.RequireAllSections = false
+	s.Test.Data.Display.ShowSectionName = false
+	s.Test.Data.Results = defaultTestData().Results
+	zero := testNumber("0")
+	first := &s.Sections[0]
+	first.Data.PassingMode, first.PassingPercent, first.PassingPoints = "points", nil, &zero
+	v := resultVariant(t, s)
+	result := calculateTestResult(v, nil)
+	checkBuilderJSON(t, resultForPlayer(v, nil, result), `{
+		"completion_message":"Готово","score":0.0000,"max_score":100000039.5059,
+		"score_percent":0.00,"grade":"Повторить",
+		"sections":[
+			{"is_passed":true,"score":0.0000,"max_score":100000009.8764,"score_percent":0.00},
+			{"score":0.0000,"max_score":29.6295,"score_percent":0.00}
+		]
+	}`)
+	s.Test.Data.Results = testResults{ShowResult: true}
+	checkBuilderJSON(t, resultForPlayer(v, nil, result),
+		`{"completion_message":"Готово","sections":[{"is_passed":true},{}]}`)
+	s.Test.Data.Results.ShowResult = false
+	checkBuilderJSON(t, resultForPlayer(v, nil, result), `{"completion_message":"Готово"}`)
+}
+
 func TestPlayerResultNumbers(t *testing.T) {
 	v := playerVariant(t)
 	data := &v.snapshot.Test.Data
@@ -255,10 +281,10 @@ func TestPlayerResultNumbers(t *testing.T) {
 		]
 	}`)
 	threshold := testNumber("75")
-	score := calculateTestScore(74999, 100000, &threshold, testGradingScale{})
+	score := calculateTestScore(74999, 100000, &threshold, nil, testGradingScale{})
 	checkBuilderJSON(t, scoreForPlayer(score, data.Results),
 		`{"is_passed":false,"score":7.4999,"max_score":10.0000,"score_percent":75.00}`)
-	score = calculateTestScore(math.MaxInt64-1, math.MaxInt64, nil, testGradingScale{})
+	score = calculateTestScore(math.MaxInt64-1, math.MaxInt64, nil, nil, testGradingScale{})
 	checkBuilderJSON(t, scoreForPlayer(score, data.Results),
 		`{"score":922337203685477.5806,"max_score":922337203685477.5807,"score_percent":100.00}`)
 }

@@ -133,7 +133,8 @@ func stateForPlayer(v *testVariant, answers testAnswers, sectionIndex, itemIndex
 }
 
 // testNumber сохраняет точную десятичную запись. Пустое значение
-// скрывает поле, а явный ноль остаётся в JSON.
+// скрывает поле, а явный ноль остаётся в JSON. У диагностического теста
+// и раздела без порога is_passed отсутствует даже при показе баллов.
 type playerScore struct {
 	Score        testNumber `json:"score,omitempty"`
 	MaxScore     testNumber `json:"max_score,omitempty"`
@@ -208,8 +209,11 @@ func resultForPlayer(v *testVariant, answers testAnswers, result testResult) pla
 	if settings.ShowGrade {
 		out.Grade = result.grade
 	}
-	for i, section := range v.sections {
-		part := playerSectionResult{playerScore: scoreForPlayer(result.sections[i], settings)}
+	out.Sections = make([]playerSectionResult, len(result.sections))
+	for i, score := range result.sections {
+		section := &v.sections[i]
+		part := &out.Sections[i]
+		part.playerScore = scoreForPlayer(score, settings)
 		if data.Display.ShowSectionName {
 			part.Name = section.source.Name
 		}
@@ -219,7 +223,6 @@ func resultForPlayer(v *testVariant, answers testAnswers, result testResult) pla
 				part.Review = append(part.Review, reviewForPlayer(item, answers[item.source.ID], settings))
 			}
 		}
-		out.Sections = append(out.Sections, part)
 	}
 	return out
 }
