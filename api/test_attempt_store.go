@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,11 +56,7 @@ type lockedAssignment struct {
 	answers         []lockedAnswer
 }
 
-// Операция изменяет только загруженное состояние. Возвращает true, если
-// требуется запись. Запуск и чтение обрабатывает само хранилище.
-type assignmentOperation func(*lockedAssignment, assignmentCommand) (bool, error)
-
-func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignmentCommand, apply assignmentOperation) (*assignmentReceipt, error) {
+func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignmentCommand) (*assignmentReceipt, error) {
 	if !questionUUID.MatchString(owner) {
 		return nil, errAssignmentNotFound
 	}
@@ -92,20 +87,19 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 			// Даже при потере подтверждения возвращаем текущий вопрос,
 			// в том числе после смены раздела за время отсутствия.
 			changed = a.resume() || changed
-		} else {
-			refusal = a.check(cmd, changed)
-			if refusal == nil && cmd.action == startAttempt {
-				if err := s.prepareStart(ctx, tx, a); err != nil {
-					return err
-				}
-				changed = true
-			} else if refusal == nil && apply != nil {
-				applied, err := apply(a, cmd)
-				if err != nil {
-					return err
-				}
-				changed = changed || applied
+		} else if refusal = a.check(cmd, changed); refusal == nil {
+			switch cmd.action {
+			case startAttempt:
+				err = s.prepareStart(ctx, tx, a)
+			case submitAnswer, moveQuestion:
+				err = a.submit(cmd.attemptCommand)
+			default:
+				return invalidTestField("action", "Команда назначения недоступна")
 			}
+			if err != nil {
+				return err
+			}
+			changed = true
 		}
 		// Отказ из-за истёкшего времени не откатывает серверный переход.
 		// При любой ошибке записи не возвращаем даже готовое подтверждение.
@@ -115,9 +109,6 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 			}
 		}
 		if !receipt.replayed && refusal == nil && cmd.action != readAttempt {
-			if !changed {
-				return errAttemptData
-			}
 			if err := cmd.remember(ctx, tx, hash, a); err != nil {
 				return err
 			}
@@ -284,40 +275,6 @@ func (a *lockedAssignment) save(ctx context.Context, tx pgx.Tx) error {
 	return tx.QueryRow(ctx, `UPDATE test_assignments SET last_activity_at=$3, next_timeout_at=$4
 		WHERE id=$1 AND revision=$2 RETURNING revision`,
 		a.id, a.revision, a.lastActivityAt, a.nextTimeoutAt).Scan(&a.revision)
-}
-
-// Баллы передаются целым числом десятитысячных долей без перехода через float64.
-func (a *lockedAssignment) queueAnswers(batch *pgx.Batch, r *attemptRecord) error {
-	if len(r.questions) != len(a.answers) {
-		return errAttemptData
-	}
-	for i, q := range r.questions {
-		old, key := a.before.questions[i], a.answers[i]
-		event := q.attemptsUsed != old.attemptsUsed || !sameAttemptTime(q.answeredAt, old.answeredAt) ||
-			!bytes.Equal(q.answer, old.answer)
-		if !event && sameAttemptTime(q.startedAt, old.startedAt) && q.locked == old.locked && q.expired == old.expired &&
-			(q.score == nil) == (old.score == nil) {
-			continue
-		}
-		batch.Queue(`UPDATE test_assignment_answers SET started_at=$3, question_deadline=$4,
-			answered_at=$5, attempts_used=$6, answer_locked=$7, time_expired=$8,
-			answer=$9, is_correct=$10, score=$11::bigint / 10000::numeric
-			WHERE id=$1 AND revision=$2`, key.id, key.revision, q.startedAt, q.deadline,
-			q.answeredAt, q.attemptsUsed, q.locked, q.expired, q.answer, q.correct, q.score).Exec(checkAttemptWrite)
-		if event {
-			// Блокировка вопроса сериализует нумерацию. Копируем именно
-			// принятые БД значения, не передаём ответ в запрос повторно.
-			batch.Queue(`INSERT INTO test_answer_attempts (assignment_answer_id, sequence_number,
-				attempt_number, event_type, answer, is_correct, score, answered_at)
-				SELECT b.id, coalesce((SELECT max(sequence_number) FROM test_answer_attempts
-					WHERE assignment_answer_id=b.id), 0)+1,
-					CASE WHEN b.max_answer_attempts > 1 THEN b.attempts_used END,
-					CASE WHEN b.answer IS NULL THEN 'cleared' ELSE 'submitted' END,
-					b.answer, b.is_correct, b.score, coalesce(b.answered_at, $2)
-				FROM test_assignment_answers b WHERE b.id=$1`, key.id, a.now).Exec(checkAttemptWrite)
-		}
-	}
-	return nil
 }
 
 func checkAttemptWrite(tag pgconn.CommandTag) error {

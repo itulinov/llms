@@ -9,7 +9,7 @@ import (
 
 func (s pgAttemptStore) state(ctx context.Context, owner, id string) (*assignmentReceipt, error) {
 	cmd := assignmentCommand{assignmentID: id, attemptCommand: attemptCommand{action: readAttempt}}
-	return s.transact(ctx, owner, cmd, nil)
+	return s.transact(ctx, owner, cmd)
 }
 
 // advance уже обработал все пропущенные границы разделов. Открываем
@@ -23,7 +23,7 @@ func (a *lockedAssignment) resume() bool {
 	if active == nil || active.result != nil {
 		return false
 	}
-	if _, issued := active.currentSection().questions[active.position]; issued {
+	if _, issued := active.currentQuestion(); issued {
 		return false
 	}
 	active.issueQuestion(a.now)
@@ -52,7 +52,7 @@ func (a *lockedAssignment) fillReceipt(out *assignmentReceipt) {
 	part := active.currentSection()
 	out.testDeadline, out.sectionDeadline = active.testDeadline, part.deadline
 	// Подтверждение само по себе не открывает новый вопрос после смены раздела.
-	if q, issued := part.questions[active.position]; issued {
+	if q, issued := active.currentQuestion(); issued {
 		state := stateForPlayer(active.variant, active.answers, active.section, active.position)
 		state.setQuestionTimers(part.questions)
 		out.state, out.questionDeadline = &state, q.deadline

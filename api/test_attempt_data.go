@@ -176,11 +176,14 @@ func (a *testAttempt) record(lastActivity time.Time, legacy bool) (*attemptRecor
 		for j := range section.items {
 			row := &rows[n]
 			n++
-			q, grade := part.questions[j], a.answers[row.itemID]
+			q, opened := part.questions[j]
+			grade, evaluated := a.answers[row.itemID]
 			row.startedAt, row.answeredAt = attemptTimestamp(q.startedAt), attemptTimestamp(q.answeredAt)
 			row.deadline, row.expired = attemptDeadlineTime(q.deadline), q.expired
 			row.attemptsUsed, row.locked = grade.attemptsUsed, grade.answerLocked
-			if grade.answer != nil || a.result != nil {
+			// У пропущенного вопроса ноль баллов, но нет ответа и правильности.
+			// При первом открытии до отправки или перехода оценки ещё нет.
+			if evaluated || opened && row.position != r.currentPosition || a.result != nil {
 				row.score, row.correct = &grade.score, grade.correct
 			}
 			if grade.answer != nil {
@@ -357,7 +360,7 @@ func (r *attemptQuestionRecord) restoreQuestion(a *testAttempt, j int, end *time
 			return false
 		}
 	}
-	if grade.answer != nil || grade.answerLocked {
+	if r.score != nil || grade.answerLocked {
 		a.answers[item.source.ID] = grade
 		a.extraTextBytes += attemptExtraTextBytes(item, grade.answer)
 		if a.extraTextBytes > maxAttemptExtraTextBytes {

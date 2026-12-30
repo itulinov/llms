@@ -190,7 +190,7 @@ func testResumeTimers(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		t.Fatalf("не установлен таймер первого вопроса: %v", err)
 	}
 	f.revision, f.attemptID, f.itemID = out.revision, out.attemptID, out.state.Question.ItemID
-	accepted, err := fixtureStore(pool, time.Second).transact(ctx, f.owner, f.command(), fixtureSubmit)
+	accepted, err := fixtureStore(pool, time.Second).transact(ctx, f.owner, f.command())
 	if err != nil {
 		t.Fatal(err)
 	}

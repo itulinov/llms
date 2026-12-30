@@ -11,7 +11,7 @@ import (
 func (s pgAttemptStore) start(ctx context.Context, owner, id, requestID string, revision int64) (*assignmentReceipt, error) {
 	cmd := assignmentCommand{assignmentID: id, requestID: requestID, expectedRevision: revision,
 		attemptCommand: attemptCommand{action: startAttempt}}
-	return s.transact(ctx, owner, cmd, nil)
+	return s.transact(ctx, owner, cmd)
 }
 
 func (a *lockedAssignment) attemptLimit() *int {

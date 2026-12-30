@@ -79,6 +79,11 @@ func (a *testAttempt) currentSection() *attemptSection {
 	return &a.sections[a.section]
 }
 
+func (a *testAttempt) currentQuestion() (attemptQuestion, bool) {
+	q, issued := a.currentSection().questions[a.position]
+	return q, issued
+}
+
 func (a *testAttempt) beginSection(index int, start time.Time) {
 	a.section, a.position = index, 0
 	a.sections[index] = attemptSection{
@@ -106,7 +111,7 @@ func (a *testAttempt) submit(in attemptCommand, now time.Time) *testError {
 	if a.result != nil {
 		return invalidTestField("action", "Попытка уже завершена")
 	}
-	if _, issued := a.currentSection().questions[a.position]; !issued {
+	if _, issued := a.currentQuestion(); !issued {
 		return invalidTestField("item_id", "Сначала получите текущий вопрос")
 	}
 	section := &a.variant.sections[a.section]

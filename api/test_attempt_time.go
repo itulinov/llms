@@ -20,13 +20,12 @@ func (item *variantItem) questionDeadline(start time.Time) *time.Time {
 // Вопрос открывается при первой выдаче, в том числе без таймера. Фоновый
 // переход в следующий раздел сам по себе не открывает первый вопрос.
 func (a *testAttempt) issueQuestion(now time.Time) *time.Time {
-	questions := a.currentSection().questions
-	if q, ok := questions[a.position]; ok {
+	if q, issued := a.currentQuestion(); issued {
 		return q.deadline
 	}
 	item := &a.variant.sections[a.section].items[a.position]
 	q := attemptQuestion{startedAt: now, deadline: item.questionDeadline(now)}
-	questions[a.position] = q
+	a.currentSection().questions[a.position] = q
 	return q.deadline
 }
 

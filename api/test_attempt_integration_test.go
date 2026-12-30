@@ -28,6 +28,12 @@ func testPostgresAttempts(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	t.Run("Resume", func(t *testing.T) { testResume(t, ctx, pool) })
 	t.Run("ResumeTimers", func(t *testing.T) { testResumeTimers(t, ctx, pool) })
 	t.Run("ExpiredBeforeStart", func(t *testing.T) { testExpiredBeforeStart(t, ctx, pool) })
+	t.Run("AnswerTypes", func(t *testing.T) { testStoredAnswerTypes(t, ctx, pool) })
+	t.Run("AnswerEdits", func(t *testing.T) { testStoredAnswerEdits(t, ctx, pool) })
+	t.Run("AnswerMoveRollback", func(t *testing.T) { testStoredMoveRollback(t, ctx, pool) })
+	t.Run("AnswerNavigation", func(t *testing.T) { testStoredAnswerNavigation(t, ctx, pool) })
+	t.Run("AnswerTimers", func(t *testing.T) { testStoredAnswerTimers(t, ctx, pool) })
+	t.Run("AnswerExpiredSkip", func(t *testing.T) { testStoredExpiredSkip(t, ctx, pool) })
 }
 
 type storedAssignmentFixture struct {
@@ -98,20 +104,8 @@ func (f storedAssignmentFixture) command() assignmentCommand {
 		expectedRevision: f.revision, attemptCommand: attemptCommand{action: submitAnswer, itemID: f.itemID, answer: []byte(wrongChoice)}}
 }
 
-func (f storedAssignmentFixture) read() assignmentCommand {
-	return assignmentCommand{assignmentID: f.id, attemptCommand: attemptCommand{action: readAttempt}}
-}
-
 func fixtureStore(pool *pgxpool.Pool, elapsed time.Duration) pgAttemptStore {
 	return pgAttemptStore{pool: pool, now: func() time.Time { return attemptStartTime.Add(elapsed) }}
-}
-
-func fixtureSubmit(a *lockedAssignment, cmd assignmentCommand) (bool, error) {
-	if problem := a.active.submit(cmd.attemptCommand, a.now); problem != nil {
-		return false, problem
-	}
-	a.lastActivityAt = &a.now
-	return true, nil
 }
 
 // В этих сценариях меняется только ответ на первый вопрос.
@@ -137,14 +131,13 @@ func testAssignmentCommands(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	f := seedAssignment(t, ctx, pool, s, true)
 	store := fixtureStore(pool, time.Second+789*time.Nanosecond)
 	cmd := f.command()
-	op := fixtureSubmit
-	initial, err := store.transact(ctx, f.owner, f.read(), nil)
+	initial, err := store.state(ctx, f.owner, f.id)
 	if err != nil || initial.state == nil || initial.state.Name != s.Test.Name || initial.state.Question.ItemID != f.itemID ||
 		initial.state.Answer != nil || initial.revision != f.revision || initial.acceptedRevision != 0 {
 		t.Fatalf("не загрузилось исходное состояние: %v", err)
 	}
 	f.checkWrites(t, ctx, pool, 0, 0, 0)
-	first, err := store.transact(ctx, f.owner, cmd, op)
+	first, err := store.transact(ctx, f.owner, cmd)
 	if err != nil || first.replayed || first.acceptedRevision != f.revision+1 || first.revision != first.acceptedRevision ||
 		first.acceptedAttemptID != f.attemptID || first.state.Answer.OptionID != answerID2 || *first.state.AttemptsUsed != 1 ||
 		first.serverTime != attemptStartTime.Add(time.Second) {
@@ -152,39 +145,39 @@ func testAssignmentCommands(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	}
 	f.checkWrites(t, ctx, pool, 1, 1, 1)
 	for _, owner := range []string{answerID1, ""} {
-		if out, err := store.transact(ctx, owner, cmd, op); !errors.Is(err, errAssignmentNotFound) || out != nil {
+		if out, err := store.transact(ctx, owner, cmd); !errors.Is(err, errAssignmentNotFound) || out != nil {
 			t.Fatalf("чужому сотруднику доступно подтверждение: %v", err)
 		}
 	}
 	bad := cmd
 	bad.answer = []byte(rightChoice)
-	if out, err := store.transact(ctx, f.owner, bad, op); !errors.Is(err, errAssignmentRequest) || out != nil {
+	if out, err := store.transact(ctx, f.owner, bad); !errors.Is(err, errAssignmentRequest) || out != nil {
 		t.Fatalf("принят ключ с другим ответом: %v", err)
 	}
 	bad = cmd
 	bad.expectedRevision++
-	if _, err := store.transact(ctx, f.owner, bad, op); !errors.Is(err, errAssignmentRequest) {
+	if _, err := store.transact(ctx, f.owner, bad); !errors.Is(err, errAssignmentRequest) {
 		t.Fatalf("принят ключ с другой редакцией: %v", err)
 	}
 	bad.requestID, bad.attemptID = answerID2, answerID3
-	if _, err := store.transact(ctx, f.owner, bad, op); !errors.Is(err, errAttemptClosed) {
+	if _, err := store.transact(ctx, f.owner, bad); !errors.Is(err, errAttemptClosed) {
 		t.Fatalf("принят UUID другой попытки: %v", err)
 	}
 	bad = cmd
 	bad.requestID = answerID2
-	if out, err := store.transact(ctx, f.owner, bad, op); !errors.Is(err, errAssignmentRevision) ||
+	if out, err := store.transact(ctx, f.owner, bad); !errors.Is(err, errAssignmentRevision) ||
 		out.revision != first.revision || out.acceptedRevision != 0 {
 		t.Fatalf("принята устаревшая редакция: %v", err)
 	}
 	f.checkWrites(t, ctx, pool, 1, 1, 1)
 	second := bad
 	second.answer, second.expectedRevision = []byte(rightChoice), first.revision
-	current, err := fixtureStore(pool, 2*time.Second).transact(ctx, f.owner, second, op)
+	current, err := fixtureStore(pool, 2*time.Second).transact(ctx, f.owner, second)
 	if err != nil || current.revision != first.revision+1 || *current.state.AttemptsUsed != 2 || !*current.state.AnswerLocked {
 		t.Fatalf("вторая команда не принята: %v", err)
 	}
 	cmd.answer = []byte("  " + wrongChoice + "\n")
-	again, err := fixtureStore(pool, 3*time.Second).transact(ctx, f.owner, cmd, op)
+	again, err := fixtureStore(pool, 3*time.Second).transact(ctx, f.owner, cmd)
 	if err != nil || !again.replayed || again.acceptedRevision != first.revision || again.acceptedAttemptID != f.attemptID ||
 		again.revision != current.revision || !reflect.DeepEqual(again.state, current.state) {
 		t.Fatalf("повтор не вернул прежнее подтверждение и текущее состояние: %v", err)
@@ -207,11 +200,10 @@ func testAssignmentCommands(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 func testAssignmentRollback(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	f := seedAssignment(t, ctx, pool, storedSnapshot(t, 3), true)
 	store, cmd := fixtureStore(pool, time.Second), f.command()
-	op := fixtureSubmit
 	invalid := cmd
 	invalid.itemID = answerID3
 	var problem *testError
-	if out, err := store.transact(ctx, f.owner, invalid, op); out != nil ||
+	if out, err := store.transact(ctx, f.owner, invalid); out != nil ||
 		!errors.As(err, &problem) || problem.Field != "item_id" {
 		t.Fatalf("неверная ошибка при отклонении действия: %v", err)
 	}
@@ -225,7 +217,7 @@ func testAssignmentRollback(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 		if _, err := pool.Exec(ctx, tc.create+" FOR EACH ROW EXECUTE FUNCTION testing_reject_change()"); err != nil {
 			t.Fatal(err)
 		}
-		out, err := store.transact(ctx, f.owner, cmd, op)
+		out, err := store.transact(ctx, f.owner, cmd)
 		if _, dropErr := pool.Exec(ctx, "DROP TRIGGER fail_write ON "+tc.table); dropErr != nil {
 			t.Fatal(dropErr)
 		}
@@ -235,7 +227,7 @@ func testAssignmentRollback(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 		}
 		f.checkWrites(t, ctx, pool, 0, 0, 0)
 	}
-	if out, err := store.transact(ctx, f.owner, cmd, op); err != nil || out.replayed {
+	if out, err := store.transact(ctx, f.owner, cmd); err != nil || out.replayed {
 		t.Fatalf("после отката нельзя повторить команду: %v", err)
 	}
 	f.checkWrites(t, ctx, pool, 1, 1, 1)
@@ -249,16 +241,12 @@ func testAssignmentTime(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	store := fixtureStore(pool, 5*time.Second)
 	cmd := f.command()
 	cmd.action, cmd.position = moveQuestion, 2
-	op := func(*lockedAssignment, assignmentCommand) (bool, error) {
-		t.Fatal("после изменения времени выполнена устаревшая команда")
-		return false, nil
-	}
-	out, err := store.transact(ctx, f.owner, cmd, op)
+	out, err := store.transact(ctx, f.owner, cmd)
 	if !errors.Is(err, errAssignmentRevision) || out.revision != f.revision+1 || out.acceptedRevision != 0 ||
 		out.state.Answer != nil || !*out.state.TimeExpired || !*out.state.AnswerLocked {
 		t.Fatalf("серверный переход утрачен при отказе: %v", err)
 	}
-	current, err := store.transact(ctx, f.owner, f.read(), nil)
+	current, err := store.state(ctx, f.owner, f.id)
 	if err != nil || !reflect.DeepEqual(out, current) {
 		t.Fatalf("изменённое состояние не сохранилось: %v", err)
 	}
@@ -273,7 +261,7 @@ func testAssignmentPublication(t *testing.T, ctx context.Context, pool *pgxpool.
 	if err := pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&dbTime); err != nil {
 		t.Fatal(err)
 	}
-	out, err := store.transact(ctx, f.owner, f.read(), nil)
+	out, err := store.state(ctx, f.owner, f.id)
 	if err != nil || out.status != "assigned" || out.revision != f.revision || out.serverTime.Before(dbTime) ||
 		out.serverTime.Location() != time.UTC || out.state != nil {
 		t.Fatalf("не удалось прочитать назначение до запуска: %v", err)
@@ -290,16 +278,14 @@ func testAssignmentPublication(t *testing.T, ctx context.Context, pool *pgxpool.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.transact(ctx, f.owner, f.read(), nil); err != nil {
+	if _, err := store.state(ctx, f.owner, f.id); err != nil {
 		t.Fatalf("новая публикация помешала чтению закреплённой: %v", err)
 	}
-	cmd := f.read()
-	cmd.assignmentID = badID
-	if _, err := store.transact(ctx, answerID2, cmd, nil); !errors.Is(err, errAssignmentNotFound) {
+	if _, err := store.state(ctx, answerID2, badID); !errors.Is(err, errAssignmentNotFound) {
 		t.Fatalf("до проверки владельца прочитан повреждённый снимок: %v", err)
 	}
 	var problem *testError
-	if out, err := store.transact(ctx, f.owner, cmd, nil); out != nil ||
+	if out, err := store.state(ctx, f.owner, badID); out != nil ||
 		!errors.As(err, &problem) || problem.Code != "test_snapshot_invalid" {
 		t.Fatalf("не проверена редакция снимка: %v", err)
 	}
@@ -312,14 +298,14 @@ func testReplayAfterTimeout(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	settings.MaxAttempts, settings.TimeLimitSeconds = 2, &seconds
 	f := seedAssignment(t, ctx, pool, s, true)
 	cmd := f.command()
-	first, err := fixtureStore(pool, time.Second).transact(ctx, f.owner, cmd, fixtureSubmit)
+	first, err := fixtureStore(pool, time.Second).transact(ctx, f.owner, cmd)
 	if err != nil || *first.state.AnswerLocked {
 		t.Fatalf("ошибка первой команды: %v", err)
 	}
 	// Даже при потере подтверждения ответ расходуется один раз. Истечение
 	// времени между запросами обновляет редакцию, но не создаёт событие ответа.
 	for i := 0; i < 2; i++ {
-		out, err := fixtureStore(pool, 6*time.Second).transact(ctx, f.owner, cmd, fixtureSubmit)
+		out, err := fixtureStore(pool, 6*time.Second).transact(ctx, f.owner, cmd)
 		if err != nil || !out.replayed || out.acceptedRevision != first.revision || out.revision != first.revision+1 ||
 			!*out.state.AnswerLocked || !*out.state.TimeExpired || *out.state.AttemptsUsed != 1 ||
 			!reflect.DeepEqual(out.state.Answer, first.state.Answer) {
@@ -353,7 +339,7 @@ func testAssignmentLocks(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		}
 		return attemptStartTime
 	}}
-	if _, err := store.transact(ctx, f.owner, f.read(), nil); err != nil {
+	if _, err := store.state(ctx, f.owner, f.id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := other.Exec(ctx, "SELECT FROM test_assignments WHERE id=$1 FOR UPDATE NOWAIT", f.id); err != nil {
