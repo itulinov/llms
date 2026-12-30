@@ -87,7 +87,9 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 			return err
 		}
 		// Таймеры действуют и при повторе ранее принятой команды.
-		changed := a.advance()
+		// До первого запуска start сам проверяет окно дважды и возвращает
+		// ошибку поля due_at. Чтение фиксирует истечение так же, как фон.
+		changed := (a.status != "assigned" || cmd.action == readAttempt) && a.advance()
 		if receipt.replayed || cmd.action == readAttempt {
 			// Даже при потере подтверждения возвращаем текущий вопрос,
 			// в том числе после смены раздела за время отсутствия.
@@ -156,15 +158,20 @@ func (a *lockedAssignment) check(c assignmentCommand, advanced bool) error {
 	return nil
 }
 
-func lockAssignment(ctx context.Context, tx pgx.Tx, owner, id string) (*lockedAssignment, error) {
-	var a lockedAssignment
-	err := tx.QueryRow(ctx, `SELECT id::text, status, test_version_id::text, test_id::text, revision,
+const selectAssignment = `SELECT id::text, status, test_version_id::text, test_id::text, revision,
 		available_from, due_at, effective_due_at, time_limit_seconds, started_at, last_activity_at,
 		next_timeout_at, next_attempt_at, attempts_started, coalesce(credited_attempt_id::text,'')
-		FROM test_assignments WHERE id=$1 AND collaborator_id=$2 FOR UPDATE`, id, owner).
-		Scan(&a.id, &a.status, &a.versionID, &a.testID, &a.revision,
-			&a.availableFrom, &a.dueAt, &a.effectiveDueAt, &a.timeLimitSeconds, &a.startedAt, &a.lastActivityAt,
-			&a.nextTimeoutAt, &a.nextAttemptAt, &a.attemptsStarted, &a.creditedAttemptID)
+		FROM test_assignments `
+
+func (a *lockedAssignment) scan(row pgx.Row) error {
+	return row.Scan(&a.id, &a.status, &a.versionID, &a.testID, &a.revision,
+		&a.availableFrom, &a.dueAt, &a.effectiveDueAt, &a.timeLimitSeconds, &a.startedAt, &a.lastActivityAt,
+		&a.nextTimeoutAt, &a.nextAttemptAt, &a.attemptsStarted, &a.creditedAttemptID)
+}
+
+func lockAssignment(ctx context.Context, tx pgx.Tx, owner, id string) (*lockedAssignment, error) {
+	var a lockedAssignment
+	err := a.scan(tx.QueryRow(ctx, selectAssignment+`WHERE id=$1 AND collaborator_id=$2 FOR UPDATE`, id, owner))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, errAssignmentNotFound
 	}

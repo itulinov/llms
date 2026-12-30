@@ -14,10 +14,6 @@ func (s pgAttemptStore) state(ctx context.Context, owner, id string) (*assignmen
 // advance уже обработал все пропущенные границы разделов. Открываем
 // только вопрос, который действительно увидит вернувшийся сотрудник.
 func (a *lockedAssignment) resume() bool {
-	if a.status == "assigned" && a.dueAt != nil && !a.now.Before(*a.dueAt) {
-		a.status = "expired"
-		return true
-	}
 	active := a.active
 	if active == nil || active.result != nil {
 		return false
@@ -57,30 +53,10 @@ func (a *lockedAssignment) fillReceipt(out *assignmentReceipt) {
 	}
 }
 
-// Учитываем также вопросы, с которых сотрудник уже ушёл. Срок soft
-// ограничивает запуск, но не прерывает начатое вовремя прохождение.
 func (a *lockedAssignment) updateDeadlines() error {
-	active := a.active
-	if active.result != nil {
-		a.nextTimeoutAt = nil
-		return nil
-	}
-	next, _, _ := active.sectionBoundary()
-	part := active.currentSection()
-	if active.testDeadline != nil && active.testDeadline.Year() > 9999 ||
-		part.deadline != nil && part.deadline.Year() > 9999 {
-		return errAttemptData
-	}
-	for _, q := range part.questions {
-		if q.deadline != nil && q.deadline.Year() > 9999 {
-			return errAttemptData
-		}
-		if !q.expired && q.expiresBefore(next) {
-			next = q.deadline
-		}
-	}
-	a.nextTimeoutAt = next
-	return nil
+	var err error
+	a.nextTimeoutAt, err = a.active.nextTimeout()
+	return err
 }
 
 // Как в предпросмотре, у версии 1 разбор находится прямо в result.

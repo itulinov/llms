@@ -63,6 +63,29 @@ func (a *testAttempt) sectionBoundary() (end *time.Time, reason attemptFinishRea
 	return end, attemptTimeout, false
 }
 
+// Открытые вопросы продолжают отсчёт и после смены позиции. Для soft
+// срок назначения ограничивает только запуск и не входит в testDeadline.
+func (a *testAttempt) nextTimeout() (*time.Time, error) {
+	if a.result != nil {
+		return nil, nil
+	}
+	next, _, _ := a.sectionBoundary()
+	part := a.currentSection()
+	if a.testDeadline != nil && a.testDeadline.Year() > 9999 ||
+		part.deadline != nil && part.deadline.Year() > 9999 {
+		return nil, errAttemptData
+	}
+	for _, q := range part.questions {
+		if q.deadline != nil && q.deadline.Year() > 9999 {
+			return nil, errAttemptData
+		}
+		if !q.expired && q.expiresBefore(next) {
+			next = q.deadline
+		}
+	}
+	return next, nil
+}
+
 // Сначала истекают вопросы строго до границы раздела или теста.
 // Новый раздел начинается в момент фактического окончания предыдущего.
 func (a *testAttempt) advance(now time.Time) int64 {

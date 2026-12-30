@@ -10,6 +10,10 @@ import (
 // До приёма команды обрабатываем и таймеры активной попытки, и закрытие
 // окна повторного запуска. Окончание интервала само по себе записи не требует.
 func (a *lockedAssignment) advance() bool {
+	if a.status == "assigned" && a.dueAt != nil && !a.now.Before(*a.dueAt) {
+		a.status = "expired"
+		return true
+	}
 	if a.active != nil {
 		return a.active.advance(a.now) > 0
 	}

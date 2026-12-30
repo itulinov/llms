@@ -17,6 +17,9 @@ func testPostgresAttempts(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	if _, err := pool.Exec(ctx, `INSERT INTO accounts (login,password_hash,role) VALUES ('attempts','test','admin')`); err != nil {
 		t.Fatal(err)
 	}
+	// Фоновая выборка охватывает всю БД. Проверяем её до создания
+	// незавершённых попыток остальных сценариев с моделируемыми часами.
+	t.Run("Timeouts", func(t *testing.T) { testAssignmentTimeouts(t, ctx, pool) })
 	t.Run("Locks", func(t *testing.T) { testAssignmentLocks(t, ctx, pool) })
 	t.Run("Commands", func(t *testing.T) { testAssignmentCommands(t, ctx, pool) })
 	t.Run("Rollback", func(t *testing.T) { testAssignmentRollback(t, ctx, pool) })
