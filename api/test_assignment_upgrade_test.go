@@ -59,13 +59,17 @@ func prepareAssignmentUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.P
 
 func testAssignmentUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	p := prepareAssignmentUpgrade(t, ctx, pool)
-	checkAssignmentUpgradeRollback(t, ctx, pool)
+	checkAssignmentMigration(t, ctx, pool)
 	p.checkState(t)
 }
 
-func checkAssignmentUpgradeRollback(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func checkAssignmentMigration(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
 	fixture, err := os.ReadFile("../postgres/tests/testing_upgrade_014.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	migration, err := os.ReadFile("../postgres/migrations/014_manage_test_assignments.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,12 +86,17 @@ func checkAssignmentUpgradeRollback(t *testing.T, ctx context.Context, pool *pgx
 		t.Fatal(err)
 	}
 
-	// Имитируем ошибку переноса после записи версии, DDL и изменения данных.
+	apply := func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "INSERT INTO schema_migrations(version) VALUES ('014_manage_test_assignments');\n"+string(migration))
+		return err
+	}
+	// Имитируем ошибку после записи версии и переноса всех сроков.
 	// Ожидаем именно обнаружения расхождения, а не произвольного отказа SQL.
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if err := apply(tx); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `
-			INSERT INTO schema_migrations(version) VALUES ('014_manage_test_assignments');
-			ALTER TABLE test_assignment_attempts ADD COLUMN rollback_probe boolean;
 			UPDATE test_assignments SET due_at = now() WHERE assignment_key = 'manual_unknown';
 			SELECT pg_temp.check_upgrade_014()`)
 		return err
@@ -98,13 +107,20 @@ func checkAssignmentUpgradeRollback(t *testing.T, ctx context.Context, pool *pgx
 	}
 
 	var restored bool
-	err = conn.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM pg_attribute
-			WHERE attrelid = 'test_assignment_attempts'::regclass AND attname = 'rollback_probe')
+	err = conn.QueryRow(ctx, `SELECT to_regclass('test_assignment_operations') IS NULL
+		AND NOT EXISTS (SELECT FROM pg_attribute
+			WHERE attrelid = 'test_assignment_attempts'::regclass AND attname = 'effective_due_at')
 		AND (SELECT count(*) = 1 AND min(version) = $1 FROM schema_migrations)`, migration013).Scan(&restored)
 	if err != nil || !restored {
 		t.Fatalf("после отката изменились схема 013 или журнал миграций: %v", err)
 	}
 	if _, err := conn.Exec(ctx, "SELECT pg_temp.check_upgrade_014()"); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, conn, apply); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "SELECT pg_temp.check_migrated_014()"); err != nil {
 		t.Fatal(err)
 	}
 }

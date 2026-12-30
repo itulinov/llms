@@ -1,6 +1,6 @@
 -- Выполнять в транзакции после testing_upgrade_013.sql и миграции 013.
 -- В Go к перенесённым строкам добавляется серия попыток по публикации 3/3.
--- Сохранить соединение до вызова pg_temp.check_upgrade_014() после перехода.
+-- Сохранить соединение до вызова pg_temp.check_migrated_014() после перехода.
 SET LOCAL plpgsql.check_asserts = on;
 SET LOCAL TIME ZONE 'UTC';
 
@@ -118,5 +118,25 @@ BEGIN
             )', columns_sql, rel, saved) INTO unchanged;
         ASSERT unchanged, 'Изменились данные ' || rel;
     END LOOP;
+END;
+$$;
+
+-- Вызывается также после COMMIT в Go, где есть несколько попыток, в том
+-- числе у назначения с due_at IS NULL и сроком из настроек публикации.
+CREATE FUNCTION pg_temp.check_migrated_014() RETURNS void LANGUAGE plpgsql SET plpgsql.check_asserts = on AS $$
+BEGIN
+    PERFORM pg_temp.check_upgrade_014();
+    ASSERT NOT EXISTS (SELECT FROM test_assignment_operations)
+        AND NOT EXISTS (SELECT FROM test_assignments
+            WHERE creation_operation_id IS NOT NULL OR previous_assignment_id IS NOT NULL),
+        'Переход приписал старым назначениям операции или связи';
+    ASSERT NOT EXISTS (
+        SELECT FROM test_assignment_attempts p JOIN before_014_test_assignments a ON a.id = p.assignment_id
+        WHERE p.effective_due_at IS DISTINCT FROM a.effective_due_at
+    ), 'Не перенесён фактический срок попытки';
+    ASSERT (SELECT count(*) = 3 AND bool_and(tgenabled = 'O') FROM pg_trigger
+        WHERE tgrelid = 'test_assignment_attempts'::regclass
+            AND tgname IN ('guard_attempt','bump_revision','set_updated_at')),
+        'Не восстановлена защита попыток';
 END;
 $$;
