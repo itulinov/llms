@@ -74,3 +74,31 @@
 .tests th:last-child {
     width: 198px;
 }
+
+.root .test-assignments {
+    min-width: 1180px;
+}
+
+.root .test-assignments th:nth-child(2) {
+    width: auto;
+}
+
+.test-assignments th:nth-child(3) {
+    width: 60px;
+}
+
+.test-assignments th:nth-child(4) {
+    width: 108px;
+}
+
+.test-assignments th:is(:nth-child(5), :nth-child(6), :last-child) {
+    width: 146px;
+}
+
+.test-assignments th:nth-child(7) {
+    width: 80px;
+}
+
+.test-assignments th:nth-child(8) {
+    width: 148px;
+}

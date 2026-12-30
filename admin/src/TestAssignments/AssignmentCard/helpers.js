@@ -42,20 +42,21 @@ export function getSourceLabels() {
         manual: 'Вручную', self: 'Самостоятельно', api: 'API',
         adaptation: 'Адаптация', course: 'Курс',
         learning_program: 'Программа обучения', assessment: 'Оценка',
-        rule: 'Правило', schedule: 'Расписание', automatic: 'Автоматически'
+        rule: 'Правило', schedule: 'Расписание'
     }
 }
 
 export function getGeneralFields(saved) {
     const statuses = getStatusLabels()
     const sources = getSourceLabels()
+    const methods = { ...sources, automatic: 'Автоматически' }
     const assigned = displayTime(saved.assigned_at)
     const author = saved.assigned_by_login ??
         (saved.source_type === 'self' ? saved.collaborator_fullname : null)
     const fields = [
         ['Статус', statuses[saved.status]],
         ['Источник', sources[saved.source_type] ?? saved.source_type],
-        ['Способ создания', sources[saved.creation_method]],
+        ['Способ создания', methods[saved.creation_method]],
         ['Автор назначения', author, 'accounts', saved.assigned_by_login],
         ['Дата назначения', assigned]
     ]

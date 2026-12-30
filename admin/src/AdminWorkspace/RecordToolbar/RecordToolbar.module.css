@@ -69,3 +69,41 @@
 .plus::after {
     transform: rotate(90deg);
 }
+
+.assignments {
+    composes: root;
+    flex: none;
+    flex-wrap: wrap;
+}
+
+.assignments .search {
+    flex: 1 1 160px;
+    max-width: 320px;
+    min-height: 44px;
+}
+
+.assignments .create {
+    min-height: 44px;
+}
+
+@media (max-width: 980px) {
+    .assignments .search {
+        max-width: none;
+    }
+
+    .assignments .create {
+        padding: 0 10px;
+        gap: 6px;
+    }
+}
+
+@media (max-width: 560px) {
+    .assignments .search {
+        flex-basis: 55%;
+    }
+
+    .assignments .create {
+        flex: auto;
+        border-top: 1px solid #edf0f7;
+    }
+}

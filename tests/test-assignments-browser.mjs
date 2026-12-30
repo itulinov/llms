@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { server } from './admin-browser-server.mjs'
 import { resolve } from 'node:path'
 import { firefox } from '../admin/node_modules/playwright/index.mjs'
 import { build } from '../admin/node_modules/vite/dist/node/index.js'
@@ -479,6 +480,243 @@ async function mobile(page, state) {
     assert.equal(state.writes.length, 1)
 }
 
+// Проверяем точку входа и обновления таблицы в собранном Admin.
+async function serveDirectory(route, state) {
+    const request = route.request()
+    const { pathname, searchParams } = new URL(request.url())
+    const json = data => route.fulfill({ json: data })
+    if (pathname === '/api/auth/me') {
+        return json({ id: 'admin', login: 'admin', role: 'admin' })
+    }
+    if (pathname === '/api/admin/health') {
+        return json({ status: 'ok', database: 'connected' })
+    }
+    if (pathname === '/api/admin/questions') {
+        return json({ items: [], total: 0 })
+    }
+    if (pathname === '/api/admin/tests') {
+        return json({ items: [{ ...test, status: 'closed' }], total: 1 })
+    }
+    if (pathname === '/api/admin/collaborators' &&
+        searchParams.get('status') === 'active') {
+        return json({ items: [state.recipient], total: 1 })
+    }
+    if (pathname === '/api/admin/collaborators/' + employee.id) {
+        if (request.method() === 'PUT') {
+            const { lastname } = request.postDataJSON()
+            const fullname = lastname + ' Пётр'
+            Object.assign(state.person, { lastname, fullname })
+            state.item.collaborator_fullname = fullname
+            return json({ id: employee.id })
+        }
+        return json(state.person)
+    }
+    if (pathname === base && request.method() === 'GET') {
+        const query = Object.fromEntries(searchParams)
+        state.requests.push(query)
+        const items = [...state.cards.values()].filter(row =>
+            (!query.status || query.status === row.status) &&
+            (!query.due_to || row.due_at && Date.parse(row.due_at) <=
+                Date.parse(query.due_to)))
+        return sendPage(route, items, Number(query.offset), Number(query.limit))
+    }
+    return serve(route, state)
+}
+
+async function filterDirectory(page, state) {
+    const main = page.getByRole('main')
+    const row = main.getByRole('row', { name: employee.fullname })
+    const filters = button(main, 'Фильтры')
+    await filters.click()
+    const panel = main.getByRole('form', { name: 'Фильтры назначений' })
+    const apply = button(panel, 'Применить')
+    const versions = button(panel, 'Выбрать опубликованную версию')
+    assert.ok(await versions.isDisabled())
+    await field(panel, 'Статус').selectOption('assigned')
+    await field(panel, 'Источник').selectOption('manual')
+    assert.equal(await panel.locator('option[value=automatic]').count(), 0)
+    const uuid = field(panel, 'UUID операции')
+    await uuid.fill('123')
+    await apply.click()
+    await focused(uuid)
+    await panel.getByRole('alert').waitFor()
+    await uuid.fill(state.item.creation_operation_id)
+    const picker = dialog(page, 'Выбор объекта')
+    await button(panel, 'Выбрать сотрудника').click()
+    await picker.getByText(employee.fullname).dblclick()
+    assert.equal(state.filters.at(-1), null)
+    await button(panel, 'Выбрать тест').click()
+    await picker.getByText(test.name).dblclick()
+    await versions.click()
+    await picker.getByRole('row').filter({ hasText: /^3/ }).dblclick()
+    await panel.getByText('Версия 3').waitFor()
+    await field(panel, 'Доступен с').fill('2026-12-31T10:00')
+    await field(panel, 'Срок окончания от').fill('2027-02-01T00:00')
+    const end = field(panel, 'Срок окончания до')
+    await end.fill('2027-01-01T00:00')
+    await apply.click()
+    await focused(end)
+    assert.equal(state.requests.length, 1)
+    await end.fill('2027-02-03T13:30')
+    await apply.click()
+    await row.waitFor()
+    assert.deepEqual(state.requests.at(-1), {
+        status: 'assigned', source_type: 'manual', collaborator_id: employee.id,
+        test_id: test.id, test_version_id: latest.id,
+        operation_id: state.item.creation_operation_id,
+        available_from: '2026-12-31T07:00:00.000Z',
+        due_from: '2027-01-31T21:00:00.000Z',
+        due_to: '2027-02-03T10:30:00.000Z', limit: '50', offset: '0'
+    })
+    assert.equal(await filters.textContent(), 'Фильтры (9)')
+    await button(panel, 'Очистить тест').click()
+    assert.ok(await versions.isDisabled())
+    assert.equal(await panel.getByText('Версия 3').count(), 0)
+    await filters.click()
+    await row.click()
+    await row.press('Enter')
+    const card = dialog(page, test.name + ' — Назначение теста')
+    await field(card, 'Срок окончания').fill('2027-02-04T13:30')
+    const updated = { ...state.item, due_at: '2027-02-04T10:30:00Z', revision: 2 }
+    succeed(state, updated)
+    await button(card, 'Сохранить и закрыть').click()
+    await main.getByText('Записей не найдено.').waitFor()
+    assert.deepEqual(state.requests.at(-1), state.requests[1])
+    await page.waitForFunction(() => document.activeElement.textContent
+        .includes('Новая запись') && document.activeElement.tagName === 'BUTTON')
+    assert.equal(await main.locator('[aria-selected=true]').count(), 0)
+    await filters.click()
+    await panel.getByText('Версия 3').waitFor()
+    await button(panel, 'Сбросить').click()
+    await row.getByText(/04.02.2027.*13:30:00/).waitFor()
+    assert.deepEqual(state.requests.at(-1), { limit: '50', offset: '0' })
+    await filters.click()
+    state.item = updated
+}
+
+async function directoryActions(page, state) {
+    const main = page.getByRole('main')
+    const row = main.getByRole('row', { name: employee.fullname })
+    const card = dialog(page, test.name + ' — Назначение теста')
+    await row.dblclick()
+    await button(card, employee.fullname).press('Enter')
+    const person = dialog(page, employee.fullname + ' — Сотрудник')
+    await field(person, 'Фамилия').fill('Орлов')
+    await button(person, 'Сохранить и закрыть').click()
+    await person.waitFor({ state: 'hidden' })
+    await page.keyboard.press('Escape')
+    const renamed = main.getByRole('row', { name: 'Орлов Пётр' })
+    await renamed.waitFor()
+    await focused(renamed)
+    assert.equal(await renamed.getAttribute('aria-selected'), 'true')
+
+    const bulk = button(main, 'Массовое назначение')
+    const picker = dialog(page, 'Выбор объекта')
+    await bulk.click()
+    const start = dialog(page, 'Массовое назначение')
+    await button(start, 'Выбрать тест').click()
+    await picker.getByText('Т-1').dblclick()
+    await start.getByText(/Версия 3 · .*Автор/).waitFor()
+    await page.keyboard.press('Escape')
+    await focused(bulk)
+    assert.equal(state.writes.length, 1)
+
+    const create = button(main, 'Новая запись')
+    await create.click()
+    const draft = dialog(page, 'Новое назначение теста')
+    await button(draft, 'Выбрать сотрудника').click()
+    await picker.getByText(state.recipient.fullname).dblclick()
+    await button(draft, 'Выбрать тест').click()
+    await picker.getByText('Т-1').dblclick()
+    const created = record({
+        collaborator_id: state.recipient.id,
+        collaborator_fullname: state.recipient.fullname
+    })
+    succeed(state, created, 201)
+    await button(draft, 'Сохранить и закрыть').click()
+    await main.getByRole('row', { name: state.recipient.fullname }).waitFor()
+    await focused(create)
+    assert.equal(state.writes.at(-1).method, 'POST')
+    assert.equal(state.writes.at(-1).body.collaborator_id, state.recipient.id)
+    assert.equal(await main.locator('tbody tr').count(), 2)
+}
+
+async function checkDirectory(browser, touch) {
+    const viewport = touch ? { width: 375, height: 812 } : { width: 1440, height: 840 }
+    const page = await browser.newPage({
+        locale: 'ru-RU', timezoneId: 'Europe/Moscow', viewport, hasTouch: touch
+    })
+    const item = record({ available_from: now, due_at: due })
+    const state = {
+        item, errors: [], requests: [], filters: [], queries: [],
+        cards: new Map([[base + '/' + item.id, item]]),
+        writes: [], responses: [],
+        recipient: {
+            id: crypto.randomUUID(), login: 'sidorov', fullname: 'Сидоров Олег'
+        },
+        person: {
+            ...employee, lastname: 'Петров', firstname: 'Пётр',
+            is_dismiss: false, updated_at: now, account: null
+        }
+    }
+    page.setDefaultTimeout(7000)
+    page.on('pageerror', error => state.errors.push(error.message))
+    await page.route('**/api/**', route => serveDirectory(route, state))
+    try {
+        await page.goto('http://127.0.0.1:' + server.address().port)
+        await button(page, 'Тестирование').click()
+        await button(page, 'Назначения').click()
+        const main = page.getByRole('main')
+        const row = main.getByRole('row', { name: employee.fullname })
+        await row.waitFor()
+        assert.deepEqual(await main.getByRole('columnheader').allTextContents(), [
+            'Сотрудник', 'Тест', 'Версия', 'Статус', 'Доступен с',
+            'Срок окончания', 'Попытки', 'Источник', 'Дата назначения'
+        ])
+        const cells = await row.getByRole('cell').allTextContents()
+        assert.deepEqual(cells.slice(0, 4), [employee.fullname, test.name, '3', 'Назначен'])
+        assert.match(cells[4], /31.12.2026.*13:00:00/)
+        assert.match(cells[5], /03.02.2027.*13:30:00/)
+        assert.deepEqual(cells.slice(6, 8), ['0 из 3', 'Вручную'])
+        assert.equal(cells[8], cells[4])
+        await row.getByRole('img', { name: 'Назначен' }).waitFor()
+        if (touch) {
+            const cell = await row.locator('td').first().boundingBox()
+            assert.ok(cell.width >= 160)
+            await button(main, 'Фильтры').tap()
+            const panel = main.getByRole('form')
+            assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth))
+            assert.ok(await page.evaluate(() =>
+                document.documentElement.scrollWidth <= innerWidth))
+            const apply = button(panel, 'Применить')
+            const bounds = await panel.boundingBox()
+            const action = await apply.boundingBox()
+            assert.ok(action.y + action.height <= bounds.y + bounds.height)
+            await field(panel, 'Статус').selectOption('completed')
+            await apply.tap()
+            await main.getByText('Записей не найдено.').waitFor()
+            await button(panel, 'Сбросить').tap()
+            await row.waitFor()
+            await button(main, 'Фильтры').tap()
+            await row.locator('td').first().tap()
+            const open = button(main, 'Открыть выбранную запись')
+            await open.tap()
+            const card = dialog(page, test.name + ' — Назначение теста')
+            await button(card, 'Закрыть карточку').tap()
+            await focused(open)
+        } else {
+            await filterDirectory(page, state)
+            await directoryActions(page, state)
+        }
+        assert.deepEqual(state.errors, [])
+    } catch (error) {
+        console.error(state.errors, await page.locator('body').innerText())
+        throw error
+    } finally {
+        await page.close()
+    }
+}
+
 const assets = await buildDialog()
 const browser = await firefox.launch()
 try {
@@ -505,7 +743,11 @@ try {
             await page.close()
         }
     }
-    console.log('Карточка назначения — проверки Firefox пройдены')
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    await checkDirectory(browser, false)
+    await checkDirectory(browser, true)
+    console.log('Справочник и карточка назначения — проверки Firefox пройдены')
 } finally {
+    server.close()
     await browser.close()
 }

@@ -7,7 +7,12 @@ import {createServer} from 'node:http';import {readFile} from 'node:fs/promises'
 const staff = { q: 'Работает', selected: 'row1', revision: 3 }
 const bank = { q: 'Вопрос', selected: 'q64', revision: 2 }
 const tests = { q: 'Контроль', selected: 't70', revision: 1 }
-let states = { collaborators: staff, questions: bank, tests }
+const assignments = {
+    q: 'Петров', filters: { status: 'assigned' }, selected: 'a64', revision: 4
+}
+let states = {
+    collaborators: staff, questions: bank, tests, 'test-assignments': assignments
+}
 const changed = { current: false }
 const callbacks = getEditorCallbacks({
     entity: 'questions', changed,
@@ -20,10 +25,16 @@ assert.equal(changed.current, true)
 assert.equal(states.collaborators, staff)
 assert.deepEqual(states.questions, { ...bank, revision: 3 })
 assert.equal(states.tests, tests)
+assert.equal(states['test-assignments'], assignments)
 const refreshed = getStatesAfterSave(states, 'tests')
 assert.equal(refreshed.questions, states.questions)
 assert.equal(refreshed.collaborators, staff)
 assert.deepEqual(refreshed.tests, { ...tests, revision: 2 })
+assert.deepEqual(refreshed['test-assignments'], { ...assignments, revision: 5 })
+const assigned = getStatesAfterSave(states, 'test-assignments')
+assert.deepEqual(assigned, {
+    ...states, 'test-assignments': { ...assignments, revision: 5 }
+})
 
 const root=resolve(import.meta.dirname,'../admin/dist');
 const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.url==='/'?'/index.html':req.url));if(!path.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',extname(path)==='.js'?'application/javascript':extname(path)==='.css'?'text/css':'text/html');res.end(await readFile(path))}catch{res.statusCode=404;res.end()}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
@@ -37,6 +48,18 @@ const accounts = [
 const requests = []
 const questionRequests = []
 const testRequests = []
+const assignmentRequests = []
+const assignmentRows = Array.from({ length: 123 }, (_, i) => ({
+    id: 'a' + i,
+    collaborator_fullname: 'Петров ' + i,
+    test_name: 'Основы',
+    version: 2,
+    status: i ? 'assigned' : 'expired',
+    attempts_started: 0,
+    attempts_limit: 3,
+    assigned_at: '2026-12-31T10:00:00Z',
+    source_type: 'manual'
+}))
 const testRows = Array.from({ length: 123 }, (_, i) => ({
     id: 't' + i,
     name: i ? 'Контроль ' + i : 'Вводный тест',
@@ -62,6 +85,17 @@ else if (path === '/api/admin/questions') {
     const q = u.searchParams.get('q') || ''
     questionRequests.push([q, offset])
     const matches = questions.filter(row => row.title.includes(q))
+    data = { items: matches.slice(offset, offset + 50), total: matches.length }
+}
+else if (path === '/api/admin/test-assignments') {
+    assert.equal(r.method(), 'GET')
+    assert.equal(u.searchParams.get('limit'), '50')
+    const offset = Number(u.searchParams.get('offset'))
+    const q = u.searchParams.get('q') || ''
+    const status = u.searchParams.get('status') || ''
+    assignmentRequests.push([q, status, offset])
+    const matches = assignmentRows.filter(row =>
+        row.collaborator_fullname.includes(q) && (!status || status === row.status))
     data = { items: matches.slice(offset, offset + 50), total: matches.length }
 }
 else if (path === '/api/admin/tests') {
@@ -397,10 +431,11 @@ const question = id => workspace.locator('[data-record-id="q' + id + '"]')
 await testing.click()
 await question(0).waitFor()
 assert.deepEqual(await testingMenu.getByRole('button').allTextContents(), [
-    'База вопросов', 'Тесты'
+    'База вопросов', 'Тесты', 'Назначения'
 ])
 const bankMenu = testingMenu.getByRole('button', { name: 'База вопросов' })
 const testsMenu = testingMenu.getByRole('button', { name: 'Тесты' })
+const assignmentMenu = testingMenu.getByRole('button', { name: 'Назначения' })
 assert.equal(await bankMenu.getAttribute('aria-current'), 'page')
 assert.equal(await items.count(), 0)
 assert.equal(await search.inputValue(), '')
@@ -444,7 +479,60 @@ assert.equal(await chosenTest.getAttribute('aria-selected'), 'true')
 assert.equal(await scrollTop(), testPosition)
 assert.equal(await workspace.locator('tbody tr').count(), 100)
 assert.deepEqual(testRequests, [['', 0], ['Контроль', 0], ['Контроль', 50]])
+await assignmentMenu.click()
+const assignment = id => workspace.locator('[data-record-id="a' + id + '"]')
+const filters = workspace.getByRole('button', { name: 'Фильтры', exact: true })
+const statusFilter = workspace.getByRole('combobox', { name: 'Статус' })
+await assignment(49).waitFor()
+assert.equal(await search.inputValue(), '')
+assert.equal(await scrollTop(), 0)
+assert.equal(await selectedRows.count(), 0)
+await search.fill('Пет')
+await search.fill('Петров')
+await assignment(49).waitFor()
+await bottom()
+await assignment(99).waitFor()
+await assignment(64).click()
+await filters.click()
+await statusFilter.selectOption('assigned')
+await workspace.getByRole('button', { name: 'Применить' }).click()
+await assignment(50).waitFor()
+assert.equal(await selectedRows.count(), 0)
+assert.equal(await scrollTop(), 0)
+assert.equal(await assignment(0).count(), 0)
+await bottom()
+await assignment(100).waitFor()
+await assignment(64).click()
+await tableScroll.evaluate(el => { el.scrollLeft = 95 })
+const assignmentPosition = await scrollTop()
+assert.ok(assignmentPosition > 0)
+await testsMenu.click()
+assert.equal(await filters.count(), 0)
+assert.equal(await statusFilter.count(), 0)
+assert.equal(await tableScroll.evaluate(el => el.scrollLeft), 0)
+assert.equal(await chosenTest.getAttribute('aria-selected'), 'true')
+assert.equal(await scrollTop(), testPosition)
+await assignmentMenu.click()
+await personnel.click()
+await testing.click()
+await checkAssignmentState()
+assert.deepEqual(assignmentRequests, [
+    ['', '', 0], ['Петров', '', 0], ['Петров', '', 50],
+    ['Петров', 'assigned', 0], ['Петров', 'assigned', 50]
+])
 await bankMenu.click()
+
+async function checkAssignmentState() {
+    await assignment(100).waitFor()
+    assert.equal(await assignmentMenu.getAttribute('aria-current'), 'page')
+    assert.equal(await search.inputValue(), 'Петров')
+    assert.equal(await filters.getAttribute('aria-expanded'), 'true')
+    assert.equal(await statusFilter.inputValue(), 'assigned')
+    assert.equal(await assignment(64).getAttribute('aria-selected'), 'true')
+    assert.equal(await workspace.locator('tbody tr').count(), 100)
+    assert.equal(await scrollTop(), assignmentPosition)
+    assert.equal(await tableScroll.evaluate(el => el.scrollLeft), 95)
+}
 
 async function checkQuestionState() {
     await testing.click()
@@ -538,6 +626,15 @@ assert.equal(await selectedRows.count(), 0)
 assert.equal(await workspace.locator('tbody tr').count(), 250)
 assert.deepEqual(requests.slice(-5), [0, 50, 100, 150, 200])
 await checkQuestionState()
+// После кадровых изменений перечитываем обе страницы с прежним отбором.
+assignmentRows[64].collaborator_fullname = 'Петров Алексей'
+await assignmentMenu.click()
+await assignment(64).getByText('Петров Алексей').waitFor()
+await checkAssignmentState()
+assert.deepEqual(assignmentRequests.slice(5), [
+    ['Петров', 'assigned', 0], ['Петров', 'assigned', 50]
+])
+await bankMenu.click()
 await personnel.click()
 await page.getByRole('row',{name:'Иванов 52',exact:true}).dblclick()
 const surname = page.getByLabel('Фамилия',{exact:true})

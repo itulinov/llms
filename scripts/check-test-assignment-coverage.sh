@@ -14,8 +14,11 @@ shared_server=(
 client=(
     admin/src/TestAssignments/{helpers,dates,assignmentApi,assignmentResponse,useTestAssignment}.js
     admin/src/TestAssignments/AssignmentCard/{helpers,publications}.js
+    admin/src/TestAssignments/AssignmentFilters/helpers.js
 )
 shared_client=(
+    admin/src/AdminWorkspace/{helpers,useAdminWorkspace,RecordTable/RecordRow/helpers}.js
+    admin/src/useInfiniteList.js
     admin/src/{structure-api,App/useCardSession,RecordCard/useCardError}.js
     admin/src/{Questions/answers,Tests/numbers,Tests/testResponse}.js
 )

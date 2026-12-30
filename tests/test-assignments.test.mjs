@@ -6,6 +6,7 @@ import {
     useState
 } from '../admin/node_modules/react/index.js'
 import { createRoot } from '../admin/node_modules/react-dom/client.js'
+import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
 import {
     CardSession,
     useCardSession
@@ -37,7 +38,16 @@ import {
 import {
     useTestAssignment
 } from '../admin/src/TestAssignments/useTestAssignment.js'
-
+import {
+    getAssignmentFilters,
+    getFilterForm
+} from '../admin/src/TestAssignments/AssignmentFilters/helpers.js'
+import { getListPath } from '../admin/src/AdminWorkspace/helpers.js'
+import { useAdminWorkspace } from '../admin/src/AdminWorkspace/useAdminWorkspace.js'
+import {
+    getCellValue,
+    getRowStateByEntity
+} from '../admin/src/AdminWorkspace/RecordTable/RecordRow/helpers.js'
 import {
     getCommandByAction, getGeneralFields, getHistoryFields, getProgressFields,
     getScheduleFields, parseHistory
@@ -117,6 +127,99 @@ function inZone(t, zone) {
         }
     })
 }
+
+test('После повторного входа под черновиком открыт справочник назначений', () => {
+    const entity = 'test-assignments'
+    const value = { restored: { entity, draft: selection } }
+    function Workspace() {
+        const model = useAdminWorkspace({})
+        assert.equal(model.section, 'tests')
+        assert.equal(model.entity, entity)
+        assert.equal(model.entities[entity], 'Назначения')
+        assert.deepEqual(model.editor, { entity, id: null })
+        return null
+    }
+    const workspace = createElement(Workspace)
+    const provider = createElement(CardSession.Provider, { value }, workspace)
+    renderToStaticMarkup(provider)
+})
+
+test('Справочник передаёт только параметры отбора, даты в UTC и поиск', t => {
+    inZone(t, 'Europe/Moscow')
+    const filters = getAssignmentFilters({
+        ...selection, status: 'assigned', source_type: 'manual',
+        operation_id: ' ' + operation + ' ', available_from: '2026-12-31T01:30',
+        due_from: '2027-01-08T12:00', due_to: '2027-01-08T12:00',
+        offset: 50, limit: 500, q: 'лишнее'
+    })
+    const q = 'Иванов & тест + 1'
+    const path = getListPath('test-assignments', { q, filters })
+    const url = new URL(path, 'http://localhost/api/admin/')
+    assert.equal(url.pathname, base)
+    assert.deepEqual(Object.fromEntries(url.searchParams), {
+        q, test_id: testId, test_version_id: versionId, collaborator_id: employee,
+        status: 'assigned', source_type: 'manual', operation_id: operation,
+        available_from: '2026-12-30T22:30:00.000Z',
+        due_from: '2027-01-08T09:00:00.000Z', due_to: '2027-01-08T09:00:00.000Z'
+    })
+    assert.deepEqual(getAssignmentFilters({
+        operation_id: ' ', test_version_id: versionId, status: '', due_from: ''
+    }), {})
+    assert.equal(getListPath('test-assignments', {}), 'test-assignments')
+    assert.equal(getListPath(null), null)
+})
+
+test('Изменения фильтров применяются явно, ошибки не сбрасывают список', () => {
+    const state = { filters: { source_type: 'api' }, q: 'Сидоров' }
+    const updateState = patch => Object.assign(state, patch)
+    const params = patch => updateState({ ...patch, selected: null })
+    const form = () => getFilterForm({ state, updateState, params })
+    let focused
+    const event = {
+        preventDefault() {},
+        currentTarget: {
+            querySelector: field => ({ focus() { focused = field } })
+        }
+    }
+    form().update('operation_id', 'некорректный UUID')
+    form().apply(event)
+    assert.match(state.filterError, /UUID/)
+    assert.match(focused, /operation_id/)
+    form().change({
+        operation_id: '', due_from: '2027-01-08T12:00', due_to: '2027-01-07T12:00'
+    })
+    form().apply(event)
+    assert.match(state.filterError, /граница/)
+    assert.match(focused, /due_to/)
+    assert.deepEqual(state.filters, { source_type: 'api' })
+    form().change({ due_from: '', due_to: '', status: 'completed' })
+    assert.equal(state.filterError, null)
+    form().apply(event)
+    assert.deepEqual(state.filters, { status: 'completed' })
+    form().reset()
+    assert.deepEqual(state.filters, {})
+    assert.deepEqual(form().card, {})
+    assert.equal(state.q, 'Сидоров')
+})
+
+test('Статусы, источники и число попыток в строках назначений', () => {
+    const entity = 'test-assignments'
+    const statuses = {
+        assigned: 'Назначен', in_progress: 'В процессе', expired: 'Срок истёк',
+        completed: 'Завершён', cancelled: 'Отменён'
+    }
+    for (const [status, label] of Object.entries(statuses)) {
+        const row = assignment({ status })
+        assert.equal(getCellValue(entity, 'status', row), label)
+        const { description } = getRowStateByEntity(entity, row)
+        assert.equal(description, 'Основы, версия 4, ' + label)
+    }
+    const row = assignment({ source_type: 'self', due_at: null })
+    assert.equal(getCellValue(entity, 'source_type', row), 'Самостоятельно')
+    assert.equal(getCellValue(entity, 'attempts_started', row), '0 из 2')
+    assert.equal(getCellValue(entity, 'available_from', row), 'Сразу')
+    assert.equal(getCellValue(entity, 'due_at', row), 'Не задан')
+})
 
 test('Новая карточка отделяет выбор публикации от исходных данных', () => {
     const state = getAssignmentState(newAssignment())

@@ -10,7 +10,8 @@
     vertical-align: middle;
 }
 
-.indicator[data-status='active'] {
+.indicator[data-status='active'],
+.indicator[data-status='completed'] {
     fill: #249854;
 }
 
@@ -18,6 +19,19 @@
     fill: #eab308;
 }
 
-.indicator[data-status='archive'] {
+.indicator[data-status='archive'],
+.indicator[data-status='cancelled'] {
     fill: #8792a2;
+}
+
+.indicator[data-status='assigned'] {
+    fill: #315cff;
+}
+
+.indicator[data-status='in_progress'] {
+    fill: #d98b12;
+}
+
+.indicator[data-status='expired'] {
+    fill: #c13b48;
 }

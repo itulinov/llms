@@ -5,6 +5,7 @@ import { parseTestJSON } from '../Tests/numbers.js'
 import { structureApi } from '../structure-api.js'
 import {
     focusAfterRemoval,
+    getListPath,
     getSectionEntities,
     getStatesAfterSave
 } from './helpers.js'
@@ -17,7 +18,8 @@ const entities = {
     subdivisions: 'Подразделения',
     orgs: 'Организации',
     questions: 'База вопросов',
-    tests: 'Тесты'
+    tests: 'Тесты',
+    'test-assignments': 'Назначения'
 }
 const sections = [
     ['structure', null, 'Персонал'],
@@ -26,6 +28,17 @@ const sections = [
     ['surveys', '☷', 'Опросы']
 ]
 const columns = {
+    'test-assignments': [
+        ['collaborator_fullname', 'Сотрудник'],
+        ['test_name', 'Тест'],
+        ['version', 'Версия'],
+        ['status', 'Статус'],
+        ['available_from', 'Доступен с'],
+        ['due_at', 'Срок окончания'],
+        ['attempts_started', 'Попытки'],
+        ['source_type', 'Источник'],
+        ['assigned_at', 'Дата назначения']
+    ],
     tests: [
         ['name', 'Название'],
         ['code', 'Код'],
@@ -115,8 +128,7 @@ export function useAdminWorkspace(props) {
     const entity = ids.includes(last) ? last : ids[0]
     const state = states[entity]
     const selected = state?.selected
-    const query = state?.q ? '?' + new URLSearchParams({ q: state.q }) : ''
-    const path = entity ? entity + query : null
+    const path = getListPath(entity, state)
     const result = useInfiniteList(path, {
         slot: entity,
         parse: entity === 'tests' ? parseTestJSON : undefined,
@@ -156,12 +168,17 @@ export function useAdminWorkspace(props) {
     }
 
     function params(values) {
-        scroll.current[entity] = 0
+        delete scroll.current[entity]
         updateState({ ...values, selected: null })
     }
 
     function refreshLists(savedEntity) {
         setStates(previous => getStatesAfterSave(previous, savedEntity))
+    }
+
+    function openBulk(event) {
+        origin.current = { element: event.currentTarget, entity }
+        setEditor({ entity, bulk: true })
     }
 
     function open(id, event) {
@@ -216,6 +233,9 @@ export function useAdminWorkspace(props) {
         setEntity,
         fallbackFocus,
         open,
+        openBulk,
+        updateState,
+        onUnauthorized,
         result,
         state,
         params,

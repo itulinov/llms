@@ -4,5 +4,7 @@
 @media (pointer: coarse) {
     .touchOpen {
         display: block;
+        flex: none;
+        margin: 6px;
     }
 }

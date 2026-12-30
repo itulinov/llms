@@ -5,6 +5,7 @@ import Employees from '../../../Employees'
 import QuestionCard from '../../../Questions'
 import Structure from '../../../Structure'
 import TestCard from '../../../Tests'
+import BulkStart from '../../../TestAssignments/BulkStart'
 import AssignmentCard from '../../../TestAssignments/AssignmentCard'
 
 export default function RecordContent(props) {
@@ -29,12 +30,8 @@ export default function RecordContent(props) {
     }
     if (editor.entity === 'collaborators') {
         return (
-            <Employees
-                currentUserId={currentUserId}
-                embedded
-                initialId={editor.id}
-                {...callbacks}
-            />
+            <Employees embedded currentUserId={currentUserId}
+                initialId={editor.id} {...callbacks} />
         )
     }
     if (editor.entity === 'questions') {
@@ -48,6 +45,9 @@ export default function RecordContent(props) {
         )
     }
     if (editor.entity === 'test-assignments') {
+        if (editor.bulk) {
+            return <BulkStart {...callbacks} />
+        }
         return (
             <AssignmentCard key={editor.id}
                 initialId={editor.id} {...callbacks} />

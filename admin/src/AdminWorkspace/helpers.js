@@ -8,14 +8,37 @@ export function getSectionEntities() {
             'subdivisions',
             'orgs'
         ],
-        tests: ['questions', 'tests']
+        tests: ['questions', 'tests', 'test-assignments']
     }
 }
 
-export function getStatesAfterSave(states, entity) {
-    // Связанные кадровые данные могут измениться сразу в нескольких списках.
+export function getListPath(entity, state) {
+    if (!entity) {
+        return null
+    }
+    const query = new URLSearchParams(state.filters)
+    if (state.q) {
+        query.set('q', state.q)
+    }
+    return query.size ? entity + '?' + query : entity
+}
+
+function getAffectedByEntity(entity) {
     const { structure } = getSectionEntities()
-    const affected = structure.includes(entity) ? structure : [entity]
+    // До первого запуска в списке видны актуальные кадровые сведения.
+    if (entity === 'collaborators' || entity === 'accounts') {
+        return [...structure, 'test-assignments']
+    }
+
+    if (entity === 'tests') {
+        return [entity, 'test-assignments']
+    }
+
+    return structure.includes(entity) ? structure : [entity]
+}
+
+export function getStatesAfterSave(states, entity) {
+    const affected = getAffectedByEntity(entity)
     const next = { ...states }
     for (const id of affected) {
         const state = states[id]

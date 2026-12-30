@@ -1,4 +1,9 @@
 import { statusLabels } from '../../../Structure/helpers.js'
+import {
+    displayTime,
+    getSourceLabels,
+    getStatusLabels
+} from '../../../TestAssignments/AssignmentCard/helpers.js'
 import { getSavedThresholdByMode } from '../../../Tests/summary.js'
 import {
     formatTestPublication,
@@ -10,6 +15,14 @@ import {
 } from '../../../Questions/helpers.js'
 
 export function getRowStateByEntity(entity, row) {
+    if (entity === 'test-assignments') {
+        const labels = getStatusLabels()
+        const status = labels[row.status] ?? row.status
+        const description = row.test_name + ', версия ' + row.version +
+            ', ' + status
+        return { description }
+    }
+
     if (entity === 'questions') {
         const labels = getQuestionStatusLabels()
         return { description: labels[row.status] }
@@ -22,7 +35,41 @@ export function getRowStateByEntity(entity, row) {
     return {}
 }
 
+function getAssignmentValueByField(field, row) {
+    if (field === 'status') {
+        const labels = getStatusLabels()
+        return labels[row.status] ?? row.status
+    }
+
+    if (field === 'source_type') {
+        const labels = getSourceLabels()
+        return labels[row.source_type] ?? row.source_type
+    }
+
+    if (field === 'attempts_started') {
+        return row.attempts_started + ' из ' + row.attempts_limit
+    }
+
+    if (field === 'available_from') {
+        return displayTime(row.available_from, 'Сразу')
+    }
+
+    if (field === 'due_at') {
+        return displayTime(row.due_at, 'Не задан')
+    }
+
+    if (field === 'assigned_at') {
+        return displayTime(row.assigned_at)
+    }
+
+    return row[field] || '—'
+}
+
 export function getCellValue(entity, field, row) {
+    if (entity === 'test-assignments') {
+        return getAssignmentValueByField(field, row)
+    }
+
     const value = row[field]
     if (entity === 'tests' && field === 'passing_mode') {
         return getSavedThresholdByMode(row)

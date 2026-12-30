@@ -1,0 +1,9 @@
+.start {
+    color: #202b3b;
+}
+
+.selection {
+    padding: 16px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
