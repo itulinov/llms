@@ -1,0 +1,37 @@
+button.position {
+    color: #435b7e;
+    background: #f3f6fa;
+    min-width: 42px;
+    padding: 6px;
+    border: 1px solid #bdcce1;
+    font-variant-numeric: tabular-nums;
+}
+button.position[data-answered='true'] {
+    background: #d7f0e5;
+    color: #19583f;
+    border-color: #84b7a2;
+}
+button.position[data-answered='true']::after {
+    content: ' ✓';
+}
+button.position[data-expired='true'] {
+    background: #fff4e5;
+    color: #8a4007;
+    border-color: #dfab70;
+}
+button.position[data-expired='true']::before {
+    content: '◷ ';
+}
+button.position:disabled:not([aria-current]) {
+    border-style: dashed;
+    opacity: 0.8;
+}
+button.position[aria-current] {
+    color: white;
+    background: #295cb5;
+    border-color: #295cb5;
+    opacity: 1;
+}
+button.position:enabled:hover {
+    outline: 1px solid #295cb5;
+}

@@ -13,9 +13,13 @@ import styles from './Question.module.css'
 
 export default function Question({ player }) {
     const { state, draft, change, editorDisabled, remaining } = player
+    const title = React.useId()
+    if (!state) {
+        return null
+    }
+
     const { question, display } = state
     const instructions = state.section_instructions
-    const title = React.useId()
     const name = display.show_section_name ? state.section_name : ''
     const number = display.show_question_number
         ? 'Вопрос ' + state.question_number
@@ -29,7 +33,7 @@ export default function Question({ player }) {
     return (
         <section className={styles.question}>
             <div className={styles.summary}>
-                <Progress state={state} />
+                <Progress state={state} assignment={player.assignment} />
                 <Timing remaining={remaining} display={display} />
             </div>
             <div className={styles.panel}>

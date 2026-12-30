@@ -2,14 +2,14 @@ import React from "react"
 import Button from '../../../../Button'
 import { getNavigation } from '../../../preview'
 import { hasInput } from '../Question/helpers'
-import Position from './Position'
+import Positions from './Positions'
 import styles from './Navigation.module.css'
 
 export default function Navigation({ player }) {
     const { state, draft, move, disabled } = player
     const input = hasInput(draft)
-    const nav = getNavigation(state, input)
-    const { back, next, label, positions } = nav
+    const nav = getNavigation(state, input, player.assignment)
+    const { back, next, label } = nav
     const blocked = disabled || nav.blocked
     const hideSkip = !nav.canSkip
     const hideBack = !back
@@ -24,12 +24,7 @@ export default function Navigation({ player }) {
 
     return (
         <nav className={styles.nav} aria-label="Навигация по тесту">
-            <div className={styles.positions}>
-                {positions.map(row => (
-                    <Position key={row.number} row={row} move={move}
-                        disabled={disabled} />
-                ))}
-            </div>
+            <Positions nav={nav} player={player} />
             <div className={styles.buttons}>
                 <Button type="button" className={styles.secondary}
                     hidden={hideBack} disabled={blocked} onClick={previous}>

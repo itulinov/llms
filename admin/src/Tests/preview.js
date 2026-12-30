@@ -192,6 +192,14 @@ function missingAnswers(state, answer, last) {
     return missing + before - (answer ? 1 : 0)
 }
 
+function getFinishLabel(state, assignment) {
+    if (state.section_number !== state.sections_count) {
+        return 'Завершить раздел'
+    }
+
+    return assignment?.attempt_limit > 1 ? 'Завершить попытку' : 'Завершить тест'
+}
+
 export function getTransition(response, input, position, discard = false) {
     const { state } = response
     const actions = getPreviewActions()
@@ -208,7 +216,7 @@ export function getTransition(response, input, position, discard = false) {
         return { body }
     }
 
-    const finish = last ? 'Завершить тест' : 'Завершить раздел'
+    const finish = getFinishLabel(state, response.assignment)
     const confirm = position ? 'Перейти' : finish
     const title = position ? 'Перейти без отправки ответа?' : finish + '?'
     const warning = discard
@@ -227,7 +235,7 @@ function getModes() {
     return { free: 'free', sequential: 'sequential' }
 }
 
-export function getNavigation(state, input) {
+export function getNavigation(state, input, assignment) {
     const { navigation, position, section_answered: flags } = state
     const { allow_skip, allow_back, mode } = navigation
     const modes = getModes()
@@ -236,8 +244,7 @@ export function getNavigation(state, input) {
     const answered = save ? input : flags[position - 1]
     const canAdvance = answered || Boolean(state.time_expired)
     const canSkip = allow_skip && (save || !canAdvance)
-    const last = state.section_number === state.sections_count
-    const label = last ? 'Завершить тест' : 'Завершить раздел'
+    const label = getFinishLabel(state, assignment)
     const back = allow_back && position > 1 ? position - 1 : null
     const next = position < flags.length ? position + 1 : null
     const blocked = !allow_skip && !canAdvance
@@ -246,16 +253,19 @@ export function getNavigation(state, input) {
     })
     const limit = allow_skip || firstGap < 0 ? flags.length : firstGap + 1
     const canFinish = allow_skip || firstGap < 0
-    const positions = mode === modes.free ? flags.map((value, index) => {
+    const free = mode === modes.free
+    const showMap = navigation.show_question_map ?? free
+    const positions = free || showMap ? flags.map((value, index) => {
         const number = index + 1
         const current = number === position
         const forbidden = number < position && !allow_back || number > limit
-        const disabled = current || blocked || forbidden
+        const disabled = !free || current || blocked || forbidden
         const timedOut = expired[index]
         return { number, current, disabled, answered: value, timedOut }
     }) : []
     return {
-        back, next, blocked, canSkip, canAdvance, canFinish, label, positions
+        back, next, blocked, canSkip, canAdvance, canFinish, label,
+        positions, showMap
     }
 }
 

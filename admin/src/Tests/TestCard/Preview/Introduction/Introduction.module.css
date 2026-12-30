@@ -16,6 +16,15 @@
     border-left: 3px solid #7096cf;
     width: 100%;
 }
+.rules {
+    display: grid;
+    gap: 8px;
+    color: #435b7e;
+}
+.rules h3 {
+    color: #214587;
+    font-size: 16px;
+}
 .note {
     font-size: 14px;
     color: #536884;

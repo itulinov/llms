@@ -1,0 +1,14 @@
+.attempt {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+}
+.attempt h3 {
+    color: #214587;
+    font-size: 17px;
+}
+.attempt + .attempt {
+    border-top: 1px solid #d5deef;
+    padding-top: 16px;
+}

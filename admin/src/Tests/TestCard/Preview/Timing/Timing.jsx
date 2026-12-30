@@ -2,8 +2,17 @@ import React from "react"
 import { formatTime } from '../../../preview'
 import styles from './Timing.module.css'
 
-export default function Timing({ remaining, display }) {
-    if (!display.show_timer) {
+export default function Timing({ remaining, display, waiting }) {
+    if (waiting) {
+        const wait = formatTime(remaining.wait)
+        return (
+            <p className={styles.wait} role="timer">
+                До следующей попытки — {wait}
+            </p>
+        )
+    }
+
+    if (!display?.show_timer) {
         return null
     }
     const test = formatTime(remaining.test)

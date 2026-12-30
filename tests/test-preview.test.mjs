@@ -31,8 +31,12 @@ import {
     toggleOption
 } from '../admin/src/Tests/TestCard/Preview/Question/helpers.js'
 import {
+    getPreviewRules
+} from '../admin/src/Tests/TestCard/Preview/Introduction/helpers.js'
+import {
     getAnswerTextByType,
     getOutcomeByStatus,
+    getResultView,
     getReview,
     getScoreFields
 } from '../admin/src/Tests/TestCard/Preview/Result/helpers.js'
@@ -449,6 +453,36 @@ test('Свободное перемещение не обходит запрет
     assert.equal(last.back, 3)
 })
 
+test('Видимость карты и режим перехода независимы', () => {
+    const { state } = preview(savedTest())
+    const navigation = { mode: 'free', allow_back: false, allow_skip: false }
+    state.navigation = navigation
+    state.position = 2
+    state.section_answered = [true, false, false, false, false]
+    state.section_expired = [false, false, true, false, false]
+    const auto = getNavigation(state, true)
+    assert.ok(auto.showMap)
+    assert.deepEqual(auto.positions.map(row => row.disabled),
+        [true, true, false, false, true])
+    assert.ok(auto.positions[0].answered)
+    assert.ok(auto.positions[1].current)
+    assert.ok(auto.positions[2].timedOut)
+    navigation.show_question_map = false
+    const compact = getNavigation(state, true)
+    assert.ok(!compact.showMap)
+    assert.deepEqual(compact.positions, auto.positions)
+    const blocked = getNavigation(state, false)
+    assert.ok(blocked.positions.every(row => row.disabled))
+    navigation.mode = 'sequential'
+    assert.deepEqual(getNavigation(state, true).positions, [])
+    navigation.show_question_map = true
+    const indicator = getNavigation(state, true)
+    assert.ok(indicator.showMap && indicator.positions.length === 5)
+    assert.ok(indicator.positions.every(row => row.disabled))
+    assert.ok(indicator.canAdvance && !indicator.canFinish)
+    assert.equal(indicator.next, 3)
+})
+
 test('Подтверждение учитывает замену ответа и пропуски прошлых разделов', () => {
     const data = preview(savedTest())
     const { state, preview_id, state_version } = data
@@ -858,6 +892,93 @@ function assignmentSetup(t) {
     }
     return { ...context, waiting, ready, second, final }
 }
+
+test('Правила до запуска учитывают пороги, политику и выборку', t => {
+    const legacy = getPreviewRules(savedTest())
+    assert.equal(legacy.limit, 1)
+    assert.match(legacy.passing, /75 %/)
+    assert.match(legacy.passing, /раздел/)
+    assert.equal(legacy.repeat, '')
+    const { session } = assignmentSetup(t)
+    const { record } = session
+    const { data } = record
+    const best = getPreviewRules(record)
+    assert.equal(best.limit, 3)
+    assert.match(best.credit, /лучшая попытка/)
+    assert.match(best.repeat, /после успеха/)
+    assert.match(best.repeat, /01:00/)
+    assert.match(best.repeat, /заново/)
+    assert.match(best.deadline, /после этого срока/)
+    data.deadline_policy = 'hard'
+    assert.match(getPreviewRules(record).deadline, /автоматически/)
+    data.deadline_policy = 'require_full_time'
+    assert.match(getPreviewRules(record).deadline, /всю попытку/)
+    data.attempts.result_policy = 'last'
+    data.attempts.interval_seconds = 0
+    data.attempts.reselect_questions = false
+    data.passing_mode = 'points'
+    record.passing_percent = null
+    record.passing_points = 0
+    const last = getPreviewRules(record)
+    assert.match(last.passing, /0 баллов/)
+    assert.match(last.credit, /последняя попытка/)
+    assert.match(last.credit, /ухудшить/)
+    assert.match(last.repeat, /состав вопросов/i)
+    data.attempts.allow_after_pass = false
+    record.passing_points = null
+    data.passing_mode = 'none'
+    const required = getPreviewRules(record)
+    assert.match(required.passing, /раздел/)
+    assert.match(required.repeat, /После успеха/)
+    data.require_all_sections = false
+    const diagnostic = getPreviewRules(record)
+    assert.match(diagnostic.passing, /Диагностический/)
+    assert.doesNotMatch(diagnostic.repeat, /успеха/)
+    data.require_all_sections = true
+    record.sections[0].passing_percent = null
+    assert.match(getPreviewRules(record).passing, /Диагностический/)
+    record.sections[0].passing_points = 0
+    assert.doesNotMatch(getPreviewRules(record).passing, /Диагностический/)
+})
+
+test('Завершение попытки отличается от завершения назначения', t => {
+    const { previous } = assignmentSetup(t)
+    const { state, assignment } = previous
+    state.section_number = state.sections_count
+    const nav = getNavigation(state, false, assignment)
+    const transition = getTransition(previous, null, null)
+    assert.equal(nav.label, 'Завершить попытку')
+    assert.equal(transition.prompt.confirm, nav.label)
+    assert.equal(transition.body.action, 'finish')
+    assert.equal(getNavigation(state, false).label, 'Завершить тест')
+})
+
+test('Разбор относится к засчитанной попытке и доступен только в итоге', t => {
+    const { waiting, final, result } = assignmentSetup(t)
+    const interim = getResultView(waiting)
+    assert.equal(interim.title, 'Промежуточный результат')
+    assert.equal(interim.scores.length, 1)
+    assert.match(interim.scores[0].label, /последняя попытка — 1/)
+    assert.deepEqual(interim.sections, [])
+    const finished = getResultView(final)
+    assert.equal(finished.title, 'Итог назначения')
+    assert.equal(finished.scores.length, 2)
+    assert.equal(finished.scores[0].result, final.credited_result)
+    assert.equal(finished.scores[1].result, final.result)
+    assert.equal(finished.sections, final.credited_result.sections)
+    assert.equal(finished.diagnostic, '')
+    delete final.credited_result.is_passed
+    delete final.result.is_passed
+    assert.match(getResultView(final).diagnostic, /Диагностический тест/)
+    const hidden = getResultView({ ...result, assignment: final.assignment })
+    assert.deepEqual(hidden.scores, [])
+    assert.equal(hidden.diagnostic, '')
+    assert.deepEqual(hidden.sections, [])
+    result.result.sections = [{ name: 'Первый' }]
+    const legacy = getResultView(result)
+    assert.equal(legacy.sections, result.result.sections)
+    assert.equal(legacy.scores[0].result, result.result)
+})
 
 test('Действия назначения доступны только между попытками и не отправляют ответ',
     t => {

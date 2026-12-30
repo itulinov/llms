@@ -258,7 +258,10 @@ export function usePreview(session) {
 
     const busy = activeRequest !== null
     const disabled = busy || retry
-    const remaining = useTimer(response, refresh, disabled)
+    // Окончание интервала не отменяет подтверждение завершения или
+    // перезапуска. После отмены диалога заново сверяем истёкший срок.
+    const confirming = Boolean(prompt && assignment?.next_attempt_at)
+    const remaining = useTimer(response, refresh, disabled || confirming)
     // При фоновой сверке версии можно продолжать ввод до своего срока.
     const editorDisabled = retry || (busy && !activeRequest.reading)
     return {

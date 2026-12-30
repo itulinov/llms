@@ -1,0 +1,28 @@
+.actions {
+    width: 100%;
+    padding-top: 16px;
+    border-top: 1px solid #d5deef;
+}
+.buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 16px;
+}
+.buttons button {
+    max-width: 100%;
+    white-space: normal;
+}
+.buttons .secondary {
+    color: #29508c;
+    background: white;
+    border: 1px solid #b6c8e3;
+}
+.buttons .secondary:enabled:hover {
+    background: #edf3ff;
+}
+@media (max-width: 560px) {
+    .buttons button {
+        width: 100%;
+    }
+}

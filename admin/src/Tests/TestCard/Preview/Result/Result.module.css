@@ -7,3 +7,7 @@
     composes: panel from '../Preview.module.css';
     justify-items: start;
 }
+.details {
+    color: #435b7e;
+    font-weight: 600;
+}
