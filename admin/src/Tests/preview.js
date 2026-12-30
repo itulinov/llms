@@ -1,14 +1,71 @@
 import { structureApi } from '../structure-api.js'
 import { parseTestJSON } from './numbers.js'
-import { checkPreviewResult, checkPreviewStart } from './testResponse.js'
+import { checkPreviewOutcome, checkPreviewStart } from './testResponse.js'
 
 export function getPreviewActions() {
     return {
         attempt: 'attempt',
         move: 'move',
         finish: 'finish',
+        nextAttempt: 'next_attempt',
+        advanceWait: 'advance_wait',
+        finalize: 'finalize',
         state: 'state'
     }
+}
+
+export function getAssignmentRequest(response, action) {
+    const { assignment, result, preview_id, state_version } = response
+    const actions = getPreviewActions()
+    const allowed = action === actions.finalize ||
+        action === actions.nextAttempt && assignment?.can_start_next ||
+        action === actions.advanceWait && assignment?.next_attempt_at
+    if (!assignment || !result || assignment.is_final || !allowed) {
+        throw new Error('Действие с назначением недоступно.')
+    }
+    return { action, preview_id, state_version }
+}
+
+// Прокси может убрать Server-Timing или добавить собственные метрики.
+export function parsePreviewStart(text, headers) {
+    const data = parseTestJSON(text)
+    const timing = headers.get('Server-Timing') ?? ''
+    const metric = /(?:^|,)\s*preview;dur=(\d+)\s*(?:,|$)/.exec(timing)
+    const preparationMs = Number(metric?.[1])
+    if (!Number.isSafeInteger(preparationMs)) {
+        return data
+    }
+
+    return { ...data, preparationMs }
+}
+
+export function isSameAttempt(previous, response) {
+    const number = previous?.assignment?.attempt_number
+    return previous?.preview_id === response.preview_id &&
+        number === response.assignment?.attempt_number
+}
+
+function hasProgress(previous, data) {
+    const before = previous.assignment
+    const current = data.assignment
+    if (!before || !current) {
+        return !before && !current
+    }
+    const changed = data.state_version > previous.state_version
+    if (before.is_final) {
+        return current.is_final && !changed &&
+            current.attempt_number === before.attempt_number
+    }
+    if (current.attempt_number !== before.attempt_number) {
+        return changed && current.attempt_number > before.attempt_number
+    }
+    // Естественное окончание ожидания не меняет версию на сервере.
+    if (previous.result && data.state ||
+        before.can_start_next && current.next_attempt_at) {
+        return false
+    }
+    const samePhase = Boolean(previous.state) === Boolean(data.state)
+    return changed || samePhase && !current.is_final
 }
 
 // Проверяем состояние до замены локального ответа. После истечения времени
@@ -18,14 +75,15 @@ function checkResponse(data, previous, session) {
     const time = Date.parse(data?.server_time)
     if (data?.preview_id !== previous.preview_id ||
         !Number.isSafeInteger(version) || version < previous.state_version ||
-        !Number.isFinite(time)) {
+        typeof data.server_time !== 'string' || !Number.isFinite(time) ||
+        !hasProgress(previous, data)) {
         throw new Error('Получено неверное состояние предпросмотра.')
     }
     if ('state' in data) {
         checkPreviewStart(data, session.record, session.questions)
         return
     }
-    checkPreviewResult(data.result)
+    checkPreviewOutcome(data, session.record)
 }
 
 export async function readPreview(session, previous) {
@@ -39,27 +97,60 @@ export async function readPreview(session, previous) {
     return data
 }
 
-export async function submitPreview(session, previous, body) {
+function getAcceptedByAction(previous, body, data) {
+    const actions = getPreviewActions()
+    if (body.action === actions.nextAttempt) {
+        const next = previous.assignment.attempt_number + 1
+        return data.state && data.state.answered_count === 0 &&
+            data.assignment.attempt_number === next
+    }
+
+    if (!isSameAttempt(previous, data)) {
+        return false
+    }
+
+    if (body.action === actions.advanceWait) {
+        return data.assignment.can_start_next
+    }
+
+    if (body.action === actions.finalize) {
+        return data.assignment.is_final
+    }
+
+    if (body.action === actions.attempt) {
+        return data.state?.question.item_id === body.item_id &&
+            data.state.attempts_used === previous.state.attempts_used + 1
+    }
+
+    return body.action !== actions.finish || Boolean(data.result)
+}
+
+export async function submitPreview(session, previous, body, onRead) {
     const { path, signal } = session
     const actions = getPreviewActions()
+    const parse = body.action === actions.nextAttempt
+        ? parsePreviewStart
+        : parseTestJSON
     try {
-        const options = { parse: parseTestJSON }
+        const options = { parse }
         const data = await structureApi(path, 'POST', body, signal, options)
         signal.throwIfAborted()
         checkResponse(data, previous, session)
-        const accepted = body.action !== actions.attempt ||
-            data.state?.question.item_id === body.item_id &&
-            data.state.attempts_used === previous.state.attempts_used + 1
+        const accepted = getAcceptedByAction(previous, body, data)
         if (accepted && data.state_version > previous.state_version) {
             return data
         }
     } catch (problem) {
         signal.throwIfAborted()
-        if (problem.status < 500 && problem.status !== 409) {
+        // Интервал мог закончиться по пути запроса advance_wait к серверу.
+        const waiting = body.action === actions.advanceWait
+        const elapsed = problem.status === 400 && waiting
+        if (problem.status < 500 && problem.status !== 409 && !elapsed) {
             throw problem
         }
     }
     // После обрыва или конфликта сверяем состояние без повторной отправки.
+    onRead?.()
     return readPreview(session, previous)
 }
 
@@ -172,8 +263,7 @@ export function getNavigation(state, input) {
 // в разделе меняет state_version. Первым держим ближайший из остальных.
 export function getOtherDeadlines(previous, response) {
     const { state } = response
-    if (!previous?.state || !state ||
-        previous.preview_id !== response.preview_id ||
+    if (!previous?.state || !state || !isSameAttempt(previous, response) ||
         previous.state.section_number !== state.section_number) {
         return []
     }
@@ -193,11 +283,12 @@ export function getOtherDeadlines(previous, response) {
 // первой сверки берём самое раннее возможное начало, чтобы задержка
 // доставки start не продлила время ввода даже на часть лимита.
 export function getTimerOrigin(previous, response, sentAt, receivedAt) {
-    if (!response.state) {
+    if (!response.state && !response.assignment?.next_attempt_at) {
         return receivedAt
     }
 
-    if (!previous?.state) {
+    if (!isSameAttempt(previous, response) ||
+        !Number.isFinite(previous.timerOrigin)) {
         const prepared = sentAt + (response.preparationMs ?? 0)
         return Math.min(receivedAt, prepared)
     }
@@ -220,6 +311,10 @@ export function getRemaining(response, elapsed) {
         const difference = Date.parse(deadline) - now
         const seconds = Math.ceil(difference / 1000)
         return Math.max(0, seconds)
+    }
+    if (response.assignment?.next_attempt_at) {
+        const wait = remaining(response.assignment.next_attempt_at)
+        return { wait, expired: wait === 0 }
     }
     const test = remaining(response.test_deadline)
     const section = remaining(response.section_deadline)

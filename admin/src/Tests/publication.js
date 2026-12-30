@@ -1,6 +1,7 @@
 import { newAnswerId as newUUID } from '../Questions/answers.js'
 import { structureApi } from '../structure-api.js'
 import { parseTestJSON } from './numbers.js'
+import { parsePreviewStart } from './preview.js'
 import { getMissingNameError } from './TestCard/helpers.js'
 import { getPlacementField, getQuestionRevisions } from './structure.js'
 import {
@@ -239,19 +240,6 @@ export async function runRestore(params, signal) {
     }
 }
 
-// Прокси может убрать Server-Timing или добавить собственные метрики.
-function parsePreviewStart(text, headers) {
-    const data = JSON.parse(text)
-    const timing = headers.get('Server-Timing') ?? ''
-    const metric = /(?:^|,)\s*preview;dur=(\d+)\s*(?:,|$)/.exec(timing)
-    const preparationMs = Number(metric?.[1])
-    if (!Number.isSafeInteger(preparationMs)) {
-        return data
-    }
-
-    return { ...data, preparationMs }
-}
-
 function openPreview(params, record, revisions, signal) {
     const { questions } = params
     const path = 'tests/' + record.id + '/preview'
@@ -260,12 +248,18 @@ function openPreview(params, record, revisions, signal) {
         revision: record.revision,
         question_revisions: revisions
     }
+    let previousId
     // Время начинает идти только после чтения инструкции и нажатия «Начать».
     async function start() {
         const options = { parse: parsePreviewStart }
         const result = await structureApi(path, 'POST', body, signal, options)
         signal.throwIfAborted()
         checkPreviewStart(result, record, questions)
+        if (result.preview_id === previousId || result.state_version !== 1 ||
+            result.assignment && result.assignment.attempt_number !== 1) {
+            throw new Error('Не удалось начать новое назначение предпросмотра.')
+        }
+        previousId = result.preview_id
         return result
     }
 

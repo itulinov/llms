@@ -293,6 +293,44 @@ test('Для отсчёта берётся только время подгот�
     ])
 })
 
+test('Независимый запуск заново сверяет редакции и открывает новое назначение',
+    async t => {
+        const { saved, params, calls, replies, run, errors } = setup(t)
+        saved.data = mixedVersionDetails(publication(saved), true).settings
+        const first = preview(saved)
+        assert.equal(first.assignment.attempt_limit, 4)
+        const fresh = { ...first, preview_id: 'another' }
+        const reused = {
+            ...first.assignment, attempt_number: 2, attempts_remaining: 2
+        }
+        const started = []
+        params.onPreview = async ({ start, path, signal }) => {
+            const previous = await start()
+            await closePreview(previous, path, signal)
+            started.push(await start())
+        }
+        for (const response of [
+            first, { ...fresh, assignment: reused },
+            { ...fresh, state_version: 5 },
+            { ...fresh, assignment: undefined }, fresh
+        ]) {
+            const closed = new Response(null, { status: 204 })
+            replies.push(Response.json(first), closed, Response.json(response))
+            assert.equal(await run('preview'), response === fresh)
+            const [start, close, restart] = calls.splice(0)
+            assert.equal(start.body.action, 'start')
+            assert.equal(start.body.revision, saved.revision)
+            const revisions = start.body.question_revisions
+            assert.equal(revisions.length, saved.questions_count)
+            assert.deepEqual(close.body, {
+                action: 'close', preview_id: first.preview_id, state_version: 1
+            })
+            assert.deepEqual(restart.body, start.body)
+        }
+        assert.equal(errors.length, 4)
+        assert.deepEqual(started, [fresh])
+    })
+
 test('Перед запуском проверяются попытки и срок вопроса', async t => {
     const { saved, replies, run, errors, previews, calls } = setup(t)
     const start = preview(saved)

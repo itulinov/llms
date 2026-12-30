@@ -1202,9 +1202,12 @@ async function reviewModes(browser) {
         [true, true, true], [true, true, false], [true, false, true],
         [true, false, false], [false, false, false]
     ]) {
-        await go(context, begin, step(context, 1, 5, answers))
+        const initial = step(context, 1, 5, answers)
+        initial.preview_id = crypto.randomUUID()
+        await go(context, begin, initial)
         const result = playerResult(record, show, solutions, feedback)
-        await go(context, 'Завершить тест', { ...response(2), result })
+        const final = response(2, initial.preview_id)
+        await go(context, 'Завершить тест', { ...final, result })
         begin = 'Пройти ещё раз'
         await view.getByText('Тест завершён.').waitFor()
         const rows = view.getByRole('article')

@@ -17,7 +17,9 @@ export default function Preview({ session }) {
     const intro = !player.response && (
         <Introduction record={record} begin={begin} busy={busy} />
     )
-    const question = player.state && <Question player={player} />
+    const question = player.state && (
+        <Question key={player.attemptKey} player={player} />
+    )
     const result = player.result && (
         <Result result={player.result} begin={begin} busy={busy} />
     )

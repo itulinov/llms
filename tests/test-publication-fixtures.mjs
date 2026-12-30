@@ -98,7 +98,7 @@ export function publishedTest(record, version = 1) {
 
 export function preview(record) {
     const item = record.sections[0].items[0]
-    return {
+    const response = {
         preview_id: 'temporary-preview',
         state_version: 1,
         server_time: now,
@@ -125,6 +125,17 @@ export function preview(record) {
             }
         }
     }
+    if (record.data.schema_version === 2) {
+        const { limit } = record.data.attempts
+        response.assignment = {
+            attempt_number: 1, attempt_limit: limit,
+            attempts_remaining: limit - 1, can_start_next: false, is_final: false
+        }
+        const nav = record.data.navigation
+        const show_question_map = nav.show_question_map ?? nav.mode === 'free'
+        response.state.navigation = { ...nav, show_question_map }
+    }
+    return response
 }
 
 export function history(record, count = 3) {

@@ -532,6 +532,53 @@ function hasAttemptState(state) {
         (!answer_locked || answered || expired)
 }
 
+function hasAssignment(response, data) {
+    const { assignment, state, credited_result, server_time } = response
+    if (data.schema_version === 1) {
+        return assignment === undefined && credited_result === undefined
+    }
+    if (!assignment || !data.attempts) {
+        return false
+    }
+    const {
+        attempt_number,
+        attempt_limit,
+        attempts_remaining,
+        can_start_next,
+        next_attempt_at,
+        is_final,
+        ...extra
+    } = assignment
+    const remaining = attempt_limit - attempt_number
+    const fields = Object.keys(extra)
+    if (fields.length ||
+        !isTestInteger(attempt_number) || !isTestInteger(attempt_limit) ||
+        attempt_limit !== data.attempts.limit || remaining < 0 ||
+        attempts_remaining !== (is_final ? 0 : remaining) ||
+        !isFlag(can_start_next) || !isFlag(is_final)) {
+        return false
+    }
+    if (state) {
+        return !can_start_next && !is_final && next_attempt_at === undefined &&
+            credited_result === undefined
+    }
+    if (is_final) {
+        return !can_start_next && next_attempt_at === undefined
+    }
+    if (!remaining) {
+        return false
+    }
+    if (can_start_next) {
+        return next_attempt_at === undefined
+    }
+
+    const interval = data.attempts.interval_seconds
+    const delay = Date.parse(next_attempt_at) - Date.parse(server_time)
+    // Даты в Go могут отличаться на долю миллисекунды.
+    return isTimestamp(next_attempt_at) && interval > 0 &&
+        delay >= 0 && delay <= interval * 1000
+}
+
 export function checkPreviewStart(response, record, questions) {
     const state = response?.state
     const question = state?.question
@@ -541,7 +588,7 @@ export function checkPreviewStart(response, record, questions) {
     const newer = item && getNewerQuestion(item, questions)
     const type = newer?.type ?? item?.question_type
     const valid = isText(response?.preview_id) && response.preview_id.trim() &&
-        !('result' in response) &&
+        !('result' in response) && hasAssignment(response, record.data) &&
         isRevision(response.state_version) && isTimestamp(response.server_time) &&
         (response.test_deadline == null || isTimestamp(response.test_deadline)) &&
         (response.section_deadline == null ||
@@ -551,6 +598,8 @@ export function checkPreviewStart(response, record, questions) {
         (state.section_name === undefined || isText(state.section_name)) &&
         isText(state.section_instructions) &&
         hasDisplay(state.display) && hasNavigation(state.navigation, false) &&
+        (state.navigation.show_question_map === undefined ||
+            isFlag(state.navigation.show_question_map)) &&
         Array.isArray(flags) && flags.every(isFlag) &&
         isTestInteger(state.position) && state.position <= flags.length &&
         state.sections_count === record.sections.length &&
@@ -656,5 +705,74 @@ export function checkPreviewResult(result) {
             result.sections.every(hasSectionResult))
     if (!valid) {
         throw new Error('Не удалось прочитать результат предпросмотра.')
+    }
+}
+
+function hasVisibleFields(row, settings, extra) {
+    const allowed = new Set(['is_passed', ...extra])
+    if (settings.show_points) {
+        allowed.add('score')
+        allowed.add('max_score')
+    }
+    if (settings.show_percent) {
+        allowed.add('score_percent')
+    }
+    if (settings.show_grade) {
+        allowed.add('grade')
+    }
+    const keys = Object.keys(row)
+    return keys.every(key => allowed.has(key))
+}
+
+function hasVisibleSection(section, settings) {
+    if (!hasSectionResult(section) ||
+        !hasVisibleFields(section, settings, ['name', 'review'])) {
+        return false
+    }
+    if (!section.review) {
+        return true
+    }
+    if (!settings.show_correct_answers && !settings.show_feedback) {
+        return false
+    }
+    return section.review.every(row =>
+        (settings.show_correct_answers || row.answer === undefined) &&
+        (settings.show_feedback || row.feedback === undefined &&
+            row.explanation === undefined))
+}
+
+function hasCreditedResult(response, record) {
+    const { assignment, result, credited_result: credit } = response
+    const { results, attempts } = record.data
+    if (!results.show_result) {
+        const keys = Object.keys(result)
+        return keys.length === 1 && credit === undefined
+    }
+    const policies = getResultPolicies()
+    const latest = assignment.attempt_number
+    const number = credit?.attempt_number
+    if (!isTestInteger(number) || number > latest || !hasScore(credit) ||
+        attempts.result_policy === policies.last && number !== latest ||
+        !hasVisibleFields(result, results, ['completion_message']) ||
+        !hasVisibleFields(credit, results, ['attempt_number', 'sections'])) {
+        return false
+    }
+    const { sections } = credit
+    if (!assignment.is_final) {
+        return sections === undefined
+    }
+    const count = record.sections.length
+    return Array.isArray(sections) && sections.length === count &&
+        sections.every(section => hasVisibleSection(section, results))
+}
+
+export function checkPreviewOutcome(response, record) {
+    checkPreviewResult(response.result)
+    if (!hasAssignment(response, record.data) ||
+        response.test_deadline !== undefined ||
+        response.section_deadline !== undefined ||
+        response.question_deadline !== undefined ||
+        response.assignment && !hasCreditedResult(response, record)) {
+        throw new Error('Не удалось прочитать итог назначения предпросмотра.')
     }
 }

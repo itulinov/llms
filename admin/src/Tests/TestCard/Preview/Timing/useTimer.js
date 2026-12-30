@@ -2,14 +2,19 @@ import { useEffectEvent, useLayoutEffect, useState } from 'react'
 import { getRemaining } from '../../../preview.js'
 
 export function useTimer(response, refresh, disabled) {
-    const [remaining, setRemaining] = useState(() => getRemaining(response, 0))
+    const initial = () => response ? getRemaining(response, 0) : {}
+    const [remaining, setRemaining] = useState(initial)
     const expire = useEffectEvent(refresh)
 
     useLayoutEffect(() => {
+        if (!response) {
+            return
+        }
         const { otherDeadlines, ...current } = response
         const { test_deadline, section_deadline, question_deadline } = current
-        const question = response.state.time_expired ? null : question_deadline
-        const deadlines = [test_deadline, section_deadline, question]
+        const question = response.state?.time_expired ? null : question_deadline
+        const wait = response.assignment?.next_attempt_at
+        const deadlines = [test_deadline, section_deadline, question, wait]
         const active = deadlines.filter(Boolean)
         const start = Date.parse(response.server_time)
         const limits = active.map(end => Date.parse(end) - start)
@@ -24,12 +29,14 @@ export function useTimer(response, refresh, disabled) {
             document.removeEventListener('visibilitychange', tick)
         }
 
-        function tick() {
+        function tick(event) {
             clearTimeout(timer)
             const elapsed = performance.now() - response.timerOrigin
             const next = getRemaining(current, elapsed)
             setRemaining(next)
-            const refreshDue = next.expired || elapsed >= refreshAt
+            // Во сне устройства performance.now() мог не продвинуться.
+            const resumed = event && wait && !document.hidden
+            const refreshDue = next.expired || elapsed >= refreshAt || resumed
             if (refreshDue || (!limits.length && !other)) {
                 stop()
                 if (refreshDue && !disabled) {
@@ -38,7 +45,7 @@ export function useTimer(response, refresh, disabled) {
                 return
             }
 
-            // У трёх таймеров могут различаться доли секунды.
+            // У таймеров могут различаться доли секунды.
             const delays = limits.map(end => (end - elapsed) % 1000 || 1000)
             const nearest = Math.min(refreshAt - elapsed, ...delays)
             const delay = Math.ceil(nearest)
@@ -53,5 +60,5 @@ export function useTimer(response, refresh, disabled) {
         return stop
     }, [response, disabled])
 
-    return remaining
+    return response ? remaining : {}
 }
