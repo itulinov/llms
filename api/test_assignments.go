@@ -28,6 +28,31 @@ func registerTestAssignments(mux *http.ServeMux, auth *authService, store pgAssi
 	handle("POST "+testAssignmentsPath+"/bulk", store.createBulkAssignments)
 	handle("POST "+testAssignmentsPath, store.createAssignment)
 	handle("POST "+testAssignmentsPath+"/{id}/reassign", store.createAssignment)
+	handle("PUT "+testAssignmentsPath+"/{id}", store.changeSchedule)
+	handle("POST "+testAssignmentsPath+"/{id}/extend", store.changeSchedule)
+}
+
+func (s pgAssignmentStore) changeSchedule(w http.ResponseWriter, r *http.Request) {
+	id, problem := assignmentUUID("id", r.PathValue("id"))
+	if problem != nil {
+		writeAssignmentError(w, problem)
+		return
+	}
+	var input assignmentInput = &assignmentUpdateInput{}
+	if r.Method == http.MethodPost {
+		input = &assignmentExtendInput{}
+	}
+	key, problem := readAssignmentRequest(r, input)
+	if problem != nil {
+		writeAssignmentError(w, problem)
+		return
+	}
+	result, err := s.schedule(r.Context(), key, id, input)
+	if err != nil {
+		writeAssignmentError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, result)
 }
 
 func (s pgAssignmentStore) createAssignment(w http.ResponseWriter, r *http.Request) {

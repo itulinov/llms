@@ -141,6 +141,7 @@ func TestAssignmentErrorsHTTP(t *testing.T) {
 		{errAssignmentUnavailable, 409, "test_unavailable", ""},
 		{errAssignmentVersion, 409, "version_conflict", ""},
 		{invalidAssignmentPeriod("due_at", "Неверный срок"), 400, "invalid_period", ""},
+		{errAssignmentUpdate, 409, "update_unavailable", ""},
 		{errAssignmentExtension, 409, "extension_unavailable", ""},
 		{errAssignmentCancellation, 409, "cancellation_unavailable", ""},
 		{open.forSelf(), 409, "self_unavailable", ""},

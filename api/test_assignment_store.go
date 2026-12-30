@@ -97,6 +97,7 @@ func (s pgAssignmentStore) transact(ctx context.Context, key, targetID string, i
 		return nil, err
 	}
 	var result *assignmentOperationResult
+	var change assignmentChange
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		previous, err := op.previous(ctx, tx)
 		if err != nil || previous != nil {
@@ -108,8 +109,8 @@ func (s pgAssignmentStore) transact(ctx context.Context, key, targetID string, i
 				return err
 			}
 		}
-		change, err := apply(tx, op)
-		if err != nil {
+		change, err = apply(tx, op)
+		if err != nil || change.timeAdvanced {
 			return err
 		}
 		if !op.creates() && !strings.EqualFold(change.assignmentID, targetID) {
@@ -120,6 +121,10 @@ func (s pgAssignmentStore) transact(ctx context.Context, key, targetID string, i
 	})
 	if err != nil {
 		return nil, err
+	}
+	if change.timeAdvanced {
+		// Переход уже зафиксирован. Ключ отклонённой правки остаётся свободным.
+		return nil, errAssignmentChanged
 	}
 	return result, nil
 }

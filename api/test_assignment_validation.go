@@ -337,12 +337,12 @@ func (p assignmentPeriod) validate(snapshot *testSnapshot, now time.Time) *assig
 
 // После запуска продление должно увеличить именно фактический срок.
 // Период публикации по-прежнему отсчитывается от первого запуска.
-func (in assignmentExtendInput) effectiveDeadline(a *lockedAssignment, firstStart time.Time) (*time.Time, *assignmentError) {
-	if a.status != "in_progress" || firstStart.IsZero() || a.dueAt == nil || !in.DueAt.After(*a.dueAt) ||
+func (in assignmentExtendInput) effectiveDeadline(a *lockedAssignment) (*time.Time, *assignmentError) {
+	if a.status != "in_progress" || a.startedAt == nil || a.startedAt.IsZero() || a.dueAt == nil || !in.DueAt.After(*a.dueAt) ||
 		a.effectiveDueAt == nil || !a.now.Before(*a.effectiveDueAt) {
 		return nil, errAssignmentExtension
 	}
-	due, problem := a.snapshot.Test.assignmentDueAt(firstStart, &in.DueAt)
+	due, problem := a.snapshot.Test.assignmentDueAt(*a.startedAt, &in.DueAt)
 	if problem != nil || !due.After(*a.effectiveDueAt) {
 		return nil, errAssignmentExtension
 	}

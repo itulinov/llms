@@ -90,6 +90,7 @@ type assignmentAudit struct {
 }
 
 type assignmentChange struct {
+	timeAdvanced                bool // Сохранён только переход по таймеру, операция отклонена.
 	assignmentID                string
 	revision                    int64
 	createdCount, excludedCount int

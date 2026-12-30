@@ -49,7 +49,7 @@ func (a *lockedAssignment) firstDueAt() (*time.Time, error) {
 	if problem != nil {
 		return nil, problem
 	}
-	before, problem := storedAttemptStartBefore(due, test.Data.DeadlinePolicy, a.attemptLimit())
+	before, problem := a.startBefore(due)
 	if problem != nil {
 		return nil, problem
 	}

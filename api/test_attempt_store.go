@@ -60,6 +60,7 @@ type lockedAnswer struct {
 type lockedAssignment struct {
 	id, status, versionID, testID                string
 	revision                                     int64
+	startedAt                                    *time.Time
 	availableFrom, dueAt, effectiveDueAt         *time.Time
 	timeLimitSeconds                             *int
 	lastActivityAt, nextTimeoutAt, nextAttemptAt *time.Time
@@ -175,13 +176,13 @@ func (a *lockedAssignment) check(c assignmentCommand, advanced bool) error {
 
 const selectAssignment = `SELECT id::text, status, test_version_id::text, test_id::text, revision,
 		available_from, due_at, effective_due_at, time_limit_seconds, last_activity_at,
-		next_attempt_at, attempts_started, coalesce(credited_attempt_id::text,'')
+		next_attempt_at, attempts_started, coalesce(credited_attempt_id::text,''), started_at
 		FROM test_assignments `
 
 func (a *lockedAssignment) scan(row pgx.Row) error {
 	return row.Scan(&a.id, &a.status, &a.versionID, &a.testID, &a.revision,
 		&a.availableFrom, &a.dueAt, &a.effectiveDueAt, &a.timeLimitSeconds, &a.lastActivityAt,
-		&a.nextAttemptAt, &a.attemptsStarted, &a.creditedAttemptID)
+		&a.nextAttemptAt, &a.attemptsStarted, &a.creditedAttemptID, &a.startedAt)
 }
 
 func lockAssignment(ctx context.Context, tx pgx.Tx, owner, id string) (*lockedAssignment, error) {

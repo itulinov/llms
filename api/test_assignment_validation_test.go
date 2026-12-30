@@ -254,10 +254,10 @@ func TestAssignmentExtensionDeadline(t *testing.T) {
 	s := singleQuestionAssignment(t)
 	s.Test.CompletionPeriodDays = &days
 	in := assignmentExtendInput{Revision: 4, DueAt: later}
-	a := lockedAssignment{status: "in_progress", snapshot: s, now: first.Add(time.Minute), dueAt: &old, effectiveDueAt: &old}
+	a := lockedAssignment{status: "in_progress", snapshot: s, startedAt: &first, now: first.Add(time.Minute), dueAt: &old, effectiveDueAt: &old}
 	for _, version := range []int{1, 2} {
 		s.Test.Data.SchemaVersion = version
-		due, p := in.effectiveDeadline(&a, first)
+		due, p := in.effectiveDeadline(&a)
 		want := later
 		if version == 2 {
 			want = capAt
@@ -268,7 +268,7 @@ func TestAssignmentExtensionDeadline(t *testing.T) {
 	}
 	for _, status := range []string{"completed", "expired", "cancelled"} {
 		a.status = status
-		if _, p := in.effectiveDeadline(&a, first); p != errAssignmentExtension {
+		if _, p := in.effectiveDeadline(&a); p != errAssignmentExtension {
 			t.Errorf("разрешено продление из %s", status)
 		}
 	}
@@ -280,7 +280,7 @@ func TestAssignmentExtensionDeadline(t *testing.T) {
 	} {
 		a.now, a.dueAt, a.effectiveDueAt = tc.now, &tc.current, &tc.current
 		in.DueAt = tc.requested
-		if _, p := in.effectiveDeadline(&a, first); p != errAssignmentExtension {
+		if _, p := in.effectiveDeadline(&a); p != errAssignmentExtension {
 			t.Errorf("принято недопустимое продление %+v", tc)
 		}
 	}

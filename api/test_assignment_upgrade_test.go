@@ -61,6 +61,7 @@ func testAssignmentUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	p := prepareAssignmentUpgrade(t, ctx, pool)
 	checkAssignmentMigration(t, ctx, pool)
 	p.checkState(t)
+	t.Run("LegacySchedule", func(t *testing.T) { testLegacySchedule(t, ctx, pool) })
 }
 
 func checkAssignmentMigration(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {

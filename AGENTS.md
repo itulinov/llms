@@ -25,7 +25,8 @@ Corporate LMS — разрабатываемая корпоративная си
 сохраняют и восстанавливают попытки, ответы и результаты по существующему
 назначению. Миграция 014 добавляет журнал операций, связи повторных назначений
 и исторические сроки попыток. Административный API поддерживает выбор теста,
-индивидуальное, повторное и массовое назначение. Интерфейсы назначений и результатов,
+индивидуальное, повторное и массовое назначение, изменение доступности до
+запуска и продление сроков. Интерфейсы назначений и результатов,
 прохождение в Portal и импорт WebSoft HCM ещё не реализованы.
 
 ## Структура
@@ -80,6 +81,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_assignment_recipients.go`, `api/test_assignment_recipients_test.go` | Внутренняя выборка по пяти кадровым критериям, решения по кандидатам и проверки `TestPostgresSessions/TestAssignments/Recipients` |
 | `api/test_assignment_bulk.go` | Расчёт состава и редакции, блокировки кандидатов и пакетная запись назначений |
 | `api/test_assignment_bulk_test.go`, `api/test_assignment_bulk_integration_test.go` | Проверки страниц, счётчиков, конфликтов, повтора и отката в `TestPostgresSessions/TestAssignments/Bulk` |
+| `api/test_assignment_schedule.go`, `api/test_assignment_schedule_test.go` | Изменение доступности и продление, проверки таймеров в `TestAssignments/Schedule` и перенесённых попыток в `TestAssignments/Upgrade014/LegacySchedule` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
@@ -577,8 +579,15 @@ touch-команда доступна после выбора. Hover/active/focu
 При `test_assignment_preview_changed` повтори расчёт и запроси новое подтверждение.
 При потере ответа повтори исходный запрос с тем же ключом.
 
-При продлении меняй `effective_due_at` назначения и активной попытки вместе.
-Закрытые попытки сохраняют прежние сроки.
+Внутри `pgAssignmentStore.transact` вызывай `pgAttemptStore.prepareAdminChange`
+до проверки `revision`. Метод блокирует назначение, активную попытку и вопросы,
+читает серверное время и сохраняет переходы по таймерам без вызова `resume`.
+При переходе верни `assignmentChange{timeAdvanced: true}`. Сервер зафиксирует
+переход и вернёт конфликт без записи административной операции. При продлении
+меняй `effective_due_at` и `expires_at` назначения и активной попытки вместе.
+Закрытые попытки сохраняют прежние сроки. Между попытками пересчитай
+`next_timeout_at` через `lockedAssignment.startBefore`, сохраняя `next_attempt_at`.
+
 Административные API вопросов, конструктора и публикаций описаны в этапах 11–15.
 См. [контракт хранения и примеры запросов](README.md#тестирование).
 

@@ -245,6 +245,10 @@ var (
 		Code: "test_assignment_version_conflict", Field: "expected_published_version",
 		Message: "Публикация изменилась. Проверьте выбор версии",
 	}
+	errAssignmentUpdate = &assignmentError{
+		Code: "test_assignment_update_unavailable", Field: "id",
+		Message: "Изменить доступность можно только до первого запуска открытого назначения",
+	}
 	errAssignmentExtension = &assignmentError{
 		Code: "test_assignment_extension_unavailable", Field: "due_at",
 		Message: "Срок уже истёк или новая дата не увеличивает время на прохождение",

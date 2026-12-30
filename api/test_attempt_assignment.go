@@ -20,6 +20,10 @@ func storedAttemptStartBefore(due *time.Time, policy string, limit *int) (time.T
 	return attemptInstant(before.Add(time.Microsecond - time.Nanosecond)), nil
 }
 
+func (a *lockedAssignment) startBefore(due *time.Time) (time.Time, *testError) {
+	return storedAttemptStartBefore(due, a.snapshot.Test.Data.DeadlinePolicy, a.attemptLimit())
+}
+
 // До приёма команды обрабатываем и таймеры активной попытки, и закрытие
 // окна повторного запуска. Окончание интервала само по себе записи не требует.
 func (a *lockedAssignment) advance() bool {
@@ -49,7 +53,7 @@ func (a *lockedAssignment) loadSeries(ctx context.Context, tx pgx.Tx) error {
 	if s.final {
 		return nil
 	}
-	before, problem := storedAttemptStartBefore(s.dueAt, a.snapshot.Test.Data.DeadlinePolicy, a.attemptLimit())
+	before, problem := a.startBefore(s.dueAt)
 	if problem != nil {
 		return problem
 	}
