@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -675,29 +676,7 @@ func blockedRequests[T any](t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	for _, request := range requests {
 		go func() { done <- request(ctx) }()
 	}
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		var n int
-		err := tx.QueryRow(ctx, `WITH waiting AS (
-				SELECT pid, pg_blocking_pids(pid) AS blockers FROM pg_locks WHERE NOT granted
-			)
-			SELECT count(DISTINCT pid) FROM waiting WHERE pg_backend_pid() = ANY(blockers)
-				OR blockers && ARRAY(SELECT pid FROM waiting WHERE pg_backend_pid() = ANY(blockers))`).Scan(&n)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n == len(requests) {
-			break
-		}
-		select {
-		case w := <-done:
-			t.Fatalf("Запрос завершился до освобождения блокировки: %+v", w)
-		case <-ctx.Done():
-			t.Fatalf("блокировку ожидают %d из %d запросов: %v", n, len(requests), ctx.Err())
-		case <-ticker.C:
-		}
-	}
+	waitForBlockedRequests(t, ctx, tx, done, len(requests))
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -710,6 +689,33 @@ func blockedRequests[T any](t *testing.T, ctx context.Context, pool *pgxpool.Poo
 		}
 	}
 	return results
+}
+
+func waitForBlockedRequests[T any](t *testing.T, ctx context.Context, tx pgx.Tx, done <-chan T, count int) {
+	t.Helper()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var n int
+		err := tx.QueryRow(ctx, `WITH waiting AS (
+				SELECT pid, pg_blocking_pids(pid) AS blockers FROM pg_locks WHERE NOT granted
+			)
+			SELECT count(DISTINCT pid) FROM waiting WHERE pg_backend_pid() = ANY(blockers)
+				OR blockers && ARRAY(SELECT pid FROM waiting WHERE pg_backend_pid() = ANY(blockers))`).Scan(&n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == count {
+			break
+		}
+		select {
+		case w := <-done:
+			t.Fatalf("Запрос завершился до освобождения блокировки: %+v", w)
+		case <-ctx.Done():
+			t.Fatalf("блокировку ожидают %d из %d запросов: %v", n, count, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func testQuestionEditors(t *testing.T, ctx context.Context, pool *pgxpool.Pool, author, editor questionAdmin) {

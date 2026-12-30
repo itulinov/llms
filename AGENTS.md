@@ -78,6 +78,7 @@ API Portal поддерживает поиск открытых тестов и 
 | `api/test_assignment_data.go`, `api/test_assignment_validation.go` | Контракты управления назначениями, разбор запросов, проверка публикации, получателя и сроков |
 | `api/test_assignment_operation.go`, `api/test_assignment_store.go` | Отпечаток запроса, ключи получателей, транзакционная запись и повтор подтверждения из журнала операций |
 | `api/test_assignment_operation_test.go` | Проверки нормализации, разделения авторов, повторов, конкурентной записи и отката в `TestPostgresSessions/TestAssignments` |
+| `api/test_assignment_concurrency_test.go`, `api/test_assignment_rollback_test.go` | Конкуренция назначений с кадровыми правками, публикацией, прохождением и обработчиком сроков, откат и повтор после потери ответа в `TestAssignments/Concurrency`, `Locks` и `Rollback` |
 | `api/test_assignments.go`, `api/test_assignment_create.go` | Административные маршруты назначения, выбор теста, проверка истории и запись индивидуального или повторного назначения |
 | `api/test_assignment_create_test.go` | Проверки доступа и веб-запросов, конкуренции, старых назначений и сохранности результатов в `TestPostgresSessions/TestAssignments/Create` |
 | `api/test_assignment_self.go`, `api/test_assignment_self_test.go` | Поиск и самостоятельное назначение в Portal, проверки сессии, публикаций и конкуренции с Admin в `TestPostgresSessions/TestAssignments/Self` |

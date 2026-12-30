@@ -86,29 +86,29 @@ func selfPage(t *testing.T, ctx context.Context, client questionAdmin, query str
 	checkBuilderJSON(t, testPage[assignmentSelfOption]{Items: want, Total: total}, w.Body.String())
 }
 
+func (f recipientFixture) portalEmployee(t *testing.T, login string) (questionAdmin, string) {
+	t.Helper()
+	portal := portalStore{f.pool}
+	id := f.insert(t, "INSERT INTO collaborators(lastname,login) VALUES ('Сотрудник',$1)", login)
+	f.exec(t, "INSERT INTO portal_credentials(collaborator_id,password_hash) VALUES ($1,'unused')", id)
+	token := make([]byte, 32)
+	if _, err := rand.Read(token); err != nil {
+		t.Fatal(err)
+	}
+	verified := context.WithValue(f.ctx, verifiedHashKey{}, "unused")
+	if err := portal.create(context.WithValue(verified, verifiedLoginKey{}, login), id, token, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	return questionAdmin{selfHandler(portal, f.pool), login, &http.Cookie{
+		Name: "lms_portal_session", Value: base64.RawURLEncoding.EncodeToString(token),
+	}}, id
+}
+
 func testPostgresAssignmentSelf(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	f := recipientFixture{ctx: ctx, pool: pool}
 	store := pgTestStore{pool}
 	author, admin := versionAdmins(t, ctx, store)
 	admin.handler = assignmentHandler(pool, pgAuthStore{pool})
-	portal := portalStore{pool}
-	handler := selfHandler(portal, pool)
-	employee := func(t *testing.T, login string) (questionAdmin, string) {
-		t.Helper()
-		id := f.insert(t, "INSERT INTO collaborators(lastname,login) VALUES ('Сотрудник',$1)", login)
-		f.exec(t, "INSERT INTO portal_credentials(collaborator_id,password_hash) VALUES ($1,'unused')", id)
-		token := make([]byte, 32)
-		if _, err := rand.Read(token); err != nil {
-			t.Fatal(err)
-		}
-		verified := context.WithValue(ctx, verifiedHashKey{}, "unused")
-		if err := portal.create(context.WithValue(verified, verifiedLoginKey{}, login), id, token, time.Hour); err != nil {
-			t.Fatal(err)
-		}
-		return questionAdmin{handler, login, &http.Cookie{
-			Name: "lms_portal_session", Value: base64.RawURLEncoding.EncodeToString(token),
-		}}, id
-	}
 	publish := func(t *testing.T, name, mode string) testPublication {
 		t.Helper()
 		card, _ := singleSnapshotTest(t, ctx, store, author)
@@ -118,7 +118,7 @@ func testPostgresAssignmentSelf(t *testing.T, ctx context.Context, pool *pgxpool
 		saved := putBuilderCard(t, ctx, author, *card)
 		return publishForRestore(t, ctx, author, &saved, saved.ID)
 	}
-	client, person := employee(t, "portal.first")
+	client, person := f.portalEmployee(t, "portal.first")
 
 	t.Run("Options", func(t *testing.T) {
 		first := publish(t, "Public A%_", "open")
@@ -171,7 +171,7 @@ func testPostgresAssignmentSelf(t *testing.T, ctx context.Context, pool *pgxpool
 
 	t.Run("Replay", func(t *testing.T) {
 		v := publish(t, "Personal", "open")
-		other, otherID := employee(t, "portal.second")
+		other, otherID := f.portalEmployee(t, "portal.second")
 		path := "/portal/tests/" + v.TestID + "/self-assign"
 		forged := map[string]any{"expected_published_version": 1, "collaborator_id": otherID}
 		w := client.requestWithKey(ctx, "POST", path, builderJSON(t, forged), v.ID)
@@ -277,7 +277,7 @@ func testPostgresAssignmentSelf(t *testing.T, ctx context.Context, pool *pgxpool
 
 	t.Run("Session", func(t *testing.T) {
 		v := publish(t, "Session", "open")
-		user, id := employee(t, "portal.blocked")
+		user, id := f.portalEmployee(t, "portal.blocked")
 		post := selfPost(t, user, v.TestID, v.ID, 1)
 		for _, stmt := range []string{
 			"UPDATE portal_credentials SET is_active=false WHERE collaborator_id=$1",

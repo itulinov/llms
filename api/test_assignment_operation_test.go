@@ -103,8 +103,8 @@ func TestAssignmentOperationScope(t *testing.T) {
 	}
 }
 
-// Достаточно минимальной публикации: в этих проверках вместо бизнес-логики
-// выполняем запись назначения внутри переданной транзакции.
+// Для проверки журнала достаточно минимальной публикации. Конкурентные
+// сценарии в тех же группах используют полноценные снимки и HTTP-маршруты.
 func testPostgresAssignmentOperations(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	if _, err := pool.Exec(ctx, `INSERT INTO accounts(id,login,password_hash,role) VALUES
 		($1,'author','test','admin'),($2,'editor','test','admin')`, answerID1, answerID2); err != nil {
@@ -114,16 +114,18 @@ func testPostgresAssignmentOperations(t *testing.T, ctx context.Context, pool *p
 		($1,'Первый','employee'),($2,'Второй',NULL),($3,'Третий',NULL)`, answerID1, answerID2, answerID3); err != nil {
 		t.Fatal(err)
 	}
+	races := newAssignmentRaces(t, ctx, pool)
 	ctx = context.WithValue(ctx, userKey{}, user{ID: answerID1, Login: "author", Role: "admin"})
 	for _, tc := range []struct {
-		name string
-		run  func(*testing.T, context.Context, operationFixture)
+		name      string
+		run       func(*testing.T, context.Context, operationFixture)
+		scenarios func(*testing.T)
 	}{
-		{"Operations", testOperationReplay},
-		{"Actors", testOperationActors},
-		{"Concurrency", testOperationConcurrency},
-		{"Rollback", testOperationRollback},
-		{"Locks", testOperationBulkReplay},
+		{"Operations", testOperationReplay, nil},
+		{"Actors", testOperationActors, nil},
+		{"Concurrency", testOperationConcurrency, races.concurrency},
+		{"Rollback", testOperationRollback, races.rollback},
+		{"Locks", testOperationBulkReplay, races.locks},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := operationFixture{pgAssignmentStore: pgAssignmentStore{pool}, key: creationID("key", t.Name(), "1").String()}
@@ -136,6 +138,9 @@ func testPostgresAssignmentOperations(t *testing.T, ctx context.Context, pool *p
 				t.Fatal(err)
 			}
 			tc.run(t, ctx, f)
+			if tc.scenarios != nil {
+				tc.scenarios(t)
+			}
 		})
 	}
 }
