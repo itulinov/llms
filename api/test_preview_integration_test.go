@@ -85,6 +85,54 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		}
 	})
 
+	t.Run("Assignment", func(t *testing.T) {
+		card, q := singleSnapshotTest(t, ctx, store, author)
+		card.Data.SchemaVersion, card.Data.PassingMode = 2, "percent"
+		card.Data.Attempts = &testAttempts{Limit: 2, ResultPolicy: "best", ReselectQuestions: true}
+		saved := putBuilderCard(t, ctx, author, *card)
+		post := requests(saved.ID)
+		first := read(t, start(t, &saved))
+		done := read(t, post(author, previewSubmit(first, "finish", `{"text":"Ошибка"}`)))
+		session := sessions.entries[first.PreviewID]
+		if session.phase(now) != previewReady || session.assignment.started != 1 {
+			t.Fatal("после ошибки должна быть доступна вторая попытка")
+		}
+
+		// Меняем и эталон, и стоимость, и правила прохождения между попытками.
+		q.Content, q.DefaultPoints = ptr("Другой вопрос"), "2.0000"
+		q.Data = validationInput(questionGapFill, textElement(answerID1, "Другой ответ"), "").Data
+		editor.save(t, ctx, q)
+		current := getBuilderCard(t, ctx, editor, saved.ID)
+		current.Data.Attempts.Limit = 1
+		current.Name = "Другие правила"
+		current = putBuilderCard(t, ctx, editor, current)
+		before := previewDatabaseState(t, ctx, pool)
+		independent := read(t, start(t, &current))
+		if independent.PreviewID == first.PreviewID || independent.State.Question.Content != *q.Content ||
+			independent.State.Name != current.Name || independent.StateVersion != 1 {
+			t.Fatal("новое назначение не использовало свежую редакцию")
+		}
+		in := previewRequest{action: "next_attempt", id: first.PreviewID, version: done.StateVersion}
+		if _, err := sessions.apply(session.owner, in); err != nil {
+			t.Fatal(err)
+		}
+		second := read(t, post(author, previewState(first.PreviewID)))
+		if !reflect.DeepEqual(second.State, first.State) || second.StateVersion != done.StateVersion+1 {
+			t.Fatal("повторное прохождение не сохранило исходный снимок")
+		}
+		done = read(t, post(author, previewSubmit(second, "finish", `{"text":"  Эталон  с пробелами "}`)))
+		if done.Result.Score != "9.8765" || !*done.Result.IsPassed || session.assignment.credited.number != 2 {
+			t.Fatal("изменение банка затронуло проверку или выбор результата")
+		}
+		if got := read(t, post(author, previewState(independent.PreviewID))); !reflect.DeepEqual(got, independent) {
+			t.Fatal("повторная попытка изменила независимое назначение")
+		}
+		done = read(t, post(author, previewSubmit(independent, "finish", `{"text":"Другой ответ"}`)))
+		if done.Result.Score != "2.0000" || before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("неверная стоимость нового варианта или запись в PostgreSQL при предпросмотре")
+		}
+	})
+
 	t.Run("ReadOnly", func(t *testing.T) {
 		current, _ := singleSnapshotTest(t, ctx, store, author)
 		post := requests(current.ID)

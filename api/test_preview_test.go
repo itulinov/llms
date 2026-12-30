@@ -1019,7 +1019,11 @@ func TestPreviewRequiredTextAnswers(t *testing.T) {
 }
 
 func (f *previewFixture) concurrentRequests(command string, workers int) []*httptest.ResponseRecorder {
-	replies := make([]*httptest.ResponseRecorder, workers)
+	return concurrentPreviewCalls(workers, func() *httptest.ResponseRecorder { return f.post(command) })
+}
+
+func concurrentPreviewCalls[T any](workers int, call func() T) []T {
+	replies := make([]T, workers)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(workers)
@@ -1027,7 +1031,7 @@ func (f *previewFixture) concurrentRequests(command string, workers int) []*http
 		go func() {
 			defer wg.Done()
 			<-start
-			replies[i] = f.post(command)
+			replies[i] = call()
 		}()
 	}
 	close(start)

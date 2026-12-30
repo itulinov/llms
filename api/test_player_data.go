@@ -195,8 +195,7 @@ func scoreForPlayer(score testScore, settings testResults) playerScore {
 	return out
 }
 
-func resultForPlayer(v *testVariant, answers testAnswers, result testResult) playerResult {
-	data := &v.snapshot.Test.Data
+func resultSummaryForPlayer(data *snapshotTestData, score testScore) playerResult {
 	out := playerResult{CompletionMessage: data.CompletionMessage}
 	settings := data.Results
 	if !settings.ShowResult {
@@ -205,9 +204,19 @@ func resultForPlayer(v *testVariant, answers testAnswers, result testResult) pla
 		}
 		return out
 	}
-	out.playerScore = scoreForPlayer(result.testScore, settings)
+	out.playerScore = scoreForPlayer(score, settings)
 	if settings.ShowGrade {
-		out.Grade = result.grade
+		out.Grade = score.grade
+	}
+	return out
+}
+
+func resultForPlayer(v *testVariant, answers testAnswers, result testResult) playerResult {
+	data := &v.snapshot.Test.Data
+	out := resultSummaryForPlayer(data, result.testScore)
+	settings := data.Results
+	if !settings.ShowResult {
+		return out
 	}
 	out.Sections = make([]playerSectionResult, len(result.sections))
 	for i, score := range result.sections {

@@ -217,7 +217,7 @@ func TestResultConditionPoints(t *testing.T) {
 
 func TestResultAttemptPoints(t *testing.T) {
 	v := resultVariant(t, newAttemptFixture(t, 3).snapshot)
-	p := previewSession{variant: v, answers: make(testAnswers)}
+	p := previewAttempt{variant: v, answers: make(testAnswers)}
 	choice, number := &v.sections[0].items[0], &v.sections[1].items[0]
 	// Проверяем результат в том числе между попытками, когда тест
 	// может завершиться по времени или по инициативе пользователя.
