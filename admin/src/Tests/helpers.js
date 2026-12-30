@@ -47,7 +47,7 @@ export function getResultPolicies() {
     return { best: 'best', last: 'last' }
 }
 
-function defaultAttempts() {
+export function defaultAttempts() {
     const policies = getResultPolicies()
     return {
         limit: 1,

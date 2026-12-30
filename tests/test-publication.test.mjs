@@ -42,6 +42,7 @@ import {
 } from '../admin/src/Tests/TestCard/Publications/VersionDetails/helpers.js'
 import {
     history,
+    mixedVersionDetails,
     preview,
     publication,
     publishedTest,
@@ -371,12 +372,26 @@ test('После PUT подтверждение и запрос использу
     const { params, saved, prompts, calls, replies, run } = setup(t)
     params.dirty = true
     params.card.name = 'Новый заголовок'
+    params.card.data.attempts.limit = '4'
+    params.card.data.attempts.result_policy = 'last'
+    params.card.sections[0].items[0].max_answer_attempts = '3'
     const updated = { ...saved, name: params.card.name, revision: 12 }
+    const attempts = {
+        limit: 4, result_policy: 'last', allow_after_pass: false,
+        interval_seconds: 0, reselect_questions: true
+    }
+    updated.data = {
+        ...saved.data, schema_version: 2, passing_mode: 'percent', attempts
+    }
+    updated.sections = structuredClone(saved.sections)
+    updated.sections[0].items[0].max_answer_attempts = 3
     const record = publishedTest(updated)
     record.has_unpublished_changes = true
     const next = publication(record, 2)
     replies.push(Response.json(record), Response.json(next), new TypeError())
     assert.equal(await run('publish'), true)
+    assert.deepEqual(calls[0].body.data.attempts, attempts)
+    assert.equal(calls[0].body.sections[0].items[0].max_answer_attempts, 3)
     assert.equal(calls[0].body.revision, 6)
     assert.equal(calls[1].body.revision, 12)
     assert.equal(calls[1].body.expected_published_version, 1)
@@ -663,19 +678,26 @@ test('Исторические настройки, навигация и точ�
     const settings = Object.fromEntries(getSettingsFields(record))
     assert.match(settings['Состав результата'], /обратная связь/)
     assert.match(settings['Политика времени'], /только таймер/)
+    assert.equal(settings['Попыток прохождения'], 1)
+    assert.equal(settings['Засчитываемый результат'], 'Лучшая попытка')
+    assert.equal(settings['Карта вопросов'], 'Автоматически по режиму навигации')
     const [main, practice] = record.sections
     const parent = record.settings.navigation
     const first = Object.fromEntries(getSectionFields(main, parent))
     assert.equal(first['Проходной балл'], '60,01 %')
+    assert.equal(first['Карта вопросов'], 'Скрыта (автоматически)')
     assert.match(first['Навигация'], /Возврат запрещён/)
     const second = Object.fromEntries(getSectionFields(practice, parent))
     assert.match(second['Навигация'], /Возврат разрешён/)
     assert.match(second['Выбор вопросов'], /Случайная выборка — 1/)
+    assert.equal(second['Проходной балл'], 'Без проходного балла')
+    assert.equal(second['Карта вопросов'], 'Видна (автоматически)')
     const points = Object.fromEntries(getQuestionFields(practice.items[0]))
     assert.equal(points['Баллы'], '2,5001')
     assert.equal(points['Источник баллов'], 'Тест')
     const regular = Object.fromEntries(getQuestionFields(main.items[0]))
     assert.equal(regular['Источник баллов'], 'Банк вопросов')
+    assert.equal(regular['Попыток ответа'], 1)
     assert.equal(saved.sections[0].items[0].question_title, 'Сложение')
     record.settings.grading_scale.enabled = false
     const updated = Object.fromEntries(getVersionFields(record))
@@ -683,6 +705,112 @@ test('Исторические настройки, навигация и точ�
     for (const policy of ['hard', 'require_full_time']) {
         record.settings.deadline_policy = policy
         assert.notDeepEqual(getSettingsFields(record), getSettingsFields(past))
+    }
+})
+
+test('Смешанный снимок 2/2 сохраняет лимиты обоих типов вопросов', async t => {
+    const { saved, requests, replies } = setup(t)
+    const [row] = history(saved)
+    const past = mixedVersionDetails(row)
+    replies.push(Response.json(past))
+    const record = await readVersion(row, requests.signal)
+    const [main, practice] = record.sections
+    const [first] = main.items
+    const [numeric] = practice.items
+    const regular = Object.fromEntries(getQuestionFields(first))
+    assert.equal(regular['Попыток ответа'], 1)
+    const fields = Object.fromEntries(getQuestionFields(numeric))
+    assert.equal(fields['Попыток ответа'], 7)
+    assert.equal(fields['Источник лимита'], 'Банк вопросов')
+    const rules = Object.fromEntries(getSettingsFields(record))
+    assert.equal(rules['Попыток прохождения'], 1)
+    assert.equal(rules['Улучшение результата'], 'Нет')
+    assert.equal(rules['Интервал между попытками'], '0 с')
+})
+
+test('Снимок 3/3 показывает сохранённые правила и точные пороги', async t => {
+    const { saved, requests, calls, replies } = setup(t)
+    const [row] = history(saved)
+    const past = mixedVersionDetails(row, true)
+    past.passing_points = JSON.rawJSON('99999999999999.9999')
+    past.sections[1].passing_points = JSON.rawJSON('90071992547409.1234')
+    replies.push(Response.json(past))
+    const record = await readVersion(row, requests.signal)
+    assert.equal(calls.length, 1)
+    const fields = Object.fromEntries(getVersionFields(record))
+    assert.equal(fields['Проходной балл'], '99999999999999,9999 балла')
+    const rules = Object.fromEntries(getSettingsFields(record))
+    assert.equal(rules['Попыток прохождения'], 4)
+    assert.equal(rules['Улучшение результата'], 'Да')
+    assert.equal(rules['Интервал между попытками'], '90 с')
+    assert.equal(rules['Засчитываемый результат'], 'Последняя попытка')
+    assert.equal(rules['Повторная выборка вопросов'], 'Нет')
+    assert.equal(rules['Карта вопросов'], 'Видна')
+    const [main, practice] = record.sections
+    const parent = record.settings.navigation
+    const first = Object.fromEntries(getSectionFields(main, parent))
+    assert.equal(first['Карта вопросов'], 'Видна (как в тесте)')
+    assert.equal(first['Проходной балл'], '60,01 %')
+    const second = Object.fromEntries(getSectionFields(practice, parent))
+    assert.equal(second['Карта вопросов'], 'Скрыта')
+    assert.equal(second['Проходной балл'], '90071992547409,1234 балла')
+    const placement = Object.fromEntries(getQuestionFields(practice.items[0]))
+    assert.equal(placement['Попыток ответа'], 2)
+    assert.equal(placement['Источник лимита'], 'Тест (в банке — 7)')
+    const diagnostic = mixedVersionDetails(row, true)
+    diagnostic.settings.passing_mode = 'none'
+    delete diagnostic.passing_points
+    replies.push(Response.json(diagnostic))
+    const updated = await readVersion(row, requests.signal)
+    const summary = Object.fromEntries(getVersionFields(updated))
+    assert.equal(summary['Проходной балл'], 'Без общего порога')
+})
+
+test('История отклоняет несогласованные пороги, лимиты и эталоны', async t => {
+    const { saved, requests, replies } = setup(t)
+    const [row] = history(saved)
+    const mixed = mixedVersionDetails(row)
+    const extended = mixedVersionDetails(row, true)
+    const legacy = versionDetails(saved, row)
+    for (const [details, patch] of [
+        [legacy, { passing_percent: null }],
+        [extended, { passing_points: null }],
+        [extended, { passing_points: JSON.rawJSON('99999999999999.99999') }],
+        [extended, { passing_percent: 0 }],
+        [extended, { settings: { ...extended.settings, attempts: null } }]
+    ]) {
+        replies.push(Response.json({ ...details, ...patch }))
+        await assert.rejects(readVersion(row, requests.signal), /версию теста/)
+    }
+    for (const [details, patch] of [
+        [legacy, { effective_max_answer_attempts: 1 }],
+        [mixed, { max_answer_attempts: 7 }],
+        [mixed, { effective_max_answer_attempts: 0 }],
+        [mixed, {
+            effective_max_answer_attempts: undefined,
+            default_max_answer_attempts: undefined
+        }],
+        [extended, { default_max_answer_attempts: 0 }],
+        [extended, { max_answer_attempts: null }],
+        [extended, { effective_max_answer_attempts: 3 }],
+        [extended, {
+            max_answer_attempts: 1.5, effective_max_answer_attempts: 1.5
+        }],
+        [extended, { data: { answers: ['Эталон'] } }],
+        [extended, { question: { data: {} } }],
+        [extended, { correct_answers: ['Эталон'] }],
+        [extended, { explanation: 'Объяснение' }]
+    ]) {
+        const version = structuredClone(details)
+        Object.assign(version.sections[1].items[0], patch)
+        replies.push(Response.json(version))
+        await assert.rejects(readVersion(row, requests.signal), /версию теста/)
+    }
+    for (const value of [undefined, null]) {
+        const version = structuredClone(extended)
+        version.sections[1].passing_points = value
+        replies.push(Response.json(version))
+        await assert.rejects(readVersion(row, requests.signal), /версию теста/)
     }
 })
 

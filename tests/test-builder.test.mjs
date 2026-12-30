@@ -4,6 +4,9 @@ import { test } from 'node:test'
 import { createElement } from '../admin/node_modules/react/index.js'
 import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
 import { CardSession } from '../admin/src/App/useCardSession.js'
+import {
+    getCellValue
+} from '../admin/src/AdminWorkspace/RecordTable/RecordRow/helpers.js'
 import { newQuestion } from '../admin/src/Questions/helpers.js'
 import { useQuestionUsage } from '../admin/src/Questions/useQuestionUsage.js'
 import { getSavedMessages, getTestSummary } from '../admin/src/Tests/summary.js'
@@ -205,6 +208,31 @@ function savedTest() {
         updated_by: 'admin'
     }
 }
+
+test('Справочник различает режимы, нулевой и незаданный пороги', () => {
+    for (const [mode, percent, points, expected] of [
+        ['none', null, null, 'Без общего порога'],
+        ['percent', null, null, 'Не задан'],
+        ['points', null, null, 'Не задан'],
+        [undefined, null, null, 'Не задан'],
+        [undefined, 75, null, '75 %'],
+        ['percent', 0, null, '0 %'],
+        ['percent', 80.01, null, '80,01 %'],
+        ['points', null, 0, '0 баллов'],
+        ['points', null, 1, '1 балл'],
+        ['points', null, 12.5, '12,5 балла'],
+        ['points', null, 22, '22 балла']
+    ]) {
+        const row = {
+            passing_mode: mode, passing_percent: percent, passing_points: points
+        }
+        assert.equal(getCellValue('tests', 'passing_mode', row), expected)
+    }
+    const page = parseTestJSON(`{"items":[{"passing_mode":"points",
+        "passing_percent":null,"passing_points":99999999999999.9999}]}`)
+    const value = getCellValue('tests', 'passing_mode', page.items[0])
+    assert.equal(value, '99999999999999,9999 балла')
+})
 
 test('useTest создаёт только новую карточку до первого запроса', () => {
     function InitialCard(props) {

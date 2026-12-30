@@ -1,6 +1,7 @@
 import { useInfiniteList } from '../useInfiniteList'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { CardSession } from '../App/useCardSession'
+import { parseTestJSON } from '../Tests/numbers'
 import { structureApi } from '../structure-api'
 import {
     focusAfterRemoval,
@@ -32,7 +33,7 @@ const columns = {
         ['sections_count', 'Разделов'],
         ['questions_count', 'Вопросов'],
         ['selected_questions_count', 'К выдаче'],
-        ['passing_percent', 'Проходной балл (%)'],
+        ['passing_mode', 'Проходной балл'],
         ['published_version', 'Последняя публикация']
     ],
     questions: [
@@ -117,6 +118,7 @@ export function useAdminWorkspace(props) {
     const path = entity ? entity + query : null
     const result = useInfiniteList(path, {
         slot: entity,
+        parse: entity === 'tests' ? parseTestJSON : undefined,
         revision: state?.revision,
         delay: state?.q ? 300 : 0,
         onUnauthorized

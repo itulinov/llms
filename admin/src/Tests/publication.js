@@ -1,5 +1,6 @@
 import { newAnswerId as newUUID } from '../Questions/answers.js'
 import { structureApi } from '../structure-api.js'
+import { parseTestJSON } from './numbers.js'
 import { getMissingNameError } from './TestCard/helpers.js'
 import { getPlacementField, getQuestionRevisions } from './structure.js'
 import {
@@ -142,7 +143,8 @@ export function getVersionPageInfo(page, path, offset) {
 
 export async function readVersion(row, signal) {
     const path = 'tests/' + row.test_id + '/versions/' + row.version
-    const record = await structureApi(path, 'GET', undefined, signal)
+    const options = { parse: parseTestJSON }
+    const record = await structureApi(path, 'GET', undefined, signal, options)
     signal.throwIfAborted()
     checkVersionDetails(record, row)
     return record

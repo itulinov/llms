@@ -210,6 +210,56 @@ function hasPlacement(item, version) {
         (override == null || version === 2 && isTestInteger(override))
 }
 
+function hasPublishedThreshold(row, section = false) {
+    const { settings } = row
+    if (settings.schema_version === 1) {
+        return section || row.passing_percent !== null
+    }
+
+    const modes = getPassingModes()
+    if (settings.passing_mode === modes.points) {
+        return row.passing_points != null
+    }
+
+    return settings.passing_mode === modes.none || row.passing_percent !== null
+}
+
+function getPublishedItemCheck(record) {
+    // В административной выдаче нет документа вопроса, эталонов
+    // и произвольных параметров размещения.
+    const fields = new Set([
+        'id', 'sort_order', 'is_required', 'question_id', 'question_code',
+        'question_title', 'question_type', 'question_content', 'question_status',
+        'question_revision', 'points', 'points_source', 'default_points',
+        'effective_points', 'default_max_answer_attempts', 'max_answer_attempts',
+        'effective_max_answer_attempts'
+    ])
+    // В 1/1 оба лимита отсутствуют. В 2/2 и 3/3 они есть у всех
+    // размещений, в том числе у вопросов версии 1 до случайной выборки.
+    const extended = record.settings.schema_version === 2
+    const first = record.sections[0]?.items?.[0]
+    const limits = extended || first?.default_max_answer_attempts !== undefined
+
+    return function checkItem(item) {
+        const keys = Object.keys(item)
+        const content = item.question_content
+        if (!keys.every(key => fields.has(key)) ||
+            content !== null && !isText(content)) {
+            return false
+        }
+        const inherited = item.default_max_answer_attempts
+        const override = item.max_answer_attempts
+        const effective = item.effective_max_answer_attempts
+        if (!limits) {
+            return inherited === undefined && effective === undefined &&
+                override == null
+        }
+        const expected = override ?? inherited
+        return isTestInteger(inherited) && effective === expected &&
+            (override == null || extended && isTestInteger(override))
+    }
+}
+
 function hasStructure(record, historical) {
     const ids = new Set()
     const questions = new Set()
@@ -220,6 +270,9 @@ function hasStructure(record, historical) {
     if (!hasOrderedRows(record.sections, ids)) {
         return false
     }
+    const checkItem = historical
+        ? getPublishedItemCheck(record)
+        : item => hasPlacement(item, settings.schema_version)
     for (const section of record.sections) {
         const { selection_count, selection_mode, order_mode } = section
         const selection = selection_mode === 'all' && selection_count === null ||
@@ -233,12 +286,14 @@ function hasStructure(record, historical) {
             !hasOrderedRows(section.items, ids)) {
             return false
         }
+        if (historical && (!hasPublishedThreshold(section, true) ||
+            section.data !== undefined || !section.items.length ||
+            selection_count > section.items.length)) {
+            return false
+        }
         selected += selection_count ?? section.items.length
         for (const item of section.items) {
-            const content = historical
-                ? isText(item.question_content) || item.question_content === null
-                : hasPlacement(item, settings.schema_version)
-            if (!content || questions.has(item.question_id) ||
+            if (!checkItem(item) || questions.has(item.question_id) ||
                 !hasQuestion(item, types, statuses)) {
                 return false
             }
@@ -359,7 +414,8 @@ export function checkVersionDetails(record, row) {
     if (!hasVersion(record) || record.id !== row.id ||
         record.test_id !== row.test_id || record.version !== row.version ||
         record.source_revision !== row.source_revision ||
-        !hasTestFields(record, record.settings) || !hasStructure(record, true)) {
+        record.data !== undefined || !hasTestFields(record, record.settings) ||
+        !hasPublishedThreshold(record) || !hasStructure(record, true)) {
         throw new Error('Не удалось прочитать версию теста.')
     }
 }

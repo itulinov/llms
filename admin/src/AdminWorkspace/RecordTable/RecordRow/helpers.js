@@ -1,12 +1,13 @@
-import { statusLabels } from '../../../Structure/helpers'
+import { statusLabels } from '../../../Structure/helpers.js'
+import { getSavedThresholdByMode } from '../../../Tests/summary.js'
 import {
     formatTestPublication,
     getTestStatusLabels
-} from '../../../Tests/helpers'
+} from '../../../Tests/helpers.js'
 import {
     getQuestionStatusLabels,
     getQuestionTypeLabels
-} from '../../../Questions/helpers'
+} from '../../../Questions/helpers.js'
 
 export function getRowStateByEntity(entity, row) {
     if (entity === 'questions') {
@@ -23,6 +24,10 @@ export function getRowStateByEntity(entity, row) {
 
 export function getCellValue(entity, field, row) {
     const value = row[field]
+    if (entity === 'tests' && field === 'passing_mode') {
+        return getSavedThresholdByMode(row)
+    }
+
     if (entity === 'tests' && field === 'published_version') {
         return formatTestPublication(row)
     }

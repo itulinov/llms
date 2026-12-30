@@ -208,16 +208,60 @@ async function checkError(card, name, message, tab = 'Общие сведени�
     assert.equal(await active.getAttribute('aria-current'), 'page')
 }
 
+async function checkThresholdList(browser) {
+    const { page, record, errors, reads } = await openAdmin(browser)
+    const search = page.getByLabel('Поиск', { exact: true })
+    const large = JSON.rawJSON('99999999999999.9999')
+    const maximum = '99999999999999,9999 балла'
+    const samples = [
+        ['В процентах', 'percent', 75, null, '75 %'],
+        ['12,5', 'points', null, 12.5, '12,5 балла'],
+        ['Без общего порога', 'none', null, null, 'Без общего порога'],
+        ['Не задан', 'points', null, null, 'Не задан'],
+        ['99999999999999.9999', 'points', null, large, maximum]
+    ]
+    const queries = []
+    await page.route('**/api/admin/tests?*', route => {
+        const { searchParams } = new URL(route.request().url())
+        const query = searchParams.get('q')
+        queries.push([query, searchParams.get('offset')])
+        const sample = samples.find(([q]) => q === query)
+        if (!sample) {
+            return route.fulfill({ json: { items: [], total: 0 } })
+        }
+        const [name, passing_mode, passing_percent, passing_points] = sample
+        const item = {
+            id: record.id, name, passing_mode, passing_percent, passing_points
+        }
+        const body = JSON.stringify({ items: [item], total: 1 })
+        return route.fulfill({ contentType: 'application/json', body })
+    })
+    for (const [query, , , , expected] of samples) {
+        await search.fill(query)
+        const cell = row(page, query).locator('td').nth(6)
+        assert.equal(await cell.textContent(), expected)
+        assert.equal(await cell.getAttribute('title'), expected)
+        const fits = await cell.evaluate(node => {
+            return node.scrollWidth <= node.clientWidth
+        })
+        assert.ok(fits)
+    }
+    assert.deepEqual(queries, samples.map(([query]) => [query, '0']))
+    assert.deepEqual(reads, [])
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkCreate(browser) {
     const { page, card, writes, errors } = await openAdmin(browser)
     const headers = await page.getByRole('columnheader').allTextContents()
     assert.deepEqual(headers, [
         'Название', 'Код', 'Статус', 'Разделов', 'Вопросов', 'К выдаче',
-        'Проходной балл (%)', 'Последняя публикация'
+        'Проходной балл', 'Последняя публикация'
     ])
     const cells = await row(page, title).locator('td').allTextContents()
     assert.deepEqual(cells, [
-        title, 'ОТ', 'Закрытый', '2', '1', '1', '0', publishedLabel
+        title, 'ОТ', 'Закрытый', '2', '1', '1', '0 %', publishedLabel
     ])
     await button(page, 'Новая запись').click()
     await card.getByRole('heading', { name: 'Новый тест' }).waitFor()
@@ -346,7 +390,7 @@ async function checkCreate(browser) {
     const created = row(page, body.name)
     await created.waitFor()
     assert.deepEqual(await created.locator('td').allTextContents(), [
-        body.name, '01 / A', 'Активный', '2', '0', '0', '0', 'Не публиковался'
+        body.name, '01 / A', 'Активный', '2', '0', '0', '0 %', 'Не публиковался'
     ])
     await created.dblclick()
     await access.uncheck()
@@ -2201,6 +2245,8 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 let browser
 try {
     browser = await firefox.launch()
+    await checkThresholdList(browser)
+    console.log('PASS Firefox: поиск и точные пороги в справочнике тестов')
     await checkCreate(browser)
     console.log('PASS Firefox: таблица, вкладки, проверка полей, POST и PUT')
     await checkAttempts(browser)

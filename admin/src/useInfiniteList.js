@@ -5,7 +5,12 @@ const limit = 50
 const empty = { items: [], total: 0, offset: 0 }
 
 export function useInfiniteList(path, {
-    slot = 'list', revision = 0, delay = 0, onUnauthorized, getPageInfo
+    slot = 'list',
+    revision = 0,
+    delay = 0,
+    onUnauthorized,
+    getPageInfo,
+    parse
 } = {}) {
     const cache = useRef(new Map())
     const [marker, setMarker] = useState(null)
@@ -19,6 +24,8 @@ export function useInfiniteList(path, {
         if (!path || !marker) return
         const controller = new AbortController()
         const { signal } = controller
+        const options = { parse }
+        const readPage = url => structureApi(url, 'GET', null, signal, options)
         let current = cache.current.get(slot)
         if (current?.path !== path) {
             current = { ...empty, path }
@@ -50,7 +57,7 @@ export function useInfiniteList(path, {
                 do {
                     const url = path + (path.includes('?') ? '&' : '?') +
                         new URLSearchParams({ limit, offset })
-                    const page = await structureApi(url, 'GET', undefined, signal)
+                    const page = await readPage(url)
                     if (signal.aborted) {
                         return
                     }
@@ -107,7 +114,7 @@ export function useInfiniteList(path, {
             clearTimeout(timer)
             controller.abort()
         }
-    }, [key, path, slot, revision, delay, marker, getPageInfo])
+    }, [key, path, slot, revision, delay, marker, getPageInfo, parse])
 
     // Проверяем положение конца списка только после вывода новых строк в DOM.
     useEffect(() => {

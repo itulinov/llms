@@ -56,7 +56,7 @@
 }
 
 .root .tests {
-    min-width: 965px;
+    min-width: 1017px;
 }
 
 .tests th:nth-child(3) {
@@ -68,7 +68,7 @@
 }
 
 .tests th:nth-child(7) {
-    width: 148px;
+    width: 200px;
 }
 
 .tests th:last-child {

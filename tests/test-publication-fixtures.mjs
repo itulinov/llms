@@ -172,6 +172,40 @@ export function versionDetails(record, row) {
     }
 }
 
+// В выдаче 2/2 и 3/3 лимиты есть у всех размещений, даже у вопроса
+// первой версии. Документы вопросов в административный ответ не входят.
+export function mixedVersionDetails(row, extended = false) {
+    const details = versionDetails(savedTest(), row)
+    const [main, practice] = details.sections
+    const [first] = main.items
+    const [numeric, order] = practice.items
+    for (const item of [first, numeric, order]) {
+        item.default_max_answer_attempts = item === numeric ? 7 : 1
+        item.effective_max_answer_attempts = item.default_max_answer_attempts
+    }
+    if (!extended) {
+        return details
+    }
+
+    details.passing_percent = null
+    details.passing_points = 4.5001
+    const { settings } = details
+    settings.schema_version = 2
+    settings.passing_mode = 'points'
+    settings.attempts = {
+        limit: 4, allow_after_pass: true, interval_seconds: 90,
+        result_policy: 'last', reselect_questions: false
+    }
+    settings.navigation.show_question_map = true
+    practice.settings.schema_version = 2
+    practice.settings.passing_mode = 'points'
+    practice.passing_points = 0
+    practice.settings.navigation.show_question_map = false
+    numeric.max_answer_attempts = 2
+    numeric.effective_max_answer_attempts = 2
+    return details
+}
+
 export function restoredVersion(record, source, number = 4) {
     return {
         ...publication(record, number),

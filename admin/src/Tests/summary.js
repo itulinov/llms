@@ -1,4 +1,5 @@
 import {
+    getTestNumberText,
     parsePassingPointUnits,
     parseTestInteger,
     parseTestPercent,
@@ -62,6 +63,29 @@ export function getThresholdTextByMode({ passingMode, passing, passingPoints }) 
 
     const percent = String(passing)
     return passing === null ? 'Не задан (%)' : percent.replace('.', ',') + ' %'
+}
+
+// В списке режим лежит в строке, в публикации — в настройках снимка.
+// В старых разделах пустой процент означал отсутствие условия.
+export function getSavedThresholdByMode(row, section = false) {
+    const modes = getPassingModes()
+    const passing = row.passing_percent
+    const legacy = section && passing == null ? modes.none : modes.percent
+    const settings = row.settings ?? row
+    const passingMode = settings.passing_mode ?? legacy
+    if (passingMode === modes.none) {
+        return section ? 'Без проходного балла' : 'Без общего порога'
+    }
+
+    const points = passingMode === modes.points
+    const value = points ? row.passing_points : passing
+    if (value == null) {
+        return 'Не задан'
+    }
+
+    const text = getTestNumberText(value)
+    const passingPoints = points ? parsePassingPointUnits(text) : null
+    return getThresholdTextByMode({ passingMode, passing, passingPoints })
 }
 
 function getThresholdByMode(row, subject) {
