@@ -236,6 +236,71 @@ func TestAttemptRestoreBackNavigation(t *testing.T) {
 	}
 }
 
+func TestAttemptRestoreOpeningOrder(t *testing.T) {
+	s := storedSnapshot(t, 2)
+	s.Test.Data.Navigation = testNavigation{Mode: "free", AllowBack: true, AllowSkip: true}
+	s.Sections[0].Data.Navigation = testNavigationOverrides{}
+	seconds := 5
+	s.Sections[0].Items[1].Question.Data.Settings.TimeLimitSeconds = &seconds
+	v, _ := storedVariant(t, s)
+	now := attemptStartTime
+	a := newTestAttempt(v, now, s.Test.TimeLimitSeconds, nil)
+	a.issueState(now)
+	// В свободном режиме второй вопрос можно впервые открыть после третьего.
+	// При последовательном переходе его таймер уже должен был начаться.
+	for _, position := range []int{3, 2} {
+		now = now.Add(time.Second)
+		cmd := moveStep(position, "null")
+		cmd.itemID = a.variant.sections[0].items[a.position].source.ID
+		if problem := a.submit(cmd, now); problem != nil {
+			t.Fatal(problem)
+		}
+		a.issueState(now)
+		a = roundTripAttempt(t, a, now, nil, nil)
+		r, err := a.record(now, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Test.Data.Navigation.Mode = "sequential"
+		if _, err := r.restore(s, nil, nil); err != errAttemptData {
+			t.Errorf("восстановлена невозможная последовательная выдача при позиции %d: %v", position, err)
+		}
+		s.Test.Data.Navigation.Mode = "free"
+	}
+}
+
+func TestAttemptOpeningBoundaries(t *testing.T) {
+	start := attemptStartTime
+	move := start.Add(5 * time.Second)
+	later := move.Add(time.Microsecond)
+	nav := testNavigation{Mode: "free", AllowSkip: true}
+	rows := []attemptQuestionRecord{
+		{startedAt: &start, answeredAt: &move}, {}, {startedAt: &move},
+	}
+	if !validQuestionOpenings(rows, nav) {
+		t.Fatal("отклонён ответ в момент перехода через вопрос")
+	}
+	rows[0].answeredAt = &later
+	if validQuestionOpenings(rows, nav) {
+		t.Fatal("принят ответ после перехода через вопрос без права возврата")
+	}
+	nav.AllowBack = true
+	if !validQuestionOpenings(rows, nav) {
+		t.Fatal("отклонён ответ после разрешённого возврата")
+	}
+	nav.AllowSkip = false
+	rows[0] = attemptQuestionRecord{startedAt: &start, expired: true, deadline: &move}
+	rows = rows[:2]
+	rows[1].startedAt = &move
+	if !validQuestionOpenings(rows, nav) {
+		t.Fatal("отклонён переход в момент истечения таймера")
+	}
+	rows[0].deadline = &later
+	if validQuestionOpenings(rows, nav) {
+		t.Fatal("принят запрещённый пропуск до истечения таймера")
+	}
+}
+
 func TestAttemptRestoreSubmittedSection(t *testing.T) {
 	s := storedSnapshot(t, 1)
 	s.Test.Data.Navigation.AllowSkip = true

@@ -299,29 +299,23 @@ func (r *attemptRecord) restoreSection(a *testAttempt, rows []attemptQuestionRec
 		}
 		part.finishedAt, part.reason = saved.FinishedAt.UTC(), saved.FinishReason
 	}
-	// При запрете пропуска до текущей позиции можно дойти только после
-	// ответа или истечения времени каждого предыдущего вопроса. При сдаче
-	// раздела это правило охватывает все позиции, при тайм-ауте не действует.
 	nav := a.variant.sections[i].navigation
-	required := 0
-	if !nav.AllowSkip {
-		if part.reason == attemptSubmitted {
-			required = len(rows)
-		} else if active {
-			required = a.position
-		}
-	}
 	for j := range rows {
 		// Без возврата текущая позиция не может предшествовать уже открытому вопросу.
 		if active && !nav.AllowBack && j > a.position && rows[j].startedAt != nil {
 			return false
 		}
-		if j < required && rows[j].answer == nil && !rows[j].expired {
+		// При сдаче без пропусков правило действует на весь раздел, в том
+		// числе на последний вопрос. Тайм-аут не требует сдачи раздела.
+		if !nav.AllowSkip && part.reason == attemptSubmitted && rows[j].answer == nil && !rows[j].expired {
 			return false
 		}
 		if !rows[j].restoreQuestion(a, j, end, r.lastActivityAt, completed) {
 			return false
 		}
+	}
+	if !validQuestionOpenings(rows, nav) {
+		return false
 	}
 	// Только фоновая смена раздела допускает позицию до первой выдачи.
 	if current && rows[a.position].startedAt == nil &&
@@ -330,6 +324,38 @@ func (r *attemptRecord) restoreSection(a *testAttempt, rows []attemptQuestionRec
 	}
 	if !current {
 		a.beginSection(i+1, part.finishedAt)
+	}
+	return true
+}
+
+// Вход в раздел всегда начинается с первого вопроса. В последовательном
+// режиме и при запрете пропусков до каждой позиции нужно открыть соседнюю
+// слева. В свободном режиме без возврата учитываем последнюю открытую
+// позицию, даже если между ними остались невыданные вопросы.
+func validQuestionOpenings(rows []attemptQuestionRecord, nav testNavigation) bool {
+	last := 0
+	for j := 1; j < len(rows); j++ {
+		start := rows[j].startedAt
+		if start == nil {
+			continue
+		}
+		prev := &rows[0]
+		switch {
+		case nav.Mode == "sequential" || !nav.AllowSkip:
+			prev = &rows[j-1]
+		case !nav.AllowBack:
+			prev = &rows[last]
+		}
+		if prev.startedAt == nil || start.Before(*prev.startedAt) {
+			return false
+		}
+		if !nav.AllowBack && prev.answeredAt != nil && prev.answeredAt.After(*start) {
+			return false
+		}
+		if !nav.AllowSkip && prev.answer == nil && (!prev.expired || prev.deadline.After(*start)) {
+			return false
+		}
+		last = j
 	}
 	return true
 }

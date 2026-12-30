@@ -80,7 +80,19 @@ func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		FROM test_assignment_answers WHERE assignment_id=$1 AND position=1`, active)
 	if _, err := pool.Exec(ctx, `UPDATE test_assignment_answers SET
 		answer=jsonb_build_object('schema_version',1,'option_id',upper(data#>>'{option_ids,1}')),
-		answered_at=started_at+interval '10 seconds', is_correct=true, score=max_score
+		answered_at=started_at+interval '15 seconds', is_correct=true, score=max_score
+		WHERE assignment_id=$1 AND position=1`, active); err != nil {
+		t.Fatal(err)
+	}
+	// Второй вопрос открыт через 10 секунд. После этого ответ на первый невозможен.
+	if applied, err := migrateAttempts(ctx, pool, string(sql)); applied || err == nil || err.Error() != invalidActive013+active {
+		t.Fatalf("ответ после запрещённого возврата остался без диагностики UUID: %v", err)
+	}
+	checkTimeoutRows(t, ctx, pool, `SELECT to_regclass('test_assignment_attempts') IS NULL
+		AND NOT EXISTS (SELECT FROM public.schema_migrations)
+		AND answered_at=started_at+interval '15 seconds'
+		FROM test_assignment_answers WHERE assignment_id=$1 AND position=1`, active)
+	if _, err := pool.Exec(ctx, `UPDATE test_assignment_answers SET answered_at=started_at+interval '10 seconds'
 		WHERE assignment_id=$1 AND position=1`, active); err != nil {
 		t.Fatal(err)
 	}
