@@ -1337,13 +1337,13 @@ tests
 - `tests/test-e2e-helpers.mjs`
 - `tests/test-builder-e2e.mjs`
 
-- [ ] Создать `test_assignment_attempts`, `test_answer_attempts` и `test_assignment_commands`. Расширить `test_assignments` и `test_assignment_answers`.
-- [ ] Выполнить безопасное преобразование заполненной схемы 012 с сохранением всех известных исторических сведений и проверкой неоднозначных активных прохождений.
-- [ ] Установить внешние ключи, ограничения, индексы, защитные триггеры и проверки переходов состояния.
-- [ ] Обновить `v_test_assignments`, `v_test_results`, `v_test_question_statistics` и создать `v_test_assignment_attempts`.
-- [ ] Синхронизировать `postgres/schema.sql` и адаптировать существующие SQL-, Go- и E2E-фикстуры к новой модели.
-- [ ] Добавить проверки успешной миграции, полного отката при ошибке, сохранения исходных данных, диагностики и запрета повреждения истории.
-- [ ] Выполнить последовательно `./scripts/check-schema.sh`, `./scripts/check-auth-schema.sh`, `./scripts/check-testing-schema.sh` и интеграционные тесты Go с PostgreSQL.
+- [x] Создать `test_assignment_attempts`, `test_answer_attempts` и `test_assignment_commands`. Расширить `test_assignments` и `test_assignment_answers`.
+- [x] Выполнить безопасное преобразование заполненной схемы 012 с сохранением всех известных исторических сведений и проверкой неоднозначных активных прохождений.
+- [x] Установить внешние ключи, ограничения, индексы, защитные триггеры и проверки переходов состояния.
+- [x] Обновить `v_test_assignments`, `v_test_results`, `v_test_question_statistics` и создать `v_test_assignment_attempts`.
+- [x] Синхронизировать `postgres/schema.sql` и адаптировать существующие SQL-, Go- и E2E-фикстуры к новой модели.
+- [x] Добавить проверки успешной миграции, полного отката при ошибке, сохранения исходных данных, диагностики и запрета повреждения истории.
+- [x] Выполнить последовательно `./scripts/check-schema.sh`, `./scripts/check-auth-schema.sh`, `./scripts/check-testing-schema.sh` и интеграционные тесты Go с PostgreSQL.
 
 #### Обязательные проверки PostgreSQL
 

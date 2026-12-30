@@ -1136,6 +1136,31 @@ func testBuilderReplacements(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	}
 }
 
+// Фикстуры конструктора и восстановления создают одну завершённую
+// попытку из первой публикации. Весь сценарий выполняется одним запросом.
+const startPublishedFixture = `
+		UPDATE test_assignments SET status='in_progress', started_at=now(), attempts_started=1
+			WHERE assignment_key='done';
+		INSERT INTO test_assignment_attempts(assignment_id, attempt_number, started_at, issued_count)
+			SELECT id, 1, started_at, 1 FROM test_assignments WHERE assignment_key='done';
+`
+
+const finishPublishedFixture = `
+		INSERT INTO test_answer_attempts(assignment_answer_id, sequence_number, event_type, answer, is_correct, score, answered_at)
+			SELECT r.id, 1, 'submitted', r.answer, r.is_correct, r.score, r.answered_at
+			FROM test_assignment_answers r JOIN test_assignments a ON a.id=r.assignment_id WHERE a.assignment_key='done';
+		UPDATE test_assignment_attempts p SET status='completed', finished_at=now(), finish_reason='submitted',
+			score=r.score, max_score=r.max_score, score_percent=100, is_passed=true, is_diagnostic=false, grade='Отлично'
+			FROM test_assignment_answers r JOIN test_assignments a ON a.id=r.assignment_id
+			WHERE p.id=r.attempt_id AND a.assignment_key='done';
+		UPDATE test_assignments a SET status='completed', finished_at=p.finished_at, finish_reason=p.finish_reason,
+			credited_attempt_id=p.id, score=p.score, max_score=p.max_score, score_percent=p.score_percent,
+			is_passed=p.is_passed, grade=p.grade
+			FROM test_assignment_attempts p WHERE a.id=p.assignment_id AND a.assignment_key='done';
+		INSERT INTO test_assignment_commands(assignment_id, request_id, action, request_hash, attempt_id, accepted_revision)
+			SELECT id, gen_random_uuid(), 'finish', sha256(id::text::bytea), credited_attempt_id, revision
+			FROM test_assignments WHERE assignment_key='done';`
+
 func testBuilderPublished(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin) {
 	// Выдаём вопрос из снимка публикации. Его текущая редакция в банке
 	// может отличаться. Второе назначение пока не начато.
@@ -1145,18 +1170,17 @@ func testBuilderPublished(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 			SELECT v.test_id, v.id, p.id, 'manual', 'manual', k
 			FROM test_versions v CROSS JOIN person p CROSS JOIN unnest(ARRAY['done','pending']) k
 			WHERE v.test_id='`+publishedTestID+`' AND v.version=1;
-		UPDATE test_assignments SET status='in_progress', started_at=now() WHERE assignment_key='done';
-		INSERT INTO test_assignment_answers(assignment_id, question_id, question_revision, section_id, item_id,
+		`+startPublishedFixture+`
+		INSERT INTO test_assignment_answers(assignment_id, attempt_id, section_position, max_answer_attempts, question_id, question_revision, section_id, item_id,
 			position, max_score, score, is_correct, started_at, answered_at, answer)
-			SELECT a.id, (item->>'question_id')::uuid, (item->>'question_revision')::bigint,
+			SELECT a.id, p.id, 1, 1, (item->>'question_id')::uuid, (item->>'question_revision')::bigint,
 				(v.data #>> '{sections,0,id}')::uuid, (item->>'id')::uuid,
 				1, 3.4567, 3.4567, true, now(), now(), '{"schema_version":1,"text":"Ответ"}'
 			FROM test_assignments a JOIN test_versions v ON v.id=a.test_version_id
+			JOIN test_assignment_attempts p ON p.assignment_id=a.id
 			CROSS JOIN LATERAL (SELECT v.data #> '{sections,0,items,0}' AS item) issued
 			WHERE a.assignment_key='done';
-		UPDATE test_assignments SET status='completed', finished_at=now(), finish_reason='submitted',
-			score=3.4567, max_score=3.4567, score_percent=100, is_passed=true, grade='Отлично'
-			WHERE assignment_key='done';`)
+		`+finishPublishedFixture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1166,7 +1190,10 @@ func testBuilderPublished(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		err := pool.QueryRow(ctx, `SELECT jsonb_build_array(
 			(SELECT jsonb_agg(v ORDER BY version) FROM test_versions v WHERE test_id=$1),
 			(SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a WHERE test_id=$1),
+			(SELECT jsonb_agg(p ORDER BY id) FROM test_assignment_attempts p),
 			(SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
+			(SELECT jsonb_agg(e ORDER BY id) FROM test_answer_attempts e),
+			(SELECT jsonb_agg(c ORDER BY assignment_id, request_id) FROM test_assignment_commands c),
 			(SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s WHERE test_id=$1)
 		)::text WHERE EXISTS (SELECT FROM v_test_results WHERE test_id=$1 AND is_passed AND grade='Отлично')
 			AND EXISTS (SELECT FROM test_assignment_answers WHERE score=3.4567 AND answer IS NOT NULL)`,

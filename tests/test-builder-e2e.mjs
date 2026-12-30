@@ -97,7 +97,10 @@ function history(sql) {
     return sql(`SELECT jsonb_build_array(
         (SELECT jsonb_agg(v ORDER BY id) FROM test_versions v),
         (SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a),
+        (SELECT jsonb_agg(p ORDER BY id) FROM test_assignment_attempts p),
         (SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
+        (SELECT jsonb_agg(e ORDER BY id) FROM test_answer_attempts e),
+        (SELECT jsonb_agg(c ORDER BY assignment_id, request_id) FROM test_assignment_commands c),
         (SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s))`)
 }
 
@@ -548,9 +551,14 @@ async function checkPublished(page, editor, sql, bank, current) {
     seedAssignments(sql)
     const before = history(sql)
     const groups = JSON.parse(before)
-    assert.deepEqual(groups.map(group => group.length), [1, 2, 5, 1])
-    assert.equal(groups[0][0].source_revision, current.revision)
-    assert.equal(groups[3][0].grade, 'Отлично')
+    assert.deepEqual(groups.map(group => group.length), [1, 2, 1, 5, 5, 1, 1])
+    const [[version], , [attempt], answers, events, [command], [result]] = groups
+    assert.equal(version.source_revision, current.revision)
+    assert.equal(result.grade, 'Отлично')
+    assert.equal(result.credited_attempt_id, attempt.id)
+    assert.equal(command.attempt_id, attempt.id)
+    assert.ok(answers.every(answer => answer.attempt_id === attempt.id &&
+        events.some(event => event.assignment_answer_id === answer.id)))
     const card = await reopen(page)
     await card.getByText(/Конструктор соответствует последней публикации/).waitFor()
     await button(card, 'Шкалы').click()
@@ -597,7 +605,7 @@ async function checkPublished(page, editor, sql, bank, current) {
     assert.equal(history(sql), before)
 
     // Удаляем размещение, ответ на которое уже есть в завершённом назначении.
-    assert.ok(groups[2].some(answer => answer.item_id === custom.id))
+    assert.ok(answers.some(answer => answer.item_id === custom.id))
     await button(placement(card, c), 'Удалить').click()
     const incomplete = await save(card, sql, { close: true })
     await card.waitFor({ state: 'hidden' })

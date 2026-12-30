@@ -539,7 +539,10 @@ func previewDatabaseState(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 		(SELECT jsonb_agg(q ORDER BY id) FROM questions q),
 		(SELECT jsonb_agg(v ORDER BY id) FROM test_versions v),
 		(SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a),
+		(SELECT jsonb_agg(p ORDER BY id) FROM test_assignment_attempts p),
 		(SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
+		(SELECT jsonb_agg(e ORDER BY id) FROM test_answer_attempts e),
+		(SELECT jsonb_agg(c ORDER BY assignment_id, request_id) FROM test_assignment_commands c),
 		(SELECT jsonb_agg(a ORDER BY id) FROM v_test_assignments a),
 		(SELECT jsonb_agg(r ORDER BY id) FROM v_test_results r),
 		(SELECT jsonb_agg(q ORDER BY question_id, question_revision) FROM v_test_question_statistics q)

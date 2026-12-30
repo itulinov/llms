@@ -1040,7 +1040,7 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     await publishTest(page, card)
     seedAssignments(sql)
     const history = learningHistory(sql)
-    assert.deepEqual(JSON.parse(history).map(rows => rows.length), [2, 6, 1, 6])
+    assert.deepEqual(JSON.parse(history).map(rows => rows.length), [2, 1, 6, 6, 1, 1, 6])
     const mixed = await publishMixed(page, sql, bank[0])
     const versions = 'SELECT jsonb_agg(v ORDER BY id) FROM test_versions v'
     const published = sql(versions)

@@ -99,19 +99,18 @@ func seedRestoreAssignments(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 		INSERT INTO test_assignments(test_id, test_version_id, collaborator_id, source_type, creation_method, assignment_key)
 			SELECT v.test_id, v.id, p.id, 'manual', 'manual', CASE v.version WHEN 1 THEN 'done' ELSE 'pending' END
 			FROM test_versions v CROSS JOIN person p WHERE v.test_id=$1 AND v.version IN (1,3);
-		UPDATE test_assignments SET status='in_progress', started_at=now() WHERE assignment_key='done';
-		INSERT INTO test_assignment_answers(assignment_id, question_id, question_revision, section_id, item_id,
+		`+startPublishedFixture+`
+		INSERT INTO test_assignment_answers(assignment_id, attempt_id, section_position, max_answer_attempts, question_id, question_revision, section_id, item_id,
 			position, max_score, score, is_correct, started_at, answered_at, answer)
-			SELECT a.id, (item->>'question_id')::uuid, (item->>'question_revision')::bigint,
+			SELECT a.id, p.id, 1, 1, (item->>'question_id')::uuid, (item->>'question_revision')::bigint,
 				(v.data #>> '{sections,0,id}')::uuid, (item->>'id')::uuid, 1,
 				(item->>'effective_points')::numeric, (item->>'effective_points')::numeric, true, now(), now(),
 				jsonb_build_object('schema_version', 1, 'text', item #>> '{question,data,answers,0,text}')
 			FROM test_assignments a JOIN test_versions v ON v.id=a.test_version_id
+			JOIN test_assignment_attempts p ON p.assignment_id=a.id
 			CROSS JOIN LATERAL (SELECT v.data #> '{sections,0,items,0}' AS item) issued
 			WHERE a.assignment_key='done';
-		UPDATE test_assignments a SET status='completed', finished_at=now(), finish_reason='submitted',
-			score=r.score, max_score=r.max_score, score_percent=100, is_passed=true, grade='Отлично'
-			FROM test_assignment_answers r WHERE a.id=r.assignment_id AND a.assignment_key='done';`,
+		`+finishPublishedFixture,
 		pgx.QueryExecModeSimpleProtocol, id)
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +123,10 @@ func restoreState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id stri
 	err := pool.QueryRow(ctx, `SELECT jsonb_build_array(
 		(SELECT jsonb_agg(v ORDER BY version) FROM test_versions v WHERE test_id=$1 AND version<=3),
 		(SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a WHERE test_id=$1),
+		(SELECT jsonb_agg(p ORDER BY id) FROM test_assignment_attempts p),
 		(SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
+		(SELECT jsonb_agg(e ORDER BY id) FROM test_answer_attempts e),
+		(SELECT jsonb_agg(c ORDER BY assignment_id, request_id) FROM test_assignment_commands c),
 		(SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s WHERE test_id=$1),
 		(SELECT jsonb_agg(q ORDER BY question_id, question_revision) FROM v_test_question_statistics q)
 	)::text WHERE EXISTS (SELECT FROM v_test_results WHERE test_id=$1 AND version=1 AND is_passed AND score=9.8765)

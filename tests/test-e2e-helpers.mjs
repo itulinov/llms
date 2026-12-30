@@ -142,7 +142,10 @@ export function seedAssignments(sql) {
 export function learningHistory(sql) {
     return sql(`SELECT jsonb_build_array(
         (SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a),
+        (SELECT jsonb_agg(p ORDER BY id) FROM test_assignment_attempts p),
         (SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
+        (SELECT jsonb_agg(e ORDER BY id) FROM test_answer_attempts e),
+        (SELECT jsonb_agg(c ORDER BY assignment_id, request_id) FROM test_assignment_commands c),
         (SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s),
         (SELECT jsonb_agg(q ORDER BY question_id, question_revision)
             FROM v_test_question_statistics q))`)

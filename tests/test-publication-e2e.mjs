@@ -406,7 +406,7 @@ await runAdminE2E(async ({ page, signIn, sql }) => {
     seedAssignments(sql)
     const history = learningHistory(sql)
     const groups = JSON.parse(history)
-    assert.deepEqual(groups.map(group => group.length), [2, 6, 1, 6])
+    assert.deepEqual(groups.map(group => group.length), [2, 1, 6, 6, 1, 1, 6])
     assert.ok(groups[0].every(a => a.test_version_id === first.id))
     console.log('Проверены первая публикация, карточка, справочник и снимок шести типов')
 

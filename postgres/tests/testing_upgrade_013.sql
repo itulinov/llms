@@ -279,3 +279,79 @@ END;
 $$;
 
 SELECT pg_temp.check_fixtures_012(:ambiguous);
+
+-- Проверяем все прежние колонки в обе стороны. Состав старой строки берём
+-- из копии 012, чтобы добавление колонок не скрывало потерь и дубликатов.
+CREATE FUNCTION pg_temp.check_upgrade_013() RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    name text;
+    unchanged boolean;
+    active test_assignments;
+    p record;
+BEGIN
+    FOR name IN SELECT unnest(ARRAY['versions','assignments','answers','list','results','statistics']) LOOP
+        EXECUTE format('
+            WITH actual AS (
+                SELECT (jsonb_populate_record(NULL::before_013_%1$s, to_jsonb(r))).* FROM %2$I r
+            )
+            SELECT NOT EXISTS (
+                (TABLE before_013_%1$s EXCEPT ALL TABLE actual)
+                UNION ALL
+                (TABLE actual EXCEPT ALL TABLE before_013_%1$s)
+            )', name, CASE name
+                WHEN 'versions' THEN 'test_versions'
+                WHEN 'assignments' THEN 'test_assignments'
+                WHEN 'answers' THEN 'test_assignment_answers'
+                WHEN 'list' THEN 'v_test_assignments'
+                WHEN 'results' THEN 'v_test_results'
+                WHEN 'statistics' THEN 'v_test_question_statistics' END)
+        INTO unchanged;
+        ASSERT unchanged, 'Изменились прежние данные или типы полей ' || name;
+    END LOOP;
+    ASSERT (SELECT count(*)=5 AND bool_and(attempt_number=1 AND issued_count=3
+        AND data='{"schema_version":1,"legacy":true}') FROM test_assignment_attempts);
+    ASSERT (SELECT count(*)=8 FROM v_test_assignments);
+    ASSERT (SELECT count(*)=3 AND bool_and(attempts_started=0 AND credited_attempt_id IS NULL
+        AND active_attempt_id IS NULL) FROM v_test_assignments WHERE started_at IS NULL);
+    ASSERT (SELECT count(*)=5 AND bool_and(a.attempts_started=1 AND a.status=h.status
+        AND (a.started_at,a.finished_at,a.expires_at,a.last_activity_at,a.finish_reason,a.score,a.max_score,
+             a.score_percent,a.is_passed,a.grade) IS NOT DISTINCT FROM
+            (h.started_at,h.finished_at,h.expires_at,h.last_activity_at,h.finish_reason,h.score,h.max_score,
+             h.score_percent,h.is_passed,h.grade)
+        AND h.is_credited=(a.status='completed')
+        AND (a.credited_attempt_id IS NOT DISTINCT FROM h.id) = h.is_credited
+        AND (a.active_attempt_id IS NOT DISTINCT FROM h.id) = (a.status='in_progress'))
+        FROM v_test_assignments a JOIN v_test_assignment_attempts h ON h.assignment_id=a.id);
+    ASSERT (SELECT count(*)=15 AND bool_and(r.position=r.section_position AND r.max_answer_attempts=1
+        AND r.attempts_used=0 AND NOT r.answer_locked AND NOT r.time_expired AND r.question_deadline IS NULL)
+        FROM test_assignment_answers r JOIN test_assignment_attempts h
+            ON h.id=r.attempt_id AND h.assignment_id=r.assignment_id);
+    ASSERT (SELECT count(*)=6 FROM test_answer_attempts);
+    ASSERT (SELECT count(*)=6 AND bool_and(e.event_type='legacy' AND e.sequence_number=1 AND e.attempt_number IS NULL
+        AND (e.answer,e.score,e.is_correct,e.answered_at) IS NOT DISTINCT FROM
+            (r.answer,r.score,r.is_correct,r.answered_at))
+        FROM test_answer_attempts e JOIN before_013_answers r ON r.id=e.assignment_answer_id);
+    ASSERT NOT EXISTS (SELECT FROM test_assignment_commands);
+
+    SELECT * INTO STRICT active FROM test_assignments WHERE status='in_progress';
+    SELECT * INTO STRICT p FROM test_assignment_attempts WHERE assignment_id=active.id;
+    ASSERT active.effective_due_at=active.due_at AND p.current_position=2
+        AND p.current_section_id=(active.data->>'current_section_id')::uuid
+        AND p.section_started_at=active.started_at AND p.section_deadline=active.next_timeout_at;
+
+    -- Активную старую попытку можно закончить, но нельзя получить вторую.
+    UPDATE test_assignment_answers SET score=0 WHERE attempt_id=p.id AND answer IS NULL;
+    UPDATE test_assignment_attempts SET status='completed',finished_at=now(),finish_reason='submitted',
+        score=1.25,max_score=5,score_percent=25,is_passed=false,is_diagnostic=false WHERE id=p.id;
+    BEGIN
+        INSERT INTO test_assignment_attempts(assignment_id,attempt_number,started_at,issued_count)
+        VALUES (active.id,2,now(),3);
+        RAISE EXCEPTION 'Повторный запуск после перехода с 012';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    UPDATE test_assignments SET status='completed',credited_attempt_id=p.id,finished_at=now(),
+        finish_reason='submitted',score=1.25,max_score=5,score_percent=25,is_passed=false WHERE id=active.id;
+    SET CONSTRAINTS ALL IMMEDIATE;
+    ASSERT (SELECT count(*)=3 FROM v_test_results);
+END;
+$$;

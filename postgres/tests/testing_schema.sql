@@ -143,7 +143,21 @@ BEGIN
     UPDATE test_assignments SET status='expired', finish_reason='deadline' WHERE assignment_key='b';
     UPDATE test_assignments SET status='cancelled', finish_reason='cancelled' WHERE assignment_key='c';
     PERFORM pg_temp.reject('UPDATE test_assignments SET status=''assigned'' WHERE status=''expired''');
-    UPDATE test_assignments SET status='in_progress', started_at=now() WHERE status='assigned';
+    IF to_regclass('test_assignment_attempts') IS NULL THEN
+        UPDATE test_assignments SET status='in_progress', started_at=now() WHERE status='assigned';
+    ELSE
+        UPDATE test_assignments SET status='in_progress', started_at=now(), attempts_started=1 WHERE status='assigned';
+        INSERT INTO test_assignment_attempts(assignment_id, attempt_number, started_at, issued_count)
+        SELECT id, 1, started_at, 6 FROM test_assignments WHERE status='in_progress';
+        INSERT INTO test_assignment_answers(assignment_id,attempt_id,question_id,question_revision,
+            section_id,item_id,position,section_position,max_score,max_answer_attempts)
+        SELECT a.id,p.id,i.question_id,2,i.section_id,i.id,row_number() OVER (PARTITION BY a.id ORDER BY i.id),
+            row_number() OVER (PARTITION BY a.id,i.section_id ORDER BY i.id),1,1
+        FROM test_assignments a JOIN test_questions i ON i.test_id=a.test_id
+        JOIN test_assignment_attempts p ON p.assignment_id=a.id;
+        UPDATE test_assignment_attempts SET status='cancelled',finish_reason='cancelled',finished_at=now()
+            WHERE assignment_id=(SELECT id FROM test_assignments WHERE assignment_key='d');
+    END IF;
     UPDATE test_assignments SET status='cancelled', finish_reason='cancelled' WHERE assignment_key='d';
     PERFORM pg_temp.reject('UPDATE test_assignments SET status=''in_progress'',started_at=now() WHERE status=''cancelled''');
     PERFORM pg_temp.reject('UPDATE test_assignments SET started_at=now()+interval ''1 hour'' WHERE status=''in_progress''');
@@ -152,23 +166,41 @@ BEGIN
     ASSERT (SELECT collaborator_fullname='Иванов' AND subdivision_name='Отдел' AND position_name='Специалист'
         AND org_name='Филиал' AND test_name='Экзамен' FROM v_test_assignments WHERE id=aid);
 
-    INSERT INTO test_assignment_answers(assignment_id,question_id,question_revision,section_id,item_id,position,max_score)
-    SELECT a.id,i.question_id,2,i.section_id,i.id,row_number() OVER (PARTITION BY a.id ORDER BY i.id),1
-    FROM test_assignments a JOIN test_questions i ON i.test_id=a.test_id WHERE a.status='in_progress';
+    IF to_regclass('test_assignment_attempts') IS NULL THEN
+        INSERT INTO test_assignment_answers(assignment_id,question_id,question_revision,section_id,item_id,position,max_score)
+        SELECT a.id,i.question_id,2,i.section_id,i.id,row_number() OVER (PARTITION BY a.id ORDER BY i.id),1
+        FROM test_assignments a JOIN test_questions i ON i.test_id=a.test_id WHERE a.status='in_progress';
+    END IF;
     PERFORM pg_temp.reject('UPDATE test_assignment_answers SET question_id=gen_random_uuid()');
     PERFORM pg_temp.reject('UPDATE test_assignment_answers SET score=2');
-    UPDATE test_assignment_answers SET started_at=now() WHERE position<=2;
-    UPDATE test_assignment_answers SET answered_at=now(), answer='{"schema_version":1,"text":"Да"}'
+    UPDATE test_assignment_answers SET started_at=now() WHERE position<=2
+        AND assignment_id IN (SELECT id FROM test_assignments WHERE status='in_progress');
+    UPDATE test_assignment_answers SET answered_at=now(), answer='{"schema_version":1,"text":"Да"}',
+        score=CASE WHEN assignment_id=aid THEN 1 ELSE 0 END, is_correct=(assignment_id=aid)
         WHERE position=1 AND revision=2;
     UPDATE test_assignment_answers SET answer=NULL WHERE position=1 AND revision=2;
     ASSERT NOT FOUND;
-    UPDATE test_assignment_answers SET score=CASE WHEN position=1 AND assignment_id=aid THEN 1 ELSE 0 END,
-        is_correct=CASE WHEN answer IS NOT NULL THEN assignment_id=aid END;
+    UPDATE test_assignment_answers SET score=0 WHERE answer IS NULL
+        AND assignment_id IN (SELECT id FROM test_assignments WHERE status='in_progress');
     PERFORM pg_temp.reject('UPDATE test_assignments SET status=''completed'' WHERE status=''in_progress''');
-    UPDATE test_assignments SET status='completed', finished_at=now(), finish_reason='submitted',
-        score=CASE WHEN id=aid THEN 1 ELSE 0 END, max_score=6,
-        score_percent=CASE WHEN id=aid THEN 16.67 ELSE 0 END, is_passed=(id=aid),
-        valid_until=now() WHERE status='in_progress';
+    IF to_regclass('test_assignment_attempts') IS NULL THEN
+        UPDATE test_assignments SET status='completed', finished_at=now(), finish_reason='submitted',
+            score=CASE WHEN id=aid THEN 1 ELSE 0 END, max_score=6,
+            score_percent=CASE WHEN id=aid THEN 16.67 ELSE 0 END, is_passed=(id=aid),
+            valid_until=now() WHERE status='in_progress';
+    ELSE
+        INSERT INTO test_answer_attempts(assignment_answer_id,sequence_number,event_type,answer,is_correct,score,answered_at)
+        SELECT id,1,'submitted',answer,is_correct,score,answered_at FROM test_assignment_answers WHERE answer IS NOT NULL;
+        UPDATE test_assignment_attempts SET status='completed', finished_at=now(), finish_reason='submitted',
+            score=CASE WHEN assignment_id=aid THEN 1 ELSE 0 END, max_score=6, is_diagnostic=false,
+            score_percent=CASE WHEN assignment_id=aid THEN 16.67 ELSE 0 END, is_passed=(assignment_id=aid)
+            WHERE status='in_progress';
+        UPDATE test_assignments a SET status='completed',finished_at=p.finished_at,finish_reason=p.finish_reason,
+            credited_attempt_id=p.id, score=p.score,max_score=p.max_score,score_percent=p.score_percent,
+            is_passed=p.is_passed,valid_until=now()
+        FROM test_assignment_attempts p WHERE p.assignment_id=a.id AND p.status='completed';
+        SET CONSTRAINTS ALL IMMEDIATE;
+    END IF;
     ASSERT (SELECT count(*)=2 AND bool_and(NOT is_current) FROM v_test_results);
     ASSERT (SELECT sum(issued_count)=12 AND sum(opened_count)=4 AND sum(answered_count)=2
         AND sum(skipped_count)=10 AND sum(opened_skipped_count)=2 AND sum(not_opened_count)=8
@@ -176,7 +208,7 @@ BEGIN
         AND count(correct_percent_answered)=1 FROM v_test_question_statistics);
     PERFORM pg_temp.reject('UPDATE test_assignment_answers SET score=0');
     PERFORM pg_temp.reject('DELETE FROM test_assignment_answers');
-    PERFORM pg_temp.reject('TRUNCATE test_assignment_answers');
+    PERFORM pg_temp.reject('TRUNCATE test_assignment_answers CASCADE');
     PERFORM pg_temp.reject('TRUNCATE test_versions CASCADE');
     PERFORM pg_temp.reject('UPDATE test_assignments SET score=0 WHERE status=''completed''');
     PERFORM pg_temp.reject('UPDATE test_assignments SET status=''in_progress'' WHERE status=''completed''');
@@ -226,6 +258,163 @@ BEGIN
 END;
 $$;
 \else
+
+-- При отложенной проверке ошибка должна обнаруживаться не позднее COMMIT.
+CREATE FUNCTION pg_temp.reject_deferred(stmt text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    BEGIN
+        EXECUTE stmt;
+        SET CONSTRAINTS ALL IMMEDIATE;
+    EXCEPTION WHEN check_violation THEN RETURN;
+    END;
+    RAISE EXCEPTION 'Ожидалось нарушение согласованности для %', stmt;
+END;
+$$;
+SET CONSTRAINTS ALL DEFERRED;
+DO $$
+DECLARE
+    aid uuid;
+    first_id uuid;
+    second_id uuid;
+    first_answer uuid;
+    second_answer uuid;
+    foreign_id uuid := (SELECT credited_attempt_id FROM test_assignments WHERE assignment_key='a');
+    item test_questions := (SELECT i FROM test_questions i LIMIT 1);
+    relation text;
+    at_start timestamptz := now() - interval '1 hour';
+BEGIN
+    INSERT INTO test_assignments(test_id,test_version_id,collaborator_id,source_type,creation_method,assignment_key)
+    SELECT test_id,test_version_id,collaborator_id,'manual','manual','diag' FROM test_assignments
+        WHERE assignment_key='a' RETURNING id INTO aid;
+    PERFORM pg_temp.reject_deferred(format('UPDATE test_assignments SET status=''in_progress'',
+        started_at=now(), attempts_started=1 WHERE id=%L',aid));
+
+    UPDATE test_assignments SET status='in_progress', started_at=at_start, attempts_started=1,
+        effective_due_at=now()+interval '1 day' WHERE id=aid;
+    INSERT INTO test_assignment_attempts(assignment_id,attempt_number,started_at,issued_count)
+        VALUES (aid,1,at_start,1) RETURNING id INTO first_id;
+    PERFORM pg_temp.reject_deferred('SELECT 1'); -- Вариант без выданного вопроса.
+    PERFORM pg_temp.reject(format('INSERT INTO test_assignment_attempts(assignment_id,attempt_number,started_at,issued_count)
+        VALUES (%L,2,now(),1)',aid));
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET effective_due_at=NULL WHERE id=%L',aid));
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET org_name=''Замена'' WHERE id=%L',aid));
+    PERFORM pg_temp.reject(format('INSERT INTO test_assignment_answers(assignment_id,attempt_id,question_id,
+        question_revision,section_id,item_id,position,section_position,max_score,max_answer_attempts)
+        VALUES (%L,%L,%L,1,%L,%L,1,1,2,1)',aid,foreign_id,item.question_id,item.section_id,item.id));
+    INSERT INTO test_assignment_answers(assignment_id,attempt_id,question_id,question_revision,
+        section_id,item_id,position,section_position,max_score,max_answer_attempts,started_at)
+    VALUES (aid,first_id,item.question_id,1,item.section_id,item.id,1,1,2,1,at_start)
+        RETURNING id INTO first_answer;
+    SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.reject_deferred(format('UPDATE test_assignments SET credited_attempt_id=%L WHERE id=%L',first_id,aid));
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET credited_attempt_id=%L WHERE id=%L',foreign_id,aid),'23503');
+    PERFORM pg_temp.reject_deferred(format('UPDATE test_assignment_attempts SET status=''cancelled'' WHERE id=%L;
+        UPDATE test_assignments SET status=''cancelled'',credited_attempt_id=%L WHERE id=%L',first_id,first_id,aid));
+    PERFORM pg_temp.reject(format('UPDATE test_assignment_answers SET data=''{"schema_version":1,"x":1}'' WHERE id=%L',first_answer));
+    PERFORM pg_temp.reject(format('UPDATE test_assignment_answers SET section_position=2 WHERE id=%L',first_answer));
+    PERFORM pg_temp.reject(format('UPDATE test_assignment_answers SET max_answer_attempts=2 WHERE id=%L',first_answer));
+    PERFORM pg_temp.reject_deferred(format('UPDATE test_assignment_answers SET answer=''{"schema_version":1,"text":"Да"}'',
+        score=2,is_correct=true,answered_at=now() WHERE id=%L',first_answer));
+
+    -- Повторная правка однократного ответа не расходует попыток.
+    UPDATE test_assignment_answers SET answer='{"schema_version":1,"text":"Нет"}',score=0,is_correct=false,
+        answered_at=at_start WHERE id=first_answer;
+    INSERT INTO test_answer_attempts(assignment_answer_id,sequence_number,event_type,answer,score,is_correct,answered_at)
+        SELECT id,1,'submitted',answer,score,is_correct,answered_at FROM test_assignment_answers WHERE id=first_answer;
+    PERFORM pg_temp.reject_deferred(format('UPDATE test_assignment_answers SET score=1 WHERE id=%L',first_answer));
+    UPDATE test_assignment_answers SET answer=NULL,score=NULL,is_correct=NULL,answered_at=NULL WHERE id=first_answer;
+    INSERT INTO test_answer_attempts(assignment_answer_id,sequence_number,event_type) VALUES (first_answer,2,'cleared');
+    UPDATE test_assignment_answers SET answer='{"schema_version":1,"text":"Да"}',score=2,is_correct=true,
+        answered_at=at_start+interval '5 seconds' WHERE id=first_answer;
+    INSERT INTO test_answer_attempts(assignment_answer_id,sequence_number,event_type,answer,score,is_correct,answered_at)
+        SELECT id,3,'submitted',answer,score,is_correct,answered_at FROM test_assignment_answers WHERE id=first_answer;
+    PERFORM pg_temp.reject(format('UPDATE test_assignment_attempts SET status=''completed'',finished_at=now(),
+        finish_reason=''submitted'',score=2,max_score=2,score_percent=100,is_diagnostic=false WHERE id=%L',first_id));
+    UPDATE test_assignment_attempts SET status='completed', finished_at=at_start+interval '10 seconds',
+        finish_reason='submitted',score=2,max_score=2,score_percent=100,is_diagnostic=true,grade='A'
+        WHERE id=first_id;
+    PERFORM pg_temp.reject_deferred('SELECT 1'); -- Нет зачёта.
+    UPDATE test_assignments SET credited_attempt_id=first_id,next_attempt_at=at_start+interval '1 minute' WHERE id=aid;
+    SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
+    ASSERT (SELECT active_attempt_id IS NULL AND credited_attempt_number=1 AND score IS NULL
+        AND next_attempt_at IS NOT NULL FROM v_test_assignments WHERE id=aid);
+    ASSERT NOT EXISTS (SELECT FROM v_test_results);
+    PERFORM pg_temp.reject(format('UPDATE test_assignment_attempts SET status=''in_progress'' WHERE id=%L',first_id));
+    PERFORM pg_temp.reject(format('UPDATE test_assignment_answers SET score=0 WHERE id=%L',first_answer));
+    PERFORM pg_temp.reject(format('INSERT INTO test_answer_attempts(assignment_answer_id,sequence_number,event_type)
+        VALUES (%L,4,''cleared'')',first_answer));
+    PERFORM pg_temp.reject(format('INSERT INTO test_assignment_attempts(assignment_id,attempt_number,started_at,issued_count)
+        VALUES (%L,1,now(),1)',aid));
+    PERFORM pg_temp.reject(format('INSERT INTO test_assignment_attempts(assignment_id,attempt_number,started_at,issued_count)
+        VALUES (%L,3,now(),1)',aid));
+
+    -- Второй запуск, то же размещение, другие ответы. В статистику входит только первый.
+    UPDATE test_assignments SET attempts_started=2,next_attempt_at=NULL WHERE id=aid;
+    INSERT INTO test_assignment_attempts(assignment_id,attempt_number,started_at,issued_count)
+        VALUES (aid,2,now()-interval '20 seconds',2) RETURNING id INTO second_id;
+    INSERT INTO test_assignment_answers(assignment_id,attempt_id,question_id,question_revision,
+        section_id,item_id,position,section_position,max_score,max_answer_attempts,started_at)
+    VALUES (aid,second_id,item.question_id,1,item.section_id,item.id,1,1,2,2,now()-interval '20 seconds')
+        RETURNING id INTO second_answer;
+    PERFORM pg_temp.reject(format('INSERT INTO test_assignment_answers(assignment_id,attempt_id,question_id,
+        question_revision,section_id,item_id,position,section_position,max_score,max_answer_attempts)
+        SELECT assignment_id,attempt_id,question_id,question_revision,section_id,item_id,2,2,2,2
+        FROM test_assignment_answers WHERE id=%L',second_answer),'23505');
+    INSERT INTO test_assignment_answers(assignment_id,attempt_id,question_id,question_revision,
+        section_id,item_id,position,section_position,max_score,max_answer_attempts)
+    SELECT aid,second_id,question_id,1,section_id,id,2,2,2,1
+    FROM test_questions WHERE section_id=item.section_id AND id<>item.id LIMIT 1;
+    ASSERT (SELECT count(*)=1 AND bool_and(attempts_started=2 AND active_attempt_number=2
+        AND active_attempt_id=second_id AND credited_attempt_id=first_id AND started_at=at_start)
+        FROM v_test_assignments WHERE id=aid);
+    SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.reject_deferred(format('UPDATE test_assignments SET attempts_started=3 WHERE id=%L',aid));
+    UPDATE test_assignment_answers SET answer='{"schema_version":1,"text":"Нет"}',score=0,is_correct=false,
+        attempts_used=1,answered_at=now()-interval '5 seconds' WHERE id=second_answer;
+    INSERT INTO test_answer_attempts(assignment_answer_id,sequence_number,attempt_number,event_type,answer,score,is_correct,answered_at)
+        SELECT id,1,1,'submitted',answer,score,is_correct,answered_at FROM test_assignment_answers WHERE id=second_answer;
+    PERFORM pg_temp.reject(format('UPDATE test_assignment_answers SET answered_at=now() WHERE id=%L',second_answer));
+    UPDATE test_assignment_answers SET answer='{"schema_version":1,"text":"Да"}',score=2,is_correct=true,
+        attempts_used=2,answer_locked=true,answered_at=now() WHERE id=second_answer;
+    INSERT INTO test_answer_attempts(assignment_answer_id,sequence_number,attempt_number,event_type,answer,score,is_correct,answered_at)
+        SELECT id,2,2,'submitted',answer,score,is_correct,answered_at FROM test_assignment_answers WHERE id=second_answer;
+    PERFORM pg_temp.reject(format('UPDATE test_assignment_answers SET answer_locked=false WHERE id=%L',second_answer));
+    UPDATE test_assignment_answers SET score=0 WHERE attempt_id=second_id AND position=2;
+    UPDATE test_assignment_attempts SET status='completed',finished_at=now(),finish_reason='timeout',
+        score=2,max_score=4,score_percent=50,is_diagnostic=true,grade='B' WHERE id=second_id;
+    PERFORM pg_temp.reject_deferred(format('UPDATE test_assignments SET status=''completed'',finished_at=now(),
+        finish_reason=''submitted'',score=2,max_score=2,score_percent=100,grade=''B'' WHERE id=%L',aid));
+    UPDATE test_assignments SET status='completed',finished_at=now(),finish_reason='submitted',
+        score=2,max_score=2,score_percent=100,grade='A' WHERE id=aid;
+    INSERT INTO test_assignment_commands(assignment_id,request_id,action,request_hash,attempt_id,accepted_revision)
+    SELECT id,gen_random_uuid(),'finish',sha256('finish'),second_id,revision FROM test_assignments WHERE id=aid;
+    PERFORM pg_temp.reject('INSERT INTO test_assignment_commands SELECT * FROM test_assignment_commands','23505');
+    PERFORM pg_temp.reject(format('INSERT INTO test_assignment_commands(assignment_id,request_id,action,
+        request_hash,attempt_id,accepted_revision) VALUES (%L,gen_random_uuid(),''finish'',sha256(''f''),%L,1)',aid,foreign_id),'23503');
+    SET CONSTRAINTS ALL IMMEDIATE;
+    ASSERT (SELECT count(*)=2 AND count(*) FILTER (WHERE is_credited AND id=first_id)=1
+        FROM v_test_assignment_attempts WHERE assignment_id=aid);
+    ASSERT (SELECT count(*)=1 AND bool_and(duration_seconds=10 AND is_diagnostic AND is_passed IS NULL
+        AND is_current AND grade='A' AND score_percent=100) FROM v_test_results);
+    ASSERT (SELECT count(*)=1 AND sum(issued_count)=1 AND sum(correct_count)=1 AND sum(answered_count)=1
+        FROM v_test_question_statistics);
+    FOREACH relation IN ARRAY ARRAY['test_assignment_attempts','test_answer_attempts','test_assignment_commands'] LOOP
+        PERFORM pg_temp.reject(format('UPDATE %I SET created_at=now()',relation));
+        PERFORM pg_temp.reject(format('DELETE FROM %I',relation));
+        PERFORM pg_temp.reject(format('TRUNCATE %I CASCADE',relation));
+    END LOOP;
+    UPDATE test_assignments SET invalidated_at=now(),invalidated_by=(SELECT id FROM accounts),
+        invalidation_reason='Ошибка' WHERE id=aid;
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET invalidated_at=now() WHERE id=%L',aid));
+    ASSERT NOT EXISTS (SELECT FROM v_test_results);
+    ASSERT NOT EXISTS (SELECT FROM v_test_question_statistics);
+    ASSERT (SELECT count(*)=3 FROM test_answer_attempts WHERE assignment_answer_id=first_answer);
+END;
+$$;
+
 
 DO $$
 DECLARE
