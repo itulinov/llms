@@ -26,7 +26,7 @@ Corporate LMS — разрабатываемая корпоративная си
 назначению. Миграция 014 добавляет журнал операций, связи повторных назначений
 и исторические сроки попыток. Административный API поддерживает выбор теста,
 индивидуальное, повторное и массовое назначение, изменение доступности до
-запуска, продление сроков, отмену и чтение истории операций. Интерфейсы
+запуска, продление сроков, отмену, чтение списка, карточки и истории операций. Интерфейсы
 назначений и результатов, прохождение в Portal и импорт WebSoft HCM
 ещё не реализованы.
 
@@ -85,6 +85,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_assignment_schedule.go`, `api/test_assignment_schedule_test.go` | Изменение доступности и продление, проверки таймеров в `TestAssignments/Schedule` и перенесённых попыток в `TestAssignments/Upgrade014/LegacySchedule` |
 | `api/test_assignment_cancel.go`, `api/test_assignment_cancel_test.go` | Отмена назначения и активной попытки, проверка сохранности истории и результатов в `TestAssignments/Cancel` |
 | `api/test_assignment_history.go`, `api/test_assignment_history_test.go` | Постраничное чтение журнала, проверка состава данных и связей массовой выдачи в `TestAssignments/History` |
+| `api/test_assignment_read.go`, `api/search.go` | Список и карточка назначения, фильтры, поиск, пакетное чтение настроек и расчёт доступности |
+| `api/test_assignment_read_test.go`, `api/test_assignment_integration_test.go` | Границы времени, проверка выдачи и сверка с движком в `TestPostgresSessions/TestAssignments/Read` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
@@ -598,6 +600,14 @@ touch-команда доступна после выбора. Hover/active/focu
 Не вызывай `finalize`. В `GET /admin/test-assignments/{id}/history` учитывай
 ссылки `assignment_id` и `creation_operation_id` без дублирования записей.
 Для массовой выдачи `previous_assignment_id` индивидуален для каждого получателя.
+
+Для [списка и карточки назначений](README.md#список-и-карточка-назначения)
+используй `pgAssignmentStore.readAssignments`. Одна команда SQL читает
+`v_test_assignments`, общее количество и параметры уникальных публикаций страницы.
+Время `statement_timestamp()` общее для всех строк. В административном GET
+не вызывай `pgAttemptStore.state`, поскольку он может изменить прохождение
+и открыть вопрос. В поиске используй ФИО из представления, логин и код
+из `collaborators`, логин автора из операции создания при её наличии.
 
 Административные API вопросов, конструктора и публикаций описаны в этапах 11–15.
 См. [контракт хранения и примеры запросов](README.md#тестирование).

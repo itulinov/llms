@@ -5,10 +5,10 @@ set -euo pipefail
 server=(
     test_assignments test_assignment_create test_assignment_data test_assignment_validation
     test_assignment_operation test_assignment_store test_assignment_recipients test_assignment_bulk test_assignment_schedule
-    test_assignment_cancel test_assignment_history
+    test_assignment_cancel test_assignment_history test_assignment_read
 )
 shared_server=(
-    auth portal questions tests test_versions test_snapshot test_attempt_data
+    auth portal questions tests search test_versions test_snapshot test_attempt_data
     test_attempt_store test_attempt_start test_attempt_assignment test_attempt_time
 )
 client=()

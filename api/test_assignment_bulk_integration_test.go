@@ -217,6 +217,14 @@ func (f bulkFixture) testManyPages(t *testing.T) {
 	checkAttemptRows(t, f.ctx, f.pool, `SELECT count(DISTINCT a.collaborator_id)=900 AND bool_and(NOT c.is_dismiss)
 		FROM test_assignments a JOIN collaborators c ON c.id=a.collaborator_id
 		WHERE a.creation_operation_id=$1 AND a.test_id=$2`, result.OperationID, f.testID)
+	client := scheduleClient{f.admin, f.ctx}
+	filter := "operation_id=" + result.OperationID
+	first := client.page(t, filter+"&limit=50", 900, 50)
+	next := client.page(t, filter+"&limit=50&offset=50", 900, 50)
+	if first[49].ID <= next[0].ID || !first[49].AssignedAt.Equal(next[0].AssignedAt) {
+		t.Fatal("нарушен порядок между страницами массовой выдачи")
+	}
+	client.page(t, filter+"&limit=100&offset=850", 900, 50)
 }
 
 func (f bulkFixture) testEmpty(t *testing.T) {

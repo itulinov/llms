@@ -61,6 +61,20 @@ func testAssignmentUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	p := prepareAssignmentUpgrade(t, ctx, pool)
 	checkAssignmentMigration(t, ctx, pool)
 	p.checkState(t)
+	t.Run("LegacyRead", func(t *testing.T) {
+		cards, total, err := (pgAssignmentStore{pool}).readAssignments(ctx, assignmentListQuery{sourceType: "course", limit: 50})
+		if err != nil || total != 8 || len(cards) != 8 {
+			t.Fatalf("не найдены назначения из схемы 012: %d, %v", total, err)
+		}
+		for _, card := range cards {
+			if card.AttemptsLimit != 1 || card.AttemptsRemaining != 0 && card.Status != "assigned" ||
+				card.CanContinue != (card.Status == "in_progress") || card.CanStart != (card.Status == "assigned") ||
+				card.CanStartNextAttempt || card.CreationOperationID != nil || card.AssignedByLogin == nil ||
+				*card.AssignedByLogin != "examiner" || card.TestName != "Аттестация" {
+				t.Fatalf("изменились данные перенесённого назначения: %+v", card)
+			}
+		}
+	})
 	t.Run("LegacySchedule", func(t *testing.T) { testLegacySchedule(t, ctx, pool) })
 }
 

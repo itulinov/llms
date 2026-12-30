@@ -255,6 +255,9 @@ func TestPostgresSessions(t *testing.T) {
 		t.Run("History", func(t *testing.T) {
 			testPostgresAssignmentHistory(t, ctx, newTestDatabase(t, ctx, raw))
 		})
+		t.Run("Read", func(t *testing.T) {
+			testPostgresAssignmentRead(t, ctx, newTestDatabase(t, ctx, raw))
+		})
 		t.Run("Schedule", func(t *testing.T) {
 			testPostgresAssignmentSchedule(t, ctx, newTestDatabase(t, ctx, raw))
 		})

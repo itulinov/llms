@@ -11,6 +11,8 @@ func registerTestAssignments(mux *http.ServeMux, auth *authService, store pgAssi
 	handle := func(pattern string, h http.HandlerFunc) {
 		mux.Handle(pattern, auth.RequireAuth(RequireRole("admin", h)))
 	}
+	handle("GET "+testAssignmentsPath, store.listAssignments)
+	handle("GET "+testAssignmentsPath+"/{id}", store.readAssignment)
 	handle("GET "+testAssignmentsPath+"/test-options", func(w http.ResponseWriter, r *http.Request) {
 		q, limit, offset, problem := questionListParams(r)
 		if problem != nil {
@@ -38,6 +40,42 @@ func registerTestAssignments(mux *http.ServeMux, auth *authService, store pgAssi
 		store.changeAssignment(w, r, &assignmentCancelInput{})
 	})
 	handle("GET "+testAssignmentsPath+"/{id}/history", store.assignmentHistory)
+}
+
+func (s pgAssignmentStore) listAssignments(w http.ResponseWriter, r *http.Request) {
+	query, problem := assignmentListParams(r)
+	if problem != nil {
+		writeAssignmentError(w, problem)
+		return
+	}
+	cards, total, err := s.readAssignments(r.Context(), query)
+	if err != nil {
+		writeAssignmentError(w, err)
+		return
+	}
+	page := testPage[assignmentListItem]{Items: make([]assignmentListItem, len(cards)), Total: total}
+	for i := range cards {
+		page.Items[i] = cards[i].assignmentListItem
+	}
+	reply(w, http.StatusOK, page)
+}
+
+func (s pgAssignmentStore) readAssignment(w http.ResponseWriter, r *http.Request) {
+	id, problem := assignmentUUID("id", r.PathValue("id"))
+	if problem != nil {
+		writeAssignmentError(w, problem)
+		return
+	}
+	cards, _, err := s.readAssignments(r.Context(), assignmentListQuery{id: id, limit: 1})
+	if err != nil {
+		writeAssignmentError(w, err)
+		return
+	}
+	if len(cards) == 0 {
+		writeAssignmentError(w, errAssignmentMissing)
+		return
+	}
+	reply(w, http.StatusOK, cards[0])
 }
 
 func (s pgAssignmentStore) changeAssignment(w http.ResponseWriter, r *http.Request, input assignmentInput) {

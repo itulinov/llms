@@ -24,6 +24,7 @@ func assignmentHandler(pool *pgxpool.Pool, auth authStore) http.Handler {
 func TestAssignmentRoutes(t *testing.T) {
 	const repeat = testAssignmentsPath + "/" + answerID1 + "/reassign"
 	for _, route := range []struct{ method, path string }{
+		{"GET", testAssignmentsPath}, {"GET", testAssignmentsPath + "/" + answerID1},
 		{"GET", assignmentOptionsPath}, {"POST", testAssignmentsPath}, {"POST", repeat},
 		{"PUT", testAssignmentsPath + "/" + answerID1}, {"POST", testAssignmentsPath + "/" + answerID1 + "/extend"},
 		{"POST", testAssignmentsPath + "/" + answerID1 + "/cancel"}, {"GET", testAssignmentsPath + "/" + answerID1 + "/history"},
@@ -52,6 +53,16 @@ func TestAssignmentRoutes(t *testing.T) {
 
 	handler := assignmentHandler(nil, &fakeStore{u: user{Role: "admin"}})
 	for _, tc := range []struct{ method, path, field string }{
+		{"GET", testAssignmentsPath + "/bad", "id"},
+		{"GET", testAssignmentsPath + "?limit=101", "pagination"},
+		{"GET", testAssignmentsPath + "?offset=-1", "pagination"},
+		{"GET", testAssignmentsPath + "?q=%00", "q"},
+		{"GET", testAssignmentsPath + "?status=unknown", "status"},
+		{"GET", testAssignmentsPath + "?source_type=bulk", "source_type"},
+		{"GET", testAssignmentsPath + "?test_id=1", "test_id"},
+		{"GET", testAssignmentsPath + "?test_version_id=1", "test_version_id"},
+		{"GET", testAssignmentsPath + "?operation_id=1", "operation_id"},
+		{"GET", testAssignmentsPath + "?collaborator_id=1", "collaborator_id"},
 		{"GET", assignmentOptionsPath + "?limit=101", "pagination"},
 		{"GET", assignmentOptionsPath + "?q=%00", "q"},
 		{"POST", testAssignmentsPath, "Idempotency-Key"},

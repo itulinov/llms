@@ -126,14 +126,19 @@ func (o *assignmentFields) date(field string, required bool) *time.Time {
 	if value == nil {
 		return nil
 	}
-	date, err := time.Parse(time.RFC3339, *value)
+	at, problem := parseAssignmentDate(field, *value)
+	o.reject(problem)
+	return at
+}
+
+func parseAssignmentDate(field, value string) (*time.Time, *assignmentError) {
+	date, err := time.Parse(time.RFC3339, value)
 	at := attemptInstant(date)
-	if err != nil || !assignmentTimestamp.MatchString(*value) || date.Year() < 1 ||
+	if err != nil || !assignmentTimestamp.MatchString(value) || date.Year() < 1 ||
 		at.IsZero() || at.Year() < 1 || at.Year() > 9999 {
-		o.reject(invalidAssignmentPeriod(field, "Укажите дату и время в формате RFC 3339 с часовым поясом"))
-		return nil
+		return nil, invalidAssignmentPeriod(field, "Укажите дату и время в формате RFC 3339 с часовым поясом")
 	}
-	return &at
+	return &at, nil
 }
 
 // При создании пропущенные ограничения наследуются. PUT передаёт все
