@@ -67,12 +67,12 @@ func (s pgTestStore) read(ctx context.Context, id string) (*testCard, error) {
 }
 
 const testFieldsSQL = `SELECT t.id::text, t.code, t.name, t.status, t.access_mode,
-	t.passing_percent::text, t.time_limit_seconds, t.completion_period_days, t.result_validity_days,
+	t.passing_percent::text, t.passing_points::text, t.time_limit_seconds, t.completion_period_days, t.result_validity_days,
 	t.revision, t.data`
 
 func testFieldTargets(card *testCard, raw *json.RawMessage) []any {
 	return []any{&card.ID, &card.Code, &card.Name, &card.Status, &card.AccessMode,
-		&card.PassingPercent, &card.TimeLimitSeconds, &card.CompletionPeriodDays, &card.ResultValidityDays,
+		&card.PassingPercent, &card.PassingPoints, &card.TimeLimitSeconds, &card.CompletionPeriodDays, &card.ResultValidityDays,
 		&card.Revision, raw}
 }
 
@@ -157,7 +157,7 @@ func readTestDocuments(ctx context.Context, tx pgx.Tx, card *testCard, raw json.
 
 func readTestSections(ctx context.Context, tx pgx.Tx, card *testCard) error {
 	rows, err := tx.Query(ctx, `SELECT id::text, code, name, sort_order, selection_mode, selection_count,
-		order_mode, passing_percent::text, time_limit_seconds, data
+		order_mode, passing_percent::text, passing_points::text, time_limit_seconds, data
 		FROM test_sections WHERE test_id = $1 ORDER BY sort_order`, card.ID)
 	if err != nil {
 		return err
@@ -169,7 +169,7 @@ func readTestSections(ctx context.Context, tx pgx.Tx, card *testCard) error {
 		var raw json.RawMessage
 		err := rows.Scan(&section.ID, &section.Code, &section.Name, &section.SortOrder,
 			&section.SelectionMode, &section.SelectionCount, &section.OrderMode,
-			&section.PassingPercent, &section.TimeLimitSeconds, &raw)
+			&section.PassingPercent, &section.PassingPoints, &section.TimeLimitSeconds, &raw)
 		if err != nil {
 			return err
 		}

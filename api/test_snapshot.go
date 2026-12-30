@@ -282,8 +282,8 @@ func parseTestSnapshot(raw json.RawMessage) (*testSnapshot, *testError) {
 		}
 		return nil, problem
 	}
-	if warnings := card.publicationWarnings(); len(warnings) != 0 {
-		return nil, invalidTestField(warnings[0].Field, warnings[0].Message)
+	if problem := card.validateSnapshotReadiness(questions); problem != nil {
+		return nil, problem
 	}
 	snapshot, problem := assembleTestSnapshot(&card, questions)
 	if problem != nil {

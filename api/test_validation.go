@@ -239,13 +239,7 @@ func (orders testOrders) add(order int, field string) *testError {
 	return nil
 }
 
-func validateTestSection(section *testSection, testVersion int, path string, ids, questions testIDs) *testError {
-	if section.Data.SchemaVersion == 2 && testVersion != 2 {
-		return invalidTestField(path+".data.schema_version", "Для настроек раздела версии 2 требуется тест версии 2")
-	}
-	if strings.TrimSpace(section.Name) == "" {
-		return invalidTestField(path+".name", "Заполните название раздела")
-	}
+func validateTestSelection(section *testSection, path string) *testError {
 	switch section.SelectionMode {
 	case "all":
 		if section.SelectionCount != nil {
@@ -257,6 +251,19 @@ func validateTestSection(section *testSection, testVersion int, path string, ids
 		}
 	default:
 		return invalidTestField(path+".selection_mode", "Неизвестный режим выборки")
+	}
+	return nil
+}
+
+func validateTestSection(section *testSection, testVersion int, path string, ids, questions testIDs) *testError {
+	if section.Data.SchemaVersion == 2 && testVersion != 2 {
+		return invalidTestField(path+".data.schema_version", "Для настроек раздела версии 2 требуется тест версии 2")
+	}
+	if strings.TrimSpace(section.Name) == "" {
+		return invalidTestField(path+".name", "Заполните название раздела")
+	}
+	if problem := validateTestSelection(section, path); problem != nil {
+		return problem
 	}
 	if section.OrderMode != "sequential" && section.OrderMode != "random" {
 		return invalidTestField(path+".order_mode", "Неизвестный порядок выдачи вопросов")
@@ -306,38 +313,48 @@ type testWarning struct {
 	Message string `json:"message"`
 }
 
-// Соответствует условиям v_tests.can_publish. Проверяем уже размещённые
-// вопросы по данным банка. Новые вопросы требуют отдельной проверки под блокировкой.
+// Как и v_tests.can_publish, предварительная оценка использует текущие
+// сведения банка и не зависит от статуса теста и его публикаций.
 func (card *testCard) publicationWarnings() []testWarning {
-	var warnings []testWarning
-	if card.PassingPercent == nil {
-		warnings = append(warnings, testWarning{"passing_percent", "Не задан проходной балл теста"})
+	return card.readinessWarnings(cardQuestionPoints)
+}
+
+func (in *testInput) readinessWarnings(lookup testQuestionLookup) []testWarning {
+	total, sections, warnings := in.pointRanges(lookup)
+	if warning := thresholdWarning(in.passingMode(), in.PassingPercent, in.PassingPoints, total.minimum, ""); warning != nil {
+		if in.Data.SchemaVersion == 1 {
+			// Сохраняем порядок предупреждений для незавершённых старых тестов.
+			warnings = append([]testWarning{*warning}, warnings...)
+		} else {
+			warnings = append(warnings, *warning)
+		}
 	}
-	if len(card.Sections) == 0 {
-		warnings = append(warnings, testWarning{"sections", "Нет разделов"})
-	}
-	for i, section := range card.Sections {
-		path := fmt.Sprintf("sections[%d]", i)
-		if len(section.Items) == 0 {
-			warnings = append(warnings, testWarning{path + ".items", "В разделе нет вопросов"})
-		}
-		required := 0
-		for j, item := range section.Items {
-			if item.IsRequired {
-				required++
-			}
-			if item.TestQuestionInfo == nil || item.QuestionStatus != questionActive {
-				field := fmt.Sprintf("%s.items[%d].question_id", path, j)
-				warnings = append(warnings, testWarning{field, "Вопрос неактивен или недоступен"})
-			}
-		}
-		selected := section.selectedCount()
-		if selected > len(section.Items) {
-			warnings = append(warnings, testWarning{path + ".selection_count", "Размер выборки превышает число вопросов"})
-		}
-		if required > selected {
-			warnings = append(warnings, testWarning{path + ".selection_count", "Обязательных вопросов больше размера выборки"})
+	for i := range in.Sections {
+		s := &in.Sections[i]
+		prefix := fmt.Sprintf("sections[%d].", i)
+		if warning := thresholdWarning(s.passingMode(), s.PassingPercent, s.PassingPoints, sections[i].minimum, prefix); warning != nil {
+			warnings = append(warnings, *warning)
 		}
 	}
 	return warnings
+}
+
+func thresholdWarning(mode string, percent, points *testNumber, minimum int64, prefix string) *testWarning {
+	if problem := checkTestLimits(mode, percent, points, nil, prefix); problem != nil {
+		return &testWarning{problem.Field, problem.Message}
+	}
+	if mode == "percent" && percent == nil || mode == "points" && points == nil {
+		message := "Не задан проходной балл теста"
+		if prefix != "" {
+			message = "Не задан проходной балл раздела"
+		}
+		return &testWarning{prefix + "passing_" + mode, message}
+	}
+	if points != nil && minimum > 0 {
+		threshold, _ := testPassingPoints(*points)
+		if threshold > minimum {
+			return &testWarning{prefix + "passing_points", "Проходной балл превышает минимальную сумму баллов варианта"}
+		}
+	}
+	return nil
 }

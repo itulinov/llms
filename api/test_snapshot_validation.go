@@ -117,8 +117,21 @@ func validateSnapshotSource(card *testCard, source []snapshotSourceQuestion) (*t
 			questions[q.ID] = snapshotQuestion{ID: q.ID, Revision: q.Revision, questionFields: q.questionFields, Data: data}
 		}
 	}
-	if warnings := card.publicationWarnings(); len(warnings) > 0 {
-		return nil, invalidTestField(warnings[0].Field, warnings[0].Message)
+	if problem := card.validateSnapshotReadiness(questions); problem != nil {
+		return nil, problem
 	}
 	return assembleTestSnapshot(card, questions)
+}
+
+// Для выпуска и предпросмотра это заблокированные редакции, при чтении
+// публикации — проверенные документы из самой версии. Карточка может устареть.
+func (in *testInput) validateSnapshotReadiness(questions map[string]snapshotQuestion) *testError {
+	warnings := in.readinessWarnings(func(item *testItem) (questionPoints, bool) {
+		q := questions[item.QuestionID]
+		return q.DefaultPoints, q.Status == questionActive
+	})
+	if len(warnings) > 0 {
+		return invalidTestField(warnings[0].Field, warnings[0].Message)
+	}
+	return nil
 }
