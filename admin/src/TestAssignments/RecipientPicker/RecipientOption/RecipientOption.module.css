@@ -1,0 +1,26 @@
+.option {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    min-height: 40px;
+    padding: 8px 14px;
+    border-bottom: 1px solid #e1e7f0;
+}
+
+.option input {
+    flex: none;
+    margin: 0;
+    width: 16px;
+    height: 16px;
+    accent-color: #295cb5;
+}
+
+.option:has(:checked) {
+    background: #eff3ff;
+}
+
+.option:hover, .option:focus-within {
+    background: #dce8ff;
+}

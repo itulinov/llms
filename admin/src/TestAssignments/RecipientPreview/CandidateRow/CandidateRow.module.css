@@ -1,0 +1,17 @@
+.row span {
+    display: block;
+    color: #884e00;
+    font-size: 12px;
+}
+
+.row button {
+    margin: 0;
+    padding: 3px;
+    color: #294dce;
+    background: transparent;
+    font: inherit;
+}
+
+.row button:hover {
+    background: #dce8ff;
+}

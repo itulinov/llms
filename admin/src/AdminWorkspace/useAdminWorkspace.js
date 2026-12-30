@@ -110,6 +110,9 @@ export function useAdminWorkspace(props) {
     const [lastEntity, setLastEntity] = useState({ tests: restored?.entity })
     const [states, setStates] = useState(initialStates)
     const [editor, setEditor] = useState(() => {
+        if (restored?.bulk) {
+            return { entity: restored.entity, bulk: true }
+        }
         // Карточка уже содержит исходную редакцию. Повторный GET не нужен.
         return restored ? { entity: restored.entity, id: null } : null
     })
@@ -181,6 +184,14 @@ export function useAdminWorkspace(props) {
         setEditor({ entity, bulk: true })
     }
 
+    function filterOperation(operation_id) {
+        const filters = { operation_id }
+        params({
+            filters, filterValues: filters, filtersOpen: true,
+            q: '', filterDraft: null, filterError: null
+        })
+    }
+
     function open(id, event) {
         origin.current = { element: event.currentTarget, id, entity }
         if (entity === 'accounts' && id !== null) {
@@ -234,6 +245,7 @@ export function useAdminWorkspace(props) {
         fallbackFocus,
         open,
         openBulk,
+        filterOperation,
         updateState,
         onUnauthorized,
         result,

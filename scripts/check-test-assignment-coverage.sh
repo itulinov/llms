@@ -15,10 +15,14 @@ client=(
     admin/src/TestAssignments/{helpers,dates,assignmentApi,assignmentResponse,useTestAssignment}.js
     admin/src/TestAssignments/AssignmentCard/{helpers,publications}.js
     admin/src/TestAssignments/AssignmentFilters/helpers.js
+    admin/src/TestAssignments/BulkAssignment/{helpers,bulkApi,useBulkAssignment}.js
+    admin/src/TestAssignments/RecipientPicker/{helpers,useRecipientPicker}.js
+    admin/src/TestAssignments/RecipientPreview/helpers.js
 )
 shared_client=(
     admin/src/AdminWorkspace/{helpers,useAdminWorkspace,RecordTable/RecordRow/helpers}.js
     admin/src/useInfiniteList.js
+    admin/src/EntityLookup/useEntityLookup.js
     admin/src/{structure-api,App/useCardSession,RecordCard/useCardError}.js
     admin/src/{Questions/answers,Tests/numbers,Tests/testResponse}.js
 )

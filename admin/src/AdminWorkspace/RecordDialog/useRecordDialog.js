@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { getEditorCallbacks } from './helpers'
 
 // У каждого уровня своя форма, прокрутка и подтверждение закрытия.
-export function useRecordDialog({ editor, close: onClose, refreshLists }) {
+export function useRecordDialog(model) {
+    const { editor, close: onClose, refreshLists, filterOperation } = model
     const dialog = useRef(null)
     const dirty = useRef(false)
     const saving = useRef(false)
@@ -83,6 +84,12 @@ export function useRecordDialog({ editor, close: onClose, refreshLists }) {
         closePrompt,
         onClose: requestClose,
         onOpenRelated: openRelated
+    }
+    if (editor?.bulk) {
+        card.onOpenAssignments = operationId => {
+            filterOperation(operationId)
+            close()
+        }
     }
     const nested = related && {
         editor: related,

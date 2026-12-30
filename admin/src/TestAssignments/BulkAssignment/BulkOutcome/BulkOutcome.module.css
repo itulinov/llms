@@ -1,9 +1,10 @@
-.start {
-    color: #202b3b;
-}
-
-.selection {
+.root > div {
     padding: 16px;
     font-size: 13px;
     overflow-wrap: anywhere;
+}
+
+.root h2 {
+    margin: 0;
+    font-size: 16px;
 }

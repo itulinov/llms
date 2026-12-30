@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+    assignLabel, discardPrompt, findBulkField, getPreviewBody, newBulkAssignment
+} from '../admin/src/TestAssignments/BulkAssignment/helpers.js'
+import {
+    useBulkAssignment
+} from '../admin/src/TestAssignments/BulkAssignment/useBulkAssignment.js'
+import {
+    getRecipientGroups, recipientOption, toggleRecipient
+} from '../admin/src/TestAssignments/RecipientPicker/helpers.js'
+import {
+    useRecipientPicker
+} from '../admin/src/TestAssignments/RecipientPicker/useRecipientPicker.js'
+import {
+    getCandidateDetails, getDecisionFilters
+} from '../admin/src/TestAssignments/RecipientPreview/helpers.js'
+import {
     act,
     createElement,
     useState
@@ -136,11 +151,14 @@ test('После повторного входа под черновиком о�
         assert.equal(model.section, 'tests')
         assert.equal(model.entity, entity)
         assert.equal(model.entities[entity], 'Назначения')
-        assert.deepEqual(model.editor, { entity, id: null })
+        const editor = value.restored.bulk ? { entity, bulk: true } : { entity, id: null }
+        assert.deepEqual(model.editor, editor)
         return null
     }
     const workspace = createElement(Workspace)
     const provider = createElement(CardSession.Provider, { value }, workspace)
+    renderToStaticMarkup(provider)
+    value.restored.bulk = true
     renderToStaticMarkup(provider)
 })
 
@@ -418,7 +436,7 @@ test('Чтение отклоняет неверный UUID и отменённ�
 
 // Подменяем только транспорт. Хуки карточки и сессии монтируются вместе,
 // чтобы проверить регистрацию снимка, эффекты, размонтирование и новый вход.
-async function openCard(t, initialId, first) {
+async function openCard(t, initialId, first, useModel = useTestAssignment) {
     const doc = new EventTarget()
     globalThis.document = doc
     globalThis.window = Object.assign(new EventTarget(), {
@@ -458,7 +476,7 @@ async function openCard(t, initialId, first) {
     }
     let model, auth
     function Screen({ target }) {
-        model = useTestAssignment({ ...props, initialId: target })
+        model = useModel({ ...props, initialId: target })
         return null
     }
     function Shell({ target }) {
@@ -1036,4 +1054,258 @@ test('Конфликт при продлении сохраняет введён
         assert.equal(card().command, undefined)
         assert.equal(card().dirty, false)
         assert.deepEqual(calls.map(row => row.method), ['GET', 'POST', 'GET'])
+    })
+
+const recipient = { id: employee, label: selection.collaborator_fullname }
+const bulkSelection = { ...selection, collaborator_ids: [recipient] }
+const candidate = {
+    collaborator_id: employee,
+    collaborator_fullname: recipient.label,
+    matched_by: ['collaborator', 'position_common'],
+    position_name: 'Инженер',
+    subdivision_name: null,
+    org_name: 'ЛМС',
+    decision: 'first',
+    exclusion_reason: null,
+    can_login: false
+}
+const calculated = {
+    preview_revision: 'a'.repeat(64),
+    total: 1,
+    counts: {
+        matches: 2, unique: 1, duplicates: 1, dismissed: 0, unfinished: 0,
+        previous: 0, first: 1, reassignments: 0, recipients: 1
+    },
+    items: [candidate]
+}
+const bulkResult = { operation_id: operation, created_count: 1, excluded_count: 0 }
+
+async function openBulk(t) {
+    const model = await openCard(t, null, null, useBulkAssignment)
+    await model.call('change', bulkSelection)
+    return model
+}
+
+test('Массовый расчёт отделяет пять групп UUID от подписей и настроек формы', () => {
+    const card = newBulkAssignment()
+    assert.throws(() => getPreviewBody(card), { field: 'test_id' })
+    Object.assign(card, selection)
+    assert.throws(() => getPreviewBody(card), { field: 'collaborator_ids' })
+    const groups = getRecipientGroups()
+    assert.deepEqual(groups.map(group => group.path), [
+        'collaborators', 'orgs', 'subdivisions', 'positions', 'position_commons'
+    ])
+    for (const group of groups) {
+        card[group.field] = [recipient, { id: other }]
+    }
+    const ids = [employee, other]
+    assert.deepEqual(getPreviewBody(card), {
+        test_id: testId, ...period, ...publication,
+        collaborator_ids: ids, org_ids: ids, subdivision_ids: ids,
+        position_ids: ids, position_common_ids: ids,
+        excluded_collaborator_ids: [], include_descendants: true,
+        include_reassignments: false
+    })
+    card.position_ids = [{ id: 'invalid' }]
+    assert.throws(() => getPreviewBody(card), { field: 'position_ids' })
+    const control = { dataset: { field: 'position_ids' } }
+    const form = { querySelectorAll: () => [control] }
+    assert.equal(findBulkField(form, 'position_ids[0]'), control)
+    assert.equal(findBulkField(form, 'preview_revision'), null)
+    assert.equal(assignLabel(21), 'Назначить 21 сотруднику')
+    assert.equal(assignLabel(111), 'Назначить 111 сотрудникам')
+})
+
+test('Выбор по UUID и представление оснований, предупреждений и исключений', () => {
+    const option = recipientOption({ id: employee, fullname: 'Иван', login: 'ivan' })
+    assert.equal(option.label, 'Иван — ivan')
+    const group = recipientOption({ id: other, name: 'Склад' })
+    const both = toggleRecipient([option], group)
+    assert.deepEqual(toggleRecipient(both, recipient), [group])
+    assert.equal(getDecisionFilters().all, 'Все кандидаты')
+    assert.deepEqual(getCandidateDetails(candidate), {
+        matched: 'Сотрудник, Типовая должность', decision: 'Впервые',
+        reason: null, warning: 'Вход в Portal недоступен'
+    })
+    const excluded = getCandidateDetails({
+        ...candidate, can_login: true, decision: 'excluded',
+        exclusion_reason: 'test_assignment_already_exists'
+    })
+    assert.equal(excluded.reason, 'Есть незавершённое назначение')
+    assert.equal(excluded.warning, '')
+
+    function Picker() {
+        const group = getRecipientGroups()[0]
+        const picker = useRecipientPicker({ group, selected: both })
+        assert.deepEqual([...picker.checked], [employee, other])
+        assert.equal(picker.q, '')
+        return null
+    }
+    renderToStaticMarkup(createElement(Picker))
+})
+
+test('Фильтры сохраняют расчёт, изменение состава и сроков снимает подтверждение',
+    async t => {
+        const { call, card, replies, calls } = await openBulk(t)
+        const body = getPreviewBody(card().card)
+        replies.push(Response.json(calculated), Response.json({
+            ...calculated, items: [], total: 0
+        }), Response.json(calculated))
+        await call('calculate')
+        assert.equal(card().page, 'preview')
+        assert.equal(calls[0].headers['Idempotency-Key'], undefined)
+        assert.equal(calls[0].path, base + '/bulk-preview?limit=50&offset=0&decision=all')
+        await call('showPage', 'excluded', 0)
+        assert.equal(card().preview.total, 0)
+        assert.deepEqual(card().preview.counts, calculated.counts)
+        await call('showPage', 'recipients', 0)
+        assert.ok(calls[2].path.endsWith('decision=recipients&preview_revision=' +
+            calculated.preview_revision))
+        for (const request of calls) {
+            assert.deepEqual(JSON.parse(request.body), body)
+        }
+        await call('confirm', {})
+        const stale = card().prompt
+        await call('exclude', candidate)
+        assert.equal(card().prompt, null)
+        assert.equal(card().preview, undefined)
+        assert.deepEqual(card().card.excluded_collaborator_ids, [recipient])
+        await act(() => stale.answer(true))
+        assert.equal(calls.length, 3)
+        await call('exclude', candidate)
+        assert.deepEqual(card().card.excluded_collaborator_ids, [])
+        replies.push(Response.json(calculated))
+        await call('calculate')
+        await call('update', 'due_at', '2027-03-01T12:30')
+        assert.equal(card().preview, undefined)
+    })
+
+test('Неверные счётчики, подмена редакции и повтор UUID блокируют запись',
+    async t => {
+        const { call, card, replies } = await openBulk(t)
+        const counts = { ...calculated.counts }
+        for (const invalid of [
+            { preview_revision: 'a' },
+            { counts: { ...counts, recipients: 0 } },
+            { counts: { ...counts, previous: -1 } },
+            { items: [{ ...candidate, decision: 'unknown' }] },
+            { items: [] },
+            { items: [candidate, candidate], total: 2, counts: {
+                ...counts, unique: 2, duplicates: 0, first: 2, recipients: 2
+            } }
+        ]) {
+            replies.push(Response.json({ ...calculated, ...invalid }))
+            await call('calculate')
+            assert.match(card().error, /Повторите расчёт/)
+            assert.equal(card().preview, undefined)
+        }
+        replies.push(Response.json(calculated), Response.json({
+            ...calculated, preview_revision: 'b'.repeat(64)
+        }))
+        await call('calculate')
+        await call('showPage', 'recipients', 0)
+        assert.equal(card().preview, undefined)
+        assert.match(card().error, /Повторите расчёт/)
+    })
+
+test('Пустой состав нельзя подтвердить, предыдущая публикация требует согласия',
+    async t => {
+        const { call, card, replies, calls } = await openBulk(t)
+        const record = publishedTest({ ...savedTest(), id: testId }, 4)
+        const row = history(record, 4)[2]
+        replies.push(Response.json(calculated), Response.json(versionDetails(record, row)))
+        await call('calculate')
+        await call('chooseVersion', row, record)
+        assert.equal(card().preview, undefined)
+        replies.push(Response.json({
+            ...calculated, counts: {
+                ...calculated.counts, first: 0, recipients: 0, dismissed: 1
+            }, items: [{
+                ...candidate, decision: 'excluded',
+                exclusion_reason: 'test_assignment_employee_dismissed'
+            }]
+        }))
+        await call('calculate')
+        await call('confirm', {})
+        assert.equal(card().prompt, null)
+        replies.push(Response.json(calculated))
+        await call('calculate')
+        await call('confirm', {})
+        assert.match(card().prompt.message, /предыдущая версия 2/)
+        assert.match(card().prompt.message, /Впервые — 1\nПовторно — 0/)
+        const { answer } = card().prompt
+        await act(() => answer(false))
+        await act(() => answer(true))
+        await call('chooseVersion', null)
+        assert.equal(card().preview, undefined)
+        assert.equal(calls.length, 4)
+    })
+
+test('Конфликт подтверждения сохраняет критерии и требует новый расчёт и ключ',
+    async t => {
+        const { call, card, replies, calls, log } = await openBulk(t)
+        replies.push(Response.json(calculated), Response.json({
+            error: 'test_assignment_preview_changed', field: 'preview_revision',
+            message: 'Повторите расчёт'
+        }, { status: 409 }))
+        await call('calculate')
+        await call('confirm', {})
+        await act(() => card().prompt.answer(true))
+        assert.equal(card().preview, undefined)
+        assert.equal(card().pending, undefined)
+        assert.equal(card().error, 'Повторите расчёт')
+        assert.deepEqual(card().card.collaborator_ids, [recipient])
+        const changed = { ...calculated, preview_revision: 'c'.repeat(64) }
+        replies.push(Response.json(changed), Response.json(bulkResult))
+        await call('calculate')
+        await call('confirm', {})
+        const { answer } = card().prompt
+        await act(async () => {
+            await Promise.all([answer(true), answer(true)])
+            await answer(true)
+        })
+        assert.equal(calls.length, 4)
+        const body = getPreviewBody({ ...newBulkAssignment(), ...bulkSelection })
+        const key = verifyWrite(calls[3], 'POST', base + '/bulk', {
+            ...body, preview_revision: changed.preview_revision, expected_count: 1
+        })
+        assert.notEqual(calls[1].headers['Idempotency-Key'], key)
+        assert.deepEqual(card().result, bulkResult)
+        assert.equal(log.saved, 1)
+        assert.equal(guarded(), false)
+    })
+
+test('Массовая запись после обрыва, входа и неверной квитанции сохраняет ключ',
+    async t => {
+        const { call, card, replies, calls, log, expire, login } = await openBulk(t)
+        replies.push(Response.json(calculated), new TypeError('offline'))
+        await call('calculate')
+        await call('confirm', {})
+        await act(() => card().prompt.answer(true))
+        const pending = card().pending
+        assert.ok(pending)
+        assert.equal(guarded(), true)
+        await call('change', { test_id: newer })
+        await call('calculate')
+        await call('chooseVersion', null)
+        assert.equal(calls.length, 2)
+        await expire()
+        await login(admin)
+        assert.deepEqual(card().pending, pending)
+        assert.equal(card().card.test_id, testId)
+        replies.push(Response.json({ ...bulkResult, created_count: 0 }),
+            Response.json(bulkResult))
+        await call('retry')
+        assert.match(card().error, /подтвердить массовое/)
+        assert.ok(card().pending)
+        assert.equal(log.saved, 0)
+        const close = { confirming: true, cancel() {}, finish() {} }
+        assert.match(discardPrompt(close, pending).message, /мог создать/)
+        await call('retry')
+        assert.equal(log.saved, 1)
+        assert.equal(calls.length, 4)
+        for (const request of calls.slice(1)) {
+            const key = verifyWrite(request, 'POST', base + '/bulk', pending.body)
+            assert.equal(key, pending.key)
+        }
     })

@@ -485,7 +485,15 @@ async function serveDirectory(route, state) {
     const request = route.request()
     const { pathname, searchParams } = new URL(request.url())
     const json = data => route.fulfill({ json: data })
-    if (pathname === '/api/auth/me') {
+    if (state.bulk && (pathname === base + '/bulk-preview' ||
+        pathname === base + '/bulk' || state.bulk.directories[pathname.split('/').at(-1)])) {
+        return serveBulk(route, state, pathname, Object.fromEntries(searchParams))
+    }
+    if (pathname === '/api/auth/me' && state.expired) {
+        return route.fulfill({ status: 401 })
+    }
+    if (pathname === '/api/auth/me' || pathname === '/api/auth/login') {
+        state.expired = false
         return json({ id: 'admin', login: 'admin', role: 'admin' })
     }
     if (pathname === '/api/admin/health') {
@@ -516,6 +524,7 @@ async function serveDirectory(route, state) {
         state.requests.push(query)
         const items = [...state.cards.values()].filter(row =>
             (!query.status || query.status === row.status) &&
+            (!query.operation_id || query.operation_id === row.creation_operation_id) &&
             (!query.due_to || row.due_at && Date.parse(row.due_at) <=
                 Date.parse(query.due_to)))
         return sendPage(route, items, Number(query.offset), Number(query.limit))
@@ -618,6 +627,11 @@ async function directoryActions(page, state) {
     await picker.getByText('Т-1').dblclick()
     await start.getByText(/Версия 3 · .*Автор/).waitFor()
     await page.keyboard.press('Escape')
+    const close = dialog(page, 'Закрыть массовое назначение?')
+    await button(close, 'Отмена').click()
+    await start.getByText(/Версия 3 · .*Автор/).waitFor()
+    await page.keyboard.press('Escape')
+    await button(close, 'Закрыть').click()
     await focused(bulk)
     assert.equal(state.writes.length, 1)
 
@@ -639,6 +653,300 @@ async function directoryActions(page, state) {
     assert.equal(state.writes.at(-1).method, 'POST')
     assert.equal(state.writes.at(-1).body.collaborator_id, state.recipient.id)
     assert.equal(await main.locator('tbody tr').count(), 2)
+}
+
+function bulkFixtures() {
+    const people = Array.from({ length: 51 }, (_, index) => ({
+        id: crypto.randomUUID(), fullname: 'Кандидат ' + (index + 1)
+    }))
+    const directories = {
+        collaborators: people,
+        orgs: [{ id: crypto.randomUUID(), name: 'Объединение' }],
+        subdivisions: [{ id: crypto.randomUUID(), name: 'Сервис' }],
+        positions: [{ id: crypto.randomUUID(), name: 'Механик' }],
+        position_commons: [{ id: crypto.randomUUID(), name: 'Специалист' }]
+    }
+    return {
+        people, directories, lookups: [], previews: [], writes: [],
+        operation: crypto.randomUUID(), revision: 'a'.repeat(64)
+    }
+}
+
+function candidatePage(bulk, body, query) {
+    const people = bulk.single ? bulk.people.slice(0, 1) : bulk.people
+    const rows = people.map(({ id, fullname }, index) => {
+        const excluded = body.excluded_collaborator_ids.includes(id)
+        const reason = index === 2 ? 'test_assignment_employee_dismissed'
+            : index === 3 ? 'test_assignment_already_exists'
+            : excluded ? 'excluded_by_admin' : null
+        const matched_by = index ? ['org'] : [
+            'collaborator', 'org', 'subdivision', 'position', 'position_common'
+        ]
+        return {
+            collaborator_id: id, collaborator_fullname: fullname,
+            position_name: 'Механик', subdivision_name: 'Сервис',
+            org_name: 'Объединение', matched_by, can_login: index !== 0,
+            decision: reason ? 'excluded' : index === 1 ? 'reassign' : 'first',
+            exclusion_reason: reason
+        }
+    })
+    const count = decision => rows.filter(row => row.decision === decision).length
+    const unique = rows.length
+    const first = count('first')
+    const reassignments = count('reassign')
+    const counts = {
+        matches: unique + 4, unique, duplicates: 4, first, reassignments,
+        dismissed: bulk.single ? 0 : 1, unfinished: bulk.single ? 0 : 1,
+        previous: reassignments, recipients: first + reassignments
+    }
+    const { decision, limit, offset } = query
+    const filtered = rows.filter(row => decision === 'all' ||
+        (decision === 'excluded') === (row.decision === 'excluded'))
+    return {
+        items: filtered.slice(+offset, +offset + +limit), total: filtered.length,
+        counts, preview_revision: bulk.revision
+    }
+}
+
+function serveBulk(route, state, path, query) {
+    const bulk = state.bulk
+    const request = route.request()
+    const directory = bulk.directories[path.split('/').at(-1)]
+    if (directory) {
+        bulk.lookups.push({ path, ...query })
+        const rows = query.q
+            ? directory.filter(row => row.fullname === query.q) : directory
+        return sendPage(route, rows, +query.offset, +query.limit)
+    }
+    const body = request.postDataJSON()
+    const key = request.headers()['idempotency-key']
+    if (path === base + '/bulk-preview') {
+        bulk.previews.push({ query, body, key })
+        return route.fulfill({ json: candidatePage(bulk, body, query) })
+    }
+    bulk.writes.push({ body, key })
+    if (bulk.writes.length === 1) {
+        bulk.revision = 'b'.repeat(64)
+        return route.fulfill({ status: 409, json: {
+            error: 'test_assignment_preview_changed', field: 'preview_revision',
+            message: 'Условия назначения изменились. Повторите расчёт получателей'
+        } })
+    }
+    const operation_id = bulk.operation
+    if (bulk.writes.length === 2) {
+        const item = record({
+            collaborator_fullname: 'Кандидат 2', creation_operation_id: operation_id
+        })
+        state.cards.set(base + '/' + item.id, item)
+        return route.abort()
+    }
+    return route.fulfill({ status: 201, json: {
+        operation_id, created_count: 48, excluded_count: 3
+    } })
+}
+
+async function chooseCriteria(page, card, bulk) {
+    await button(card, 'Выбрать получателей').click()
+    await button(card, 'Рассчитать получателей').click()
+    await card.getByText('Выберите получателей назначения').waitFor()
+    const choosePeople = button(card, 'Выбрать — Сотрудники')
+    await focused(choosePeople)
+    await choosePeople.press('Enter')
+    const picker = dialog(page, 'Сотрудники')
+    const check = name => picker.getByRole('checkbox', { name, exact: true })
+    await check('Кандидат 1').check()
+    await picker.locator('[data-list-scroll]').evaluate(el => {
+        el.scrollTop = el.scrollHeight
+    })
+    await check('Кандидат 51').check()
+    const search = field(picker, 'Поиск: Сотрудники')
+    await search.fill('Кандидат 2')
+    await picker.getByText('Выбрано — 2').waitFor()
+    await check('Кандидат 2').check()
+    await search.clear()
+    await check('Кандидат 1').waitFor()
+    assert.ok(await check('Кандидат 1').isChecked())
+    assert.ok(await check('Кандидат 2').isChecked())
+    await button(picker, 'Применить').click()
+    await focused(choosePeople)
+    assert.ok(bulk.lookups.some(query => query.offset === '50'))
+    assert.ok(bulk.lookups.some(query => query.q === 'Кандидат 2'))
+    await choosePeople.click()
+    await check('Кандидат 1').uncheck()
+    await page.keyboard.press('Escape')
+    await button(card, 'Убрать Кандидат 1').waitFor()
+    await button(card, 'Убрать Кандидат 2').click()
+    await card.getByText('Сотрудники (2)').waitFor()
+    for (const name of ['Организации', 'Подразделения', 'Должности', 'Типовые должности']) {
+        await button(card, 'Выбрать — ' + name).click()
+        const picker = dialog(page, name)
+        await picker.getByRole('checkbox').check()
+        await button(picker, 'Применить').click()
+    }
+    const descendants = field(card, 'Включая дочерние подразделения')
+    const repeat = card.getByRole('checkbox', { name: /Повторно назначить/ })
+    assert.ok(await descendants.isChecked())
+    assert.ok(!await repeat.isChecked())
+    await descendants.uncheck()
+    await repeat.check()
+}
+
+async function reviewBulk(page, card, bulk) {
+    const calculate = button(card, 'Рассчитать получателей')
+    await calculate.click()
+    await button(card, 'Назначить 49 сотрудникам').waitFor()
+    const { query, body, key } = bulk.previews[0]
+    assert.equal(key, undefined)
+    assert.deepEqual(query, { limit: '50', offset: '0', decision: 'all' })
+    const { orgs, subdivisions, positions, position_commons } = bulk.directories
+    assert.deepEqual(body, {
+        test_id: test.id, test_version_id: versions[1].id,
+        expected_published_version: 3, available_from: '2027-01-10T07:00:00.000Z',
+        due_at: '2027-02-03T10:30:00.000Z', time_limit_seconds: 120,
+        collaborator_ids: [bulk.people[0].id, bulk.people[50].id],
+        org_ids: [orgs[0].id], subdivision_ids: [subdivisions[0].id],
+        position_ids: [positions[0].id], position_common_ids: [position_commons[0].id],
+        include_descendants: false, include_reassignments: true,
+        excluded_collaborator_ids: []
+    })
+    const table = card.getByRole('table', { name: 'Состав получателей' })
+    await table.getByText('Вход в Portal недоступен').waitFor()
+    await table.getByText(/Сотрудник, Организация, Подразделение, Должность, Типовая/).waitFor()
+    assert.deepEqual(await card.locator('dl[aria-label="Итоги расчёта"] dd')
+        .allTextContents(), ['55', '51', '4', '1', '1', '1', '48', '1', '49'])
+    await button(card, 'Далее').click()
+    await table.getByText('Кандидат 51').waitFor()
+    assert.equal(bulk.previews.at(-1).query.offset, '50')
+    await button(card, 'Назад').click()
+    await table.getByText('Сотрудник уволен').waitFor()
+    const filters = card.getByRole('group', { name: 'Решение' })
+    await button(filters, 'Исключённые').click()
+    await card.getByText('1–2 из 2').waitFor()
+    await table.getByText('Есть незавершённое назначение').waitFor()
+    await button(filters, 'Получатели').click()
+    await card.getByText('1–49 из 49').waitFor()
+    await button(filters, 'Все кандидаты').click()
+    await card.getByText('1–50 из 51').waitFor()
+    for (const page of bulk.previews.slice(1)) {
+        assert.equal(page.query.preview_revision, bulk.revision)
+        assert.deepEqual(page.body, body)
+    }
+
+    await button(card, 'Параметры назначения').click()
+    await field(card, 'Индивидуальный лимит времени, с').fill('180')
+    await button(card, 'Предварительный просмотр').click()
+    assert.equal(await table.count(), 0)
+    await calculate.click()
+    await button(card, 'Исключить Кандидат 1').click()
+    assert.equal(await button(card, 'Назначить 49 сотрудникам').count(), 0)
+    await calculate.click()
+    await table.getByText('Исключён администратором').waitFor()
+    assert.deepEqual(bulk.previews.at(-1).body, {
+        ...body, time_limit_seconds: 180, excluded_collaborator_ids: [bulk.people[0].id]
+    })
+    await button(card, 'Вернуть Кандидат 1').click()
+    await calculate.click()
+    await button(card, 'Исключить Кандидат 1').click()
+    await calculate.click()
+    await button(card, 'Назначить 48 сотрудникам').waitFor()
+    assert.equal(bulk.writes.length, 0)
+}
+
+async function submitBulk(page, card, state) {
+    const bulk = state.bulk
+    const title = 'Назначить 48 сотрудникам'
+    const confirm = button(card, title)
+    await confirm.click()
+    const prompt = dialog(page, 'Подтвердите назначение')
+    await prompt.getByText(/Впервые — 47\s+Повторно — 1/).waitFor()
+    await prompt.getByText(/Выбрана предыдущая версия 2/).waitFor()
+    await page.keyboard.press('Escape')
+    await focused(confirm)
+    assert.equal(bulk.writes.length, 0)
+    await confirm.click()
+    await button(prompt, title).click()
+    await card.getByText(/Условия назначения изменились/).waitFor()
+    assert.equal(await confirm.count(), 0)
+    const { key, body } = bulk.writes[0]
+    assert.deepEqual(body, {
+        ...bulk.previews.at(-1).body, expected_count: 48, preview_revision: 'a'.repeat(64)
+    })
+    await button(card, 'Рассчитать получателей').click()
+    await confirm.click()
+    await button(prompt, title).evaluate(el => { el.click(); el.click() })
+    await card.getByText('Подтверждение не получено').waitFor()
+    assert.equal(bulk.writes.length, 2)
+    assert.notEqual(bulk.writes[1].key, key)
+    assert.deepEqual(bulk.writes[1].body, { ...body, preview_revision: bulk.revision })
+    await page.keyboard.press('Escape')
+    const close = dialog(page, 'Закрыть массовое назначение?')
+    await close.getByText(/Сервер мог создать назначения/).waitFor()
+    await button(close, 'Отмена').click()
+    state.expired = true
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await field(page, 'Логин').fill('admin')
+    await field(page, 'Пароль').fill('test-password')
+    await button(page, 'Войти').click()
+    await card.getByText('Получателей — 48').waitFor()
+    assert.equal(bulk.writes.length, 2)
+    assert.ok(await guarded(page))
+    await button(card, 'Повторить запрос').click()
+    await card.getByText('Создано — 48').waitFor()
+    await card.getByText('Исключено — 3').waitFor()
+    assert.equal(bulk.writes.length, 3)
+    assert.deepEqual(bulk.writes[2], bulk.writes[1])
+    assert.equal(await guarded(page), false)
+    await button(card, 'Открыть назначения').click()
+    const main = page.getByRole('main')
+    await main.getByText('Кандидат 2', { exact: true }).waitFor()
+    assert.equal(await field(main, 'UUID операции').inputValue(), bulk.operation)
+    assert.equal(await main.locator('tbody tr').count(), 1)
+    assert.deepEqual(state.requests.at(-1), {
+        operation_id: bulk.operation, limit: '50', offset: '0'
+    })
+}
+
+async function checkBulk(page, state, touch) {
+    const bulk = state.bulk = bulkFixtures()
+    const main = page.getByRole('main')
+    const card = dialog(page, 'Массовое назначение')
+    const picker = dialog(page, 'Выбор объекта')
+    await button(main, 'Массовое назначение').click()
+    await button(card, 'Выбрать тест').click()
+    await picker.getByText('Т-1').dblclick()
+    if (touch) {
+        bulk.single = true
+        await button(card, 'Выбрать получателей').tap()
+        await button(card, 'Выбрать — Сотрудники').tap()
+        const people = dialog(page, 'Сотрудники')
+        await people.getByText('Кандидат 1', { exact: true }).tap()
+        await button(people, 'Применить').tap()
+        await button(card, 'Рассчитать получателей').tap()
+        const exclude = button(card, 'Исключить Кандидат 1')
+        await exclude.waitFor()
+        const table = card.getByRole('table', { name: 'Состав получателей' })
+        assert.ok(await table.evaluate(el =>
+            el.parentElement.scrollWidth <= el.parentElement.clientWidth))
+        await exclude.tap()
+        await button(card, 'Рассчитать получателей').tap()
+        const confirm = button(card, 'Назначить 0 сотрудникам')
+        await confirm.waitFor()
+        assert.ok(await confirm.isDisabled())
+        assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth))
+        await button(card, 'Закрыть карточку').tap()
+        await button(dialog(page, 'Закрыть массовое назначение?'), 'Закрыть').tap()
+        assert.equal(bulk.writes.length, 0)
+        return
+    }
+    await button(card, 'Выбрать опубликованную версию').click()
+    await picker.getByText('2', { exact: true }).dblclick()
+    await card.getByText(/Выбрана предыдущая версия 2/).waitFor()
+    await field(card, 'Доступен с').fill('2027-01-10T10:00')
+    await field(card, 'Срок окончания').fill('2027-02-03T13:30')
+    await field(card, 'Индивидуальный лимит времени, с').fill('120')
+    await chooseCriteria(page, card, bulk)
+    await reviewBulk(page, card, bulk)
+    await submitBulk(page, card, state)
 }
 
 async function checkDirectory(browser, touch) {
@@ -708,6 +1016,7 @@ async function checkDirectory(browser, touch) {
             await filterDirectory(page, state)
             await directoryActions(page, state)
         }
+        await checkBulk(page, state, touch)
         assert.deepEqual(state.errors, [])
     } catch (error) {
         console.error(state.errors, await page.locator('body').innerText())
@@ -746,7 +1055,7 @@ try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
     await checkDirectory(browser, false)
     await checkDirectory(browser, true)
-    console.log('Справочник и карточка назначения — проверки Firefox пройдены')
+    console.log('Справочник, карточка и массовое назначение — проверки Firefox пройдены')
 } finally {
     server.close()
     await browser.close()

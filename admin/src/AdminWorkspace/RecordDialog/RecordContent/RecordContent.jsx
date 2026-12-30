@@ -5,7 +5,7 @@ import Employees from '../../../Employees'
 import QuestionCard from '../../../Questions'
 import Structure from '../../../Structure'
 import TestCard from '../../../Tests'
-import BulkStart from '../../../TestAssignments/BulkStart'
+import BulkAssignment from '../../../TestAssignments/BulkAssignment'
 import AssignmentCard from '../../../TestAssignments/AssignmentCard'
 
 export default function RecordContent(props) {
@@ -46,7 +46,7 @@ export default function RecordContent(props) {
     }
     if (editor.entity === 'test-assignments') {
         if (editor.bulk) {
-            return <BulkStart {...callbacks} />
+            return <BulkAssignment {...callbacks} />
         }
         return (
             <AssignmentCard key={editor.id}

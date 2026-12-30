@@ -1,0 +1,9 @@
+.card {
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.card [data-page='general'] > div {
+    margin-bottom: 16px;
+}

@@ -1,0 +1,29 @@
+.group {
+    padding: 8px 0;
+    border-bottom: 1px solid #e1e7f0;
+}
+
+.group > div:first-child {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+}
+
+.group h3 {
+    margin: 0;
+    font-size: inherit;
+}
+
+.group > div:first-child > button {
+    margin: 0;
+    padding: 6px 12px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    color: #294dce;
+    background: white;
+}
+
+.group > div:first-child > button:hover {
+    background: #edf3ff;
+}

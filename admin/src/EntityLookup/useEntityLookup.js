@@ -1,6 +1,6 @@
-import { useInfiniteList } from '../useInfiniteList'
+import { useInfiniteList } from '../useInfiniteList.js'
 import { useState, useEffect, useId } from 'react'
-import { structureApi } from '../structure-api'
+import { structureApi } from '../structure-api.js'
 
 export function useEntityLookup(props) {
     const { path, value, disabled = false, lookup = {} } = props
