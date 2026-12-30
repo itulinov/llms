@@ -143,6 +143,10 @@ type assignmentReceipt struct {
 	revision          int64
 	status, attemptID string
 	serverTime        time.Time
+	testDeadline      *time.Time
+	sectionDeadline   *time.Time
+	questionDeadline  *time.Time
+	assignment        *playerAssignment
 	state             *playerState
 }
 

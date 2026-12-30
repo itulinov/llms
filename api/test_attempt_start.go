@@ -1,0 +1,107 @@
+package main
+
+import (
+	"context"
+	"math/rand/v2"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func (s pgAttemptStore) start(ctx context.Context, owner, id, requestID string, revision int64) (*assignmentReceipt, error) {
+	cmd := assignmentCommand{assignmentID: id, requestID: requestID, expectedRevision: revision,
+		attemptCommand: attemptCommand{action: startAttempt}}
+	return s.transact(ctx, owner, cmd, nil)
+}
+
+func (a *lockedAssignment) attemptLimit() *int {
+	if a.timeLimitSeconds != nil {
+		return a.timeLimitSeconds
+	}
+	return a.snapshot.Test.TimeLimitSeconds
+}
+
+func (a *lockedAssignment) firstDueAt() (*time.Time, error) {
+	if a.availableFrom != nil && a.now.Before(*a.availableFrom) {
+		return nil, invalidTestField("available_from", "Назначение ещё недоступно")
+	}
+	test := &a.snapshot.Test
+	due := attemptDeadlineTime(a.dueAt)
+	if a.dueAt != nil && (due == nil || due.Year() < 1 || due.Year() > 9999) {
+		return nil, errAttemptData
+	}
+	if test.Data.SchemaVersion == 2 && test.CompletionPeriodDays != nil {
+		end, problem := completionPeriodEnd(a.now, *test.CompletionPeriodDays)
+		if problem != nil {
+			return nil, problem
+		}
+		if due == nil || end.Before(*due) {
+			due = &end
+		}
+	}
+	if due != nil {
+		before, problem := attemptStartBefore(*due, test.Data.DeadlinePolicy, a.attemptLimit())
+		if problem != nil {
+			return nil, problem
+		}
+		if !a.now.Before(before) {
+			return nil, invalidTestField("due_at", "Срок запуска попытки истёк")
+		}
+	}
+	return due, nil
+}
+
+func (s pgAttemptStore) prepareStart(ctx context.Context, tx pgx.Tx, a *lockedAssignment) error {
+	if _, err := a.firstDueAt(); err != nil {
+		return err
+	}
+	v, problem := buildTestVariant(a.snapshot, rand.Shuffle)
+	if problem != nil {
+		return problem
+	}
+	// Пока формировался вариант, окно запуска могло закрыться. Все сроки
+	// и первая выдача отсчитываются от одного момента после подготовки.
+	if err := s.readTime(ctx, tx, a); err != nil {
+		return err
+	}
+	due, err := a.firstDueAt()
+	if err != nil {
+		return err
+	}
+	a.status, a.attemptsStarted = "in_progress", 1
+	a.startedAt, a.lastActivityAt, a.effectiveDueAt = &a.now, &a.now, due
+	a.active = newTestAttempt(v, a.now, a.attemptLimit(), due)
+	a.active.issueQuestion(a.now)
+	return nil
+}
+
+func (a *lockedAssignment) insertAttempt(ctx context.Context, tx pgx.Tx, r *attemptRecord) error {
+	// Переход assigned → in_progress заполняет кадровый снимок триггером.
+	// Все вопросы и команда должны попасть в ту же транзакцию.
+	err := tx.QueryRow(ctx, `UPDATE test_assignments SET status='in_progress', attempts_started=$3,
+		started_at=$4, last_activity_at=$4, effective_due_at=$5, expires_at=$6, next_timeout_at=$7
+		WHERE id=$1 AND revision=$2 AND status='assigned' RETURNING revision`,
+		a.id, a.revision, a.attemptsStarted, r.startedAt, a.effectiveDueAt, r.expiresAt, a.nextTimeoutAt).Scan(&a.revision)
+	if err != nil {
+		return err
+	}
+	err = tx.QueryRow(ctx, `INSERT INTO test_assignment_attempts (assignment_id, attempt_number,
+		started_at, last_activity_at, expires_at, issued_count, current_section_id, current_position,
+		section_started_at, section_deadline, data)
+		VALUES ($1,$2,$3,$3,$4,$5,$6,$7,$3,$8,$9) RETURNING id::text, revision`,
+		a.id, a.attemptsStarted, r.startedAt, r.expiresAt, r.issuedCount, r.currentSectionID,
+		r.currentPosition, r.sectionDeadline, r.data).Scan(&a.attemptID, &a.attemptRevision)
+	if err != nil {
+		return err
+	}
+	var batch pgx.Batch
+	for _, q := range r.questions {
+		batch.Queue(`INSERT INTO test_assignment_answers (assignment_id, attempt_id, question_id,
+			question_revision, section_id, item_id, position, section_position, max_score,
+			max_answer_attempts, data, started_at, question_deadline)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::bigint/10000::numeric,$10,$11,$12,$13)`,
+			a.id, a.attemptID, q.questionID, q.questionRevision, q.sectionID, q.itemID, q.position,
+			q.sectionPosition, q.maxScore, q.maxAttempts, q.data, q.startedAt, q.deadline).Exec(checkAttemptWrite)
+	}
+	return tx.SendBatch(ctx, &batch).Close()
+}

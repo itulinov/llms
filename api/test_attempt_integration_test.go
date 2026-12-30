@@ -23,6 +23,11 @@ func testPostgresAttempts(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	t.Run("ReplayAfterTimeout", func(t *testing.T) { testReplayAfterTimeout(t, ctx, pool) })
 	t.Run("Time", func(t *testing.T) { testAssignmentTime(t, ctx, pool) })
 	t.Run("Publication", func(t *testing.T) { testAssignmentPublication(t, ctx, pool) })
+	t.Run("Start", func(t *testing.T) { testFirstStart(t, ctx, pool) })
+	t.Run("StartRollback", func(t *testing.T) { testStartRollback(t, ctx, pool) })
+	t.Run("Resume", func(t *testing.T) { testResume(t, ctx, pool) })
+	t.Run("ResumeTimers", func(t *testing.T) { testResumeTimers(t, ctx, pool) })
+	t.Run("ExpiredBeforeStart", func(t *testing.T) { testExpiredBeforeStart(t, ctx, pool) })
 }
 
 type storedAssignmentFixture struct {

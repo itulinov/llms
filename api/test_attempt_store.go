@@ -18,6 +18,20 @@ type pgAttemptStore struct {
 	now  func() time.Time // Только для тестов. В рабочем режиме время даёт PostgreSQL.
 }
 
+func (s pgAttemptStore) readTime(ctx context.Context, tx pgx.Tx, a *lockedAssignment) error {
+	var now time.Time
+	if s.now != nil {
+		now = s.now()
+	} else if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return err
+	}
+	a.now = attemptInstant(now)
+	if a.now.IsZero() || a.now.Year() < 1 || a.now.Year() > 9999 {
+		return errAttemptData
+	}
+	return nil
+}
+
 type lockedAnswer struct {
 	id       string
 	revision int64
@@ -44,7 +58,7 @@ type lockedAssignment struct {
 }
 
 // Операция изменяет только загруженное состояние. Возвращает true, если
-// требуется запись. Для простого чтения без выдачи нового вопроса достаточно nil.
+// требуется запись. Запуск и чтение обрабатывает само хранилище.
 type assignmentOperation func(*lockedAssignment, assignmentCommand) (bool, error)
 
 func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignmentCommand, apply assignmentOperation) (*assignmentReceipt, error) {
@@ -69,17 +83,23 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 		if err := a.load(ctx, tx); err != nil {
 			return err
 		}
-		if s.now != nil {
-			a.now = s.now()
-		} else if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&a.now); err != nil {
+		if err := s.readTime(ctx, tx, a); err != nil {
 			return err
 		}
-		a.now = attemptInstant(a.now)
 		// Таймеры действуют и при повторе ранее принятой команды.
 		changed := a.active != nil && a.active.advance(a.now) > 0
-		if !receipt.replayed {
+		if receipt.replayed || cmd.action == readAttempt {
+			// Даже при потере подтверждения возвращаем текущий вопрос,
+			// в том числе после смены раздела за время отсутствия.
+			changed = a.resume() || changed
+		} else {
 			refusal = a.check(cmd, changed)
-			if refusal == nil && apply != nil {
+			if refusal == nil && cmd.action == startAttempt {
+				if err := s.prepareStart(ctx, tx, a); err != nil {
+					return err
+				}
+				changed = true
+			} else if refusal == nil && apply != nil {
 				applied, err := apply(a, cmd)
 				if err != nil {
 					return err
@@ -113,9 +133,6 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 }
 
 func (a *lockedAssignment) check(c assignmentCommand, advanced bool) error {
-	if c.action == readAttempt {
-		return nil
-	}
 	if advanced || c.expectedRevision != a.revision {
 		return errAssignmentRevision
 	}
@@ -132,18 +149,6 @@ func (a *lockedAssignment) check(c assignmentCommand, advanced bool) error {
 		return errNextAttemptUnavailable
 	}
 	return nil
-}
-
-func (a *lockedAssignment) fillReceipt(out *assignmentReceipt) {
-	out.revision, out.status, out.attemptID, out.serverTime = a.revision, a.status, a.attemptID, a.now
-	// Подтверждение не начинает отсчёт времени ещё не выданного вопроса.
-	if active := a.active; active != nil && active.result == nil {
-		if _, issued := active.currentSection().questions[active.position]; issued {
-			state := stateForPlayer(active.variant, active.answers, active.section, active.position)
-			state.setQuestionTimers(active.currentSection().questions)
-			out.state = &state
-		}
-	}
 }
 
 func lockAssignment(ctx context.Context, tx pgx.Tx, owner, id string) (*lockedAssignment, error) {
@@ -241,15 +246,38 @@ func (a *lockedAssignment) lockAnswers(ctx context.Context, tx pgx.Tx, r *attemp
 }
 
 func (a *lockedAssignment) save(ctx context.Context, tx pgx.Tx) error {
+	if a.status == "expired" {
+		return tx.QueryRow(ctx, `UPDATE test_assignments SET status='expired', finished_at=due_at,
+			finish_reason='deadline', next_timeout_at=NULL WHERE id=$1 AND revision=$2 AND status='assigned'
+			RETURNING revision`, a.id, a.revision).Scan(&a.revision)
+	}
 	if a.active != nil {
-		if a.before == nil || a.lastActivityAt == nil {
+		if a.lastActivityAt == nil {
 			return errAttemptData
 		}
-		after, err := a.active.record(*a.lastActivityAt, a.before.data.Legacy)
+		if err := a.updateDeadlines(); err != nil {
+			return err
+		}
+		after, err := a.active.record(*a.lastActivityAt, a.before != nil && a.before.data.Legacy)
 		if err != nil {
 			return err
 		}
-		if err := a.saveActive(ctx, tx, after); err != nil {
+		if a.before == nil {
+			return a.insertAttempt(ctx, tx, after)
+		}
+		var batch pgx.Batch
+		if err := a.queueAnswers(&batch, after); err != nil {
+			return err
+		}
+		if a.active.result != nil {
+			return a.saveTimeout(ctx, tx, &batch, after)
+		}
+		batch.Queue(`UPDATE test_assignment_attempts SET last_activity_at=$3, current_section_id=$4,
+			current_position=$5, section_started_at=$6, section_deadline=$7, data=$8
+			WHERE id=$1 AND revision=$2 AND status='in_progress'`, a.attemptID, a.attemptRevision,
+			after.lastActivityAt, after.currentSectionID, after.currentPosition, after.sectionStartedAt, after.sectionDeadline, after.data).
+			Exec(checkAttemptWrite)
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return err
 		}
 	}
@@ -259,16 +287,16 @@ func (a *lockedAssignment) save(ctx context.Context, tx pgx.Tx) error {
 }
 
 // Баллы передаются целым числом десятитысячных долей без перехода через float64.
-func (a *lockedAssignment) saveActive(ctx context.Context, tx pgx.Tx, r *attemptRecord) error {
-	if r.status != "in_progress" || len(r.questions) != len(a.answers) {
+func (a *lockedAssignment) queueAnswers(batch *pgx.Batch, r *attemptRecord) error {
+	if len(r.questions) != len(a.answers) {
 		return errAttemptData
 	}
-	var batch pgx.Batch
 	for i, q := range r.questions {
 		old, key := a.before.questions[i], a.answers[i]
 		event := q.attemptsUsed != old.attemptsUsed || !sameAttemptTime(q.answeredAt, old.answeredAt) ||
 			!bytes.Equal(q.answer, old.answer)
-		if !event && sameAttemptTime(q.startedAt, old.startedAt) && q.locked == old.locked && q.expired == old.expired {
+		if !event && sameAttemptTime(q.startedAt, old.startedAt) && q.locked == old.locked && q.expired == old.expired &&
+			(q.score == nil) == (old.score == nil) {
 			continue
 		}
 		batch.Queue(`UPDATE test_assignment_answers SET started_at=$3, question_deadline=$4,
@@ -289,12 +317,7 @@ func (a *lockedAssignment) saveActive(ctx context.Context, tx pgx.Tx, r *attempt
 				FROM test_assignment_answers b WHERE b.id=$1`, key.id, a.now).Exec(checkAttemptWrite)
 		}
 	}
-	batch.Queue(`UPDATE test_assignment_attempts SET last_activity_at=$3, current_section_id=$4,
-		current_position=$5, section_started_at=$6, section_deadline=$7, data=$8
-		WHERE id=$1 AND revision=$2 AND status='in_progress'`, a.attemptID, a.attemptRevision,
-		r.lastActivityAt, r.currentSectionID, r.currentPosition, r.sectionStartedAt, r.sectionDeadline, r.data).
-		Exec(checkAttemptWrite)
-	return tx.SendBatch(ctx, &batch).Close()
+	return nil
 }
 
 func checkAttemptWrite(tag pgconn.CommandTag) error {
