@@ -37,6 +37,13 @@ type variantItem struct {
 	right     []textAnswer
 }
 
+func (item *variantItem) maxAttempts() int {
+	if attempts := item.source.snapshotAnswerAttempts; attempts != nil {
+		return attempts.EffectiveMaxAnswerAttempts
+	}
+	return item.source.Question.defaultMaxAnswerAttempts()
+}
+
 // Подходит как rand.Shuffle, так и метод Shuffle отдельного генератора.
 type variantShuffle func(n int, swap func(i, j int))
 

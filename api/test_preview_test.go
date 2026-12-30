@@ -1218,17 +1218,17 @@ func TestPreviewSizeLimits(t *testing.T) {
 	out := f.ok(t, previewStart)
 	out = f.ok(t, previewSubmit(out, "3", "null"))
 	p := f.sessions.entries[out.PreviewID]
-	p.extraTextBytes = maxPreviewExtraTextBytes - 1
+	p.active.extraTextBytes = maxAttemptExtraTextBytes - 1
 	checkQuestionHTTPError(t, f.post(previewSubmit(out, "2", `{"text":"аб"}`)), 400, "test_validation_failed", "answer.text")
 	out = f.ok(t, previewSubmit(out, "2", `{"text":"я!"}`))
-	if p.extraTextBytes != maxPreviewExtraTextBytes || out.State.AnsweredCount != 1 {
+	if p.active.extraTextBytes != maxAttemptExtraTextBytes || out.State.AnsweredCount != 1 {
 		t.Fatal("ошибка учёта размера ответов")
 	}
 	out = f.expectAnswer(t, previewSubmit(out, "3", "null"), `{"text":"я!"}`)
 	out = f.ok(t, previewSubmit(out, "2", `{"text":"abc"}`))
 	out = f.expectAnswer(t, previewSubmit(out, "3", "null"), `{"text":"abc"}`)
 	out = f.ok(t, previewSubmit(out, "next", "null"))
-	if p.extraTextBytes != maxPreviewExtraTextBytes-1 || out.State.AnsweredCount != 0 {
+	if p.active.extraTextBytes != maxAttemptExtraTextBytes-1 || out.State.AnsweredCount != 0 {
 		t.Fatal("после замены и пропуска не освободилось место для текста")
 	}
 }
@@ -1261,12 +1261,13 @@ func TestPreviewRequiredTextAnswers(t *testing.T) {
 		t.Fatal(problem)
 	}
 	out := f.ok(t, previewStart)
+	attempt := f.sessions.entries[out.PreviewID].active
 	for i, target := range []string{"2", "3", "next", "2", "3", "finish"} {
 		if out.State.Navigation.AllowSkip || out.State.Navigation.AllowBack {
 			t.Fatal("ожидался запрет пропуска и возврата")
 		}
 		out = f.ok(t, previewSubmit(out, target, answers[i]))
-		if f.sessions.entries[out.PreviewID].extraTextBytes != 0 {
+		if attempt.extraTextBytes != 0 {
 			t.Fatal("текст эталона израсходовал общий запас")
 		}
 	}

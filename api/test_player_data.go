@@ -76,17 +76,28 @@ type playerState struct {
 	TimeExpired         *bool          `json:"time_expired,omitempty"`
 }
 
+// Только фактическая выдача открывает вопрос. Возвращаем игроку
+// разрешённые поля состояния и срок текущего вопроса.
+func (a *testAttempt) issueState(now time.Time) (*playerState, *time.Time) {
+	deadline := a.issueQuestion(now)
+	state := stateForPlayer(a.variant, a.answers, a.section, a.position)
+	state.setQuestionTimers(a.currentSection().questions)
+	return &state, deadline
+}
+
 // Истёкший вопрос может иметь принятый ответ. Для навигации нужны
 // оба признака, но в прогресс засчитываются только ответы.
-func (s *playerState) setQuestionTimers(timers map[int]previewQuestionTimer) {
-	if len(timers) == 0 {
-		return
+func (s *playerState) setQuestionTimers(questions map[int]attemptQuestion) {
+	for position, q := range questions {
+		if q.deadline == nil {
+			continue
+		}
+		if s.SectionExpired == nil {
+			s.SectionExpired = make([]bool, len(s.SectionAnswered))
+		}
+		s.SectionExpired[position] = q.expired
 	}
-	s.SectionExpired = make([]bool, len(s.SectionAnswered))
-	for position, timer := range timers {
-		s.SectionExpired[position] = timer.expired
-	}
-	if current, ok := timers[s.Position-1]; ok {
+	if current := questions[s.Position-1]; current.deadline != nil {
 		s.TimeExpired = &current.expired
 		locked := current.expired || (s.AnswerLocked != nil && *s.AnswerLocked)
 		s.AnswerLocked = &locked

@@ -80,6 +80,8 @@ builder=$(report_files builder)
 publication=$(report_files publication)
 diff -u <(source_files | sort) <(printf '%s\n' "$builder" "$publication" | sort)
 grep -Fx 'api/test_threshold.go' <<<"$builder"
+grep -Fx 'api/test_attempt.go' <<<"$publication"
+grep -Fx 'api/test_attempt_time.go' <<<"$publication"
 grep -Fx 'api/test_attempt_result.go' <<<"$publication"
 grep -Fx 'api/test_preview_assignment.go' <<<"$publication"
 grep -Fx 'admin/src/Tests/TestCard/Preview/Introduction/helpers.js' <<<"$publication"

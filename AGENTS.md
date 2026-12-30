@@ -58,9 +58,10 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_snapshot.go`, `api/test_snapshot_read.go`, `api/test_snapshot_validation.go` | Формат снимка, блокировки, редакции и проверка готовности |
 | `api/test_publish.go`, `api/test_versions.go`, `api/test_restore.go` | Выпуск, история, чтение и восстановление версий |
 | `api/test_variant.go`, `api/test_grading.go` | Формирование варианта и проверка ответов |
+| `api/test_attempt.go`, `api/test_attempt_time.go` | Состояние и команды попытки, навигация, таймеры, завершение и доступность повторного запуска |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
-| `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, смена прохождений и попытки ответа |
+| `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
 | `api/go.mod`, `api/go.sum` | Go-модуль `corporate-lms/api`, зависимости pgx v5 |
 | `api/Dockerfile` | Сборка Go в `golang:1.24-alpine`, запуск бинарника непривилегированным пользователем в Alpine |
 | `postgres/schema.sql` | Полная актуальная схема для пустой БД; комментарии и примеры SQL-запросов |
@@ -844,13 +845,13 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 
 При `max_attempts > 1` отправляй ответ через `attempt` с текущим `item_id`.
 Для `move` и `finish` передавай тот же `item_id` и `answer: null`.
-В `previewAttempt.answers` по UUID размещения хранится последняя оценка
+В `testAttempt.answers` по UUID размещения хранится последняя оценка
 со счётчиком отправок и блокировкой после правильного ответа или исчерпания
 попыток. При одной попытке ответ по-прежнему сохраняется при переходе.
 
 Для вопросов версии 2 с `settings.time_limit_seconds` запускай таймер при
-первой выдаче через `previewAttempt.issueQuestion`. Храни сроки по позициям
-текущего раздела до его завершения. При возврате и повторных попытках
+первой выдаче через `testAttempt.issueQuestion`. В `attemptSection.questions`
+сохраняются сроки по позициям каждого открытого раздела. При возврате и повторных попытках
 `question_deadline` остаётся прежним даже при скрытом таймере. При совпадении
 сроков приоритет у теста, затем у раздела, затем у вопроса. По истечении
 времени вопроса `time_expired` и `answer_locked` становятся истинными.
@@ -897,8 +898,12 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 реальное — для `lastActivity` и `expiresAt`. При запоздалой очистке отсчитывай
 хранение итога от фактического момента окончательного завершения.
 
-`complete` обрабатывает и добровольное завершение, и тайм-аут. После выбора
-результата освобождай `previewAttempt` целиком. До окончательного завершения
+`testAttempt.advance` обрабатывает сроки до сверки версии и выполнения
+`attemptCommand` через `testAttempt.submit`. Передавай одно и то же серверное
+время в обе операции. `testAttempt.endSection` сохраняет причину и время
+завершения раздела, а в конце прохождения вычисляет полный `result`.
+В предпросмотре `complete` передаёт итог в `attemptSeries.recordResult` и
+освобождает `previewSession.active`. До окончательного завершения
 выдавай только сводку, разрешённый разбор храни для засчитанной попытки.
 `beginAttempt` создаёт новые таймеры и ответы после успешной сборки варианта.
 Для каждого `gap_fill` предусмотрено место под самый длинный эталон.

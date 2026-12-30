@@ -1,0 +1,93 @@
+package main
+
+import "time"
+
+func attemptTimeLimit(start time.Time, seconds *int) *time.Time {
+	if seconds == nil {
+		return nil
+	}
+	end := start.Add(time.Duration(*seconds) * time.Second)
+	return &end
+}
+
+// Вопрос открывается при первой выдаче, в том числе без таймера. Фоновый
+// переход в следующий раздел сам по себе не открывает первый вопрос.
+func (a *testAttempt) issueQuestion(now time.Time) *time.Time {
+	questions := a.currentSection().questions
+	if q, ok := questions[a.position]; ok {
+		return q.deadline
+	}
+	item := &a.variant.sections[a.section].items[a.position]
+	q := attemptQuestion{startedAt: now}
+	if settings := item.source.Question.Data.Settings.attemptSettings; settings != nil {
+		q.deadline = attemptTimeLimit(now, settings.TimeLimitSeconds)
+	}
+	questions[a.position] = q
+	return q.deadline
+}
+
+// Считаем каждое истечение один раз, даже если за время отсутствия
+// пользователя одновременно закрылись несколько открытых вопросов.
+func (a *testAttempt) expireQuestions(now time.Time, end *time.Time) int64 {
+	var changes int64
+	questions := a.currentSection().questions
+	for position, q := range questions {
+		if q.expired || q.deadline == nil || now.Before(*q.deadline) || (end != nil && !q.deadline.Before(*end)) {
+			continue
+		}
+		q.expired = true
+		questions[position] = q
+		id := a.variant.sections[a.section].items[position].source.ID
+		grade := a.answers[id]
+		grade.answerLocked = true
+		a.answers[id] = grade
+		changes++
+	}
+	return changes
+}
+
+// Сначала истекают вопросы строго до границы раздела или теста.
+// При совпадении границ приоритет у теста, затем у раздела. Новый
+// раздел начинается в момент фактического окончания предыдущего.
+func (a *testAttempt) advance(now time.Time) int64 {
+	var changes int64
+	for a.result == nil {
+		end := a.currentSection().deadline
+		reason := attemptTimeout
+		endTest := a.testDeadline != nil && (end == nil || !a.testDeadline.After(*end))
+		if endTest {
+			end, reason = a.testDeadline, a.deadlineReason
+		}
+		changes += a.expireQuestions(now, end)
+		if end == nil || now.Before(*end) {
+			break
+		}
+		a.endSection(*end, reason, endTest)
+		changes++
+	}
+	return changes
+}
+
+// Полные сутки в UTC. Число дней может не помещаться в time.Duration.
+func completionPeriodEnd(start time.Time, days int) (time.Time, *testError) {
+	due := start.UTC().AddDate(0, 0, days)
+	if !due.After(start) || due.Year() > 9999 {
+		return time.Time{}, invalidTestField("completion_period_days", "Срок назначения выходит за допустимый диапазон дат")
+	}
+	return due, nil
+}
+
+// Исключающая граница запуска. Равенство остатка и лимита ещё допускает
+// запуск, поэтому берём следующий представимый момент после равенства.
+func attemptStartBefore(due time.Time, policy string, limit *int) (time.Time, *testError) {
+	if policy == "hard" {
+		return due, nil
+	}
+	if limit == nil {
+		return time.Time{}, invalidTestField("time_limit_seconds", "Укажите длительность теста")
+	}
+	if policy == "require_full_time" {
+		return due.Add(-time.Duration(*limit)*time.Second + time.Nanosecond), nil
+	}
+	return due, nil
+}

@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestResultPassingModes(t *testing.T) {
@@ -217,7 +218,8 @@ func TestResultConditionPoints(t *testing.T) {
 
 func TestResultAttemptPoints(t *testing.T) {
 	v := resultVariant(t, newAttemptFixture(t, 3).snapshot)
-	p := previewAttempt{variant: v, answers: make(testAnswers)}
+	now := time.Unix(0, 0).UTC()
+	p := newTestAttempt(v, now, nil, nil)
 	choice, number := &v.sections[0].items[0], &v.sections[1].items[0]
 	// Проверяем результат в том числе между попытками, когда тест
 	// может завершиться по времени или по инициативе пользователя.
@@ -227,13 +229,20 @@ func TestResultAttemptPoints(t *testing.T) {
 		first, second int64
 	}{
 		{choice, wrongChoice, 0, 0},
-		{number, `{"value":-24.560002}`, 0, 0},
 		{choice, rightChoice, 999_999_999_999, 0},
+		{number, `{"value":-24.560002}`, 999_999_999_999, 0},
 		{number, `{"value":-51}`, 999_999_999_999, 0},
 		{number, `{"value":-50}`, 999_999_999_999, 98_765},
 	} {
-		in := previewRequest{action: "attempt", itemID: step.item.source.ID, answer: []byte(step.answer)}
-		if problem := p.attempt(step.item, in); problem != nil {
+		if step.item == number && p.section == 0 {
+			move := attemptCommand{action: moveQuestion, itemID: choice.source.ID, answer: []byte("null"), nextSection: true}
+			if problem := p.submit(move, now); problem != nil {
+				t.Fatal(problem)
+			}
+		}
+		p.issueQuestion(now)
+		in := attemptCommand{action: submitAnswer, itemID: step.item.source.ID, answer: []byte(step.answer)}
+		if problem := p.submit(in, now); problem != nil {
 			t.Fatal(problem)
 		}
 		got := calculateTestResult(v, p.answers)

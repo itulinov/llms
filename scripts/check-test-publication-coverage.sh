@@ -5,7 +5,7 @@ set -euo pipefail
 server=(
     test_snapshot test_snapshot_read test_snapshot_validation
     test_publish test_versions test_restore test_variant test_grading
-    test_result test_attempt_result test_player_data
+    test_result test_attempt test_attempt_time test_attempt_result test_player_data
     test_preview test_preview_session test_preview_assignment test_preview_attempt
 )
 shared_server=(

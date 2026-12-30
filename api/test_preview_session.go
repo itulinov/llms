@@ -11,11 +11,10 @@ import (
 )
 
 const (
-	maxPreviews              = 32
-	maxPreviewExtraTextBytes = 4 << 20
-	previewLifetime          = 24 * time.Hour
-	previewIdle              = 30 * time.Minute
-	previewResultLifetime    = 15 * time.Minute
+	maxPreviews           = 32
+	previewLifetime       = 24 * time.Hour
+	previewIdle           = 30 * time.Minute
+	previewResultLifetime = 15 * time.Minute
 )
 
 type previewOwner struct {
@@ -40,14 +39,7 @@ type previewSession struct {
 	expiresAt, lastActivity time.Time
 	clock                   previewClock
 	assignment              previewAssignment
-	previewAttempt
-}
-
-// Позиции фиксированы в пределах раздела. После его завершения
-// вернуться к этим размещениям нельзя, остаются только принятые ответы.
-type previewQuestionTimer struct {
-	deadline *time.Time
-	expired  bool
+	active                  *testAttempt
 }
 
 func newPreviewSessions(now func() time.Time) *previewSessions {
@@ -86,9 +78,9 @@ func (s *previewSessions) prepare(ctx context.Context, store testPreviewSource, 
 		owner: owner, version: 1, expiresAt: now.Add(previewLifetime),
 		clock: previewClock{real: now, model: now},
 		assignment: previewAssignment{
-			selection: v.variantSelection, settings: snapshot.Test.Data.attemptSettings(),
-			extended: snapshot.Test.Data.SchemaVersion == 2, showResult: snapshot.Test.Data.Results.ShowResult,
-			startBefore: boundary,
+			attemptSeries: attemptSeries{settings: snapshot.Test.Data.attemptSettings(), startBefore: boundary},
+			selection:     v.variantSelection,
+			extended:      snapshot.Test.Data.SchemaVersion == 2, showResult: snapshot.Test.Data.Results.ShowResult,
 		},
 	}
 	if problem := p.assignment.setPeriod(now); problem != nil {
@@ -159,7 +151,7 @@ func (s *previewSessions) apply(owner previewOwner, in previewRequest) (*preview
 		return nil, nil
 	case "state":
 	case "advance_wait":
-		if p.phase(now) != previewWaiting {
+		if p.phase(now) != assignmentWaiting {
 			return nil, invalidTestField("action", "Нет ожидания следующей попытки")
 		}
 		now = p.assignment.nextAt
@@ -183,12 +175,12 @@ func (s *previewSessions) apply(owner previewOwner, in previewRequest) (*preview
 		p.beginAttempt(v, now)
 	case "finalize":
 		phase := p.phase(now)
-		if phase != previewWaiting && phase != previewReady {
+		if phase != assignmentWaiting && phase != assignmentReady {
 			return nil, invalidTestField("action", "Завершить назначение можно только между попытками")
 		}
 		p.finalize(now)
 	case "attempt", "move", "finish":
-		if p.phase(now) != previewActive {
+		if p.phase(now) != assignmentActive {
 			return nil, errPreviewConflict
 		}
 		if problem := p.submit(in, now); problem != nil {
@@ -208,7 +200,7 @@ func (s *previewSessions) apply(owner previewOwner, in previewRequest) (*preview
 // запись, увидит closed и не сможет продолжить прохождение.
 func (s *previewSessions) remove(id string, p *previewSession) {
 	p.closed = true
-	p.previewAttempt = previewAttempt{}
+	p.active = nil
 	p.assignment = previewAssignment{}
 	s.mu.Lock()
 	delete(s.entries, id)
@@ -244,81 +236,34 @@ func (s *previewSessions) run(ctx context.Context) {
 	}
 }
 
-func previewDeadline(start time.Time, seconds *int) *time.Time {
-	if seconds == nil {
-		return nil
-	}
-	end := start.Add(time.Duration(*seconds) * time.Second)
-	return &end
-}
-
-func (p *previewSession) beginSection(index int, start time.Time) {
-	p.section, p.position = index, 0
-	p.lastActivity = p.clock.realTime(start)
-	p.sectionDeadline = previewDeadline(start, p.variant.sections[index].source.TimeLimitSeconds)
-	p.questionTimers = make(map[int]previewQuestionTimer)
-}
-
-// Начинаем отсчёт только при выдаче вопроса. Фоновая очистка может
-// сменить раздел задолго до первого запроса его состояния.
-func (p *previewAttempt) issueQuestion(now time.Time) *time.Time {
-	if timer, ok := p.questionTimers[p.position]; ok {
-		return timer.deadline
-	}
-	item := &p.variant.sections[p.section].items[p.position]
-	settings := item.source.Question.Data.Settings.attemptSettings
-	if settings == nil || settings.TimeLimitSeconds == nil {
-		return nil
-	}
-	deadline := previewDeadline(now, settings.TimeLimitSeconds)
-	p.questionTimers[p.position] = previewQuestionTimer{deadline: deadline}
-	return deadline
-}
-
-func (p *previewSession) expireQuestions(now time.Time, end *time.Time) {
-	for position, timer := range p.questionTimers {
-		// В момент окончания раздела или теста его таймер имеет приоритет.
-		if timer.expired || now.Before(*timer.deadline) || (end != nil && !timer.deadline.Before(*end)) {
-			continue
-		}
-		timer.expired = true
-		p.questionTimers[position] = timer
-		p.version++
-	}
-}
-
-// Без запросов браузера отсчитываем каждый новый раздел от фактического
-// конца предыдущего. При совпадении границ приоритет у общего лимита.
+// Сроки попытки определяются моделируемыми часами. Бездействие
+// и хранение результата ограничивают только время жизни сессии.
 func (p *previewSession) advanceAndCheckExpiry(realNow time.Time) bool {
 	if p.closed || !realNow.Before(p.expiresAt) {
 		return true
 	}
 	now := p.clock.modelTime(realNow)
-	for p.variant != nil {
-		end := p.sectionDeadline
-		if p.testDeadline != nil && (end == nil || !p.testDeadline.After(*end)) {
-			end = p.testDeadline
+	if a := p.active; a != nil {
+		previous := a.section
+		p.version += a.advance(now)
+		part := a.currentSection()
+		if previous != a.section {
+			p.lastActivity = p.clock.realTime(part.startedAt)
 		}
-		if p.sectionDeadline == nil && p.variant.snapshot.Test.TimeLimitSeconds == nil {
+		if part.deadline == nil && a.variant.snapshot.Test.TimeLimitSeconds == nil {
 			idle := p.lastActivity.Add(previewIdle)
-			if !realNow.Before(idle) && (end == nil || p.clock.modelTime(idle).Before(*end)) {
+			if !realNow.Before(idle) && (a.testDeadline == nil || p.clock.modelTime(idle).Before(*a.testDeadline)) {
 				return true
 			}
 		}
-		p.expireQuestions(now, end)
-		if end == nil || now.Before(*end) {
+		if a.result == nil {
 			return false
 		}
-		p.version++
-		if end == p.testDeadline || p.section+1 == len(p.variant.sections) {
-			p.complete(*end)
-		} else {
-			p.beginSection(p.section+1, *end)
-		}
+		p.complete()
 	}
 	// За время отсутствия браузера могло закрыться и окно следующего
 	// запуска. Хранение итога отсчитываем от самой границы.
-	if a := &p.assignment; !a.final && !now.Before(a.startBefore) {
+	if a := &p.assignment; !a.final && a.startWindowClosed(now) {
 		p.finalize(a.startBefore)
 		p.version++
 	}
@@ -328,14 +273,12 @@ func (p *previewSession) advanceAndCheckExpiry(realNow time.Time) bool {
 func (p *previewSession) response(id string, now time.Time) *previewResponse {
 	out := &previewResponse{
 		issuedAt: p.lastActivity, PreviewID: id, StateVersion: p.version, ServerTime: now,
-		TestDeadline: p.testDeadline, SectionDeadline: p.sectionDeadline,
 		Assignment: p.assignmentForPlayer(now),
 	}
-	if p.variant != nil {
-		out.QuestionDeadline = p.issueQuestion(now)
-		state := stateForPlayer(p.variant, p.answers, p.section, p.position)
-		state.setQuestionTimers(p.questionTimers)
-		out.State = &state
+	if a := p.active; a != nil {
+		out.TestDeadline = a.testDeadline
+		out.SectionDeadline = a.currentSection().deadline
+		out.State, out.QuestionDeadline = a.issueState(now)
 	} else if !p.assignment.extended {
 		// Для конструктора версии 1 единственная попытка содержит весь разбор.
 		out.Result = p.assignment.creditedResult
@@ -344,57 +287,4 @@ func (p *previewSession) response(id string, now time.Time) *previewResponse {
 		out.CreditedResult = p.assignment.creditForPlayer()
 	}
 	return out
-}
-
-func (p *previewSession) submit(in previewRequest, now time.Time) *testError {
-	section := &p.variant.sections[p.section]
-	item := &section.items[p.position]
-	if in.action == "attempt" {
-		return p.attempt(item, in)
-	}
-	if problem := p.answerBeforeMove(section, item, in); problem != nil {
-		return problem
-	}
-	switch {
-	case in.action == "finish":
-		p.complete(now)
-	case in.nextSection:
-		p.beginSection(p.section+1, now)
-	default:
-		p.position = in.position - 1
-	}
-	return nil
-}
-
-func (p *previewAttempt) checkMove(section *variantSection, in previewRequest, skip bool) *testError {
-	nav := section.navigation
-	target := in.position - 1
-	if in.action == "finish" || in.nextSection {
-		last := p.section+1 == len(p.variant.sections)
-		if last != (in.action == "finish") {
-			return invalidTestField("action", "Завершайте разделы по порядку, затем завершите тест")
-		}
-		target = len(section.items)
-	} else {
-		if target < 0 || target >= len(section.items) || target == p.position {
-			return invalidTestField("position", "Выберите другую позицию в текущем разделе")
-		}
-		if !nav.AllowBack && target < p.position {
-			return invalidTestField("position", "Возврат к предыдущим вопросам запрещён")
-		}
-		if nav.Mode == "sequential" && target != p.position+1 && target != p.position-1 {
-			return invalidTestField("position", "Доступен только последовательный переход")
-		}
-	}
-	if !nav.AllowSkip {
-		if skip {
-			return invalidTestField("answer", "Ответьте на текущий вопрос")
-		}
-		for i, item := range section.items[:target] {
-			if i != p.position && !p.questionTimers[i].expired && p.answers[item.source.ID].answer == nil {
-				return invalidTestField("position", "Сначала ответьте на предыдущие вопросы")
-			}
-		}
-	}
-	return nil
 }
