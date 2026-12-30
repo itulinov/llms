@@ -14,9 +14,13 @@ import {
 
 export function useBulkAssignment(props) {
     const { onDirty, onBusy, onSaved, onUnauthorized } = props
+    const { onOpenRelated } = props
     const entity = 'test-assignments'
     const restored = useRestoredCard(entity)
-    const [original] = useState(newBulkAssignment)
+    const [original] = useState(() => {
+        const defaults = newBulkAssignment()
+        return { ...defaults, ...props.initialAssignment }
+    })
     const [state, render] = useState(() => ({
         draft: restored?.draft, pending: restored?.pending
     }))
@@ -190,6 +194,6 @@ export function useBulkAssignment(props) {
     return {
         page, setPage, card, change, update, chooseVersion, onUnauthorized,
         preview, calculate, showPage, exclude, confirm, prompt, pending, retry,
-        result, form, error, errorId, busy
+        result, form, error, errorId, busy, onOpenRelated
     }
 }

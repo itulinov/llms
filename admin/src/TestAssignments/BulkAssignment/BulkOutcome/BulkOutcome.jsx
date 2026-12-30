@@ -4,6 +4,7 @@ import CardHeader from '../../../RecordCard/CardHeader'
 import CardMessage from '../../../RecordCard/CardMessage'
 import ConfirmationDialog from '../../../RecordCard/ConfirmationDialog'
 import { publicationText } from '../../AssignmentCard/publications'
+import BulkResult from './BulkResult'
 import styles from './BulkOutcome.module.css'
 
 export default function BulkOutcome({ model, prompt, onOpen, onClose }) {
@@ -17,19 +18,10 @@ export default function BulkOutcome({ model, prompt, onOpen, onClose }) {
     }, [busy, result])
 
     if (result) {
-        const open = () => onOpen(result.operation_id)
         return (
             <section className={styles.root}>
                 <CardHeader title={title} onClose={onClose} />
-                <div role="status">
-                    <h2>Назначения созданы</h2>
-                    <p>Создано — {result.created_count}</p>
-                    <p>Исключено — {result.excluded_count}</p>
-                    <p>UUID операции — {result.operation_id}</p>
-                    <Button ref={action} type="button" onClick={open}>
-                        Открыть назначения
-                    </Button>
-                </div>
+                <BulkResult model={model} action={action} onOpen={onOpen} />
             </section>
         )
     }

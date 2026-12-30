@@ -26,7 +26,7 @@ import {
     selectPublication
 } from './AssignmentCard/publications.js'
 
-function initialState(id, restored) {
+function initialState(id, restored, initialAssignment) {
     if (id) {
         return {}
     }
@@ -36,7 +36,7 @@ function initialState(id, restored) {
         const command = pending ? null : restored.command
         return { ...state, pending, conflict, command }
     }
-    const record = newAssignment()
+    const record = newAssignment(initialAssignment)
     return getAssignmentState(record)
 }
 
@@ -67,7 +67,9 @@ export function useTestAssignment(props) {
     const { initialId, onBusy, onDirty, onSaved, onUnauthorized } = props
     const entity = 'test-assignments'
     const restored = useRestoredCard(entity)
-    const [state, setView] = useState(() => initialState(initialId, restored))
+    const [state, setView] = useState(() => {
+        return initialState(initialId, restored, props.initialAssignment)
+    })
     const [page, setPage] = useState(restored?.page ?? 'general')
     const [busy, setBusy] = useState(false)
     const [notice, setNotice] = useState('')
@@ -115,7 +117,7 @@ export function useTestAssignment(props) {
         if (lifetime.current.running) {
             onBusy?.(false)
         }
-        const next = initialState(initialId)
+        const next = initialState(initialId, null, props.initialAssignment)
         setState(next)
         setPage('general')
         setPrompt(null)

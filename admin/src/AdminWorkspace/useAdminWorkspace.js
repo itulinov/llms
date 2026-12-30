@@ -1,3 +1,4 @@
+import { getAssignmentColumns } from '../TestAssignments/helpers.js'
 import { useInfiniteList } from '../useInfiniteList.js'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { CardSession } from '../App/useCardSession.js'
@@ -28,17 +29,7 @@ const sections = [
     ['surveys', '☷', 'Опросы']
 ]
 const columns = {
-    'test-assignments': [
-        ['collaborator_fullname', 'Сотрудник'],
-        ['test_name', 'Тест'],
-        ['version', 'Версия'],
-        ['status', 'Статус'],
-        ['available_from', 'Доступен с'],
-        ['due_at', 'Срок окончания'],
-        ['attempts_started', 'Попытки'],
-        ['source_type', 'Источник'],
-        ['assigned_at', 'Дата назначения']
-    ],
+    'test-assignments': getAssignmentColumns(),
     tests: [
         ['name', 'Название'],
         ['code', 'Код'],

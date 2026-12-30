@@ -15,6 +15,7 @@ client=(
     admin/src/TestAssignments/{helpers,dates,assignmentApi,assignmentResponse,useTestAssignment}.js
     admin/src/TestAssignments/AssignmentCard/{helpers,publications}.js
     admin/src/TestAssignments/AssignmentFilters/helpers.js
+    admin/src/TestAssignments/RelatedAssignments/{useAssignmentLinks,useRelatedAssignments}.js
     admin/src/TestAssignments/BulkAssignment/{helpers,bulkApi,useBulkAssignment}.js
     admin/src/TestAssignments/RecipientPicker/{helpers,useRecipientPicker}.js
     admin/src/TestAssignments/RecipientPreview/helpers.js

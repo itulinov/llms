@@ -3,6 +3,12 @@ import {createServer} from 'node:http';import {readFile} from 'node:fs/promises'
 const root=resolve(import.meta.dirname,'../admin/dist');
 const server=createServer(async(req,res)=>{try{const path=resolve(root,'.'+(req.url==='/'?'/index.html':req.url));if(!path.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',extname(path)==='.js'?'application/javascript':extname(path)==='.css'?'text/css':'text/html');res.end(await readFile(path))}catch{res.statusCode=404;res.end()}});await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
 try{browser=await firefox.launch();const page=await browser.newPage({hasTouch:true,locale:'en-US',timezoneId:'Europe/Moscow'});page.setDefaultTimeout(10000);let record={id:'one',lastname:'Иванов',fullname:'Иванов',is_dismiss:true,created_at:'2021-10-24T22:34:20Z',created_by:'creator',updated_at:'2026-11-13T00:00:00.000001Z',account:{id:'a',login:'creator'},sex:'legacy',birth_date:'1986-07-16'};let conflict=false;let warning=false;
+const assignedTests = ['completed', 'expired', 'cancelled'].map((status, i) => ({
+    id: crypto.randomUUID(), collaborator_fullname: 'Иванов',
+    test_name: 'Тест ' + (i + 1), version: 1, status, source_type: 'manual',
+    attempts_started: 1, attempts_limit: 1, assigned_at: '2026-11-13T00:00:00Z'
+}))
+const assignmentQueries = []
 const related = {
     '/api/admin/position_commons/common': {id:'common',name:'Специалист',status:'active'},
     '/api/admin/positions/p': {position_common_id:'common',position_common_name:'Специалист',id:'p',name:'Инженер',subdivision_id:'s',status:'active'},
@@ -21,6 +27,10 @@ let missingPosition = false
 page.on('dialog',async d=>{if(d.message().includes('При возвращении'))warning=true;await d.accept()});
 await page.route('**/api/**',async route=>{const r=route.request(),path=new URL(r.url()).pathname;let status=200,data;
 if(path==='/api/auth/me')data={id:'a',login:'creator',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};else if(path.endsWith('/position-history'))data={items:historyEvents,total:historyEvents.length};else if(path.endsWith('/positions'))data={collaborator:record,positions:assigned};
+else if(path==='/api/admin/test-assignments'){
+    assignmentQueries.push(Object.fromEntries(new URL(r.url()).searchParams))
+    data = { items: assignedTests, total: assignedTests.length }
+}
 else if(path==='/api/admin/positions/other'){
     if(r.method()==='PUT') assigned[1].name=r.postDataJSON().name
     data={...assigned[1],status:'active',subdivision_id:'s',org_id:'o',updated_at:record.updated_at}
@@ -81,6 +91,20 @@ await row.dblclick();
 const nav = page.getByRole('navigation', {name:'Разделы карточки'});
 const general = nav.getByRole('button', {name:'Общие сведения'});
 assert.equal(await nav.getByRole('button',{name:'Доступ в LMS'}).count(),0)
+const assignedTab = nav.getByRole('button', { name: 'Назначенные тесты' })
+const assignTest = page.getByRole('button', { name: 'Назначить тест', exact: true })
+assert.ok(await assignTest.isDisabled())
+assert.deepEqual(await nav.getByRole('button').allTextContents(), [
+    'Общие сведения', 'Должности и история', 'Назначенные тесты'
+])
+await assignedTab.tap()
+const testList = page.getByRole('region', { name: 'Связанные назначения' })
+for (const title of ['Завершён', 'Срок истёк', 'Отменён']) {
+    await testList.getByRole('img', { name: title }).waitFor()
+}
+assert.deepEqual(assignmentQueries, [{ collaborator_id: 'one', limit: '50', offset: '0' }])
+assert.equal(await testList.locator('tbody tr').count(), 3)
+await general.click()
 const birthDate = page.getByLabel('Дата рождения', {exact:true});
 const sex = page.getByLabel('Пол', {exact:true});
 assert.equal(await sex.inputValue(), 'legacy');
@@ -354,6 +378,7 @@ await staffLogin.fill('ivanov.staff');
 assert.equal(await staffLogin.getAttribute('aria-invalid'), 'false');
 
 await page.getByLabel('Уволен',{exact:true}).uncheck();
+assert.ok(await assignTest.isDisabled())
 const saved = page.waitForResponse(response => response.request().method() === 'PUT');
 await page.getByRole('button',{name:'Сохранить',exact:true}).click();
 const requestBody = (await saved).request().postDataJSON()
@@ -379,6 +404,13 @@ async function passwordMenu(){
     await page.getByRole('menuitem',{name:'Изменить пароль'}).click()
 }
 await surname.fill('Черновик')
+await assignTest.tap()
+const newAssignment = page.getByRole('dialog', {name:'Новое назначение теста'})
+await newAssignment.getByText('Иванов', {exact:true}).waitFor()
+await page.keyboard.press('Escape')
+await newAssignment.waitFor({state:'hidden'})
+assert.ok(await assignTest.evaluate(node => node === document.activeElement))
+assert.equal(await surname.inputValue(), 'Черновик')
 await passwordMenu()
 const passwordDialog=page.getByRole('dialog',{name:'Изменить пароль',exact:true})
 const newPassword=passwordDialog.getByLabel('Новый пароль',{exact:true})

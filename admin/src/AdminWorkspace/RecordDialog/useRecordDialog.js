@@ -39,7 +39,7 @@ export function useRecordDialog(model) {
         }
     }
 
-    function openRelated(entity, id, origin, refresh) {
+    function openRelated(entity, id, origin, refresh, context = {}) {
         if (saving.current || related) {
             return
         }
@@ -48,7 +48,10 @@ export function useRecordDialog(model) {
             changed.current = true
             return refresh?.()
         }
-        setRelated({ entity, id, origin, refresh: refreshParent })
+        const { initialAssignment, bulk } = context
+        setRelated({
+            entity, id, origin, refresh: refreshParent, initialAssignment, bulk
+        })
     }
 
     function requestClose() {
@@ -85,7 +88,10 @@ export function useRecordDialog(model) {
         onClose: requestClose,
         onOpenRelated: openRelated
     }
-    if (editor?.bulk) {
+    if (editor?.initialAssignment) {
+        card.initialAssignment = editor.initialAssignment
+    }
+    if (editor?.bulk && filterOperation) {
         card.onOpenAssignments = operationId => {
             filterOperation(operationId)
             close()

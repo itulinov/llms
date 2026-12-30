@@ -1,4 +1,7 @@
 import { loginRequired, validatePassword } from '../RecordCard/PasswordActions'
+import {
+    useAssignmentLinks
+} from '../TestAssignments/RelatedAssignments/useAssignmentLinks'
 import { useInfiniteList } from '../useInfiniteList'
 import { useState, useEffect, useId } from 'react'
 const empty = {
@@ -71,6 +74,10 @@ export function useEmployees(props) {
         [version, setVersion] = useState(0)
     const [notice, setNotice] = useState('')
     const [loginError, setLoginError] = useState('')
+    const assignments = useAssignmentLinks(props, { collaborator_id: card?.id })
+    const dismissed = card?.is_dismiss || card?._originalDismiss
+    const canAssign = Boolean(card?.id && !dismissed && props.onOpenRelated)
+
     useEffect(() => {
         onDirty(dirty)
     }, [dirty])
@@ -156,6 +163,17 @@ export function useEmployees(props) {
 
     function openRelated(entity, id, origin, refreshSection) {
         props.onOpenRelated(entity, id, origin, () => Promise.all([refreshRelations(), refreshSection?.()]))
+    }
+
+    function assignTest(event) {
+        if (!canAssign || busy) {
+            return
+        }
+        const initialAssignment = {
+            collaborator_id: card.id,
+            collaborator_fullname: card.fullname
+        }
+        assignments.open(null, event.currentTarget, { initialAssignment })
     }
 
     function openPassword() {
@@ -256,6 +274,7 @@ export function useEmployees(props) {
     }
     return {
         formId,
+        assignments, canAssign, assignTest,
         version,
         canChangePassword: Boolean(card?.id && props.currentUserId && card.account?.id !== props.currentUserId),
         openPassword,

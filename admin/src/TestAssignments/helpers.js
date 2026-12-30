@@ -16,6 +16,22 @@ export function getAssignmentStatuses() {
     }
 }
 
+export function getAssignmentColumns(collaboratorId) {
+    const employee = ['collaborator_fullname', 'Сотрудник']
+    const test = ['test_name', 'Тест']
+    const links = collaboratorId ? [test, employee] : [employee, test]
+    return [
+        ...links,
+        ['version', 'Версия'],
+        ['status', 'Статус'],
+        ['available_from', 'Доступен с'],
+        ['due_at', 'Срок окончания'],
+        ['attempts_started', 'Попытки'],
+        ['source_type', 'Источник'],
+        ['assigned_at', 'Дата назначения']
+    ]
+}
+
 export function getAssignmentActions() {
     return {
         create: 'create',
@@ -61,12 +77,13 @@ export function getAssignmentTest(option) {
     }
 }
 
-export function newAssignment() {
+export function newAssignment(initialAssignment) {
     const test = getAssignmentTest(null)
     return {
         ...test,
         collaborator_id: null,
         collaborator_fullname: '',
+        ...initialAssignment,
         available_from: null,
         due_at: null,
         time_limit_seconds: null

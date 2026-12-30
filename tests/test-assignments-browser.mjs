@@ -523,6 +523,9 @@ async function serveDirectory(route, state) {
         const query = Object.fromEntries(searchParams)
         state.requests.push(query)
         const items = [...state.cards.values()].filter(row =>
+            (!query.test_id || query.test_id === row.test_id) &&
+            (!query.test_version_id || query.test_version_id === row.test_version_id) &&
+            (!query.collaborator_id || query.collaborator_id === row.collaborator_id) &&
             (!query.status || query.status === row.status) &&
             (!query.operation_id || query.operation_id === row.creation_operation_id) &&
             (!query.due_to || row.due_at && Date.parse(row.due_at) <=
@@ -725,6 +728,17 @@ function serveBulk(route, state, path, query) {
         return route.fulfill({ json: candidatePage(bulk, body, query) })
     }
     bulk.writes.push({ body, key })
+    if (bulk.single) {
+        const [person] = bulk.people
+        const item = record({
+            collaborator_id: person.id, collaborator_fullname: person.fullname,
+            creation_operation_id: bulk.operation
+        })
+        state.cards.set(base + '/' + item.id, item)
+        return route.fulfill({ status: 201, json: {
+            operation_id: bulk.operation, created_count: 1, excluded_count: 0
+        } })
+    }
     if (bulk.writes.length === 1) {
         bulk.revision = 'b'.repeat(64)
         return route.fulfill({ status: 409, json: {
@@ -1010,6 +1024,18 @@ async function checkDirectory(browser, touch) {
             const open = button(main, 'Открыть выбранную запись')
             await open.tap()
             const card = dialog(page, test.name + ' — Назначение теста')
+            await button(card, employee.fullname).tap()
+            const person = dialog(page, employee.fullname + ' — Сотрудник')
+            await button(person, 'Назначенные тесты').tap()
+            const linked = person.getByRole('row', { name: test.name })
+            await linked.locator('td').first().tap()
+            assert.ok(await person.evaluate(el => el.scrollWidth <= el.clientWidth))
+            const selected = button(person, 'Открыть выбранную запись')
+            await selected.tap()
+            const nested = page.locator('dialog[open]').nth(2)
+            await button(nested, 'Закрыть карточку').tap()
+            await focused(selected)
+            await button(person, 'Закрыть карточку').tap()
             await button(card, 'Закрыть карточку').tap()
             await focused(open)
         } else {
@@ -1024,6 +1050,201 @@ async function checkDirectory(browser, touch) {
     } finally {
         await page.close()
     }
+}
+
+async function checkRelatedCards(browser) {
+    const page = await browser.newPage({ timezoneId: 'Europe/Moscow' })
+    page.setDefaultTimeout(7000)
+    const state = {
+        errors: [], requests: [], filters: [], queries: [], cards: new Map(),
+        writes: [], responses: [], recipient: employee,
+        person: {
+            ...employee, lastname: 'Петров', firstname: 'Пётр',
+            is_dismiss: false, updated_at: now, account: null
+        }
+    }
+    const draft = 'Новая редакция конструктора'
+    const other = {
+        ...option, name: 'Другой тест', test_id: crypto.randomUUID(),
+        test_version_id: crypto.randomUUID()
+    }
+    const path = '/api/admin/tests/' + test.id
+    const saved = { ...test, can_publish: false }
+    const updates = []
+    page.on('pageerror', error => state.errors.push(error.message))
+    await page.route('**/api/**', route => {
+        const request = route.request()
+        const { pathname } = new URL(request.url())
+        if (pathname === '/api/admin/tests') {
+            return sendPage(route, [saved], 0, 50)
+        }
+        if (pathname === path) {
+            if (request.method() === 'PUT') {
+                updates.push(request.postDataJSON())
+                return route.fulfill({ status: 409, json: {
+                    error: 'test_revision_conflict'
+                } })
+            }
+            return route.fulfill({ json: saved })
+        }
+        if (pathname === base + '/test-options') {
+            return sendPage(route, [other], 0, 50)
+        }
+        if (pathname === '/api/admin/collaborators/' + employee.id &&
+            request.method() === 'PUT') {
+            updates.push(request.postDataJSON())
+            return route.fulfill({ status: 409, json: { error: 'employee_changed' } })
+        }
+        return serveDirectory(route, state)
+    })
+    const testCard = dialog(page, test.name + ' — Тест')
+    const title = testCard.getByRole('textbox', { name: 'Название', exact: true })
+    const create = dialog(page, 'Новое назначение теста')
+    const choose = dialog(page, 'Выбор объекта')
+    const assign = button(testCard, 'Назначить')
+    const mode = dialog(page, 'Назначить тест')
+    const item = record()
+    const close = async card => {
+        await button(card, 'Закрыть карточку').click()
+        await card.waitFor({ state: 'hidden' })
+    }
+    try {
+        await page.goto('http://127.0.0.1:' + server.address().port)
+        await button(page, 'Тестирование').click()
+        await button(page, 'Тесты').click()
+        await page.getByRole('row', { name: test.name }).dblclick()
+        await title.fill(draft)
+        await button(testCard, 'Назначения').click()
+        await testCard.getByText('Назначений не найдено.').waitFor()
+        const byTest = { test_id: test.id, limit: '50', offset: '0' }
+        assert.deepEqual(state.requests, [byTest])
+        await assign.press('Enter')
+        await mode.getByText(/опубликованная версия без несохранённых правок/).waitFor()
+        assert.ok(await field(mode, 'Индивидуальное назначение').isChecked())
+        await page.keyboard.press('Escape')
+        await focused(assign)
+        await assign.click()
+        await button(mode, 'Продолжить').click()
+        await create.getByText(/Версия 3 · .*admin · Устный счёт/).waitFor()
+        assert.equal(await create.getByText(draft).count(), 0)
+        assert.deepEqual(state.writes, [])
+        await button(create, 'Выбрать сотрудника').click()
+        await choose.getByText(employee.fullname).dblclick()
+        succeed(state, item, 201)
+        await button(create, 'Сохранить и закрыть').click()
+        const row = testCard.getByRole('row', { name: employee.fullname })
+        await row.waitFor()
+        await focused(assign)
+        assert.deepEqual(state.writes[0].body, {
+            ...empty, test_id: test.id, test_version_id: latest.id,
+            collaborator_id: employee.id, expected_published_version: 3
+        })
+        assert.deepEqual(state.requests, [byTest, byTest])
+        await button(testCard, 'Выбрать опубликованную версию').click()
+        await choose.getByRole('row').filter({ hasText: /^3/ }).dblclick()
+        await row.waitFor()
+        const filtered = { ...byTest, test_version_id: latest.id }
+        assert.deepEqual(state.requests.at(-1), filtered)
+        await row.press('Enter')
+        const assignment = dialog(page, test.name + ' — Назначение теста')
+        await button(assignment, employee.fullname).press('Enter')
+        const person = dialog(page, employee.fullname + ' — Сотрудник')
+        await field(person, 'Фамилия').fill('Кадровый черновик')
+        await button(person, 'Назначенные тесты').click()
+        const original = person.getByRole('row', { name: test.name })
+        await original.waitFor()
+        const byPerson = { collaborator_id: employee.id, limit: '50', offset: '0' }
+        assert.deepEqual(state.requests.at(-1), byPerson)
+        await button(person, 'Назначить тест').click()
+        await create.getByText(employee.fullname, { exact: true }).waitFor()
+        const ids = await page.locator('form[id]').evaluateAll(forms => forms.map(f => f.id))
+        assert.equal(new Set(ids).size, 4)
+        await button(create, 'Выбрать тест').click()
+        await choose.getByText(other.name).dblclick()
+        const second = record({
+            test_id: other.test_id, test_name: other.name,
+            test_version_id: other.test_version_id
+        })
+        succeed(state, second, 201)
+        state.person.updated_at = due
+        saved.revision++
+        await button(create, 'Сохранить и закрыть').click()
+        await person.getByRole('row', { name: other.name }).waitFor()
+        assert.deepEqual(state.requests.at(-1), byPerson)
+        assert.deepEqual(state.writes[1].body, {
+            ...empty, test_id: other.test_id, test_version_id: other.test_version_id,
+            collaborator_id: employee.id, expected_published_version: 3
+        })
+        await original.dblclick()
+        const fourth = page.locator('dialog[open]').last()
+        await field(fourth, 'Срок окончания').fill('2027-02-03T13:30')
+        succeed(state, { ...item, revision: 2, due_at: due })
+        await button(fourth, 'Сохранить и закрыть').click()
+        await original.getByText(/03.02.2027.*13:30/).waitFor()
+        await focused(original)
+        await button(person, 'Общие сведения').click()
+        assert.equal(await field(person, 'Фамилия').inputValue(), 'Кадровый черновик')
+        await button(person, 'Сохранить').click()
+        await button(person, 'Загрузить актуальную карточку').waitFor()
+        assert.equal(updates[0].updated_at, now)
+        await page.keyboard.press('Escape')
+        await button(dialog(page, 'Внимание'), 'Нет').click()
+        await person.waitFor({ state: 'hidden' })
+        await close(assignment)
+        await row.getByText(/03.02.2027.*13:30/).waitFor()
+        await focused(row)
+        assert.deepEqual(state.requests.at(-1), filtered)
+        assert.equal(await testCard.locator('tbody tr:visible').count(), 1)
+        await button(testCard, 'Очистить опубликованную версию').click()
+        await row.waitFor()
+        await checkRelatedBulk(page, state, testCard)
+        await button(testCard, 'Общие сведения').click()
+        assert.equal(await title.inputValue(), draft)
+        assert.ok(await guarded(page))
+        await button(testCard, 'Сохранить').click()
+        await button(page, 'Вернуться к редактированию').click()
+        assert.equal(updates.length, 2)
+        assert.equal(updates[1].revision, test.revision)
+        assert.equal(updates[1].name, draft)
+        assert.deepEqual(state.errors, [])
+    } catch (error) {
+        console.error(state.errors, state.requests, await page.locator('body').innerText())
+        throw error
+    } finally {
+        await page.close()
+    }
+}
+
+async function checkRelatedBulk(page, state, testCard) {
+    const bulk = state.bulk = { ...bulkFixtures(), single: true }
+    await button(testCard, 'Назначить').click()
+    const mode = dialog(page, 'Назначить тест')
+    await field(mode, 'Массовое назначение').check()
+    await button(mode, 'Продолжить').click()
+    const card = dialog(page, 'Массовое назначение')
+    await card.getByText(/Версия 3 · .*admin · Устный счёт/).waitFor()
+    await button(card, 'Выбрать получателей').click()
+    await button(card, 'Выбрать — Сотрудники').click()
+    const picker = dialog(page, 'Сотрудники')
+    await picker.getByRole('checkbox', { name: 'Кандидат 1', exact: true }).check()
+    await button(picker, 'Применить').click()
+    await button(card, 'Рассчитать получателей').click()
+    const confirm = 'Назначить 1 сотруднику'
+    await button(card, confirm).click()
+    await button(dialog(page, 'Подтвердите назначение'), confirm).click()
+    await button(card, 'Открыть назначения').click()
+    const row = { name: 'Кандидат 1', exact: true }
+    await card.getByRole('row', row).waitFor()
+    await focused(field(card, 'Поиск назначений'))
+    assert.deepEqual(state.requests.at(-1), {
+        operation_id: bulk.operation, limit: '50', offset: '0'
+    })
+    assert.equal(bulk.writes[0].body.test_version_id, latest.id)
+    await button(card, 'Закрыть карточку').click()
+    await testCard.getByRole('row', row).waitFor()
+    assert.deepEqual(state.requests.at(-1), {
+        test_id: test.id, limit: '50', offset: '0'
+    })
 }
 
 const assets = await buildDialog()
@@ -1053,6 +1274,7 @@ try {
         }
     }
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    await checkRelatedCards(browser)
     await checkDirectory(browser, false)
     await checkDirectory(browser, true)
     console.log('Справочник, карточка и массовое назначение — проверки Firefox пройдены')

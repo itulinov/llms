@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+    useAssignmentLinks
+} from '../admin/src/TestAssignments/RelatedAssignments/useAssignmentLinks.js'
+import {
+    useRelatedAssignments
+} from '../admin/src/TestAssignments/RelatedAssignments/useRelatedAssignments.js'
+import {
     assignLabel, discardPrompt, findBulkField, getPreviewBody, newBulkAssignment
 } from '../admin/src/TestAssignments/BulkAssignment/helpers.js'
 import {
@@ -1309,3 +1315,60 @@ test('Массовая запись после обрыва, входа и не�
             assert.equal(key, pending.key)
         }
     })
+
+test('Контекст теста заполняет обе формы и не считается ручной правкой', async t => {
+    const { collaborator_id, collaborator_fullname, ...initialAssignment } = selection
+    const view = await openCard(t, null, null, props => {
+        const fields = { ...props, initialAssignment }
+        const individual = useTestAssignment(fields)
+        const bulk = useBulkAssignment(fields)
+        return { individual, bulk, change: individual.change }
+    })
+    const { individual, bulk } = view.card()
+    assert.equal(individual.dirty, false)
+    assert.equal(guarded(), false)
+    for (const { card } of [individual, bulk]) {
+        assert.equal(card.test_id, testId)
+        assert.equal(card.test_version_id, versionId)
+        assert.equal(card.expected_published_version, 4)
+        assert.equal(card.test_name, 'Основы')
+    }
+    assert.deepEqual(bulk.card.collaborator_ids, [])
+    await view.call('change', { collaborator_id, collaborator_fullname })
+    assert.equal(view.card().individual.dirty, true)
+    assert.equal(view.calls.length, 0)
+})
+
+test('Вложенная карточка обновляет только свою выборку после сохранения', async t => {
+    const opened = []
+    const onOpenRelated = (...args) => opened.push(args)
+    const scope = { test_id: testId }
+    const view = await openCard(t, null, null, props => {
+        const links = useAssignmentLinks({ ...props, onOpenRelated }, scope)
+        const list = useRelatedAssignments(links)
+        return { ...list, ...links }
+    })
+    const origin = {}
+    const { card, call } = view
+    await call('changeQuery', { target: { value: 'Петров' } })
+    await call('update', 'status', 'assigned')
+    await call('changeFilters', { test_version_id: versionId, version: 4 })
+    await act(() => card().table.open(id, { currentTarget: origin }))
+    assert.equal(card().revision, 0)
+    const [[entity, target, button, refresh]] = opened
+    assert.equal(entity, 'test-assignments')
+    assert.equal(target, id)
+    assert.equal(button, origin)
+    await act(refresh)
+    assert.equal(card().revision, 1)
+    assert.equal(card().table.state.q, 'Петров')
+    assert.deepEqual(card().table.state.filters, {
+        status: 'assigned', test_version_id: versionId, version: 4
+    })
+    const context = { initialAssignment: selection, bulk: true }
+    await call('open', null, origin, context)
+    assert.equal(opened[1][1], null)
+    assert.equal(opened[1][4], context)
+    assert.equal(view.log.saved, 0)
+    assert.equal(guarded(), false)
+})

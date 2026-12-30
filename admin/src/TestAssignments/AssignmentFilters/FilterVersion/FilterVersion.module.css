@@ -1,0 +1,11 @@
+.version {
+    min-width: 0;
+}
+
+.version > div {
+    width: 100%;
+}
+
+.version dl {
+    grid-template-columns: minmax(0, 1fr);
+}

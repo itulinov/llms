@@ -1,0 +1,8 @@
+button.assign {
+    min-height: 43px;
+    white-space: nowrap;
+}
+
+button.assign:disabled {
+    cursor: default;
+}
