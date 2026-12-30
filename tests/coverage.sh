@@ -88,14 +88,10 @@ grep -Fx 'api/test_attempt_time.go' <<<"$publication"
 grep -Fx 'api/test_attempt_result.go' <<<"$publication"
 grep -Fx 'api/test_preview_assignment.go' <<<"$publication"
 grep -Fx 'admin/src/Tests/TestCard/Preview/Introduction/helpers.js' <<<"$publication"
-grep -Fx 'api/test_attempt_data.go' <<<"$attempt"
-grep -Fx 'api/test_attempt_variant.go' <<<"$attempt"
-grep -Fx 'api/test_attempt_store.go' <<<"$attempt"
-grep -Fx 'api/test_attempt_command.go' <<<"$attempt"
-grep -Fx 'api/test_attempt_start.go' <<<"$attempt"
-grep -Fx 'api/test_attempt_state.go' <<<"$attempt"
-grep -Fx 'api/test_attempt_answer.go' <<<"$attempt"
-grep -Fx 'api/test_attempt_finish.go' <<<"$attempt"
+# Состав постоянного хранения проверяем независимо от массива в скрипте.
+# Перенос файла в другой модуль не должен оставаться незамеченным.
+attempt_files=(data variant store command start state answer finish assignment timeout)
+diff -u <(printf 'api/test_attempt_%s.go\n' "${attempt_files[@]}" | sort) <(sort <<<"$attempt")
 
 # Покрытие общего движка не должно скрывать пробелы в постоянном хранении.
 source scripts/check-test-attempt-coverage.sh
@@ -107,7 +103,10 @@ attempt_profile=$(
     printf 'corporate-lms/api/%s.go:1.1,2.1 100 1\n' "${shared_server[@]}"
 )
 check_go_coverage "Попытки" - <<<"$attempt_profile" | grep -F '80.00%'
-expect_failure check_go_coverage "${attempt_profile/8 1/8 0}" "попытки ниже порога"
+for file in "${server[@]}"; do
+    block="corporate-lms/api/$file.go:1.1,2.1 8 1"
+    expect_failure check_go_coverage "${attempt_profile/"$block"/"${block%1}0"}" "ниже 80% после пропуска блока $file"
+done
 for file in "${server[@]}" "${shared_server[@]}"; do
     expect_failure check_go_coverage "${attempt_profile//\/$file.go/\/missing.go}" "нет $file"
 done

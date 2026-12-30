@@ -139,14 +139,46 @@ export function seedAssignments(sql) {
 }
 
 // Сравнение полного текста JSONB сохраняет и точность чисел, и временные метки.
-export function learningHistory(sql) {
-    return sql(`SELECT jsonb_build_array(
-        (SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a),
-        (SELECT jsonb_agg(p ORDER BY id) FROM test_assignment_attempts p),
-        (SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
-        (SELECT jsonb_agg(e ORDER BY id) FROM test_answer_attempts e),
-        (SELECT jsonb_agg(c ORDER BY assignment_id, request_id) FROM test_assignment_commands c),
-        (SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s),
-        (SELECT jsonb_agg(q ORDER BY question_id, question_revision)
+export function learningHistory(sql, { versions = false } = {}) {
+    return sql(`SELECT jsonb_build_object(
+        ${versions ? "'versions', (SELECT jsonb_agg(v ORDER BY id) FROM test_versions v)," : ''}
+        'assignments', (SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a),
+        'attempts', (SELECT jsonb_agg(p ORDER BY id) FROM test_assignment_attempts p),
+        'answers', (SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
+        'events', (SELECT jsonb_agg(e ORDER BY id) FROM test_answer_attempts e),
+        'commands', (SELECT jsonb_agg(c ORDER BY assignment_id, request_id) FROM test_assignment_commands c),
+        'assignmentView', (SELECT jsonb_agg(a ORDER BY id) FROM v_test_assignments a),
+        'attemptView', (SELECT jsonb_agg(p ORDER BY id) FROM v_test_assignment_attempts p),
+        'results', (SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s),
+        'statistics', (SELECT jsonb_agg(q ORDER BY question_id, question_revision)
             FROM v_test_question_statistics q))`)
+}
+
+// Пустая история тоже осталась бы неизменной. Проверяем связи до сравнения снимков.
+export function checkLearningHistory(history, count) {
+    const rows = JSON.parse(history)
+    const { assignments, attempts, answers, events, commands, assignmentView, attemptView, results, statistics } = rows
+    assert.equal(assignments.length, 2)
+    assert.equal(assignmentView.length, assignments.length)
+    assert.equal(attempts.length, 1)
+    assert.equal(attemptView.length, 1)
+    assert.equal(results.length, 1)
+    assert.equal(commands.length, 1)
+    assert.equal(answers.length, count)
+    assert.equal(events.length, count)
+    assert.equal(statistics.length, count)
+    const [attempt] = attempts
+    const [command] = commands
+    const [result] = results
+    assert.equal(attemptView[0].id, attempt.id)
+    assert.equal(attemptView[0].is_credited, true)
+    assert.equal(assignmentView.find(a => a.id === result.id).credited_attempt_id, attempt.id)
+    assert.equal(result.credited_attempt_id, attempt.id)
+    assert.equal(result.id, attempt.assignment_id)
+    assert.equal(command.attempt_id, attempt.id)
+    assert.equal(command.assignment_id, result.id)
+    assert.equal(command.accepted_revision, result.revision)
+    assert.ok(answers.every(answer => answer.attempt_id === attempt.id &&
+        events.some(e => e.assignment_answer_id === answer.id && e.score === answer.score)))
+    return rows
 }

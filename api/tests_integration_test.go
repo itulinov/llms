@@ -1189,12 +1189,7 @@ func testBuilderPublished(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 		var result string
 		err := pool.QueryRow(ctx, `SELECT jsonb_build_array(
 			(SELECT jsonb_agg(v ORDER BY version) FROM test_versions v WHERE test_id=$1),
-			(SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a WHERE test_id=$1),
-			(SELECT jsonb_agg(p ORDER BY id) FROM test_assignment_attempts p),
-			(SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
-			(SELECT jsonb_agg(e ORDER BY id) FROM test_answer_attempts e),
-			(SELECT jsonb_agg(c ORDER BY assignment_id, request_id) FROM test_assignment_commands c),
-			(SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s WHERE test_id=$1)
+			`+assignmentHistorySQL+`
 		)::text WHERE EXISTS (SELECT FROM v_test_results WHERE test_id=$1 AND is_passed AND grade='Отлично')
 			AND EXISTS (SELECT FROM test_assignment_answers WHERE score=3.4567 AND answer IS NOT NULL)`,
 			publishedTestID).Scan(&result)

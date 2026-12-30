@@ -20,6 +20,7 @@ func testPostgresAttempts(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	// Фоновая выборка охватывает всю БД. Проверяем её до создания
 	// незавершённых попыток остальных сценариев с моделируемыми часами.
 	t.Run("Timeouts", func(t *testing.T) { testAssignmentTimeouts(t, ctx, pool) })
+	t.Run("Concurrency", func(t *testing.T) { testAttemptConcurrency(t, ctx, pool) })
 	t.Run("Locks", func(t *testing.T) { testAssignmentLocks(t, ctx, pool) })
 	t.Run("Commands", func(t *testing.T) { testAssignmentCommands(t, ctx, pool) })
 	t.Run("Rollback", func(t *testing.T) { testAssignmentRollback(t, ctx, pool) })
@@ -47,6 +48,48 @@ func testPostgresAttempts(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	t.Run("RepeatWindow", func(t *testing.T) { testRepeatWindow(t, ctx, pool) })
 	t.Run("RepeatSelection", func(t *testing.T) { testRepeatSelection(t, ctx, pool) })
 	t.Run("Finalize", func(t *testing.T) { testStoredFinalize(t, ctx, pool) })
+}
+
+// Сравниваем JSONB из одного снимка БД без преобразования дробных баллов
+// и времени в клиентские типы. Порядок строк от плана запроса не зависит.
+const assignmentHistorySQL = `
+		(SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a),
+		(SELECT jsonb_agg(p ORDER BY id) FROM test_assignment_attempts p),
+		(SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
+		(SELECT jsonb_agg(e ORDER BY id) FROM test_answer_attempts e),
+		(SELECT jsonb_agg(c ORDER BY assignment_id, request_id) FROM test_assignment_commands c),
+		(SELECT jsonb_agg(a ORDER BY id) FROM v_test_assignments a),
+		(SELECT jsonb_agg(p ORDER BY id) FROM v_test_assignment_attempts p),
+		(SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s),
+		(SELECT jsonb_agg(q ORDER BY question_id, question_revision) FROM v_test_question_statistics q)`
+
+func publishedHistory(t *testing.T, ctx context.Context, pool *pgxpool.Pool, version testPublication) string {
+	t.Helper()
+	var state string
+	err := pool.QueryRow(ctx, `SELECT jsonb_build_array(v, `+assignmentHistorySQL+`
+		)::text FROM test_versions v WHERE v.id=$1`, version.ID).Scan(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func startPublishedSession(t *testing.T, ctx context.Context, pool *pgxpool.Pool, version testPublication) *answerSession {
+	t.Helper()
+	var f storedAssignmentFixture
+	err := pool.QueryRow(ctx, `WITH person AS (INSERT INTO collaborators(lastname) VALUES ('Ученик') RETURNING id)
+		INSERT INTO test_assignments(test_id,test_version_id,collaborator_id,source_type,creation_method,assignment_key)
+		SELECT $1,$2,id,'manual','manual',gen_random_uuid()::text FROM person
+		RETURNING id::text, collaborator_id::text, revision`, version.TestID, version.ID).Scan(&f.id, &f.owner, &f.revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := fixtureStore(pool, 0).start(ctx, f.owner, f.id, answerID1, f.revision)
+	if err != nil || out.state == nil {
+		t.Fatalf("запуск по публикации %s: %v", version.ID, err)
+	}
+	f.revision, f.attemptID, f.itemID = out.revision, out.attemptID, out.state.Question.ItemID
+	return &answerSession{ctx, pool, f, out}
 }
 
 type storedAssignmentFixture struct {
