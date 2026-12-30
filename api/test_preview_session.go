@@ -38,6 +38,7 @@ type previewSession struct {
 	closed                  bool
 	version                 int64
 	expiresAt, lastActivity time.Time
+	clock                   previewClock
 	assignment              previewAssignment
 	previewAttempt
 }
@@ -79,12 +80,18 @@ func (s *previewSessions) prepare(ctx context.Context, store testPreviewSource, 
 	if problem != nil {
 		return nil, problem
 	}
+	boundary := previewTimeBoundary(snapshot)
 	now := s.now()
 	p := &previewSession{
 		owner: owner, version: 1, expiresAt: now.Add(previewLifetime),
+		clock: previewClock{real: now, model: now},
 		assignment: previewAssignment{
 			selection: v.variantSelection, settings: snapshot.Test.Data.attemptSettings(),
+			startBefore: boundary,
 		},
+	}
+	if problem := p.assignment.setPeriod(now); problem != nil {
+		return nil, problem
 	}
 	p.beginAttempt(v, now)
 	return p, nil
@@ -134,8 +141,8 @@ func (s *previewSessions) apply(owner previewOwner, in previewRequest) (*preview
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	now := s.now()
-	if p.advanceAndCheckExpiry(now) {
+	realNow := s.now()
+	if p.advanceAndCheckExpiry(realNow) {
 		s.remove(in.id, p)
 		return nil, errPreviewExpired
 	}
@@ -144,23 +151,34 @@ func (s *previewSessions) apply(owner previewOwner, in previewRequest) (*preview
 	if in.action != "state" && in.version != p.version {
 		return nil, errPreviewConflict
 	}
+	now := p.clock.modelTime(realNow)
 	switch in.action {
 	case "close":
 		s.remove(in.id, p)
 		return nil, nil
 	case "state":
+	case "advance_wait":
+		if p.phase(now) != previewWaiting {
+			return nil, invalidTestField("action", "Нет ожидания следующей попытки")
+		}
+		now = p.assignment.nextAt
+		p.clock = previewClock{real: realNow, model: now}
 	case "next_attempt":
 		v, problem := p.nextVariant(now, randv2.Shuffle)
 		if problem != nil {
 			return nil, problem
 		}
 		// Подготовка варианта не расходует время новой попытки,
-		// но учитывается в общем техническом сроке назначения.
-		now = s.now()
-		if !now.Before(p.expiresAt) {
+		// но может закончиться срок назначения или хранения.
+		realNow = s.now()
+		if p.advanceAndCheckExpiry(realNow) {
 			s.remove(in.id, p)
 			return nil, errPreviewExpired
 		}
+		if in.version != p.version {
+			return nil, errPreviewConflict
+		}
+		now = p.clock.modelTime(realNow)
 		p.beginAttempt(v, now)
 	case "finalize":
 		phase := p.phase(now)
@@ -181,7 +199,7 @@ func (s *previewSessions) apply(owner previewOwner, in previewRequest) (*preview
 	if in.action != "state" {
 		p.version++
 	}
-	p.lastActivity = now
+	p.lastActivity = realNow
 	return p.response(in.id, now), nil
 }
 
@@ -235,7 +253,7 @@ func previewDeadline(start time.Time, seconds *int) *time.Time {
 
 func (p *previewSession) beginSection(index int, start time.Time) {
 	p.section, p.position = index, 0
-	p.lastActivity = start
+	p.lastActivity = p.clock.realTime(start)
 	p.sectionDeadline = previewDeadline(start, p.variant.sections[index].source.TimeLimitSeconds)
 	p.questionTimers = make(map[int]previewQuestionTimer)
 }
@@ -270,17 +288,21 @@ func (p *previewSession) expireQuestions(now time.Time, end *time.Time) {
 
 // Без запросов браузера отсчитываем каждый новый раздел от фактического
 // конца предыдущего. При совпадении границ приоритет у общего лимита.
-func (p *previewSession) advanceAndCheckExpiry(now time.Time) bool {
-	if p.closed || !now.Before(p.expiresAt) {
+func (p *previewSession) advanceAndCheckExpiry(realNow time.Time) bool {
+	if p.closed || !realNow.Before(p.expiresAt) {
 		return true
 	}
+	now := p.clock.modelTime(realNow)
 	for p.variant != nil {
 		end := p.sectionDeadline
 		if p.testDeadline != nil && (end == nil || !p.testDeadline.After(*end)) {
 			end = p.testDeadline
 		}
-		if end == nil && !now.Before(p.lastActivity.Add(previewIdle)) {
-			return true
+		if p.sectionDeadline == nil && p.variant.snapshot.Test.TimeLimitSeconds == nil {
+			idle := p.lastActivity.Add(previewIdle)
+			if !realNow.Before(idle) && (end == nil || p.clock.modelTime(idle).Before(*end)) {
+				return true
+			}
 		}
 		p.expireQuestions(now, end)
 		if end == nil || now.Before(*end) {
@@ -293,7 +315,13 @@ func (p *previewSession) advanceAndCheckExpiry(now time.Time) bool {
 			p.beginSection(p.section+1, *end)
 		}
 	}
-	return !now.Before(p.expiresAt)
+	// За время отсутствия браузера могло закрыться и окно следующего
+	// запуска. Хранение итога отсчитываем от самой границы.
+	if a := &p.assignment; !a.final && !now.Before(a.startBefore) {
+		p.finalize(a.startBefore)
+		p.version++
+	}
+	return !realNow.Before(p.expiresAt)
 }
 
 func (p *previewSession) response(id string, now time.Time) *previewResponse {

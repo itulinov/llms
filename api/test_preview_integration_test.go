@@ -133,6 +133,47 @@ func testPostgresPreview(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		}
 	})
 
+	t.Run("AssignmentDeadline", func(t *testing.T) {
+		card, _ := singleSnapshotTest(t, ctx, store, author)
+		days, seconds := 2, 60
+		card.CompletionPeriodDays, card.TimeLimitSeconds = &days, &seconds
+		card.Data.SchemaVersion, card.Data.PassingMode = 2, "percent"
+		card.Data.DeadlinePolicy, card.Data.Display.ShowTimer = "hard", false
+		card.Data.Attempts = &testAttempts{Limit: 3, ResultPolicy: "best", IntervalSeconds: 2*86400 - 4}
+		saved := putBuilderCard(t, ctx, author, *card)
+		post := requests(saved.ID)
+		before := previewDatabaseState(t, ctx, pool)
+		first := read(t, start(t, &saved))
+		id := first.PreviewID
+		due := now.Add(48 * time.Hour)
+		done := read(t, post(author, previewSubmit(first, "finish", `{"text":"Ошибка"}`)))
+		session := sessions.entries[id]
+		if session.phase(now) != previewWaiting {
+			t.Fatal("потерян интервал из сохранённой карточки")
+		}
+		in := previewRequest{id: id, action: "advance_wait", version: done.StateVersion}
+		ready, err := sessions.apply(session.owner, in)
+		if err != nil || !ready.ServerTime.Equal(due.Add(-4*time.Second)) {
+			t.Fatalf("ошибка моделирования интервала: %+v, %v", ready, err)
+		}
+		in.action, in.version = "next_attempt", ready.StateVersion
+		if _, err := sessions.apply(session.owner, in); err != nil {
+			t.Fatal(err)
+		}
+		next := read(t, post(author, previewState(id)))
+		if next.State.Display.ShowTimer || !next.TestDeadline.Equal(due) || !next.ServerTime.Equal(ready.ServerTime) {
+			t.Fatal("повторный запуск не учёл остаток срока назначения")
+		}
+		now = now.Add(4 * time.Second)
+		late := previewSubmit(next, "finish", `{"text":"  Эталон  с пробелами "}`)
+		checkQuestionHTTPError(t, post(author, late), 409, "test_preview_state_conflict", "state_version")
+		done = read(t, post(author, previewState(id)))
+		if !session.assignment.final || session.assignment.started != 2 || done.Result.Score != "0.0000" ||
+			!done.ServerTime.Equal(due) || before != previewDatabaseState(t, ctx, pool) {
+			t.Fatal("запоздалый ответ изменил итог или предпросмотр записал данные в PostgreSQL")
+		}
+	})
+
 	t.Run("ReadOnly", func(t *testing.T) {
 		current, _ := singleSnapshotTest(t, ctx, store, author)
 		post := requests(current.ID)

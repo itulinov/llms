@@ -879,6 +879,62 @@ func TestPreviewElapsedSections(t *testing.T) {
 	}
 }
 
+func TestPreviewHiddenTimersAfterWait(t *testing.T) {
+	f := newPreviewFixture(t)
+	s := variantSnapshotV3(t, false)
+	f.snapshot = s
+	days, seconds := 1, 15
+	s.Test.CompletionPeriodDays, s.Test.Data.DeadlinePolicy = &days, "hard"
+	s.Test.Data.Attempts.IntervalSeconds = 86400 - 45 - 30
+	first := &s.Sections[0]
+	first.SelectionMode, first.SelectionCount = "all", nil
+	first.Items = first.Items[2:]
+	first.Items[0].Question.Data.Settings.TimeLimitSeconds = first.TimeLimitSeconds
+	s.Sections[1].TimeLimitSeconds = &seconds
+	start := f.now
+	due := start.Add(24 * time.Hour)
+	out := f.ok(t, previewStart)
+	id := out.PreviewID
+	p := f.sessions.entries[id]
+	checkQuestionTimer(t, out, *out.SectionDeadline, false, false)
+	if out.State.Display.ShowTimer {
+		t.Fatal("таймер должен быть скрыт")
+	}
+	// Запросов не было до истечения двух разделов. Вопрос и первый
+	// раздел закончились одновременно, второй раздел длился 15 секунд.
+	f.now = start.Add(50 * time.Second)
+	done := f.ok(t, previewState(id))
+	if done.StateVersion != out.StateVersion+2 || !p.assignment.finishedAt.Equal(start.Add(45*time.Second)) ||
+		!p.assignment.nextAt.Equal(due.Add(-30*time.Second)) {
+		t.Fatal("интервал не учитывает пропущенные границы разделов")
+	}
+	ready := f.assignmentAction(t, id, done.StateVersion, "advance_wait")
+	second := f.assignmentAction(t, id, ready.StateVersion, "next_attempt")
+	if !second.TestDeadline.Equal(due) || !second.SectionDeadline.Equal(due) || !second.QuestionDeadline.Equal(due) {
+		t.Fatal("ожидалось совпадение срока назначения и трёх таймеров")
+	}
+	f.now = f.now.Add(30 * time.Second)
+	f.sessions.cleanup()
+	got := questionResult[previewOutput](t, f.post(previewState(id)), 200)
+	if !got.ServerTime.Equal(due) || got.StateVersion != second.StateVersion+1 || got.Result == nil ||
+		!p.assignment.final || !p.assignment.finishedAt.Equal(due) {
+		t.Fatal("общий срок должен завершить попытку без отдельного истечения вопроса и перехода в раздел")
+	}
+}
+
+func TestPreviewLegacyCompletionPeriod(t *testing.T) {
+	for _, f := range []*previewFixture{newPreviewFixture(t), newAttemptFixture(t, 1)} {
+		days, seconds := 1, 86401
+		test := &f.snapshot.Test
+		test.CompletionPeriodDays, test.TimeLimitSeconds = &days, &seconds
+		test.Data.DeadlinePolicy = "require_full_time"
+		out := f.ok(t, previewStart)
+		if !out.TestDeadline.Equal(f.now.Add(86401*time.Second)) || f.sessions.entries[out.PreviewID].assignment.dueAt != nil {
+			t.Fatal("срок назначения изменил предпросмотр конструктора версии 1")
+		}
+	}
+}
+
 func TestPreviewCleanup(t *testing.T) {
 	f := newPreviewFixture(t)
 	f.snapshot.Test.TimeLimitSeconds = nil
