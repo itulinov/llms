@@ -223,7 +223,7 @@ func (a *lockedAssignment) load(ctx context.Context, tx pgx.Tx) error {
 	if a.availableFrom != nil && r.startedAt.Before(*a.availableFrom) {
 		return errAttemptData
 	}
-	a.active, err = r.restore(snapshot, a.timeLimitSeconds, a.effectiveDueAt)
+	a.active, err = r.restore(snapshot, a.timeLimitSeconds)
 	if err != nil {
 		return err
 	}
@@ -244,18 +244,23 @@ func (a *lockedAssignment) readAttempt(ctx context.Context, tx pgx.Tx, review bo
 	var sectionStarted, lastActivity *time.Time
 	query := `SELECT id::text, revision, attempt_number, status, started_at, expires_at,
 		last_activity_at, issued_count, coalesce(current_section_id::text,''), coalesce(current_position,0),
-		section_started_at, section_deadline, data, finished_at, coalesce(finish_reason,'')
-		FROM test_assignment_attempts WHERE assignment_id=$1`
+		section_started_at, section_deadline, data, finished_at, coalesce(finish_reason,'')`
+	const from = " FROM test_assignment_attempts WHERE assignment_id=$1"
+	fields := []any{&id, &revision, &number, &r.status, &r.startedAt, &r.expiresAt,
+		&lastActivity, &r.issuedCount, &r.currentSectionID, &r.currentPosition, &sectionStarted, &r.sectionDeadline,
+		&raw, &r.finishedAt, &r.finishReason}
 	args := []any{a.id}
 	if review {
-		query += " AND status='completed' AND id=$2"
+		query += ", effective_due_at" + from + " AND status='completed' AND id=$2"
+		fields = append(fields, &r.effectiveDueAt)
 		args = append(args, a.creditedAttemptID)
 	} else {
-		query += " AND status='in_progress' ORDER BY attempt_number FOR UPDATE"
+		// У активной попытки срок совпадает с заблокированным назначением.
+		// Этим же запросом migrate-013 проверяет данные до добавления колонки.
+		r.effectiveDueAt = a.effectiveDueAt
+		query += from + " AND status='in_progress' ORDER BY attempt_number FOR UPDATE"
 	}
-	err := tx.QueryRow(ctx, query, args...).Scan(&id, &revision, &number, &r.status, &r.startedAt, &r.expiresAt,
-		&lastActivity, &r.issuedCount, &r.currentSectionID, &r.currentPosition, &sectionStarted, &r.sectionDeadline,
-		&raw, &r.finishedAt, &r.finishReason)
+	err := tx.QueryRow(ctx, query, args...).Scan(fields...)
 	if err != nil {
 		return nil, err
 	}

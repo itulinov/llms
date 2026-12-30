@@ -7,6 +7,19 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// В PostgreSQL первая недопустимая граница запуска представима с
+// точностью до микросекунды. Для require_full_time равенство ещё допустимо.
+func storedAttemptStartBefore(due *time.Time, policy string, limit *int) (time.Time, *testError) {
+	if due == nil {
+		return time.Time{}, nil
+	}
+	before, problem := attemptStartBefore(*due, policy, limit)
+	if problem != nil {
+		return time.Time{}, problem
+	}
+	return attemptInstant(before.Add(time.Microsecond - time.Nanosecond)), nil
+}
+
 // До приёма команды обрабатываем и таймеры активной попытки, и закрытие
 // окна повторного запуска. Окончание интервала само по себе записи не требует.
 func (a *lockedAssignment) advance() bool {
@@ -36,14 +49,11 @@ func (a *lockedAssignment) loadSeries(ctx context.Context, tx pgx.Tx) error {
 	if s.final {
 		return nil
 	}
-	if s.dueAt != nil {
-		before, problem := attemptStartBefore(*s.dueAt, a.snapshot.Test.Data.DeadlinePolicy, a.attemptLimit())
-		if problem != nil {
-			return problem
-		}
-		// Первая недопустимая микросекунда, включая точное равенство лимиту.
-		s.startBefore = attemptInstant(before.Add(time.Microsecond - time.Nanosecond))
+	before, problem := storedAttemptStartBefore(s.dueAt, a.snapshot.Test.Data.DeadlinePolicy, a.attemptLimit())
+	if problem != nil {
+		return problem
 	}
+	s.startBefore = before
 	if a.active != nil {
 		s.recordResult(*a.active.result, a.active.currentSection().finishedAt)
 		if s.credited == s.latest {

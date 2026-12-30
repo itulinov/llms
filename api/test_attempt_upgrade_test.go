@@ -189,6 +189,22 @@ func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		out.state.Question.Options[0].ID != option || !sameAttemptTime(out.sectionDeadline, &deadline) {
 		t.Fatalf("не удалось продолжить перенесённую попытку: %+v, %v", out, err)
 	}
+	// Проверка migrate-013 и чтение активного прохождения выше выполнены
+	// без колонки срока. Продолжаем ту же попытку после её переноса в 014.
+	migration, err := os.ReadFile("../postgres/migrations/014_manage_test_assignments.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, string(migration))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := store.state(ctx, f.owner, f.id)
+	if err != nil || !reflect.DeepEqual(upgraded, out) {
+		t.Fatalf("после 014 изменилось активное прохождение 012: %v", err)
+	}
 	p := answerSession{ctx, pool, f, out}
 	now = now.Add(time.Second)
 	p.out, err = store.transact(ctx, f.owner, p.request(moveStep(3, `{"option_id":"`+option+`"}`)))

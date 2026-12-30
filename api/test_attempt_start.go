@@ -21,17 +21,15 @@ func (a *lockedAssignment) attemptLimit() *int {
 	return a.snapshot.Test.TimeLimitSeconds
 }
 
-func (a *lockedAssignment) firstDueAt() (*time.Time, error) {
-	if a.availableFrom != nil && a.now.Before(*a.availableFrom) {
-		return nil, invalidTestField("available_from", "Назначение ещё недоступно")
-	}
-	test := &a.snapshot.Test
-	due := attemptDeadlineTime(a.dueAt)
-	if a.dueAt != nil && (due == nil || due.Year() < 1 || due.Year() > 9999) {
+// Период из публикации ограничивает любой срок, включая продление,
+// и всегда отсчитывается от первого запуска назначения.
+func (test *snapshotTest) assignmentDueAt(firstStart time.Time, dueAt *time.Time) (*time.Time, *testError) {
+	due := attemptDeadlineTime(dueAt)
+	if dueAt != nil && (due == nil || due.Year() < 1 || due.Year() > 9999) {
 		return nil, errAttemptData
 	}
 	if test.Data.SchemaVersion == 2 && test.CompletionPeriodDays != nil {
-		end, problem := completionPeriodEnd(a.now, *test.CompletionPeriodDays)
+		end, problem := completionPeriodEnd(firstStart, *test.CompletionPeriodDays)
 		if problem != nil {
 			return nil, problem
 		}
@@ -39,14 +37,24 @@ func (a *lockedAssignment) firstDueAt() (*time.Time, error) {
 			due = &end
 		}
 	}
-	if due != nil {
-		before, problem := attemptStartBefore(*due, test.Data.DeadlinePolicy, a.attemptLimit())
-		if problem != nil {
-			return nil, problem
-		}
-		if !a.now.Before(before) {
-			return nil, invalidTestField("due_at", "Срок запуска попытки истёк")
-		}
+	return due, nil
+}
+
+func (a *lockedAssignment) firstDueAt() (*time.Time, error) {
+	if a.availableFrom != nil && a.now.Before(*a.availableFrom) {
+		return nil, invalidTestField("available_from", "Назначение ещё недоступно")
+	}
+	test := &a.snapshot.Test
+	due, problem := test.assignmentDueAt(a.now, a.dueAt)
+	if problem != nil {
+		return nil, problem
+	}
+	before, problem := storedAttemptStartBefore(due, test.Data.DeadlinePolicy, a.attemptLimit())
+	if problem != nil {
+		return nil, problem
+	}
+	if due != nil && !a.now.Before(before) {
+		return nil, invalidTestField("due_at", "Срок запуска попытки истёк")
 	}
 	return due, nil
 }
@@ -149,10 +157,12 @@ func (a *lockedAssignment) insertAttempt(ctx context.Context, tx pgx.Tx, r *atte
 		started_at=coalesce(started_at,$4), last_activity_at=$4, effective_due_at=$5, expires_at=$6,
 		next_timeout_at=$7, next_attempt_at=NULL
 		WHERE id=$1 AND revision=$2 AND status IN ('assigned','in_progress') RETURNING revision`,
-		a.id, a.revision, a.attemptsStarted, r.startedAt, a.effectiveDueAt, r.expiresAt, a.nextTimeoutAt).Scan(&a.revision)
+		a.id, a.revision, a.attemptsStarted, r.startedAt, r.effectiveDueAt, r.expiresAt, a.nextTimeoutAt).Scan(&a.revision)
 	if err != nil {
 		return err
 	}
+	// guard_test_attempt копирует только что записанный effective_due_at
+	// в новую попытку. Тот же INSERT работает и при подготовке данных на 013.
 	err = tx.QueryRow(ctx, `INSERT INTO test_assignment_attempts (assignment_id, attempt_number,
 		started_at, last_activity_at, expires_at, issued_count, current_section_id, current_position,
 		section_started_at, section_deadline, data)

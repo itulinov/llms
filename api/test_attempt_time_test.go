@@ -112,3 +112,47 @@ func TestAttemptTimeWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestAttemptDeadlineExtension(t *testing.T) {
+	for _, policy := range []string{"hard", "soft", "require_full_time"} {
+		t.Run(policy, func(t *testing.T) {
+			f := newAttemptFixture(t, 2)
+			f.snapshot.Test.Data.DeadlinePolicy = policy
+			limit, section, question := 50, 30, 7
+			f.snapshot.Sections[1].TimeLimitSeconds = &section
+			f.snapshot.Sections[1].Items[0].Question.Data.Settings.TimeLimitSeconds = &question
+			start := attemptStartTime
+			due := start.Add(34 * time.Second)
+			if policy == "require_full_time" {
+				due = start.Add(50 * time.Second)
+			}
+			a := newTestAttempt(resultVariant(t, f.snapshot), start, &limit, &due)
+			a.issueQuestion(start)
+			now := start.Add(31 * time.Second)
+			if a.advance(now) != 1 || a.section != 1 {
+				t.Fatal("ожидалось открытие второго раздела")
+			}
+			a.issueQuestion(now)
+			// Продлеваем во втором разделе. При равенстве таймеров
+			// приоритет у hard, после следующего продления — у лимита.
+			for _, seconds := range []int{45, 50, 65} {
+				extended := start.Add(time.Duration(seconds) * time.Second)
+				if !extended.After(due) {
+					continue
+				}
+				a.setDeadline(&limit, &extended)
+				a = roundTripAttempt(t, a, now, &limit, &extended)
+				end, reason := start.Add(50*time.Second), attemptTimeout
+				if policy == "hard" && seconds <= limit {
+					end, reason = extended, attemptDeadline
+				}
+				next, err := a.nextTimeout()
+				if err != nil || a.deadlineReason != reason || !sameAttemptTime(a.testDeadline, &end) ||
+					!sameAttemptTime(a.currentSection().deadline, attemptTimestamp(start.Add(time.Minute))) ||
+					!sameAttemptTime(next, attemptTimestamp(now.Add(7*time.Second))) {
+					t.Fatalf("после продления до %v изменились таймеры или приоритет: %v", extended, err)
+				}
+			}
+		})
+	}
+}

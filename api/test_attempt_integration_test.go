@@ -51,6 +51,7 @@ func testPostgresAttempts(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	t.Run("Series", func(t *testing.T) { testStoredSeries(t, ctx, pool) })
 	t.Run("PassPriority", func(t *testing.T) { testStoredPassPriority(t, ctx, pool) })
 	t.Run("RepeatWindow", func(t *testing.T) { testRepeatWindow(t, ctx, pool) })
+	t.Run("ExtendedDeadlines", func(t *testing.T) { testExtendedDeadlines(t, ctx, pool) })
 	t.Run("RepeatSelection", func(t *testing.T) { testRepeatSelection(t, ctx, pool) })
 	t.Run("Finalize", func(t *testing.T) { testStoredFinalize(t, ctx, pool) })
 }

@@ -10,6 +10,17 @@ func attemptTimeLimit(start time.Time, seconds *int) *time.Time {
 	return &end
 }
 
+// При продлении отсчёт по-прежнему идёт от запуска этой попытки.
+// Таймеры открытых разделов и вопросов сохраняют свои границы.
+func (a *testAttempt) setDeadline(limit *int, dueAt *time.Time) {
+	a.effectiveDueAt = dueAt
+	a.testDeadline, a.deadlineReason = attemptTimeLimit(a.sections[0].startedAt, limit), attemptTimeout
+	if dueAt != nil && a.variant.snapshot.Test.Data.DeadlinePolicy == "hard" &&
+		(a.testDeadline == nil || !dueAt.After(*a.testDeadline)) {
+		a.testDeadline, a.deadlineReason = dueAt, attemptDeadline
+	}
+}
+
 func (item *variantItem) questionDeadline(start time.Time) *time.Time {
 	if settings := item.source.Question.Data.Settings.attemptSettings; settings != nil {
 		return attemptTimeLimit(start, settings.TimeLimitSeconds)
