@@ -249,6 +249,12 @@ func TestPostgresSessions(t *testing.T) {
 		t.Run("Bulk", func(t *testing.T) {
 			testPostgresAssignmentBulk(t, ctx, newTestDatabase(t, ctx, raw))
 		})
+		t.Run("Cancel", func(t *testing.T) {
+			testPostgresAssignmentCancel(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+		t.Run("History", func(t *testing.T) {
+			testPostgresAssignmentHistory(t, ctx, newTestDatabase(t, ctx, raw))
+		})
 		t.Run("Schedule", func(t *testing.T) {
 			testPostgresAssignmentSchedule(t, ctx, newTestDatabase(t, ctx, raw))
 		})

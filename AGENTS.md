@@ -26,8 +26,9 @@ Corporate LMS — разрабатываемая корпоративная си
 назначению. Миграция 014 добавляет журнал операций, связи повторных назначений
 и исторические сроки попыток. Административный API поддерживает выбор теста,
 индивидуальное, повторное и массовое назначение, изменение доступности до
-запуска и продление сроков. Интерфейсы назначений и результатов,
-прохождение в Portal и импорт WebSoft HCM ещё не реализованы.
+запуска, продление сроков, отмену и чтение истории операций. Интерфейсы
+назначений и результатов, прохождение в Portal и импорт WebSoft HCM
+ещё не реализованы.
 
 ## Структура
 
@@ -82,6 +83,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_assignment_bulk.go` | Расчёт состава и редакции, блокировки кандидатов и пакетная запись назначений |
 | `api/test_assignment_bulk_test.go`, `api/test_assignment_bulk_integration_test.go` | Проверки страниц, счётчиков, конфликтов, повтора и отката в `TestPostgresSessions/TestAssignments/Bulk` |
 | `api/test_assignment_schedule.go`, `api/test_assignment_schedule_test.go` | Изменение доступности и продление, проверки таймеров в `TestAssignments/Schedule` и перенесённых попыток в `TestAssignments/Upgrade014/LegacySchedule` |
+| `api/test_assignment_cancel.go`, `api/test_assignment_cancel_test.go` | Отмена назначения и активной попытки, проверка сохранности истории и результатов в `TestAssignments/Cancel` |
+| `api/test_assignment_history.go`, `api/test_assignment_history_test.go` | Постраничное чтение журнала, проверка состава данных и связей массовой выдачи в `TestAssignments/History` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
@@ -587,6 +590,14 @@ touch-команда доступна после выбора. Hover/active/focu
 меняй `effective_due_at` и `expires_at` назначения и активной попытки вместе.
 Закрытые попытки сохраняют прежние сроки. Между попытками пересчитай
 `next_timeout_at` через `lockedAssignment.startBefore`, сохраняя `next_attempt_at`.
+
+Для `POST /admin/test-assignments/{id}/cancel` передавай `Idempotency-Key`,
+`revision` и непустую причину `reason`. В `applyAdminChange` после обработки
+таймеров сначала закрывай активную попытку, затем назначение.
+В обе строки записывай одинаковое время `finished_at`.
+Не вызывай `finalize`. В `GET /admin/test-assignments/{id}/history` учитывай
+ссылки `assignment_id` и `creation_operation_id` без дублирования записей.
+Для массовой выдачи `previous_assignment_id` индивидуален для каждого получателя.
 
 Административные API вопросов, конструктора и публикаций описаны в этапах 11–15.
 См. [контракт хранения и примеры запросов](README.md#тестирование).

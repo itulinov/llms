@@ -23,12 +23,12 @@ func (c scheduleClient) send(t *testing.T, id, key string, in assignmentInput) *
 	return c.requestWithKey(c.ctx, method, path, builderJSON(t, in), creationID("schedule", id, key).String())
 }
 
-func checkScheduleReceipt(t *testing.T, w *httptest.ResponseRecorder, id string, revision int64) assignmentConfirmation {
+func checkAssignmentChange(t *testing.T, w *httptest.ResponseRecorder, id string, revision int64) assignmentConfirmation {
 	t.Helper()
 	got := questionResult[assignmentConfirmation](t, w, 200)
 	checkBuilderJSON(t, got, w.Body.String())
 	if got.AssignmentID != id || got.Revision != revision || !questionUUID.MatchString(got.OperationID) {
-		t.Fatalf("неверное подтверждение изменения сроков: %s", w.Body)
+		t.Fatalf("неверное подтверждение изменения назначения: %s", w.Body)
 	}
 	return got
 }
@@ -60,7 +60,7 @@ func testPostgresAssignmentSchedule(t *testing.T, ctx context.Context, pool *pgx
 		checkQuestionHTTPError(t, put(), 400, "test_assignment_invalid_period", "due_at")
 		f.checkUnstarted(t, ctx, pool)
 		due = from.Add(time.Minute)
-		saved := checkScheduleReceipt(t, put(), f.id, f.revision+1)
+		saved := checkAssignmentChange(t, put(), f.id, f.revision+1)
 		f.revision = saved.Revision
 		f.checkUnstarted(t, ctx, pool)
 		checkAttemptRows(t, ctx, pool, `SELECT a.available_from=$2 AND a.due_at=$3 AND a.time_limit_seconds=60
@@ -75,8 +75,8 @@ func testPostgresAssignmentSchedule(t *testing.T, ctx context.Context, pool *pgx
 		assignmentConflict(t, client.send(t, f.id, "extend", &assignmentExtendInput{saved.Revision, due.Add(time.Hour)}),
 			"extension_unavailable", "")
 		clear.Revision = saved.Revision
-		cleared := checkScheduleReceipt(t, client.send(t, f.id, "clear", clear), f.id, saved.Revision+1)
-		if got := checkScheduleReceipt(t, put(), f.id, saved.Revision); got != saved {
+		cleared := checkAssignmentChange(t, client.send(t, f.id, "clear", clear), f.id, saved.Revision+1)
+		if got := checkAssignmentChange(t, put(), f.id, saved.Revision); got != saved {
 			t.Fatal("повтор PUT после смены редакции изменил подтверждение")
 		}
 		checkAttemptRows(t, ctx, pool, `SELECT available_from IS NULL AND due_at IS NULL AND time_limit_seconds IS NULL
@@ -96,7 +96,7 @@ func testPostgresAssignmentSchedule(t *testing.T, ctx context.Context, pool *pgx
 		second := start.Add(3 * time.Minute)
 		p.next(t, fixtureStore(pool, second.Sub(attemptStartTime)), answerID2)
 		in := &assignmentExtendInput{p.out.revision, start.Add(48 * time.Hour)}
-		checkScheduleReceipt(t, client.send(t, p.id, "second", in), p.id, in.Revision+1)
+		checkAssignmentChange(t, client.send(t, p.id, "second", in), p.id, in.Revision+1)
 		// Период публикации идёт от первого запуска, таймер попытки — от второго.
 		checkAttemptRows(t, ctx, pool, `SELECT a.effective_due_at=$2 AND q.effective_due_at=$2
 			AND a.expires_at=$3 AND q.expires_at=$3 AND a.next_timeout_at=$3
@@ -132,7 +132,7 @@ func testPostgresAssignmentSchedule(t *testing.T, ctx context.Context, pool *pgx
 			AND p.expires_at=$3 AND NOT EXISTS (SELECT FROM test_assignment_operations WHERE assignment_id=$1)
 			FROM test_assignments a JOIN test_assignment_attempts p ON p.assignment_id=a.id WHERE a.id=$1`,
 			p.id, in.Revision, oldDue)
-		checkScheduleReceipt(t, client.send(t, p.id, "retry", in), p.id, in.Revision+1)
+		checkAssignmentChange(t, client.send(t, p.id, "retry", in), p.id, in.Revision+1)
 	})
 	for _, policy := range []string{"hard", "soft", "require_full_time"} {
 		t.Run(policy, func(t *testing.T) {
@@ -154,7 +154,7 @@ func testPostgresAssignmentSchedule(t *testing.T, ctx context.Context, pool *pgx
 			in.Revision, in.DueAt = revision, due
 			assignmentConflict(t, extend(), "extension_unavailable", "")
 			in.DueAt = start.Add(48 * time.Hour)
-			saved := checkScheduleReceipt(t, extend(), p.id, revision+1)
+			saved := checkAssignmentChange(t, extend(), p.id, revision+1)
 			capAt, expires := start.Add(24*time.Hour), start.Add(20*time.Minute)
 			checkAttemptRows(t, ctx, pool, `SELECT a.due_at=$2 AND a.effective_due_at=$3 AND p.effective_due_at=$3
 				AND a.expires_at=$4 AND p.expires_at=$4 AND a.next_timeout_at=$4 AND a.time_limit_seconds=1200
@@ -168,7 +168,7 @@ func testPostgresAssignmentSchedule(t *testing.T, ctx context.Context, pool *pgx
 				p.id, in.DueAt, capAt, expires, start, due, saved.OperationID)
 			again := &assignmentExtendInput{saved.Revision, in.DueAt.Add(time.Hour)}
 			assignmentConflict(t, client.send(t, p.id, "later", again), "extension_unavailable", "")
-			if got := checkScheduleReceipt(t, extend(), p.id, saved.Revision); got != saved {
+			if got := checkAssignmentChange(t, extend(), p.id, saved.Revision); got != saved {
 				t.Fatal("повтор продления изменил подтверждение")
 			}
 			state, err := (pgAttemptStore{pool: pool}).state(ctx, p.owner, p.id)
@@ -210,7 +210,7 @@ func (c scheduleClient) repeat(t *testing.T, pool *pgxpool.Pool, start time.Time
 	before := lastStart.Add(time.Microsecond)
 	in := &assignmentExtendInput{p.out.revision, due}
 	w := c.send(t, p.id, "wait", in)
-	saved := checkScheduleReceipt(t, w, p.id, in.Revision+1)
+	saved := checkAssignmentChange(t, w, p.id, in.Revision+1)
 	checkAttemptRows(t, c.ctx, pool, `SELECT a.next_attempt_at=$2 AND a.next_timeout_at=$3
 		AND a.expires_at IS NULL AND a.effective_due_at=$4 AND a.credited_attempt_id=p.id
 		AND p.effective_due_at=$5 AND p.expires_at=$6 AND p.revision=2 AND p.score=p.max_score
@@ -236,7 +236,7 @@ func (c scheduleClient) repeat(t *testing.T, pool *pgxpool.Pool, start time.Time
 		FROM test_assignments a JOIN test_assignment_attempts p ON p.assignment_id=a.id AND p.id=$2
 		JOIN test_assignment_attempts q ON q.assignment_id=a.id AND q.attempt_number=2 WHERE a.id=$1`,
 		p.id, first, oldDue, due)
-	if got := checkScheduleReceipt(t, c.send(t, p.id, "wait", in), p.id, saved.Revision); got != saved {
+	if got := checkAssignmentChange(t, c.send(t, p.id, "wait", in), p.id, saved.Revision); got != saved {
 		t.Fatal("потеряно подтверждение продления после завершения")
 	}
 }
@@ -250,7 +250,7 @@ func (c scheduleClient) timers(t *testing.T, pool *pgxpool.Pool, start time.Time
 	oldDue := start.Add(11 * time.Minute)
 	p := c.start(t, pool, s, start, oldDue, 1200)
 	in := &assignmentExtendInput{p.out.revision, start.Add(time.Hour)}
-	checkScheduleReceipt(t, c.send(t, p.id, "timers", in), p.id, in.Revision+1)
+	checkAssignmentChange(t, c.send(t, p.id, "timers", in), p.id, in.Revision+1)
 	deadline := start.Add(12 * time.Minute)
 	sectionEnd := start.Add(15 * time.Minute)
 	checkAttemptRows(t, c.ctx, pool, `SELECT a.next_timeout_at=$2 AND p.section_deadline=$3
@@ -330,7 +330,7 @@ func (c scheduleClient) advance(t *testing.T, pool *pgxpool.Pool, start time.Tim
 			AND p.current_position=4 AND NOT EXISTS (SELECT FROM test_assignment_operations WHERE assignment_id=$1)
 			FROM test_assignments a JOIN test_assignment_attempts p ON p.assignment_id=a.id WHERE a.id=$1`,
 			p.id, in.Revision, oldDue)
-		checkScheduleReceipt(t, send(), p.id, in.Revision+1)
+		checkAssignmentChange(t, send(), p.id, in.Revision+1)
 		checkAttemptRows(t, c.ctx, pool, `SELECT a.next_timeout_at=$2 AND p.section_deadline=$2
 			AND a.last_activity_at=$3 AND p.last_activity_at=$3 AND b.started_at IS NULL AND b.question_deadline IS NULL
 			FROM test_assignments a JOIN test_assignment_attempts p ON p.assignment_id=a.id
@@ -353,7 +353,7 @@ func testLegacySchedule(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	in := &assignmentExtendInput{revision, due.Add(time.Hour)}
-	checkScheduleReceipt(t, c.send(t, id, "legacy", in), id, revision+1)
+	checkAssignmentChange(t, c.send(t, id, "legacy", in), id, revision+1)
 	checkAttemptRows(t, ctx, pool, `SELECT a.creation_operation_id IS NULL AND a.source_type='course'
 		AND a.effective_due_at=$2 AND p.effective_due_at=$2 AND p.data @> '{"legacy":true}'
 		AND p.current_position=2 AND p.revision=2 AND a.next_timeout_at=$3 AND p.section_deadline=$3

@@ -32,7 +32,7 @@ func (s pgAttemptStore) prepareAdminChange(ctx context.Context, tx pgx.Tx, a *lo
 	return false, nil
 }
 
-func (s pgAssignmentStore) schedule(ctx context.Context, key, id string, input assignmentInput) (*assignmentConfirmation, error) {
+func (s pgAssignmentStore) applyAdminChange(ctx context.Context, key, id string, input assignmentInput) (*assignmentConfirmation, error) {
 	attempts := pgAttemptStore{pool: s.pool}
 	result, err := s.transact(ctx, key, id, input, func(tx pgx.Tx, _ assignmentOperation) (assignmentChange, error) {
 		a := lockedAssignment{id: id}
@@ -42,18 +42,23 @@ func (s pgAssignmentStore) schedule(ctx context.Context, key, id string, input a
 		}
 
 		before := assignmentPeriod{AvailableFrom: a.availableFrom, DueAt: a.dueAt, TimeLimitSeconds: a.timeLimitSeconds}
-		after := before
+		change := assignmentChange{assignmentID: a.id, before: &before}
 		switch in := input.(type) {
 		case *assignmentUpdateInput:
-			after = in.assignmentPeriod
+			change.after = &in.assignmentPeriod
 			err = a.updatePeriod(ctx, tx, in)
 		case *assignmentExtendInput:
+			after := before
 			after.DueAt = &in.DueAt
+			change.after = &after
 			err = a.extend(ctx, tx, in)
+		case *assignmentCancelInput:
+			err = a.cancel(ctx, tx, in)
 		default:
-			return assignmentChange{}, errors.New("неверная операция изменения сроков")
+			return assignmentChange{}, errors.New("неверная операция изменения назначения")
 		}
-		return assignmentChange{assignmentID: a.id, revision: a.revision, before: &before, after: &after}, err
+		change.revision = a.revision
+		return change, err
 	})
 	if err != nil {
 		var problem *testError

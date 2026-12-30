@@ -28,31 +28,54 @@ func registerTestAssignments(mux *http.ServeMux, auth *authService, store pgAssi
 	handle("POST "+testAssignmentsPath+"/bulk", store.createBulkAssignments)
 	handle("POST "+testAssignmentsPath, store.createAssignment)
 	handle("POST "+testAssignmentsPath+"/{id}/reassign", store.createAssignment)
-	handle("PUT "+testAssignmentsPath+"/{id}", store.changeSchedule)
-	handle("POST "+testAssignmentsPath+"/{id}/extend", store.changeSchedule)
+	handle("PUT "+testAssignmentsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		store.changeAssignment(w, r, &assignmentUpdateInput{})
+	})
+	handle("POST "+testAssignmentsPath+"/{id}/extend", func(w http.ResponseWriter, r *http.Request) {
+		store.changeAssignment(w, r, &assignmentExtendInput{})
+	})
+	handle("POST "+testAssignmentsPath+"/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		store.changeAssignment(w, r, &assignmentCancelInput{})
+	})
+	handle("GET "+testAssignmentsPath+"/{id}/history", store.assignmentHistory)
 }
 
-func (s pgAssignmentStore) changeSchedule(w http.ResponseWriter, r *http.Request) {
+func (s pgAssignmentStore) changeAssignment(w http.ResponseWriter, r *http.Request, input assignmentInput) {
 	id, problem := assignmentUUID("id", r.PathValue("id"))
 	if problem != nil {
 		writeAssignmentError(w, problem)
 		return
-	}
-	var input assignmentInput = &assignmentUpdateInput{}
-	if r.Method == http.MethodPost {
-		input = &assignmentExtendInput{}
 	}
 	key, problem := readAssignmentRequest(r, input)
 	if problem != nil {
 		writeAssignmentError(w, problem)
 		return
 	}
-	result, err := s.schedule(r.Context(), key, id, input)
+	result, err := s.applyAdminChange(r.Context(), key, id, input)
 	if err != nil {
 		writeAssignmentError(w, err)
 		return
 	}
 	reply(w, http.StatusOK, result)
+}
+
+func (s pgAssignmentStore) assignmentHistory(w http.ResponseWriter, r *http.Request) {
+	id, problem := assignmentUUID("id", r.PathValue("id"))
+	if problem != nil {
+		writeAssignmentError(w, problem)
+		return
+	}
+	limit, offset, err := pagination(r)
+	if err != nil {
+		writeAssignmentError(w, invalidAssignmentField("pagination", "Укажите limit от 1 до 100 и неотрицательный offset"))
+		return
+	}
+	page, err := s.history(r.Context(), id, limit, offset)
+	if err != nil {
+		writeAssignmentError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, page)
 }
 
 func (s pgAssignmentStore) createAssignment(w http.ResponseWriter, r *http.Request) {

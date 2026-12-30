@@ -26,6 +26,7 @@ func TestAssignmentRoutes(t *testing.T) {
 	for _, route := range []struct{ method, path string }{
 		{"GET", assignmentOptionsPath}, {"POST", testAssignmentsPath}, {"POST", repeat},
 		{"PUT", testAssignmentsPath + "/" + answerID1}, {"POST", testAssignmentsPath + "/" + answerID1 + "/extend"},
+		{"POST", testAssignmentsPath + "/" + answerID1 + "/cancel"}, {"GET", testAssignmentsPath + "/" + answerID1 + "/history"},
 		{"POST", testAssignmentsPath + "/bulk-preview"}, {"POST", testAssignmentsPath + "/bulk"},
 	} {
 		for _, tc := range []struct {
@@ -57,6 +58,11 @@ func TestAssignmentRoutes(t *testing.T) {
 		{"POST", repeat, "Idempotency-Key"},
 		{"PUT", testAssignmentsPath + "/" + answerID1, "Idempotency-Key"},
 		{"POST", testAssignmentsPath + "/" + answerID1 + "/extend", "Idempotency-Key"},
+		{"POST", testAssignmentsPath + "/" + answerID1 + "/cancel", "Idempotency-Key"},
+		{"POST", testAssignmentsPath + "/bad/cancel", "id"},
+		{"GET", testAssignmentsPath + "/bad/history", "id"},
+		{"GET", testAssignmentsPath + "/" + answerID1 + "/history?offset=-1", "pagination"},
+		{"GET", testAssignmentsPath + "/" + answerID1 + "/history?limit=101", "pagination"},
 		{"PUT", testAssignmentsPath + "/bad", "id"},
 		{"POST", testAssignmentsPath + "/bad/extend", "id"},
 		{"POST", testAssignmentsPath + "/bulk", "Idempotency-Key"},
@@ -304,6 +310,14 @@ func testReassign(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin q
 	}
 	if assignmentAccepted(t, create(ctx)) != first || assignmentAccepted(t, reassign(ctx)) != next || history() != before {
 		t.Fatal("повтор запроса изменил подтверждение или сохранённый результат")
+	}
+	// Отмена повторной выдачи закрытого теста сохраняет действующий результат
+	// по первой публикации вместе с его сроком, ответами и командами.
+	cancel := assignmentPost(t, admin, "/"+next.AssignmentID+"/cancel", next.AssignmentID,
+		assignmentCancelInput{next.Revision, "Достаточно первого результата"})
+	checkAssignmentChange(t, cancel(ctx), next.AssignmentID, next.Revision+1)
+	if history() != before {
+		t.Fatal("отмена повторной выдачи изменила предыдущее назначение")
 	}
 	checkAttemptRows(t, ctx, pool, "SELECT count(*)=2 FROM test_assignments WHERE test_id=$1", in.TestID)
 }
