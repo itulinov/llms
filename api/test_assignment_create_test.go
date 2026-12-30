@@ -25,6 +25,7 @@ func TestAssignmentRoutes(t *testing.T) {
 	const repeat = testAssignmentsPath + "/" + answerID1 + "/reassign"
 	for _, route := range []struct{ method, path string }{
 		{"GET", assignmentOptionsPath}, {"POST", testAssignmentsPath}, {"POST", repeat},
+		{"POST", testAssignmentsPath + "/bulk-preview"}, {"POST", testAssignmentsPath + "/bulk"},
 	} {
 		for _, tc := range []struct {
 			cookie, role string
@@ -53,6 +54,7 @@ func TestAssignmentRoutes(t *testing.T) {
 		{"GET", assignmentOptionsPath + "?q=%00", "q"},
 		{"POST", testAssignmentsPath, "Idempotency-Key"},
 		{"POST", repeat, "Idempotency-Key"},
+		{"POST", testAssignmentsPath + "/bulk", "Idempotency-Key"},
 		{"POST", testAssignmentsPath + "/bad/reassign", "id"},
 	} {
 		w := questionRequest(handler, tc.method, tc.path, "{}")

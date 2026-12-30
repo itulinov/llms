@@ -33,43 +33,69 @@ func (s pgAssignmentStore) create(ctx context.Context, key, previousID string, i
 	return result.confirmation, nil
 }
 
+func (p *assignmentPublication) readTest(ctx context.Context, tx pgx.Tx, testID string, lock bool) error {
+	query := "SELECT status, access_mode FROM tests WHERE id=$1"
+	if lock {
+		query += " FOR SHARE"
+	}
+	err := tx.QueryRow(ctx, query, testID).Scan(&p.status, &p.accessMode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &assignmentError{Code: "test_assignment_not_found", Field: "test_id", Message: "Тест не найден"}
+	}
+	return err
+}
+
+// Отдельный запрос после FOR SHARE видит и публикацию, фиксацию
+// которой пришлось ждать при блокировке теста в READ COMMITTED.
+func (p *assignmentPublication) readVersion(ctx context.Context, tx pgx.Tx, testID string, selected assignmentVersion, lock bool) (*testSnapshot, error) {
+	query := `SELECT ` + publicationColumns + `, data,
+		(SELECT max(version) FROM test_versions WHERE test_id=$1)
+		FROM test_versions WHERE test_id=$1 AND id=$2`
+	if lock {
+		query += " FOR SHARE"
+	}
+	err := tx.QueryRow(ctx, query, testID, selected.TestVersionID).
+		Scan(append(p.publication.targets(), &p.data, &p.latest)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errAssignmentUnavailable
+	}
+	if err != nil {
+		return nil, err
+	}
+	snapshot, problem := p.forAdmin(testID, selected)
+	if problem != nil {
+		return nil, problem
+	}
+	return snapshot, nil
+}
+
+func (p assignmentPeriod) assignmentTime(ctx context.Context, tx pgx.Tx, snapshot *testSnapshot) (time.Time, error) {
+	var now time.Time
+	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return now, err
+	}
+	if problem := p.validate(snapshot, now); problem != nil {
+		return now, problem
+	}
+	return now, nil
+}
+
 func (in assignmentCreateInput) assign(ctx context.Context, tx pgx.Tx, op assignmentOperation, previousID string, revision int64) (assignmentChange, error) {
 	var change assignmentChange
 	var p assignmentPublication
-	err := tx.QueryRow(ctx, "SELECT status, access_mode FROM tests WHERE id=$1 FOR SHARE", in.TestID).
-		Scan(&p.status, &p.accessMode)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return change, &assignmentError{Code: "test_assignment_not_found", Field: "test_id", Message: "Тест не найден"}
-	}
-	if err != nil {
+	if err := p.readTest(ctx, tx, in.TestID, true); err != nil {
 		return change, err
 	}
 	if err := in.lockRecipient(ctx, tx, previousID, revision); err != nil {
 		return change, err
 	}
-
-	// Отдельный запрос после FOR SHARE видит и публикацию, фиксацию
-	// которой пришлось ждать при блокировке теста в READ COMMITTED.
-	err = tx.QueryRow(ctx, `SELECT `+publicationColumns+`, data,
-		(SELECT max(version) FROM test_versions WHERE test_id=$1)
-		FROM test_versions WHERE test_id=$1 AND id=$2 FOR SHARE`, in.TestID, in.TestVersionID).
-		Scan(append(p.publication.targets(), &p.data, &p.latest)...)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return change, errAssignmentUnavailable
-	}
+	snapshot, err := p.readVersion(ctx, tx, in.TestID, in.assignmentVersion, true)
 	if err != nil {
 		return change, err
 	}
-	snapshot, problem := p.forAdmin(in.TestID, in.assignmentVersion)
-	if problem != nil {
-		return change, problem
-	}
-	var now time.Time
-	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+	now, err := in.assignmentTime(ctx, tx, snapshot)
+	if err != nil {
 		return change, err
-	}
-	if problem := in.assignmentPeriod.validate(snapshot, now); problem != nil {
-		return change, problem
 	}
 
 	change.after = &in.assignmentPeriod

@@ -4,7 +4,7 @@ set -euo pipefail
 
 server=(
     test_assignments test_assignment_create test_assignment_data test_assignment_validation
-    test_assignment_operation test_assignment_store test_assignment_recipients
+    test_assignment_operation test_assignment_store test_assignment_recipients test_assignment_bulk
 )
 shared_server=(
     auth portal questions tests test_versions test_snapshot test_attempt_data

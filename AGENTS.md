@@ -25,7 +25,7 @@ Corporate LMS — разрабатываемая корпоративная си
 сохраняют и восстанавливают попытки, ответы и результаты по существующему
 назначению. Миграция 014 добавляет журнал операций, связи повторных назначений
 и исторические сроки попыток. Административный API поддерживает выбор теста,
-индивидуальное и повторное назначение. Интерфейсы назначений и результатов,
+индивидуальное, повторное и массовое назначение. Интерфейсы назначений и результатов,
 прохождение в Portal и импорт WebSoft HCM ещё не реализованы.
 
 ## Структура
@@ -78,6 +78,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_assignments.go`, `api/test_assignment_create.go` | Административные маршруты назначения, выбор теста, проверка истории и запись индивидуального или повторного назначения |
 | `api/test_assignment_create_test.go` | Проверки доступа и веб-запросов, конкуренции, старых назначений и сохранности результатов в `TestPostgresSessions/TestAssignments/Create` |
 | `api/test_assignment_recipients.go`, `api/test_assignment_recipients_test.go` | Внутренняя выборка по пяти кадровым критериям, решения по кандидатам и проверки `TestPostgresSessions/TestAssignments/Recipients` |
+| `api/test_assignment_bulk.go` | Расчёт состава и редакции, блокировки кандидатов и пакетная запись назначений |
+| `api/test_assignment_bulk_test.go`, `api/test_assignment_bulk_integration_test.go` | Проверки страниц, счётчиков, конфликтов, повтора и отката в `TestPostgresSessions/TestAssignments/Bulk` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
@@ -564,6 +566,16 @@ touch-команда доступна после выбора. Hover/active/focu
 и `excluded`. Для повторной выдачи `eligibility.closedID` содержит последнее
 закрытое назначение по `assigned_at DESC, id DESC`. Отсутствие доступа к Portal
 отражается в `can_login` и не препятствует выдаче.
+
+Для `POST /admin/test-assignments/bulk-preview` передавай параметры выдачи и
+критерии в JSON, а `limit`, `offset` и `decision` (`all`, `recipients`, `excluded`)
+в строке запроса. При `offset > 0` там же обязательна `preview_revision` первого
+расчёта. `total` учитывает фильтр, `counts` и редакция охватывают всех кандидатов.
+Для `POST /admin/test-assignments/bulk` добавь в JSON `preview_revision` и
+`expected_count` из `counts.recipients`, в заголовки — `Idempotency-Key`.
+После блокировки теста блокируй всех кандидатов по UUID, затем их назначения.
+При `test_assignment_preview_changed` повтори расчёт и запроси новое подтверждение.
+При потере ответа повтори исходный запрос с тем же ключом.
 
 При продлении меняй `effective_due_at` назначения и активной попытки вместе.
 Закрытые попытки сохраняют прежние сроки.

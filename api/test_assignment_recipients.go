@@ -33,36 +33,44 @@ const missingAssignmentCriterionSQL = `
 // основание — пара (группа, выбранный UUID), независимо от числа должностей.
 // В строке показываем основную должность среди совпавших, иначе первую
 // по UUID. При прямом выборе без кадровых совпадений берём основную.
-const assignmentRecipientsSQL = `WITH RECURSIVE branch(root_id, id) AS (
+const assignmentMatchesSQL = `WITH RECURSIVE branch(root_id, id) AS (
 	SELECT id, id FROM unnest($3::text[]::uuid[]) r(id)
 	UNION
-	SELECT b.root_id, s.id FROM subdivisions s JOIN branch b ON b.id=s.parent_id WHERE $7
+	SELECT b.root_id, s.id FROM subdivisions s JOIN branch b ON b.id=s.parent_id WHERE $6
 ), jobs AS NOT MATERIALIZED (
 	SELECT p.id, p.name, p.collaborator_id, p.position_common_id, p.subdivision_id,
-		s.name AS subdivision_name, s.org_id
+		s.name AS subdivision_name, s.org_id,
+		ROW(p.id, extract(epoch FROM p.updated_at), s.id, extract(epoch FROM s.updated_at), s.org_id)::text AS state
 	FROM positions p JOIN subdivisions s ON s.id=p.subdivision_id
 	WHERE p.collaborator_id IS NOT NULL AND p.status='active' AND s.status='active' AND NOT s.is_disbanded
-), matches(collaborator_id, kind, selected_id, position_id) AS (
-	SELECT id, 'collaborator', id, NULL::uuid FROM unnest($1::text[]::uuid[]) r(id)
+), matches(collaborator_id, kind, selected_id, position_id, job_state) AS (
+	SELECT id, 'collaborator', id, NULL::uuid, NULL::text FROM unnest($1::text[]::uuid[]) r(id)
 	UNION ALL
-	SELECT collaborator_id, 'org', org_id, id FROM jobs WHERE org_id IN (SELECT unnest($2::text[]::uuid[]))
+	SELECT collaborator_id, 'org', org_id, id, state FROM jobs WHERE org_id IN (SELECT unnest($2::text[]::uuid[]))
 	UNION ALL
-	SELECT j.collaborator_id, 'subdivision', b.root_id, j.id FROM jobs j JOIN branch b ON b.id=j.subdivision_id
+	SELECT j.collaborator_id, 'subdivision', b.root_id, j.id, j.state FROM jobs j JOIN branch b ON b.id=j.subdivision_id
 	UNION ALL
-	SELECT collaborator_id, 'position', id, id FROM jobs WHERE id IN (SELECT unnest($4::text[]::uuid[]))
+	SELECT collaborator_id, 'position', id, id, state FROM jobs WHERE id IN (SELECT unnest($4::text[]::uuid[]))
 	UNION ALL
-	SELECT collaborator_id, 'position_common', position_common_id, id FROM jobs
+	SELECT collaborator_id, 'position_common', position_common_id, id, state FROM jobs
 		WHERE position_common_id IN (SELECT unnest($5::text[]::uuid[]))
-), selected AS (
+)`
+
+// Для редакции сохраняем все совпавшие закрепления и всю историю пары.
+// У двух одинаковых строк просмотра могут различаться основания выдачи.
+const assignmentRecipientsSQL = assignmentMatchesSQL + `, selected AS (
 	SELECT c.id AS collaborator_id, c.fullname, c.is_dismiss, nullif(btrim(c.login),'') IS NOT NULL AS has_login,
 		array_agg(DISTINCT m.kind ORDER BY m.kind) AS matched_by,
 		count(DISTINCT (m.kind, m.selected_id)) AS matches,
+		extract(epoch FROM c.updated_at) AS employee_version,
+		array_agg((m.kind,m.selected_id,m.job_state) ORDER BY m.kind,m.selected_id,m.position_id)::text AS grounds,
 		coalesce((array_agg(m.position_id ORDER BY (m.position_id=c.main_position_id) DESC NULLS LAST,
 			m.position_id))[1], c.main_position_id) AS position_id
 	FROM matches m JOIN collaborators c ON c.id=m.collaborator_id
 	GROUP BY c.id
 ), history AS (
 	SELECT a.collaborator_id,
+		array_agg((a.id,a.revision,a.status) ORDER BY a.assigned_at DESC, a.id DESC)::text AS versions,
 		(array_agg(a.id ORDER BY a.assigned_at DESC, a.id DESC)
 			FILTER (WHERE a.status IN ('assigned','in_progress')))[1] AS open_id,
 		(array_agg(a.id ORDER BY a.assigned_at DESC, a.id DESC)
@@ -73,7 +81,8 @@ const assignmentRecipientsSQL = `WITH RECURSIVE branch(root_id, id) AS (
 SELECT s.collaborator_id::text, s.fullname, j.name, j.subdivision_name, o.name, s.matched_by, s.matches,
 	NOT s.is_dismiss AND s.has_login AND pc.is_active IS TRUE,
 	s.is_dismiss, coalesce(h.open_id::text,''), coalesce(h.closed_id::text,''),
-	s.collaborator_id IN (SELECT unnest($6::text[]::uuid[]))
+	s.collaborator_id IN (SELECT unnest($7::text[]::uuid[])),
+	ROW(s.employee_version,s.grounds,j.state,h.versions)::text
 FROM selected s
 LEFT JOIN jobs j ON j.id=s.position_id
 LEFT JOIN orgs o ON o.id=j.org_id
@@ -85,6 +94,7 @@ type assignmentRecipient struct {
 	assignmentCandidate
 	eligibility assignmentEligibility
 	matches     int
+	state       string
 }
 
 func (r *assignmentRecipient) decide(includeReassignments, excluded bool) {
@@ -102,6 +112,11 @@ func (r *assignmentRecipient) decide(includeReassignments, excluded bool) {
 	}
 }
 
+func (in assignmentCriteria) matchArgs() []any {
+	return []any{in.CollaboratorIDs, in.OrgIDs, in.SubdivisionIDs, in.PositionIDs,
+		in.PositionCommonIDs, in.IncludeDescendants}
+}
+
 // Читаем в одном снимке для просмотра или под кадровой блокировкой при
 // записи. Передаём по одному кандидату в порядке UUID, включая исключённых.
 func (in assignmentPreviewInput) eachRecipient(ctx context.Context, tx pgx.Tx, visit func(assignmentRecipient)) error {
@@ -117,7 +132,7 @@ func (in assignmentPreviewInput) eachRecipient(ctx context.Context, tx pgx.Tx, v
 		return err
 	}
 
-	rows, err := tx.Query(ctx, assignmentRecipientsSQL, append(args, in.IncludeDescendants, in.TestID)...)
+	rows, err := tx.Query(ctx, assignmentRecipientsSQL, append(in.matchArgs(), in.ExcludedCollaboratorIDs, in.TestID)...)
 	if err != nil {
 		return err
 	}
@@ -127,7 +142,7 @@ func (in assignmentPreviewInput) eachRecipient(ctx context.Context, tx pgx.Tx, v
 		var excluded bool
 		if err := rows.Scan(&r.CollaboratorID, &r.CollaboratorFullname, &r.PositionName, &r.SubdivisionName,
 			&r.OrgName, &r.MatchedBy, &r.matches, &r.CanLogin, &r.eligibility.dismissed,
-			&r.eligibility.openID, &r.eligibility.closedID, &excluded); err != nil {
+			&r.eligibility.openID, &r.eligibility.closedID, &excluded, &r.state); err != nil {
 			return err
 		}
 		r.decide(in.IncludeReassignments, excluded)

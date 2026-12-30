@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 func registerTestAssignments(mux *http.ServeMux, auth *authService, store pgAssignmentStore) {
@@ -23,6 +24,8 @@ func registerTestAssignments(mux *http.ServeMux, auth *authService, store pgAssi
 		}
 		reply(w, http.StatusOK, page)
 	})
+	handle("POST "+testAssignmentsPath+"/bulk-preview", store.previewBulkAssignments)
+	handle("POST "+testAssignmentsPath+"/bulk", store.createBulkAssignments)
 	handle("POST "+testAssignmentsPath, store.createAssignment)
 	handle("POST "+testAssignmentsPath+"/{id}/reassign", store.createAssignment)
 }
@@ -45,6 +48,53 @@ func (s pgAssignmentStore) createAssignment(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	result, err := s.create(r.Context(), key, previousID, input)
+	if err != nil {
+		writeAssignmentError(w, err)
+		return
+	}
+	reply(w, http.StatusCreated, result)
+}
+
+func (s pgAssignmentStore) previewBulkAssignments(w http.ResponseWriter, r *http.Request) {
+	var in assignmentPreviewInput
+	if _, problem := readAssignmentRequest(r, &in); problem != nil {
+		writeAssignmentError(w, problem)
+		return
+	}
+	limit, offset, err := pagination(r)
+	if err != nil {
+		writeAssignmentError(w, invalidAssignmentField("pagination", "Укажите limit от 1 до 100 и неотрицательный offset"))
+		return
+	}
+	params := r.URL.Query()
+	q := assignmentPreviewQuery{limit: limit, offset: offset, decision: params.Get("decision"),
+		revision: strings.ToLower(params.Get("preview_revision"))}
+	switch q.decision {
+	case "", "all", "recipients", "excluded":
+	default:
+		writeAssignmentError(w, invalidAssignmentField("decision", "Выберите all, recipients или excluded"))
+		return
+	}
+	if (offset > 0 || q.revision != "") && !assignmentPreviewDigest.MatchString(q.revision) {
+		writeAssignmentError(w, invalidAssignmentField("preview_revision", "Укажите редакцию предварительного расчёта"))
+		return
+	}
+	page, err := s.bulkPreview(r.Context(), in, q)
+	if err != nil {
+		writeAssignmentError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, page)
+}
+
+func (s pgAssignmentStore) createBulkAssignments(w http.ResponseWriter, r *http.Request) {
+	var in assignmentBulkInput
+	key, problem := readAssignmentRequest(r, &in)
+	if problem != nil {
+		writeAssignmentError(w, problem)
+		return
+	}
+	result, err := s.createBulk(r.Context(), key, in)
 	if err != nil {
 		writeAssignmentError(w, err)
 		return
