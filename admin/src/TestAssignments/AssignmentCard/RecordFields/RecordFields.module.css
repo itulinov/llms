@@ -1,0 +1,8 @@
+.fields {
+    composes: root from '../../../RecordCard/Relations.module.css';
+    align-items: end;
+}
+
+.fields > div {
+    min-width: 0;
+}

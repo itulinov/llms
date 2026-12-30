@@ -1,0 +1,4 @@
+button.action {
+    min-height: 43px;
+    touch-action: manipulation;
+}

@@ -38,6 +38,17 @@ import {
     useTestAssignment
 } from '../admin/src/TestAssignments/useTestAssignment.js'
 
+import {
+    getCommandByAction, getGeneralFields, getHistoryFields, getProgressFields,
+    getScheduleFields, parseHistory
+} from '../admin/src/TestAssignments/AssignmentCard/helpers.js'
+import {
+    getPublicationColumns, getTestColumns, parseTestOptions, publicationText
+} from '../admin/src/TestAssignments/AssignmentCard/publications.js'
+import {
+    history, publishedTest, savedTest, versionDetails, versionPage
+} from './test-publication-fixtures.mjs'
+
 const id = '10000000-0000-4000-8000-000000000001'
 const employee = '10000000-0000-4000-8000-000000000002'
 const testId = '10000000-0000-4000-8000-000000000003'
@@ -767,4 +778,159 @@ test('При истечении сессии во время PUT поздний 
         assert.equal(calls[2].body, calls[1].body)
         assert.deepEqual(card().saved, updated)
         assert.equal(log.saved, 1)
+    })
+
+test('В карточке видны нулевые счётчики, источник и прежнее назначение', () => {
+    const record = assignment({
+        previous_assignment_id: newer, assigned_by_login: null
+    })
+    const fields = getGeneralFields(record)
+    assert.deepEqual(fields.at(-1), [
+        'Предыдущее назначение', newer, 'test-assignments', newer
+    ])
+    assert.equal(fields[3][1], null)
+    const self = getGeneralFields({ ...record, source_type: 'self' })
+    assert.equal(self[3][1], record.collaborator_fullname)
+    const progress = Object.fromEntries(getProgressFields(record))
+    assert.equal(progress['Использовано попыток'], '0')
+    assert.equal(progress['Состояние доступности'], 'Доступен')
+    assert.equal(progress['Можно продолжить'], 'Нет')
+    assert.equal(progress['Срок текущей попытки'], '—')
+    assert.equal(getScheduleFields(record)[2][1], '90 с')
+    assert.equal(getScheduleFields(period)[2][1], 'По публикации')
+    assert.match(getCommandByAction('extend', record).message, /Текущий срок/)
+    assert.match(getCommandByAction('cancel', record, true).message, /потеряны/)
+    assert.match(getCommandByAction('reassign', record).message, /4/)
+})
+
+test('У каждой строки истории собственный ключ и ссылки операции', () => {
+    const items = [
+        { action: 'cancel', reason: 'Ошибка', operation_id: operation },
+        { action: 'bulk_create', operation_id: other, previous_assignment_id: id }
+    ]
+    const data = parseHistory(JSON.stringify({ items, total: 2 }))
+    const [cancel, bulk] = data.items
+    assert.equal(cancel.id, operation)
+    assert.equal(bulk.id, other)
+    assert.equal(getHistoryFields(cancel).at(-1)[1], 'Ошибка')
+    assert.equal(getHistoryFields(bulk).at(-2)[1], other)
+    assert.equal(getHistoryFields(bulk).at(-1)[3], id)
+    assert.throws(() => parseHistory('{"items":[{}]}'), /операцию/)
+})
+
+test('Варианты тестов используют UUID теста и название из публикации', () => {
+    const record = publishedTest(savedTest(), 2)
+    const [row] = history(record, 2)
+    const option = {
+        ...record, test_id: record.id, test_version_id: row.id,
+        published_by_login: row.published_by_login
+    }
+    delete option.id
+    const page = parseTestOptions(JSON.stringify({ items: [option], total: 1 }))
+    assert.equal(page.items[0].id, option.test_id)
+    const columns = getTestColumns()
+    const values = columns.map(([, display]) => display(option))
+    assert.equal(values[0], record.name)
+    const metadata = getPublicationColumns()
+    assert.deepEqual(metadata.map(([, display]) => display(row)), values.slice(2))
+    assert.equal(publicationText(newAssignment()), '')
+    assert.match(publicationText(getAssignmentTest(option)), /Версия 2 .*admin/)
+    assert.throws(() => parseTestOptions('{"items":[{}]}'), /тест/)
+})
+
+test('Прежняя версия требует подтверждения при сохранении формы', async t => {
+    const { card, call, replies, calls } = await openCard(t)
+    const record = publishedTest({ ...savedTest(), id: testId }, 4)
+    const rows = history(record, 4)
+    const row = rows[2]
+    const details = versionDetails(record, row)
+    details.name = 'На момент публикации'
+    await call('change', selection)
+    await call('chooseVersion', null)
+    assert.equal(card().card.test_version_id, null)
+    replies.push(Response.json(details))
+    await call('chooseVersion', row, record)
+    assert.equal(card().card.test_name, details.name)
+    assert.equal(card().card.version, 2)
+    let saving
+    await act(() => { saving = card().save() })
+    assert.match(card().prompt.message, /предыдущая версия 2/)
+    await act(() => card().prompt.answer(false))
+    assert.equal(await saving, false)
+    assert.equal(calls.length, 1)
+    await act(() => { saving = card().save() })
+    replies.push(Response.json(confirmation(1)), Response.json(assignment({
+        ...period, version: 2, test_version_id: row.id, revision: 1
+    })))
+    await act(async () => {
+        card().prompt.answer(true)
+        assert.equal(await saving, true)
+    })
+    assert.equal(JSON.parse(calls[1].body).expected_published_version, 4)
+})
+
+test('Повторное назначение начинает с последней версии и пустых сроков',
+    async t => {
+        const closed = assignment({ status: 'completed' })
+        const { card, call, replies, calls } =
+            await openCard(t, id, Response.json(closed))
+        const record = publishedTest({ ...savedTest(), id: testId }, 5)
+        const rows = history(record, 5)
+        replies.push(Response.json(versionPage(record, rows, 0, 1)),
+            Response.json(versionDetails(record, rows[0])))
+        await call('begin', 'reassign')
+        assert.equal(card().command.input.version, 5)
+        assert.equal(card().command.input.due_at, undefined)
+        assert.equal(guarded(), true)
+        await call('update', 'time_limit_seconds', '60')
+        replies.push(new TypeError('Обрыв соединения'))
+        assert.equal(await call('answer', true), false)
+        assert.equal(card().command, null)
+        assert.equal(card().pending.action, 'reassign')
+        assert.equal(JSON.parse(calls.at(-1).body).time_limit_seconds, 60)
+    })
+
+test('Причина отмены восстанавливается без отправки и не меняет срок',
+    async t => {
+        const view = await openCard(t, id, Response.json(assignment()))
+        const { card, call, calls } = view
+        await call('update', 'time_limit_seconds', '100')
+        await call('begin', 'cancel')
+        await call('answer', true)
+        assert.match(card().error, /причину/)
+        await call('update', 'reason', 'Смена группы')
+        await view.expire()
+        await view.show(null)
+        await view.login(admin)
+        assert.equal(card().command.input.reason, 'Смена группы')
+        assert.equal(card().card.time_limit_seconds, '100')
+        assert.equal(calls.length, 1)
+        await call('answer', false)
+        assert.equal(card().command, null)
+        assert.equal(card().dirty, true)
+    })
+
+test('Конфликт при продлении сохраняет введённую дату до явной загрузки',
+    async t => {
+        const record = inProgress()
+        const view = await openCard(t, id, Response.json(record))
+        const { card, call, replies, calls } = view
+        const next = '2027-03-01T12:00'
+        await call('begin', 'extend', { isConnected: false })
+        await call('update', 'due_at', next)
+        replies.push(Response.json({
+            error: 'test_assignment_revision_conflict', field: 'revision',
+            message: 'Состояние назначения изменилось'
+        }, { status: 409 }))
+        await call('answer', true)
+        assert.ok(card().conflict)
+        assert.equal(card().command.input.due_at, next)
+        const labels = getCommandByAction('extend', record, null, true)
+        assert.equal(labels.confirm, 'Загрузить актуальную карточку')
+        replies.push(Response.json(inProgress({ revision: 9 })))
+        await call('answer', true)
+        assert.equal(card().saved.revision, 9)
+        assert.equal(card().command, undefined)
+        assert.equal(card().dirty, false)
+        assert.deepEqual(calls.map(row => row.method), ['GET', 'POST', 'GET'])
     })

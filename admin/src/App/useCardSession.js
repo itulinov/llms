@@ -58,19 +58,20 @@ export function useRestoredCard(entity) {
 }
 
 export function useCardSnapshot(params) {
-    const { entity, saved, draft, page, questions, pending, conflict } = params
+    const { entity, saved, draft, page, questions } = params
+    const { pending, conflict, command } = params
     const { active, userId } = useContext(CardSession)
     const snapshot = useRef(null)
     // Продление и отмена могут ожидать подтверждения без правок формы.
-    const dirty = Boolean(draft || pending)
+    const dirty = Boolean(draft || pending || command)
     useCardGuard(dirty)
 
     // Фоновое обновление родителя сохраняет порядок открытых черновиков.
     useLayoutEffect(() => {
-        snapshot.current = draft || pending
-            ? { userId, entity, saved, draft, page, questions, pending, conflict }
-            : null
-    }, [userId, entity, saved, draft, page, questions, pending, conflict])
+        const data = { userId, entity, saved, draft, page, questions }
+        snapshot.current = dirty ? { ...data, pending, conflict, command } : null
+    }, [userId, entity, saved, draft, page, questions, pending, conflict,
+        command, dirty])
 
     useLayoutEffect(() => {
         if (!dirty || !userId) {

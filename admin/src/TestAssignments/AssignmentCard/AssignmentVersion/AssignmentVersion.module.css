@@ -1,0 +1,16 @@
+.version {
+    width: min(100%, 500px);
+    font-size: 13px;
+}
+
+.version > div {
+    width: 100%;
+}
+
+.version p[role] {
+    margin: 8px 0 0;
+    padding: 8px;
+    border-left: 3px solid #bd7300;
+    background: #fff5de;
+    color: #75450a;
+}

@@ -1,0 +1,22 @@
+.fields, .inputs {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+
+.fields {
+    padding: 0 16px 16px;
+}
+
+.fields [role='alert'] {
+    overflow-wrap: anywhere;
+    color: #ac3434;
+}
+
+.fields label {
+    width: 100%;
+}
+
+.fields dialog[open] {
+    text-align: left;
+}

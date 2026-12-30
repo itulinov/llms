@@ -5,6 +5,7 @@ import Employees from '../../../Employees'
 import QuestionCard from '../../../Questions'
 import Structure from '../../../Structure'
 import TestCard from '../../../Tests'
+import AssignmentCard from '../../../TestAssignments/AssignmentCard'
 
 export default function RecordContent(props) {
     const { editor, service, currentUserId, ...callbacks } = props
@@ -20,8 +21,7 @@ export default function RecordContent(props) {
     }
     if (editor.entity === 'accounts') {
         return (
-            <AccountCard
-                currentUserId={currentUserId}
+            <AccountCard currentUserId={currentUserId}
                 login={editor.id}
                 {...callbacks}
             />
@@ -45,6 +45,12 @@ export default function RecordContent(props) {
     if (editor.entity === 'tests') {
         return (
             <TestCard key={editor.id} initialId={editor.id} {...callbacks} />
+        )
+    }
+    if (editor.entity === 'test-assignments') {
+        return (
+            <AssignmentCard key={editor.id}
+                initialId={editor.id} {...callbacks} />
         )
     }
     return (

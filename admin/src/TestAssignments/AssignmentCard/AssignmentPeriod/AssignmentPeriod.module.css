@@ -1,0 +1,17 @@
+.period {
+    composes: group from '../../../RecordCard/Fields.module.css';
+    margin: 0;
+    padding: 0;
+    border: 0;
+    max-width: 960px;
+    align-items: end;
+}
+
+.period p {
+    flex-basis: 100%;
+    margin: 0;
+    padding: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #536884;
+}

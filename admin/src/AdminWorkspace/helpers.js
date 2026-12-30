@@ -19,7 +19,9 @@ export function getStatesAfterSave(states, entity) {
     const next = { ...states }
     for (const id of affected) {
         const state = states[id]
-        next[id] = { ...state, revision: state.revision + 1 }
+        if (state) {
+            next[id] = { ...state, revision: state.revision + 1 }
+        }
     }
     return next
 }

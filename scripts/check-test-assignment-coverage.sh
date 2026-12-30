@@ -13,6 +13,7 @@ shared_server=(
 )
 client=(
     admin/src/TestAssignments/{helpers,dates,assignmentApi,assignmentResponse,useTestAssignment}.js
+    admin/src/TestAssignments/AssignmentCard/{helpers,publications}.js
 )
 shared_client=(
     admin/src/{structure-api,App/useCardSession,RecordCard/useCardError}.js

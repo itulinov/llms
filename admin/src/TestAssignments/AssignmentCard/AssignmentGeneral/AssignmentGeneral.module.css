@@ -1,0 +1,10 @@
+.general {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    max-width: 960px;
+}
+
+.general > div:has(> dl) {
+    width: min(100%, 500px);
+}

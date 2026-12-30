@@ -111,7 +111,8 @@ export function useAdminWorkspace(props) {
         currentEntities[id] = entities[id]
     }
     const sectionTitle = sections.find(([id]) => id === section)[2]
-    const entity = lastEntity[section] ?? ids[0]
+    const last = lastEntity[section]
+    const entity = ids.includes(last) ? last : ids[0]
     const state = states[entity]
     const selected = state?.selected
     const query = state?.q ? '?' + new URLSearchParams({ q: state.q }) : ''
