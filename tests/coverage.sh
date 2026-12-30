@@ -81,7 +81,9 @@ source_files() {
 builder=$(report_files builder)
 publication=$(report_files publication)
 attempt=$(report_files attempt)
-diff -u <(source_files | sort) <(printf '%s\n' "$builder" "$publication" "$attempt" | sort)
+# Контракты назначения проверяются отдельно от движка прохождения.
+assignment_contracts=(api/test_assignment_data.go api/test_assignment_validation.go)
+diff -u <(source_files | sort) <(printf '%s\n' "$builder" "$publication" "$attempt" "${assignment_contracts[@]}" | sort)
 grep -Fx 'api/test_threshold.go' <<<"$builder"
 grep -Fx 'api/test_attempt.go' <<<"$publication"
 grep -Fx 'api/test_attempt_time.go' <<<"$publication"

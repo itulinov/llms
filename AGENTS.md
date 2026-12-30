@@ -71,6 +71,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_attempt_data_test.go`, `api/test_attempt_integration_test.go` | Проверка документов, чтение JSON и SQL из README, сценарии `TestPostgresSessions/Attempts` |
 | `api/test_attempt_upgrade.go`, `api/test_attempt_upgrade_test.go` | Проверка активных попыток до фиксации 013, откат и продолжение прохождения после перехода с заполненной схемы 012 |
 | `api/test_attempt_concurrency_test.go`, `api/test_attempt_timeout_test.go` | Конкуренция отдельных соединений, потеря подтверждения, откат и работа нескольких обработчиков |
+| `api/test_assignment_data.go`, `api/test_assignment_validation.go` | Контракты управления назначениями, разбор запросов, проверка публикации, получателя и сроков |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
@@ -582,7 +583,9 @@ touch-команда доступна после выбора. Hover/active/focu
 Поиск использует разрешённые поля `questionSearchDocument` из `api/search.go`.
 При создании и обновлении `lms.actor_login` задаётся в транзакции без кадрового `adminLock`.
 Лимит тела запроса для записи вопросов и тестов, публикации и предпросмотра —
-1 МиБ. Для остальных изменений, включая восстановление, лимит составляет 8192 байта.
+1 МиБ. Такой же лимит в `authService.csrf` установлен для точных путей
+`POST /admin/test-assignments/bulk-preview` и `POST /admin/test-assignments/bulk`.
+Для остальных изменений, включая восстановление, лимит составляет 8192 байта.
 
 При повторе POST после обрыва сохраняй `createKey` из `newQuestion()` в
 заголовке `Idempotency-Key`. API вычисляет UUIDv8 вопроса из UUID аккаунта
