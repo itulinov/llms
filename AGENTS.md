@@ -60,6 +60,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_variant.go`, `api/test_grading.go` | Формирование варианта и проверка ответов |
 | `api/test_attempt.go`, `api/test_attempt_time.go` | Состояние и команды попытки, навигация, таймеры, завершение и доступность повторного запуска |
 | `api/test_attempt_data.go`, `api/test_attempt_variant.go` | Документы JSONB и восстановление состояния, порядка выдачи и первой выборки по снимку публикации |
+| `api/test_attempt_store.go`, `api/test_attempt_command.go` | Транзакции активных прохождений, проверка владельца и редакции, история ответов и повтор команд по `request_id` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
@@ -1012,8 +1013,8 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 `go test -race -count=1 -v -run '^TestBuilderPostgresReadiness$' .`.
 Для сверки `v_tests` с API нужен PASS `TestBuilderPostgresReadiness`. Требуется явный
 PASS для `TestPostgresSessions` и его подгрупп `Questions`, `Tests`,
-`Publications` и `Preview`. Для `Questions/Search`, `Tests`, `Publications` и
-`Preview` используй отдельные БД через `newTestDatabase` с очисткой через `t.Cleanup`.
+`Publications`, `Preview` и `Attempts`. Для `Questions/Search`, `Tests`, `Publications`,
+`Preview` и `Attempts` используй отдельные БД через `newTestDatabase` с очисткой через `t.Cleanup`.
 
 Сохраняй разметку примеров README. `api/question_data_test.go` и
 `tests/questions.test.mjs` читают по одному блоку `json question` каждого типа

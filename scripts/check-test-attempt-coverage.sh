@@ -2,10 +2,10 @@
 # У постоянных прохождений пока есть только серверная часть.
 set -euo pipefail
 
-server=(test_attempt_data test_attempt_variant)
+server=(test_attempt_data test_attempt_variant test_attempt_store test_attempt_command)
 shared_server=(
     test_attempt test_attempt_time test_attempt_result test_player_data
-    test_snapshot test_variant test_grading test_result
+    test_snapshot test_versions test_variant test_grading test_result
 )
 client=()
 shared_client=()

@@ -226,6 +226,9 @@ func TestPostgresSessions(t *testing.T) {
 	t.Run("Preview", func(t *testing.T) {
 		testPostgresPreview(t, ctx, newTestDatabase(t, ctx, raw))
 	})
+	t.Run("Attempts", func(t *testing.T) {
+		testPostgresAttempts(t, ctx, newTestDatabase(t, ctx, raw))
+	})
 }
 
 // Выполняется только как дочерний процесс интеграционного теста.

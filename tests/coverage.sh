@@ -90,6 +90,8 @@ grep -Fx 'api/test_preview_assignment.go' <<<"$publication"
 grep -Fx 'admin/src/Tests/TestCard/Preview/Introduction/helpers.js' <<<"$publication"
 grep -Fx 'api/test_attempt_data.go' <<<"$attempt"
 grep -Fx 'api/test_attempt_variant.go' <<<"$attempt"
+grep -Fx 'api/test_attempt_store.go' <<<"$attempt"
+grep -Fx 'api/test_attempt_command.go' <<<"$attempt"
 
 # Покрытие общего движка не должно скрывать пробелы в постоянном хранении.
 source scripts/check-test-attempt-coverage.sh
