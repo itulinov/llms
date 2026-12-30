@@ -1,5 +1,6 @@
 import React from "react"
 import Select from '../../../../Select'
+import QuestionMap from '../../QuestionMap'
 import { getEffectiveNavigation } from '../../../sections'
 import { getNavigationTextBySettings, getOverrideByValue } from './helpers'
 import styles from './Navigation.module.css'
@@ -7,6 +8,9 @@ import styles from './Navigation.module.css'
 export default function Navigation({ parent, overrides, update }) {
     const effective = getEffectiveNavigation(parent, overrides)
     const description = getNavigationTextBySettings(effective)
+    const map = effective.show_question_map
+        ? 'Карта вопросов видна.'
+        : 'Карта вопросов скрыта.'
     const mode = overrides.mode ?? ''
     const back = overrides.allow_back ?? ''
     const skip = overrides.allow_skip ?? ''
@@ -44,8 +48,9 @@ export default function Navigation({ parent, overrides, update }) {
                     <option value="false">Запретить</option>
                 </Select>
             </label>
+            <QuestionMap navigation={overrides} onChange={change} inherit />
             <div className={styles.summary} aria-live="polite">
-                {description}
+                {description} {map}
             </div>
         </fieldset>
     )

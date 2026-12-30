@@ -34,16 +34,8 @@ export default function GeneralFields({ card, update }) {
                         {options}
                     </Select>
                 </label>
-            </div>
-            <div className={styles.limits}>
                 <CardField {...fields} name="passing_percent"
                     label="Проходной балл (%)" />
-                <CardField {...fields} name="time_limit_minutes"
-                    label="Длительность (мин.)" />
-                <CardField {...fields} name="completion_period_days"
-                    label="Срок прохождения (дн.)" />
-                <CardField {...fields} name="result_validity_days"
-                    label="Срок действия результата (дн.)" />
             </div>
             <label className={styles.access}>
                 <input type="checkbox" name="access_mode"

@@ -2,13 +2,16 @@ import { getSectionName } from '../sections.js'
 
 export function getTestPages(card) {
     const pages = {
+        attempts: { label: 'Прохождение' },
         display: { label: 'Отображение' },
+        navigation: { label: 'Навигация' },
         sections: { label: 'Разделы' }
     }
     for (const section of card.sections) {
         const label = getSectionName(section)
         pages[section.id] = {
             label,
+            section,
             nested: true,
             description: 'Раздел теста'
         }
@@ -17,6 +20,7 @@ export function getTestPages(card) {
         ...pages,
         structure: { label: 'Структура теста' },
         scale: { label: 'Шкалы' },
+        feedback: { label: 'Обратная связь' },
         description: { label: 'Описание' },
         publications: { label: 'Публикации' }
     }
@@ -48,7 +52,21 @@ export function getTestPageByField(card, field) {
         return 'scale'
     }
 
-    if (/^data\.(description|instructions|completion_message)/.test(field)) {
+    const time = field === 'time_limit_seconds' ||
+        field === 'completion_period_days' || field === 'result_validity_days'
+    if (time || /^data\.(attempts|deadline_policy)/.test(field)) {
+        return 'attempts'
+    }
+
+    if (field.startsWith('data.navigation')) {
+        return 'navigation'
+    }
+
+    if (/^data\.(results|completion_message)/.test(field)) {
+        return 'feedback'
+    }
+
+    if (/^data\.(description|instructions)/.test(field)) {
         return 'description'
     }
 
@@ -79,6 +97,15 @@ export function findTestField(form, field, card) {
         }
         if (control.name === path || control.name === name ||
             control.dataset.field === name) {
+            // У отключённого поля переводим фокус на управляющую настройку.
+            if (id === 'attempts' && control.matches(':disabled')) {
+                return page.querySelector('[data-field="limit"]')
+            }
+
+            if (id === 'feedback' && control.matches(':disabled')) {
+                return page.querySelector('[name="show_result"]')
+            }
+
             return control
         }
     }

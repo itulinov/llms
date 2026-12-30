@@ -1,7 +1,10 @@
 import React from "react"
 import GeneralFields from '../GeneralFields'
+import AttemptSettings from '../AttemptSettings'
 import DisplaySettings from '../DisplaySettings'
+import NavigationSettings from '../NavigationSettings'
 import GradingScale from '../GradingScale'
+import FeedbackSettings from '../FeedbackSettings'
 import Description from '../Description'
 import Publications from '../Publications'
 import Sections from '../Sections'
@@ -11,39 +14,36 @@ import SavedState from './SavedState'
 import styles from './TestPanels.module.css'
 
 export default function TestPanels({ model, sections }) {
-    const { card, saved, update, page, editSection } = model
+    const { card, saved, update, updateData, page, editSection } = model
     const hideGeneral = page !== 'general'
     const state = <SavedState saved={saved} />
     const generalState = hideGeneral ? null : state
     const structureState = page === 'structure' ? state : null
 
-    function updateData(changes) {
-        update('data', { ...card.data, ...changes })
-    }
-
     const settings = { data: card.data, updateData }
+    const fields = { card, update }
     const content = {
+        attempts: <AttemptSettings {...fields} updateData={updateData} />,
         display: <DisplaySettings {...settings} />,
+        navigation: <NavigationSettings {...settings} />,
         sections: <Sections model={model} />,
         structure: <TestStructure model={model}>{structureState}</TestStructure>,
         scale: <GradingScale {...settings} />,
+        feedback: <FeedbackSettings {...settings} />,
         description: <Description {...settings} />,
         publications: page === 'publications' && <Publications model={model} />
     }
-    const parent = card.data.navigation
-    for (const section of card.sections) {
-        content[section.id] = (
-            <SectionSettings section={section} parent={parent}
-                editSection={editSection} />
-        )
-    }
+    const options = { parent: card.data.navigation, editSection }
     const entries = Object.entries(sections)
     const panels = entries.map(([id, item]) => {
         const hidden = page !== id
+        const panel = item.nested
+            ? <SectionSettings section={item.section} {...options} />
+            : content[id]
         return (
             <div key={id} hidden={hidden} data-page={id} tabIndex={-1}>
                 <h2 className={styles.title}>{item.label}</h2>
-                {content[id]}
+                {panel}
             </div>
         )
     })
@@ -51,7 +51,7 @@ export default function TestPanels({ model, sections }) {
     return (
         <>
             <div hidden={hideGeneral} data-page="general">
-                <GeneralFields card={card} update={update} />
+                <GeneralFields {...fields} />
                 {generalState}
             </div>
             {panels}

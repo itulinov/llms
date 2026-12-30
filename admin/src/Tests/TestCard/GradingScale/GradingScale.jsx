@@ -1,6 +1,6 @@
 import React from "react"
 import Button from '../../../Button'
-import Flag from '../DisplaySettings/Flag'
+import Flag from '../Flag'
 import BoundaryRow from './BoundaryRow'
 import { useBoundaries } from './useBoundaries'
 import styles from './GradingScale.module.css'

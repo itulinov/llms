@@ -1,0 +1,3 @@
+.map {
+    composes: field from '../Settings.module.css';
+}

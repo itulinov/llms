@@ -272,28 +272,37 @@ test('Меню и переход к ошибке учитывают текущи
     const card = getTestDraft(record)
     const pages = getTestPages(card)
     assert.deepEqual(Object.keys(pages), [
-        'display', 'sections', extra.id, main.id,
-        'structure', 'scale', 'description', 'publications'
+        'attempts', 'display', 'navigation', 'sections', extra.id, main.id,
+        'structure', 'scale', 'feedback', 'description', 'publications'
     ])
     assert.equal(pages[main.id].nested, true)
     assert.equal(pages[extra.id].label, extra.name)
     for (const [field, page] of [
         ['name', 'general'],
-        ['time_limit_seconds', 'general'],
+        ['time_limit_seconds', 'attempts'],
+        ['completion_period_days', 'attempts'],
+        ['result_validity_days', 'attempts'],
+        ['data.attempts', 'attempts'],
+        ['data.attempts.limit', 'attempts'],
+        ['data.attempts.interval_seconds', 'attempts'],
+        ['data.attempts.result_policy', 'attempts'],
         ['sections', 'sections'],
         ['sections[0].name', extra.id],
         ['sections[1].data.navigation.mode', main.id],
+        ['sections[0].data.navigation.show_question_map', extra.id],
+        ['sections[1].time_limit_seconds', main.id],
         ['sections[2].name', 'sections'],
         ['sections[1].items[0].points', 'structure'],
-        ['data.deadline_policy', 'display'],
-        ['data.navigation.mode', 'display'],
+        ['data.deadline_policy', 'attempts'],
+        ['data.navigation.mode', 'navigation'],
+        ['data.navigation.show_question_map', 'navigation'],
         ['data.display.show_timer', 'display'],
-        ['data.results.show_feedback', 'display'],
+        ['data.results.show_feedback', 'feedback'],
         ['data.grading_scale.boundaries[1].percent', 'scale'],
         ['data.require_all_sections', 'scale'],
         ['data.description', 'description'],
         ['data.instructions', 'description'],
-        ['data.completion_message', 'description']
+        ['data.completion_message', 'feedback']
     ]) {
         assert.equal(getTestPageByField(card, field), page, field)
     }
@@ -325,6 +334,28 @@ test('Ошибка указывает точное размещение и пе�
     assert.equal(findTestField(form, 'sections[0].time_limit_seconds', card), minutes)
     assert.equal(findTestField(form, 'sections[0].items[3].points', card), null)
     assert.equal(findTestField(form, 'name', card), null)
+})
+
+test('Для отключённой настройки фокус переходит на управляющее поле', () => {
+    const card = savedTest()
+    for (const [path, name, selector] of [
+        ['data.attempts.result_policy', 'result_policy', '[data-field="limit"]'],
+        ['data.results.show_points', 'show_points', '[name="show_result"]']
+    ]) {
+        const parent = {}
+        const input = {
+            name, dataset: {}, disabled: true,
+            matches: state => state === ':disabled' && input.disabled
+        }
+        const page = {
+            querySelectorAll: () => [input],
+            querySelector: key => key === selector ? parent : null
+        }
+        const form = { querySelector: () => page }
+        assert.equal(findTestField(form, path, card), parent)
+        input.disabled = false
+        assert.equal(findTestField(form, path, card), input)
+    }
 })
 
 test('Разделы меняют порядок и название без потери UUID и размещений', () => {

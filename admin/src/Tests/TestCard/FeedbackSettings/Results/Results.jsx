@@ -1,5 +1,5 @@
 import React from "react"
-import Flag from '../Flag'
+import Flag from '../../Flag'
 import styles from './Results.module.css'
 
 export default function Results({ data, updateData }) {
@@ -7,7 +7,7 @@ export default function Results({ data, updateData }) {
     const disabled = !data.results.show_result
 
     return (
-        <fieldset>
+        <fieldset className={styles.results}>
             <legend>Результаты</legend>
             <Flag {...results} name="show_result"
                 label="Показывать результат после завершения" />

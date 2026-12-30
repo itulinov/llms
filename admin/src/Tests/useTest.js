@@ -103,6 +103,10 @@ export function useTest(props) {
         setNotice('')
     }
 
+    function updateData(changes) {
+        update('data', { ...card.data, ...changes })
+    }
+
     function addSection() {
         const version = saved.data.schema_version
         const section = newTestSection('Новый раздел', version)
@@ -263,7 +267,7 @@ export function useTest(props) {
     return {
         ...actions,
         historyRevision, onHistory, onUnauthorized,
-        saved, card, draft, questions, update, save, busy, dirty,
+        saved, card, draft, questions, update, updateData, save, busy, dirty,
         picker, openPicker, openQuestion,
         prompt, error, errorId, form, notice, showInvalidField,
         page, setPage, addSection, editSection, reorderSection, confirmRemoval

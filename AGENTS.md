@@ -690,7 +690,19 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 секунды. В API передавай только целое число секунд в `interval_seconds`.
 При восстановлении через `restoreTestState` сохраняй незавершённый ввод.
 
+В `TestCard/TestPanels` поля всех вкладок остаются в общей форме.
+`AttemptSettings` объединяет попытки прохождения, длительность, сроки и политику
+времени. `DisplaySettings` управляет видимостью элементов во время прохождения,
+`FeedbackSettings` — выдачей результатов и сообщением после завершения.
+При отключении повторного прохождения или показа результата сохраняй значения
+зависимых полей. В `TestCard/helpers.js` согласуй `getTestPageByField` с
+`data-page` вкладок. Если поле ошибки отключено, `findTestField` возвращает
+управляющее поле.
+
 В `sections.js` сохраняй различия `null`, `true` и `false` для навигации.
+Общий `TestCard/QuestionMap` в `NavigationSettings` предлагает автоматический
+показ карты, в `SectionSettings/Navigation` — наследование. При автоматическом
+выборе `getEffectiveNavigation` учитывает фактический режим переходов раздела.
 Обязательные вопросы уже входят в размер случайной выборки. В `structure.js`
 значения `points: null` и `max_answer_attempts: null` означают наследование
 `default_points` и `default_max_answer_attempts` из банка. При возврате

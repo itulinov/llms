@@ -1,0 +1,33 @@
+.options {
+    min-width: 0;
+    margin: 6px 0 0;
+    padding: 0;
+    border: 0;
+}
+
+.fields {
+    composes: row from '../../Settings.module.css';
+}
+
+.options > div.fields {
+    margin: 6px 0;
+}
+
+.field {
+    composes: field from '../../Settings.module.css';
+}
+
+.fields select {
+    width: 100%;
+}
+
+.fields :is(input, select):disabled {
+    background: #f4f6fb;
+    color: #65768c;
+}
+
+@media (min-width: 701px) {
+    .fields label:first-child {
+        width: 192px;
+    }
+}

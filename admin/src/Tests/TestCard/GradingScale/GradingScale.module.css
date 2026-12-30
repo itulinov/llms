@@ -3,7 +3,7 @@
 }
 
 .flag {
-    composes: flag from '../DisplaySettings/Flag/Flag.module.css';
+    composes: flag from '../Flag/Flag.module.css';
 }
 
 .scale p {

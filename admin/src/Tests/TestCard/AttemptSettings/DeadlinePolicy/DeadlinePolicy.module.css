@@ -1,0 +1,19 @@
+.policy {
+    min-width: 0;
+    border: 0;
+    padding: 0;
+    margin: 16px 0 0;
+}
+
+.policy legend {
+    padding: 0;
+}
+
+.option {
+    composes: flag from '../../Flag/Flag.module.css';
+}
+
+.hint {
+    margin: 8px 0 0 22px;
+    line-height: 1.5;
+}

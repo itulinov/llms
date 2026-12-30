@@ -16,8 +16,9 @@ const published = '2026-12-22T11:00:00Z'
 const publishedLabel = 'Версия 4 от 22.12.2026'
 const title = 'Охрана труда'
 const pages = [
-    'Общие сведения', 'Отображение', 'Разделы', 'Основной',
-    'Структура теста', 'Шкалы', 'Описание', 'Публикации'
+    'Общие сведения', 'Прохождение', 'Отображение', 'Навигация',
+    'Разделы', 'Основной', 'Структура теста', 'Шкалы',
+    'Обратная связь', 'Описание', 'Публикации'
 ]
 
 function fixture() {
@@ -242,10 +243,21 @@ async function checkCreate(browser) {
     assert.equal(await access.isChecked(), false)
     const id = await card.locator('form').getAttribute('id')
     assert.ok(id)
+    for (const [selector, count] of [
+        ['[data-field="limit"]', 1], ['[data-field="completion_period_days"]', 1],
+        ['[data-field="result_validity_days"]', 1], ['[name="show_result"]', 1],
+        ['[name="completion_message"]', 1], ['[name="instructions"]', 2],
+        ['[name="show_question_map"]', 2], ['[name="mode"]', 2],
+        ['[data-field="time_limit_minutes"]', 2]
+    ]) {
+        const inputs = card.locator('form ' + selector)
+        assert.equal(await inputs.count(), count, selector)
+    }
     for (const label of pages) {
         const tab = button(nav, label)
-        await tab.click()
+        await tab.press('Enter')
         assert.equal(await tab.getAttribute('aria-current'), 'page')
+        assert.equal(await card.locator('form [data-page]:visible').count(), 1)
         assert.equal(await save.getAttribute('form'), id)
         for (const control of controls) {
             assert.ok(await control.isVisible())
@@ -265,8 +277,13 @@ async function checkCreate(browser) {
     await status.selectOption('active')
     await access.check()
     await checkGuard(page, true)
+    await field(card, 'Проходной балл (%)').fill('100,01')
+    await button(nav, 'Описание').click()
+    await save.click()
+    await checkError(card, 'Проходной балл (%)', /от 0 до 100/)
+    await field(card, 'Проходной балл (%)').fill('0')
+    await button(nav, 'Прохождение').click()
     for (const [label, invalid, valid, message] of [
-        ['Проходной балл (%)', '100,01', '0', /от 0 до 100/],
         ['Длительность (мин.)', '0,01', '1,5', /целых секунд/],
         ['Срок прохождения (дн.)', '3.5', '12', /целое число/],
         ['Срок действия результата (дн.)', '0', '365', /целое число/]
@@ -274,7 +291,7 @@ async function checkCreate(browser) {
         await field(card, label).fill(invalid)
         await button(nav, 'Описание').click()
         await save.click()
-        await checkError(card, label, message)
+        await checkError(card, label, message, 'Прохождение')
         await field(card, label).fill(valid)
     }
     assert.equal(writes.length, 0)
@@ -316,7 +333,7 @@ async function checkCreate(browser) {
     assert.equal(body.result_validity_days, 365)
     assert.deepEqual(body.sections.map(s => s.name), ['Основной', 'Новый раздел'])
     assert.equal(await second.getAttribute('aria-current'), 'page')
-    await button(nav, 'Общие сведения').click()
+    await button(nav, 'Прохождение').click()
     assert.equal(await field(card, 'Длительность (мин.)').inputValue(), '1.5')
     await finish.click()
     await card.waitFor({ state: 'hidden' })
@@ -341,31 +358,180 @@ async function checkCreate(browser) {
     await page.close()
 }
 
+async function checkAttempts(browser) {
+    const { page, card, writes, errors } = await openAdmin(browser)
+    const name = 'Пересдача'
+    const tab = 'Прохождение'
+    const attempts = button(card, tab)
+    const limit = field(card, 'Количество попыток')
+    const repeat = card.getByRole('group', { name: 'Повторное прохождение' })
+    const improve = repeat.getByLabel('Разрешить улучшение успешного результата')
+    const interval = field(repeat, 'Интервал между попытками')
+    const unit = combo(repeat, 'Единица времени')
+    const policy = combo(repeat, 'Засчитываемый результат')
+    const reselect = repeat.getByLabel('Заново выбирать случайные вопросы')
+    const options = [improve, interval, unit, policy, reselect]
+    const save = button(card, 'Сохранить')
+    const finish = button(card, 'Сохранить и закрыть')
+
+    await button(page, 'Новая запись').click()
+    await field(card, 'Название').fill(name)
+    await attempts.press('Enter')
+    assert.equal(await limit.inputValue(), '1')
+    for (const control of options) {
+        assert.ok(await control.isDisabled())
+    }
+    assert.ok(!await improve.isChecked())
+    assert.equal(await interval.inputValue(), '0')
+    assert.equal(await unit.inputValue(), 'seconds')
+    assert.equal(await policy.inputValue(), 'best')
+    assert.ok(await reselect.isChecked())
+    await limit.press('Tab')
+    const duration = field(card, 'Длительность (мин.)')
+    assert.ok(await duration.evaluate(node => node.matches(':focus')))
+    await limit.fill('0')
+    await button(card, 'Навигация').click()
+    await finish.click()
+    await checkError(card, 'Количество попыток', /целое число/, tab)
+
+    await limit.fill('3')
+    for (const control of options) {
+        assert.ok(await control.isEnabled())
+    }
+    await limit.press('Tab')
+    assert.ok(await improve.evaluate(node => node.matches(':focus')))
+    await page.keyboard.press('Space')
+    await policy.selectOption('last')
+    await reselect.uncheck()
+    await unit.selectOption('minutes')
+    await interval.fill('0,01')
+    await button(card, 'Обратная связь').click()
+    await field(card, 'Сообщение после завершения').fill('Готово')
+    await save.click()
+    await checkError(card, 'Интервал между попытками', /целых секунд/, tab)
+    await limit.fill('01')
+    await save.click()
+    await checkError(card, 'Количество попыток', /целых секунд/, tab)
+    assert.equal(writes.length, 0)
+    await limit.fill('3')
+    await interval.fill('1,')
+    await interval.press('Escape')
+    const prompt = page.getByRole('dialog', { name: 'Внимание' })
+    await button(prompt, 'Отмена').press('Enter')
+    await prompt.waitFor({ state: 'hidden' })
+    assert.ok(await interval.evaluate(node => node.matches(':focus')))
+    await expire(page)
+    await signIn(page)
+    assert.equal(await attempts.getAttribute('aria-current'), 'page')
+    assert.equal(await limit.inputValue(), '3')
+    assert.equal(await interval.inputValue(), '1,')
+    assert.equal(await unit.inputValue(), 'minutes')
+    assert.equal(await policy.inputValue(), 'last')
+    assert.ok(await improve.isChecked())
+    assert.ok(!await reselect.isChecked())
+    await interval.fill('1,5')
+    await limit.fill('1')
+    for (const control of options) {
+        assert.ok(await control.isDisabled())
+    }
+    await button(card, 'Описание').click()
+    await finish.click()
+    await card.waitFor({ state: 'hidden' })
+    const expected = {
+        limit: 1, allow_after_pass: true, interval_seconds: 90,
+        result_policy: 'last', reselect_questions: false
+    }
+    assert.equal(writes.length, 1)
+    assert.deepEqual(writes[0].body.data.attempts, expected)
+    assert.equal(writes[0].body.data.completion_message, 'Готово')
+
+    await row(page, name).dblclick()
+    await attempts.click()
+    await limit.fill('4')
+    assert.equal(await interval.inputValue(), '90')
+    assert.equal(await unit.inputValue(), 'seconds')
+    assert.equal(await policy.inputValue(), 'last')
+    assert.ok(await improve.isChecked())
+    assert.ok(!await reselect.isChecked())
+    await unit.selectOption('days')
+    await interval.fill('0.0078125')
+    await policy.selectOption('best')
+    await save.click()
+    await card.getByText('Тест сохранён').waitFor()
+    assert.equal(writes.length, 2)
+    assert.deepEqual(writes[1].body.data.attempts, {
+        ...expected, limit: 4, interval_seconds: 675, result_policy: 'best'
+    })
+    await checkGuard(page, false)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
+async function checkLegacySettings(browser) {
+    const { page, card, record, writes, errors } = await openAdmin(browser)
+    record.data = newTest(1).data
+    for (const section of record.sections) {
+        section.data = newTestSection(section.name, 1).data
+    }
+    await row(page, title).dblclick()
+    await button(card, 'Прохождение').click()
+    const limit = field(card, 'Количество попыток')
+    const unit = combo(card, 'Единица времени')
+    assert.equal(await limit.inputValue(), '1')
+    await limit.fill('2')
+    await unit.selectOption('hours')
+    await unit.selectOption('seconds')
+    await limit.fill('1')
+    await checkGuard(page, false)
+    await field(card, 'Срок действия результата (дн.)').fill('90')
+    await button(card, 'Навигация').click()
+    const map = combo(card, 'Показывать карту вопросов')
+    assert.equal(await map.inputValue(), '')
+    await combo(card, 'Переход между вопросами').selectOption('free')
+    await button(card, 'Сохранить').click()
+    await card.getByText('Тест сохранён').waitFor()
+    const initial = writes[0].body.data
+    assert.equal(initial.schema_version, 1)
+    assert.equal('attempts' in initial, false)
+    assert.equal('show_question_map' in initial.navigation, false)
+    await button(card, 'Основной').click()
+    await map.selectOption('false')
+    await button(card, 'Сохранить и закрыть').click()
+    await card.waitFor({ state: 'hidden' })
+    const { data, sections } = writes[1].body
+    assert.equal(data.schema_version, 2)
+    assert.equal(data.navigation.show_question_map, null)
+    assert.equal(sections[0].data.schema_version, 2)
+    assert.equal(sections[0].data.navigation.show_question_map, false)
+    assert.equal(sections[1].data.schema_version, 1)
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkDisplay(browser) {
     const { page, card, writes, errors } = await openAdmin(browser)
     const name = 'Настройки прохождения'
     await button(page, 'Новая запись').click()
     await field(card, 'Название').fill(name)
-    await field(card, 'Срок прохождения (дн.)').fill('7')
+    const attempts = button(card, 'Прохождение')
     const display = button(card, 'Отображение')
-    await display.click()
+    const navigation = button(card, 'Навигация')
+    const feedback = button(card, 'Обратная связь')
+    await attempts.click()
+    await field(card, 'Срок прохождения (дн.)').fill('7')
     const mode = card.getByRole('combobox', { name: 'Переход между вопросами' })
     const policy = value => card.locator('input[type=radio][value=' + value + ']')
-    const result = card.getByRole('checkbox', {
-        name: 'Показывать результат после завершения'
-    })
-    const details = card.getByRole('group', { name: 'Состав результата' })
-    const flags = await details.getByRole('checkbox').all()
     const hint = card.getByText(/Если задан срок прохождения/)
-    assert.equal(flags.length, 5)
-    assert.equal(await mode.inputValue(), 'sequential')
     assert.ok(await policy('hard').isChecked())
     assert.ok(await hint.isHidden())
-    assert.ok(await result.isChecked())
+    await navigation.click()
+    assert.equal(await mode.inputValue(), 'sequential')
     await mode.selectOption('free')
+    await card.getByLabel('Разрешить возврат к предыдущим вопросам').uncheck()
+    await card.getByLabel('Разрешить пропуск вопросов').uncheck()
+    await display.click()
+    assert.equal(await card.getByRole('checkbox').count(), 4)
     for (const label of [
-        'Разрешить возврат к предыдущим вопросам',
-        'Разрешить пропуск вопросов',
         'Показывать название раздела',
         'Показывать номер вопроса',
         'Показывать прогресс прохождения',
@@ -376,6 +542,14 @@ async function checkDisplay(browser) {
         await flag.uncheck()
     }
 
+    await feedback.click()
+    const result = card.getByRole('checkbox', {
+        name: 'Показывать результат после завершения'
+    })
+    const details = card.getByRole('group', { name: 'Состав результата' })
+    const flags = await details.getByRole('checkbox').all()
+    assert.equal(flags.length, 5)
+    assert.ok(await result.isChecked())
     const defaults = [true, true, true, false, false]
     for (const [index, flag] of flags.entries()) {
         assert.ok(await flag.isEnabled())
@@ -383,6 +557,7 @@ async function checkDisplay(browser) {
         await flag.click()
     }
     await result.uncheck()
+    assert.ok(await field(card, 'Сообщение после завершения').isEnabled())
     for (const [index, flag] of flags.entries()) {
         assert.ok(await flag.isDisabled())
         assert.equal(await flag.isChecked(), !defaults[index])
@@ -391,17 +566,16 @@ async function checkDisplay(browser) {
     const finish = button(card, 'Сохранить и закрыть')
     const cases = [['soft', save], ['require_full_time', finish]]
     for (const [value, action] of cases) {
+        await attempts.click()
         await policy(value).check()
         assert.ok(await hint.isVisible())
+        await feedback.click()
         await action.click()
-        await checkError(card, 'Длительность (мин.)', /политики времени/)
+        await checkError(card, 'Длительность (мин.)',
+            /политики времени/, 'Прохождение')
         assert.equal(writes.length, 0)
-        await display.click()
         assert.ok(await policy(value).isChecked())
-        assert.equal(await mode.inputValue(), 'free')
-        assert.ok(await flags[0].isDisabled())
     }
-    await button(card, 'Общие сведения').click()
     await field(card, 'Длительность (мин.)').fill('1,5')
     await display.click()
     await save.click()
@@ -428,9 +602,11 @@ async function checkDisplay(browser) {
     await finish.click()
     await card.waitFor({ state: 'hidden' })
     await row(page, name).dblclick()
-    await display.click()
+    await attempts.click()
     assert.ok(await policy('require_full_time').isChecked())
+    await navigation.click()
     assert.equal(await mode.inputValue(), 'free')
+    await feedback.click()
     assert.ok(await flags[4].isDisabled())
     await result.check()
     for (const [index, flag] of flags.entries()) {
@@ -438,6 +614,7 @@ async function checkDisplay(browser) {
         assert.equal(await flag.isChecked(), !defaults[index])
     }
     await checkGuard(page, true)
+    await attempts.click()
     const soft = policy('soft')
     await soft.check()
     await button(card, 'Описание').click()
@@ -448,7 +625,7 @@ async function checkDisplay(browser) {
         route.fulfill({ status: 400, json: problem }), { times: 1 })
     await finish.click()
     await card.getByRole('alert').filter({ hasText: problem.message }).waitFor()
-    assert.equal(await display.getAttribute('aria-current'), 'page')
+    assert.equal(await attempts.getAttribute('aria-current'), 'page')
     assert.ok(await soft.evaluate(node => node === document.activeElement))
     await finish.click()
     await card.waitFor({ state: 'hidden' })
@@ -589,6 +766,7 @@ async function checkDescription(browser) {
     const source = row(page, title)
     await source.dblclick()
     const description = button(card, 'Описание')
+    const feedback = button(card, 'Обратная связь')
     const display = button(card, 'Отображение')
     const save = button(card, 'Сохранить')
     await display.click()
@@ -602,17 +780,30 @@ async function checkDescription(browser) {
     }
     const content = field(card, 'Описание теста')
     const instructions = field(card, 'Инструкция перед началом прохождения')
+    const message = field(card, 'Сообщение после завершения')
     const fields = [
         [content, texts.description],
-        [instructions, texts.instructions],
-        [field(card, 'Сообщение после завершения'), texts.completion_message]
+        [instructions, texts.instructions]
     ]
-    assert.equal(await card.locator('textarea:visible').count(), 3)
+    assert.equal(await card.locator('textarea:visible').count(), 2)
     for (const [input, text] of fields) {
         assert.equal(await input.inputValue(), '')
         await input.fill(text)
     }
+    await feedback.click()
+    assert.equal(await card.locator('textarea:visible').count(), 1)
+    assert.equal(await message.inputValue(), '')
+    await message.fill(texts.completion_message)
     await display.click()
+    const completion = {
+        field: 'data.completion_message', message: 'Проверьте сообщение'
+    }
+    await page.route('**/api/admin/tests/' + record.id, route =>
+        route.fulfill({ status: 400, json: completion }), { times: 1 })
+    await save.click()
+    await checkError(card, 'Сообщение после завершения',
+        completion.message, 'Обратная связь')
+    assert.equal(await message.inputValue(), texts.completion_message)
     const problem = {
         field: 'data.instructions', message: 'Проверьте инструкцию'
     }
@@ -640,6 +831,8 @@ async function checkDescription(browser) {
     await button(card, 'Закрыть карточку').click()
     await card.waitFor({ state: 'hidden' })
     await source.dblclick()
+    await feedback.click()
+    assert.equal(await message.inputValue(), texts.completion_message)
     await description.click()
     for (const [input, text] of fields) {
         assert.equal(await input.inputValue(), text)
@@ -750,7 +943,8 @@ async function checkSectionSettings(browser) {
     assert.ok(await button(practice, 'Переместить выше').isDisabled())
     const menu = card.getByRole('navigation')
     const tabs = await menu.getByRole('button').allTextContents()
-    assert.deepEqual(tabs.slice(3, 5), [label, 'Основной'])
+    const start = tabs.indexOf('Разделы') + 1
+    assert.deepEqual(tabs.slice(start, start + 2), [label, 'Основной'])
     await finish.click()
     await card.waitFor({ state: 'hidden' })
     assert.deepEqual(writes[1].body.sections[0], {
@@ -825,7 +1019,12 @@ async function checkSectionNavigation(browser) {
     await button(page, 'Новая запись').click()
     const title = 'Навигация по разделам'
     await field(card, 'Название').fill(title)
-    await button(card, 'Отображение').click()
+    const navigation = button(card, 'Навигация')
+    await navigation.click()
+    const map = combo(card, 'Показывать карту вопросов')
+    assert.equal(await map.inputValue(), '')
+    const chosen = map.locator('option:checked')
+    assert.equal(await chosen.textContent(), 'Автоматически')
     await button(card, '+ Новый раздел').click()
     const name = 'Второй'
     await field(card, 'Название').fill(name)
@@ -833,42 +1032,73 @@ async function checkSectionNavigation(browser) {
     const mode = combo(card, 'Переход между вопросами')
     const back = combo(card, 'Возврат к предыдущим вопросам')
     const skip = combo(card, 'Пропуск вопросов')
-    for (const control of [mode, back, skip]) {
+    for (const control of [mode, back, skip, map]) {
         assert.equal(await control.inputValue(), '')
     }
+    assert.equal(await chosen.textContent(), 'Наследовать')
     const inherited = 'Переход по порядку. Возврат разрешён. Пропуск разрешён.'
     await active.getByText(inherited).waitFor()
+    await active.getByText(/Карта вопросов скрыта/).waitFor()
+    await mode.selectOption('free')
+    await active.getByText(/Карта вопросов видна/).waitFor()
+    await mode.selectOption('')
     await back.selectOption('false')
     await skip.selectOption('true')
-    await button(card, 'Отображение').click()
+    await navigation.click()
     await mode.selectOption('free')
+    await map.selectOption('false')
     await card.getByRole('checkbox', { name: 'Разрешить пропуск вопросов' })
         .uncheck()
     await button(card, name).click()
     const custom = 'Переход свободный. Возврат запрещён. Пропуск разрешён.'
     await active.getByText(custom).waitFor()
+    await active.getByText(/Карта вопросов скрыта/).waitFor()
+    await map.selectOption('true')
+    await active.getByText(/Карта вопросов видна/).waitFor()
     const finish = button(card, 'Сохранить и закрыть')
+    const problem = {
+        field: 'sections[1].data.navigation.show_question_map',
+        message: 'Проверьте карту раздела'
+    }
+    await page.route('**/api/admin/tests', route =>
+        route.fulfill({ status: 400, json: problem }), { times: 1 })
+    await navigation.click()
+    await finish.click()
+    await card.getByRole('alert').filter({ hasText: problem.message }).waitFor()
+    assert.equal(await button(card, name).getAttribute('aria-current'), 'page')
+    assert.ok(await map.evaluate(node => node.matches(':focus')))
     await finish.click()
     await card.waitFor({ state: 'hidden' })
+    assert.equal(writes[0].body.data.navigation.show_question_map, false)
     const [main, second] = writes[0].body.sections
     assert.deepEqual(main.data.navigation, {
         mode: null, allow_back: null, allow_skip: null, show_question_map: null
     })
     assert.deepEqual(second.data.navigation, {
-        mode: null, allow_back: false, allow_skip: true, show_question_map: null
+        mode: null, allow_back: false, allow_skip: true, show_question_map: true
     })
     await row(page, title).dblclick()
     await button(card, 'Основной').click()
     const defaults = 'Переход свободный. Возврат разрешён. Пропуск запрещён.'
     await active.getByText(defaults).waitFor()
+    await active.getByText(/Карта вопросов скрыта/).waitFor()
     await button(card, name).click()
+    assert.equal(await map.inputValue(), 'true')
     assert.equal(await back.inputValue(), 'false')
     assert.equal(await skip.inputValue(), 'true')
     await mode.selectOption('sequential')
+    await active.getByText(/Карта вопросов видна/).waitFor()
+    await map.selectOption('')
+    await active.getByText(/Карта вопросов скрыта/).waitFor()
     await back.selectOption('')
     await skip.selectOption('')
+    await navigation.click()
+    await map.selectOption('true')
+    await button(card, name).click()
+    await active.getByText(/Карта вопросов видна/).waitFor()
     await finish.click()
     await card.waitFor({ state: 'hidden' })
+    assert.equal(writes[1].body.data.navigation.show_question_map, true)
     assert.deepEqual(writes[1].body.sections[1].data.navigation, {
         mode: 'sequential', allow_back: null, allow_skip: null,
         show_question_map: null
@@ -884,7 +1114,9 @@ async function checkEdit(browser) {
     await card.getByText(publishedLabel).waitFor()
     const duration = field(card, 'Длительность (мин.)')
     const name = field(card, 'Название')
+    await button(card, 'Прохождение').click()
     assert.equal(await duration.inputValue(), '1 мин 1 с')
+    await button(card, 'Общие сведения').click()
     const metadata = card.getByLabel('Сведения о карточке')
     assert.equal(await metadata.locator('time').count(), 2)
     assert.equal(await button(metadata, 'editor').count(), 1)
@@ -913,7 +1145,8 @@ async function checkEdit(browser) {
         route.fulfill({ status: 400, json: problem }), { times: 1 })
     await page.keyboard.press('Escape')
     await button(prompt, 'Да').click()
-    await checkError(card, 'Длительность (мин.)', problem.message)
+    await checkError(card, 'Длительность (мин.)', problem.message, 'Прохождение')
+    await button(card, 'Общие сведения').click()
     assert.equal(await name.inputValue(), 'Новое название')
     await page.keyboard.press('Escape')
     await button(prompt, 'Да').click()
@@ -1736,10 +1969,22 @@ async function checkMobile(browser) {
     })
     await row(page, title).tap()
     await button(page, 'Открыть выбранную запись').tap()
+    const fits = node => node.scrollWidth <= node.clientWidth
+    for (const label of ['Отображение', 'Навигация', 'Обратная связь',
+        'Прохождение']) {
+        await button(card, label).tap()
+        assert.ok(await card.evaluate(fits), label)
+        assert.ok(await card.locator('[data-page]:visible').evaluate(fits), label)
+    }
+    await field(card, 'Количество попыток').fill('2')
+    await combo(card, 'Единица времени').selectOption('hours')
+    await field(card, 'Интервал между попытками').fill('1,5')
+    await card.getByLabel('Разрешить улучшение успешного результата').tap()
+    assert.ok(await card.evaluate(fits))
     await field(card, 'Длительность (мин.)').fill('0,01')
     await button(card, 'Структура теста').tap()
     await button(card, 'Сохранить и закрыть').tap()
-    await checkError(card, 'Длительность (мин.)', /целых секунд/)
+    await checkError(card, 'Длительность (мин.)', /целых секунд/, 'Прохождение')
     assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth))
     const actions = ['Сохранить', 'Сохранить и закрыть', '+ Новый раздел']
     for (const control of actions) {
@@ -1749,7 +1994,6 @@ async function checkMobile(browser) {
     }
 
     await field(card, 'Длительность (мин.)').fill('0,05')
-    await button(card, 'Отображение').tap()
     await card.getByRole('radio', { name: /После запуска/ }).tap()
     assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth))
     await button(card, 'Шкалы').tap()
@@ -1798,8 +2042,12 @@ try {
     browser = await firefox.launch()
     await checkCreate(browser)
     console.log('PASS Firefox: таблица, вкладки, проверка полей, POST и PUT')
+    await checkAttempts(browser)
+    console.log('PASS Firefox: попытки, интервал, клавиатура и черновик')
+    await checkLegacySettings(browser)
+    console.log('PASS Firefox: сохранение старых настроек и включение карты')
     await checkDisplay(browser)
-    console.log('PASS Firefox: отображение, результаты и политика времени')
+    console.log('PASS Firefox: отображение, навигация, результаты и время')
     await checkGradingScale(browser)
     console.log('PASS Firefox: шкала, пороги, фокус и повторное открытие')
     await checkDescription(browser)
