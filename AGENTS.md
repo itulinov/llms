@@ -598,14 +598,21 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 - `GET /admin/tests` читает `v_tests`, `GET /admin/tests/question-options`
   выбирает только активные вопросы. Оба принимают `q`, `limit`, `offset`
   и возвращают `items` и `total`. Поиск ограничен `testSearchDocument`
-  и `questionOptionSearchDocument` из `api/search.go`.
+  и `questionOptionSearchDocument` из `api/search.go`. Список тестов возвращает
+  `passing_mode`, `passing_percent` и `passing_points`. Поиск различает
+  «Без общего порога» и «Не задан», принимает точку и запятую в дробях.
 - `GET /admin/tests/{id}` читает карточку с разделами и размещениями по
   `sort_order` в одном снимке `REPEATABLE READ`. Не выдавай `test_versions.data`,
-  эталоны и правила проверки вопросов через конструктор.
+  эталоны и правила проверки вопросов через конструктор. В карточке и
+  `question-options` поле `default_max_answer_attempts` показывает лимит банка.
+  Для вопроса версии 1 он равен единице. При записи размещения передавай
+  в `max_answer_attempts` индивидуальный лимит или `null` для наследования.
 - `POST /admin/tests` возвращает 201, `PUT /admin/tests/{id}` — 200.
   Оба возвращают полную карточку. Для простого POST достаточно названия.
-  Начальные значения — `draft`, `assigned` и раздел «Основной». В PUT передавай
-  все редактируемые поля с ожидаемой `revision`, без вычисляемых сведений.
+  Начальные значения — `draft`, `assigned` и раздел «Основной». Автоматический
+  раздел получает версию теста, в версии 2 его `passing_mode` равен `none`.
+  В PUT передавай все редактируемые поля с ожидаемой `revision`, без вычисляемых
+  сведений. Понижение версии теста или сохранённого раздела с тем же UUID запрещено.
 
 Для теста и раздела `parseTestData` и `parseTestSectionData` принимают JSONB
 версий 1 и 2. В версии 1 достаточно `schema_version`. В версии 2 обязателен
@@ -651,10 +658,10 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 `creationID("tests", actor.ID, key)` задаёт UUID теста, для автоматического
 раздела используется `creationID("test_sections", id, "main")`. При повторе
 проверь под блокировкой `created_at = updated_at` и
-`revision = 1 + sections_count + questions_count`. Сравни нормализованные
-поля `testCreationFields` без сведений банка как JSONB. Совпадение возвращает
-201 без записи. При 409 `test_creation_conflict` используй возвращённый `id`
-для GET и сохрани правки для следующего PUT, если редакция исходная.
+`revision = 1 + sections_count + questions_count`. Сравни поля теста через
+`sameTestFields`, а разделы из `testCreationFields` без сведений банка как JSONB.
+При совпадении верни 201 без записи. При 409 `test_creation_conflict` используй
+возвращённый `id` для GET и сохрани правки для следующего PUT, если редакция исходная.
 При более поздней записи или 409 `test_revision_conflict` замени черновик
 только после явного согласия и успешного GET с `checkTestResponse`.
 

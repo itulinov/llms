@@ -32,7 +32,15 @@ const testSearchDocument = `jsonb_build_array(
 		WHEN 'archive' THEN 'Архивный'
 	END,
 	v.sections_count, v.questions_count, v.selected_questions_count,
+	CASE v.passing_mode
+		WHEN 'none' THEN 'Без общего порога'
+		WHEN 'percent' THEN 'В процентах'
+		WHEN 'points' THEN 'В баллах'
+	END,
+	CASE WHEN v.passing_mode IN ('percent','points') AND v.passing_percent IS NULL
+		AND v.passing_points IS NULL THEN 'Не задан' END,
 	trim_scale(v.passing_percent)::text, replace(trim_scale(v.passing_percent)::text, '.', ','),
+	trim_scale(v.passing_points)::text, replace(trim_scale(v.passing_points)::text, '.', ','),
 	v.published_version, v.published_at
 )`
 

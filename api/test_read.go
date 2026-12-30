@@ -24,12 +24,29 @@ func testPageSQL(matches, order string) string {
 
 var testListSQL = testPageSQL(`
 	SELECT v.id, v.code, v.name, v.status, v.sections_count, v.questions_count,
-		v.selected_questions_count, v.passing_percent, v.published_version, v.published_at
+		v.selected_questions_count, v.passing_percent, v.passing_points,
+		CASE WHEN v.passing_mode IN ('percent', 'points', 'none') THEN v.passing_mode END AS passing_mode,
+		v.published_version, v.published_at
 	FROM v_tests v
 	WHERE $1 = '' OR `+cardSearch(testSearchDocument, "$1"), "lower(name), id")
 
+// Из документа банка в конструктор попадает только целочисленный лимит.
+// У неизвестной версии или повреждённого значения не выдаём это поле.
+const defaultMaxAnswerAttemptsSQL = `CASE v.data->>'schema_version'
+	WHEN '1' THEN 1
+	WHEN '2' THEN CASE
+		WHEN jsonb_typeof(v.data->'settings') <> 'object' THEN NULL
+		WHEN v.data #> '{settings,max_attempts}' IS NULL THEN 1
+		WHEN jsonb_typeof(v.data #> '{settings,max_attempts}') = 'number'
+			AND v.data #>> '{settings,max_attempts}' ~ '^[1-9][0-9]*$'
+			AND pg_input_is_valid(v.data #>> '{settings,max_attempts}', 'integer')
+		THEN (v.data #>> '{settings,max_attempts}')::integer
+	END
+END`
+
 var testQuestionOptionsSQL = testPageSQL(`
-	SELECT v.id, v.code, v.title, v.type, v.status, v.revision, v.default_points
+	SELECT v.id, v.code, v.title, v.type, v.status, v.revision, v.default_points,
+		`+defaultMaxAnswerAttemptsSQL+` AS default_max_answer_attempts
 	FROM questions v
 	WHERE v.status = 'active' AND ($1 = '' OR `+cardSearch(questionOptionSearchDocument, "$1")+`)`, "lower(title), id")
 
@@ -186,11 +203,11 @@ func readTestSections(ctx context.Context, tx pgx.Tx, card *testCard) error {
 
 func readTestItems(ctx context.Context, tx pgx.Tx, card *testCard) error {
 	rows, err := tx.Query(ctx, `SELECT i.section_id::text, i.id::text, i.question_id::text,
-		i.sort_order, i.points::text, i.is_required, i.data,
-		q.code, q.title, q.type, q.status, q.revision, q.default_points::text,
-		COALESCE(i.points, q.default_points)::text,
+		i.sort_order, i.points::text, i.max_answer_attempts, i.is_required, i.data,
+		v.code, v.title, v.type, v.status, v.revision, v.default_points::text, `+defaultMaxAnswerAttemptsSQL+`,
+		COALESCE(i.points, v.default_points)::text,
 		CASE WHEN i.points IS NULL THEN 'question' ELSE 'test' END
-		FROM test_questions i JOIN questions q ON q.id = i.question_id
+		FROM test_questions i JOIN questions v ON v.id = i.question_id
 		WHERE i.test_id = $1 ORDER BY i.section_id, i.sort_order`, card.ID)
 	if err != nil {
 		return err
@@ -205,9 +222,9 @@ func readTestItems(ctx context.Context, tx pgx.Tx, card *testCard) error {
 		var raw json.RawMessage
 		item := testItem{TestQuestionInfo: &TestQuestionInfo{}}
 		err := rows.Scan(&sectionID, &item.ID, &item.QuestionID, &item.SortOrder,
-			&item.Points, &item.IsRequired, &raw, &item.QuestionCode, &item.QuestionTitle,
+			&item.Points, &item.MaxAnswerAttempts, &item.IsRequired, &raw, &item.QuestionCode, &item.QuestionTitle,
 			&item.QuestionType, &item.QuestionStatus, &item.QuestionRevision,
-			&item.DefaultPoints, &item.EffectivePoints, &item.PointsSource)
+			&item.DefaultPoints, &item.DefaultMaxAnswerAttempts, &item.EffectivePoints, &item.PointsSource)
 		if err != nil {
 			return err
 		}

@@ -31,7 +31,7 @@ type testStructureChanges struct {
 }
 
 // PostgreSQL возвращает фиксированное число знаков после запятой.
-// Точности numeric(12,4) достаточно и для баллов, и для процентов.
+// Сравниваем уже проверенные проценты и баллы с точностью самого широкого порога.
 func sameTestNumber(a, b *testNumber) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -39,26 +39,28 @@ func sameTestNumber(a, b *testNumber) bool {
 	if *a == *b {
 		return true
 	}
-	x, okX := scaledQuestionNumber([]byte(*a), 12, 4)
-	y, okY := scaledQuestionNumber([]byte(*b), 12, 4)
+	x, okX := testPassingPoints(*a)
+	y, okY := testPassingPoints(*b)
 	return okX && okY && x == y
 }
 
 // Сравниваем разобранные данные, чтобы минимальный документ и явно
 // переданные значения по умолчанию не приводили к перезаписи раздела.
 func sameTestSection(a, b testSection) bool {
-	if !sameTestNumber(a.PassingPercent, b.PassingPercent) {
+	if !sameTestNumber(a.PassingPercent, b.PassingPercent) || !sameTestNumber(a.PassingPoints, b.PassingPoints) {
 		return false
 	}
 	a.Items, b.Items = nil, nil
 	a.PassingPercent, b.PassingPercent = nil, nil
+	a.PassingPoints, b.PassingPoints = nil, nil
 	return reflect.DeepEqual(a, b)
 }
 
 // UUID размещения и вопроса уже совпали. Сведения банка в сравнении не участвуют.
 func sameTestPlacement(a, b testPlacement) bool {
 	return a.SectionID == b.SectionID && a.SortOrder == b.SortOrder && a.IsRequired == b.IsRequired &&
-		sameTestNumber(a.Points, b.Points) && maps.EqualFunc(a.Data, b.Data, samePlacementValue)
+		sameTestNumber(a.Points, b.Points) && reflect.DeepEqual(a.MaxAnswerAttempts, b.MaxAnswerAttempts) &&
+		maps.EqualFunc(a.Data, b.Data, samePlacementValue)
 }
 
 // PostgreSQL добавляет пробелы внутри JSONB, а HTTP-ответ их убирает.
@@ -93,6 +95,9 @@ func diffTestStructure(saved, next []testSection) (*testStructureChanges, error)
 		if !exists {
 			changes.newIDs = append(changes.newIDs, section.ID)
 			changes.insertSections = append(changes.insertSections, section)
+		} else if section.Data.SchemaVersion < old.Data.SchemaVersion {
+			return nil, invalidTestField(fmt.Sprintf("sections[%d].data.schema_version", i),
+				"Нельзя понизить версию сохранённого документа раздела")
 		} else if !sameTestSection(old, section) {
 			changes.updateSections = append(changes.updateSections, section)
 		}
@@ -179,15 +184,16 @@ func (c *testStructureChanges) apply(ctx context.Context, tx pgx.Tx, id string) 
 	batch.Queue(testOrderConstraints + "DEFERRED")
 	if len(c.insertSections) > 0 {
 		batch.Queue(`INSERT INTO test_sections (id, test_id, code, name, sort_order,
-			selection_mode, selection_count, order_mode, passing_percent, time_limit_seconds, data)
+			selection_mode, selection_count, order_mode, passing_percent, passing_points, time_limit_seconds, data)
 			SELECT s.id, $1, s.code, s.name, s.sort_order, s.selection_mode, s.selection_count,
-				s.order_mode, s.passing_percent, s.time_limit_seconds, s.data
+				s.order_mode, s.passing_percent, s.passing_points, s.time_limit_seconds, s.data
 			FROM jsonb_populate_recordset(NULL::test_sections, $2) s ORDER BY s.id`, id, c.insertSections)
 	}
 	if len(c.updateSections) > 0 {
 		batch.Queue(`UPDATE test_sections t SET code=s.code, name=s.name, sort_order=s.sort_order,
 			selection_mode=s.selection_mode, selection_count=s.selection_count, order_mode=s.order_mode,
-			passing_percent=s.passing_percent, time_limit_seconds=s.time_limit_seconds, data=s.data
+			passing_percent=s.passing_percent, passing_points=s.passing_points,
+			time_limit_seconds=s.time_limit_seconds, data=s.data
 			FROM jsonb_populate_recordset(NULL::test_sections, $2) s
 			WHERE t.test_id=$1 AND t.id=s.id`, id, c.updateSections)
 	}
@@ -200,15 +206,16 @@ func (c *testStructureChanges) apply(ctx context.Context, tx pgx.Tx, id string) 
 		// В дополнительных данных возможны эквивалентные записи чисел
 		// и объектов. Окончательное сравнение выполняем в numeric и jsonb.
 		batch.Queue(`UPDATE test_questions t SET section_id=i.section_id, sort_order=i.sort_order,
-			points=i.points, is_required=i.is_required, data=i.data
+			points=i.points, max_answer_attempts=i.max_answer_attempts, is_required=i.is_required, data=i.data
 			FROM jsonb_populate_recordset(NULL::test_questions, $2) i
 			WHERE t.test_id=$1 AND t.id=i.id AND
-				(t.section_id, t.sort_order, t.points, t.is_required, t.data) IS DISTINCT FROM
-				(i.section_id, i.sort_order, i.points, i.is_required, i.data)`, id, c.updateItems)
+				(t.section_id, t.sort_order, t.points, t.max_answer_attempts, t.is_required, t.data) IS DISTINCT FROM
+				(i.section_id, i.sort_order, i.points, i.max_answer_attempts, i.is_required, i.data)`, id, c.updateItems)
 	}
 	if len(c.insertItems) > 0 {
-		batch.Queue(`INSERT INTO test_questions (id, test_id, section_id, question_id, sort_order, points, is_required, data)
-			SELECT i.id, $1, i.section_id, i.question_id, i.sort_order, i.points, i.is_required, i.data
+		batch.Queue(`INSERT INTO test_questions (id, test_id, section_id, question_id, sort_order,
+			points, max_answer_attempts, is_required, data)
+			SELECT i.id, $1, i.section_id, i.question_id, i.sort_order, i.points, i.max_answer_attempts, i.is_required, i.data
 			FROM jsonb_populate_recordset(NULL::test_questions, $2) i ORDER BY i.id`, id, c.insertItems)
 	}
 	if len(c.deleteSections) > 0 {

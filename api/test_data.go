@@ -83,14 +83,15 @@ type testItem struct {
 
 // TestQuestionInfo заполняется только при чтении из банка вопросов.
 type TestQuestionInfo struct {
-	QuestionCode     *string        `json:"question_code"`
-	QuestionTitle    string         `json:"question_title"`
-	QuestionType     questionType   `json:"question_type"`
-	QuestionStatus   questionStatus `json:"question_status"`
-	QuestionRevision int64          `json:"question_revision"`
-	DefaultPoints    questionPoints `json:"default_points"`
-	EffectivePoints  questionPoints `json:"effective_points"`
-	PointsSource     string         `json:"points_source"`
+	QuestionCode             *string        `json:"question_code"`
+	QuestionTitle            string         `json:"question_title"`
+	QuestionType             questionType   `json:"question_type"`
+	QuestionStatus           questionStatus `json:"question_status"`
+	QuestionRevision         int64          `json:"question_revision"`
+	DefaultPoints            questionPoints `json:"default_points"`
+	DefaultMaxAnswerAttempts *int           `json:"default_max_answer_attempts,omitempty"`
+	EffectivePoints          questionPoints `json:"effective_points"`
+	PointsSource             string         `json:"points_source"`
 }
 
 // Десятичную запись проверяем до преобразования в numeric, без float64.
