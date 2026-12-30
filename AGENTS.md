@@ -26,7 +26,8 @@ Corporate LMS — разрабатываемая корпоративная си
 назначению. Миграция 014 добавляет журнал операций, связи повторных назначений
 и исторические сроки попыток. Административный API поддерживает выбор теста,
 индивидуальное, повторное и массовое назначение, изменение доступности до
-запуска, продление сроков, отмену, чтение списка, карточки и истории операций. Интерфейсы
+запуска, продление сроков, отмену, чтение списка, карточки и истории операций.
+API Portal поддерживает поиск открытых тестов и самостоятельное назначение. Интерфейсы
 назначений и результатов, прохождение в Portal и импорт WebSoft HCM
 ещё не реализованы.
 
@@ -79,6 +80,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_assignment_operation_test.go` | Проверки нормализации, разделения авторов, повторов, конкурентной записи и отката в `TestPostgresSessions/TestAssignments` |
 | `api/test_assignments.go`, `api/test_assignment_create.go` | Административные маршруты назначения, выбор теста, проверка истории и запись индивидуального или повторного назначения |
 | `api/test_assignment_create_test.go` | Проверки доступа и веб-запросов, конкуренции, старых назначений и сохранности результатов в `TestPostgresSessions/TestAssignments/Create` |
+| `api/test_assignment_self.go`, `api/test_assignment_self_test.go` | Поиск и самостоятельное назначение в Portal, проверки сессии, публикаций и конкуренции с Admin в `TestPostgresSessions/TestAssignments/Self` |
 | `api/test_assignment_recipients.go`, `api/test_assignment_recipients_test.go` | Внутренняя выборка по пяти кадровым критериям, решения по кандидатам и проверки `TestPostgresSessions/TestAssignments/Recipients` |
 | `api/test_assignment_bulk.go` | Расчёт состава и редакции, блокировки кандидатов и пакетная запись назначений |
 | `api/test_assignment_bulk_test.go`, `api/test_assignment_bulk_integration_test.go` | Проверки страниц, счётчиков, конфликтов, повтора и отката в `TestPostgresSessions/TestAssignments/Bulk` |
@@ -563,6 +565,14 @@ touch-команда доступна после выбора. Hover/active/focu
 `assignment_id` и принятую `revision`. После блокировки теста `FOR SHARE`
 блокируй сотрудника `FOR NO KEY UPDATE` и историю пары `FOR SHARE`.
 Проверяй последнюю публикацию отдельным запросом после получения блокировок.
+
+Для [самостоятельного назначения](README.md#самостоятельное-назначение-в-portal)
+защищай оба маршрута через `portal.RequireAuth`. В `pgAssignmentStore.create`
+передавай UUID теста из пути и `assignmentSelfInput`. Получателя определяет
+`op.collaboratorID` из сессии. После блокировки истории проверяй последнюю
+публикацию и все выдачи этой версии, включая закрытые до миграции 014.
+Перед первой записью повторно проверяй сессию по `sessionHashKey` и удерживай
+блокировки `portal_credentials` и `portal_sessions` до фиксации.
 
 Для массового выбора используй `assignmentPreviewInput.eachRecipient` в транзакции
 с единым снимком для чтения или под кадровой блокировкой при записи. Метод

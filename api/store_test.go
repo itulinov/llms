@@ -246,6 +246,9 @@ func TestPostgresSessions(t *testing.T) {
 		t.Run("Create", func(t *testing.T) {
 			testPostgresAssignmentCreate(t, ctx, newTestDatabase(t, ctx, raw))
 		})
+		t.Run("Self", func(t *testing.T) {
+			testPostgresAssignmentSelf(t, ctx, newTestDatabase(t, ctx, raw))
+		})
 		t.Run("Bulk", func(t *testing.T) {
 			testPostgresAssignmentBulk(t, ctx, newTestDatabase(t, ctx, raw))
 		})

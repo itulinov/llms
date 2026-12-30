@@ -52,7 +52,9 @@ func main() {
 	registerTests(mux, auth, tests)
 	registerTestPublish(mux, auth, tests)
 	registerTestVersions(mux, auth, tests)
-	registerTestAssignments(mux, auth, pgAssignmentStore{pool})
+	assignments := pgAssignmentStore{pool}
+	registerTestAssignments(mux, auth, assignments)
+	registerSelfAssignments(mux, portal, assignments)
 	previews := newPreviewSessions(time.Now)
 	registerTestPreview(mux, auth, tests, previews)
 
