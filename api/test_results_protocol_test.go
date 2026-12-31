@@ -139,6 +139,12 @@ func testProtocolAnswers(t *testing.T, c resultReader, db portalPlayDB, version 
 			t.Fatalf("потеряна оценка вопроса %d: %s", i+1, builderJSON(t, row))
 		}
 		checkBuilderJSON(t, row.Answer, answers[i])
+		event := c.events(t, eventPath(p.id, start.AttemptID, row.ItemID), 1, 1)[0]
+		if event.EventType != "submitted" || event.SequenceNumber != 1 ||
+			(used == 0) != (event.AttemptNumber == nil) || used > 0 && *event.AttemptNumber != used {
+			t.Fatalf("искажена нумерация отправки вопроса %d", row.Position)
+		}
+		checkLastEvent(t, event, row)
 	}
 	checkProtocolSolutions(t, rows, version)
 	second := "?section_id=" + strings.ToUpper(s.Sections[1].ID)
@@ -306,6 +312,8 @@ func testProtocolCorrupt(t *testing.T, c resultReader, db portalPlayDB) {
 			before := p.history(t)
 			w := c.request(c.ctx, "GET", testResultsPath+"/"+protocolPath(p.id, bad.AttemptID), nil)
 			checkPlayError(t, w, 500, errResultData)
+			path := eventPath(p.id, bad.AttemptID, bad.State.Question.ItemID)
+			checkPlayError(t, c.request(c.ctx, "GET", testResultsPath+"/"+path, nil), 500, errResultData)
 			c.questions(t, p.id, good.AttemptID, "", 1, 1)
 			c.attempts(t, p.id, "", 2, 2)
 			if p.history(t) != before {

@@ -164,10 +164,12 @@ func (s pgAssignmentStore) resultQuestionPage(ctx context.Context, path resultPa
 	return page, err
 }
 
-func (p *resultProtocol) question(row *attemptQuestionRecord, cleared bool) (resultQuestion, error) {
+// Для протокола и истории одинаково проверяем фактическую выдачу,
+// время и последний принятый ответ. Решение нужно только в протоколе.
+func (p *resultProtocol) restoreQuestion(row *attemptQuestionRecord) (*variantItem, gradedAnswer, error) {
 	slot, ok := p.items[row.attemptPlacement]
 	if !ok {
-		return resultQuestion{}, errResultData
+		return nil, gradedAnswer{}, errResultData
 	}
 	item := slot.item
 	var grade gradedAnswer
@@ -176,14 +178,22 @@ func (p *resultProtocol) question(row *attemptQuestionRecord, cleared bool) (res
 	} else {
 		if row.position != slot.position || row.sectionPosition != slot.sectionPosition ||
 			!item.restoreIssuedQuestion(row, p.legacy) || !slot.validTime(row, *p.lastActivity) {
-			return resultQuestion{}, errResultData
+			return nil, gradedAnswer{}, errResultData
 		}
 		grade, ok = row.restoreAnswer(item)
 	}
 	if !ok {
-		return resultQuestion{}, errResultData
+		return nil, gradedAnswer{}, errResultData
 	}
 	grade.correct = row.correct
+	return item, grade, nil
+}
+
+func (p *resultProtocol) question(row *attemptQuestionRecord, cleared bool) (resultQuestion, error) {
+	item, grade, err := p.restoreQuestion(row)
+	if err != nil {
+		return resultQuestion{}, err
+	}
 	review := reviewForPlayer(item, grade, testResults{ShowCorrectAnswers: true, ShowFeedback: true})
 	out := resultQuestion{
 		playerQuestion: review.playerQuestion, playerSolution: *review.playerSolution, Feedback: review.Feedback,
@@ -223,22 +233,25 @@ func (slot protocolItem) validTime(row *attemptQuestionRecord, lastActivity time
 	return ok
 }
 
-// На схеме 012 порядок мог отсутствовать. Для проверки UUID известного
-// ответа берём набор из публикации, но не выдаём его как фактический порядок.
 func (item *variantItem) restoreLegacyQuestion(row *attemptQuestionRecord) (gradedAnswer, bool) {
 	order := row.orderDocument(true)
 	if order == nil || !item.matchesQuestion(row) || row.maxAttempts != 0 && row.maxAttempts != item.maxAttempts() {
 		return gradedAnswer{}, false
 	}
-	if len(order.fields) == 0 {
-		check := *item
-		check.copyAnswers()
-		item = &check
-	} else if !item.restoreOrder(order) {
+	if len(order.fields) != 0 && !item.restoreOrder(order) {
 		return gradedAnswer{}, false
 	}
 	if row.answer == nil {
 		return gradedAnswer{}, true
 	}
-	return readStoredAnswer(item, row.answer)
+	return item.readLegacyAnswer(row.answer)
+}
+
+// На схеме 012 порядок мог отсутствовать. Проверяем UUID по копии
+// набора из публикации, не выдавая его как фактический порядок.
+func (item variantItem) readLegacyAnswer(raw json.RawMessage) (gradedAnswer, bool) {
+	if item.options == nil && item.left == nil {
+		item.copyAnswers()
+	}
+	return readStoredAnswer(&item, raw)
 }

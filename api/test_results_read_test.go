@@ -23,10 +23,12 @@ func resultHandler(pool *pgxpool.Pool, store authStore) http.Handler {
 
 func TestResultReadRoutes(t *testing.T) {
 	const attempts = "/" + answerID1 + "/attempts"
+	const questions = attempts + "/" + answerID2 + "/questions"
+	const events = questions + "/" + answerID3 + "/events"
 	for _, path := range []string{
 		testResultsPath, testResultsPath + "/" + answerID1,
 		testResultsPath + attempts, testResultsPath + attempts + "/" + answerID2,
-		testResultsPath + attempts + "/" + answerID2 + "/questions",
+		testResultsPath + questions, testResultsPath + events,
 	} {
 		for _, tc := range []struct {
 			cookie, role string
@@ -55,8 +57,9 @@ func TestResultReadRoutes(t *testing.T) {
 		{attempts + "?section_id=" + answerID2, "section_id"},
 		{attempts + "/bad", "attempt_id"}, {attempts + "/" + answerID2 + "?offset=0", "offset"},
 		{attempts + "/bad/questions", "attempt_id"},
-		{attempts + "/" + answerID2 + "/questions?section_id=bad", "section_id"},
-		{attempts + "/" + answerID2 + "/questions?offset=-1", "pagination"},
+		{questions + "?section_id=bad", "section_id"}, {questions + "?offset=-1", "pagination"},
+		{questions + "/bad/events", "item_id"}, {events + "?section_id=" + answerID3, "section_id"},
+		{events + "?limit=0", "pagination"}, {events + "?offset=2&offset=1", "offset"},
 	} {
 		w := questionRequest(handler, "GET", testResultsPath+tc.suffix, "")
 		checkQuestionHTTPError(t, w, 400, "test_assignment_validation_failed", tc.field)

@@ -147,7 +147,8 @@ func testPostgresResultAttempts(t *testing.T, ctx context.Context, pool *pgxpool
 	})
 }
 
-func testPostgresResultLegacy(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func prepareLegacyResults(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
 	sql := prepareAttemptUpgrade(t, ctx, pool)
 	if applied, err := migrateAttempts(ctx, pool, string(sql)); err != nil || !applied {
 		t.Fatalf("переход на 013 с активной попыткой: %v", err)
@@ -161,6 +162,10 @@ func testPostgresResultLegacy(t *testing.T, ctx context.Context, pool *pgxpool.P
 			t.Fatal(err)
 		}
 	}
+}
+
+func testPostgresResultLegacy(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	prepareLegacyResults(t, ctx, pool)
 	c, _ := resultClients(t, ctx, pool)
 	for _, tc := range []struct {
 		key   string
