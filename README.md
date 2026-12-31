@@ -13,8 +13,9 @@ PostgreSQL и Docker.
 в Admin можно [назначить опубликованный тест](#управление-назначениями-в-admin)
 сотруднику или группе, проверить состав получателей, изменить сроки,
 отменить выдачу и назначить тест повторно. В Portal сотрудник может
-[назначить себе открытый тест](#самостоятельное-назначение-в-portal).
-Прохождение в Portal и страницы результатов пока недоступны.
+[назначить себе открытый тест](#самостоятельное-назначение-в-portal),
+[пройти назначенный тест](#прохождение-теста-в-portal), продолжить его после
+перерыва, использовать повторные попытки и увидеть разрешённую сводку.
 
 ## Запуск на сервере
 
@@ -31,8 +32,7 @@ PostgreSQL и Docker.
 3. Создайте файл `.env` с паролем PostgreSQL:
 
    ```bash
-   umask 077
-   printf 'DB_PASSWORD=%s\n' "$(openssl rand -hex 32)" > .env
+   (umask 077 && printf 'DB_PASSWORD=%s\n' "$(openssl rand -hex 32)" > .env)
    ```
 
    Для генерации пароля нужен OpenSSL. Выполняйте этот шаг только при первом
@@ -52,10 +52,11 @@ PostgreSQL и Docker.
 
    ```bash
    docker compose ps
-   curl http://localhost:8083/health
+   curl -fsS --retry 10 --retry-connrefused http://localhost:8083/health
+   curl -fsS --retry 10 --retry-connrefused http://localhost:8081/api/health
    ```
 
-   Ожидаемый ответ: `{"database":"connected","status":"ok"}`.
+   Оба запроса должны вернуть `{"database":"connected","status":"ok"}`.
    Портал доступен по `http://<IP_сервера>:8081`, админка —
    по `http://<IP_сервера>:8082`. Разрешите доступ к нужным портам в сетевых
    правилах сервера. API опубликован на порту `8083`.
@@ -154,7 +155,8 @@ POST, для me — GET. Вход и выход независимы даже н
 Сеть и HTTP 503 показываются как временная недоступность, а не завершение сессии.
 
 ```bash
-docker compose up -d --build api admin portal
+docker compose up -d --build --wait api admin portal
+curl -fsS --retry 10 --retry-connrefused http://localhost:8081/api/health
 # Если первый администратор ещё не создан:
 docker compose exec api /app/server create-admin --login admin
 ```
@@ -162,6 +164,21 @@ docker compose exec api /app/server create-admin --login admin
 Для Vite: добавьте `http://localhost:5173` (или фактический адрес браузера)
 в AUTH_ALLOWED_ORIGINS, пересоздайте API, затем запустите `npm run dev` из admin.
 Vite проксирует /api/ в localhost:8083; Portal локально обслуживается через Compose.
+
+Portal работает без отдельной сборки. Nginx читает `portal/` и по правилам
+`nginx/portal.conf` направляет `/api/portal/…` в `http://api:8080/portal/…`.
+Для проверки проигрывателя на новой установке создайте в Admin действующего
+сотрудника с логином и паролем Portal, опубликуйте активный тест и
+[назначьте его сотруднику](#индивидуальное-и-повторное-назначение). Откройте
+`http://localhost:8081`, войдите под этим логином и проверьте
+[«Мои тесты»](#от-назначения-до-результата). Проверка `/api/health` подтверждает
+связь Nginx с API и БД. Для прохождения нужны также миграции 001–014.
+
+При обновлении с этапа 17 проверьте журнал миграций и резервную копию БД.
+Сохраните том `pgdata`, обновите API и статику Portal вместе. На отдельном
+стенде проверьте продолжение уже начатой попытки и её завершение, а в логах
+API — работу обработчика сроков. Для отката сохраните прежние версии API
+и Portal и учтите команды, принятые после обновления.
 
 Локальные проверки:
 
@@ -469,6 +486,13 @@ team doctor
 Каждая выдача связывает одну публикацию с одним сотрудником. Массовая
 операция объединяет несколько выдач. Команды прохождения и операции
 управления назначением хранятся раздельно.
+
+На этапе 18 [проигрыватель Portal](#прохождение-теста-в-portal) использует
+тот же движок постоянных прохождений и схему 014. Сотруднику доступна краткая
+сводка в проигрывателе. Отдельные страницы результатов, история попыток,
+результаты разделов, протоколы, разбор решений и аннулирование относятся
+к этапу 19. Отчёты по сотрудникам, подразделениям, тестам и вопросам,
+диаграммы и экспорт относятся к этапу 20.
 
 ### Связи и документы
 
@@ -3431,7 +3455,8 @@ HTTP 201 вернёт новый `assignment_id`. Ссылка `previous_assignm
 Вызов `pgAttemptStore.transact(ctx, owner, cmd)` принимает UUID сотрудника
 `owner` из доверенного контекста и `assignmentCommand`. Для отсутствующего
 и чужого назначения ответ одинаковый — `test_assignment_not_found`.
-Операции доступны внутри Go. Маршруты Admin и предпросмотра их не вызывают.
+[Команды Portal](#команды-проигрывателя) используют это хранилище с повторной
+проверкой сессии. Предпросмотр Admin работает отдельно в памяти API.
 
 | Действие | Поля и поведение |
 | --- | --- |
@@ -3468,7 +3493,8 @@ HTTP 201 вернёт новый `assignment_id`. Ссылка `previous_assignm
   В версии 2 `result` относится к последнему запуску, `creditedResult` — к
   засчитанному. Разбор возможен только после окончательного завершения
   и только для зачтённой попытки. В версии 1 он входит в `result`.
-  Полный снимок публикации и служебные документы сотруднику не выдавайте.
+  При вызове из Portal хранилище пропускает загрузку разбора. Наружу
+  передаётся только [публичная сводка](#что-видно-после-завершения).
 
 #### Транзакции и повтор команды
 
@@ -3722,12 +3748,467 @@ WHERE r.id = $1;
 }
 ```
 
+### Прохождение теста в Portal
+
+#### От назначения до результата
+
+1. Войдите в Portal как сотрудник. В разделе «Мои тесты» найдите назначение
+   по названию и версии. Здесь видны индивидуальные, массовые и повторные
+   назначения из Admin. Можно также [назначить себе открытый тест](#самостоятельное-назначение-в-portal).
+2. Выберите «Открыть инструкцию». Проверьте срок, количество попыток,
+   условия успешности и правило зачёта. Просмотр списка и инструкции
+   не расходует попытки и время. Для запуска нажмите «Начать тест».
+3. В полноэкранном проигрывателе ответьте на вопрос. Если есть кнопка
+   «Ответить», нажмите её до перехода. Иначе ответ сохранится при переходе
+   или завершении. В задании на ранжирование отметьте «Подтверждаю порядок».
+   Если у вопроса есть подсказка, её можно раскрыть. Карту и доступные
+   переходы определяют правила текущего раздела.
+4. Чтобы прерваться, выберите «Выйти из теста» или нажмите Esc и подтвердите
+   выход. Таймеры продолжат отсчёт. После повторного входа откройте инструкцию
+   и нажмите «Продолжить тест». Например, если сервер принял ответ на первый
+   вопрос и открыл второй, после перезагрузки вы вернётесь ко второму вопросу.
+   При разрешённом возврате на первом будет сохранённый ответ. Если время
+   раздела уже истекло, сервер откроет следующий раздел либо покажет итог.
+5. Подтвердите «Завершить раздел», чтобы перейти к следующему без возможности
+   возврата. В последнем разделе подтвердите «Завершить попытку» или
+   «Завершить тест». Проигрыватель покажет сообщение и разрешённые показатели.
+6. Между попытками в инструкции выберите «Открыть итоги попытки». Когда
+   закончится ожидание, нажмите «Повторить попытку» для нового запуска
+   в том же назначении. Таймеры запустятся заново, поля ответов будут пустыми.
+   При правиле `last` можно ухудшить результат. При `best` останется
+   [лучшая попытка](#выбор-засчитываемой-попытки).
+   Чтобы отказаться от оставшихся попыток, подтвердите «Завершить назначение».
+   Когда дальнейшие попытки невозможны, сервер завершает назначение сам.
+
+Сервер хранит принятые ответы, вариант и порядок элементов в PostgreSQL.
+Ввод до отправки и запрос без подтверждения хранятся только в памяти страницы.
+При временном сбое или сверке времени Portal сохраняет ввод на том же доступном
+для редактирования вопросе той же попытки. При выходе и перезагрузке страницы
+неотправленные изменения теряются. Если подтверждение не пришло, воспользуйтесь
+[повтором запроса](#потеря-подтверждения-и-конфликты). При смене сотрудника
+Portal очищает состояние и игнорирует запоздалые ответы. Очереди фоновой
+отправки и записи ответов в `localStorage` нет.
+
+#### Личный список и инструкция
+
+Ниже пути указаны для Go API. Из браузера используйте тот же origin и префикс
+`/api`. Нужна [сессия Portal](#вход-в-admin-и-portal) с cookie `lms_portal_session`.
+Сессия Admin прав на прохождение не даёт. Сервер определяет сотрудника
+из сессии и проверяет принадлежность назначения. Ответы имеют
+`Cache-Control: no-store`. После ожидания блокировок сервер заново проверяет
+сессию перед выполнением команды, в том числе при восстановлении и повторе.
+
+`GET /portal/test-assignments?limit=10&offset=0` возвращает страницу личных
+назначений в порядке `assigned_at DESC, id DESC`. Допустимы `limit` от 1 до 100
+и `offset` от нуля. Строки и `total` относятся к одному снимку. Время
+`server_time` общее для строк страницы. В примере сотруднику назначена
+[первая публикация теста «Меры длины»](#публикация-теста-версии-2).
+
+```json test-player list
+{
+  "items": [
+    {
+      "id": "18000000-0000-4000-8000-000000000001", "test_name": "Меры длины", "version": 1,
+      "assigned_at": "2026-12-30T09:30:00Z", "server_time": "2026-12-30T09:59:50Z",
+      "status": "assigned", "availability": "available", "available_from": null, "due_at": null,
+      "effective_due_at": null, "attempts_started": 0, "attempts_limit": 3,
+      "attempts_remaining": 3, "next_attempt_at": null, "can_start": true, "can_continue": false,
+      "can_start_next_attempt": false, "can_finalize": false
+    }
+  ],
+  "total": 1
+}
+```
+
+`status` хранится в БД, `availability` рассчитывается на момент чтения.
+Для `assigned` возможны `waiting_start`, `available` и `window_closed`.
+Для `in_progress` различайте активную попытку (`in_progress`), ожидание
+(`waiting_next_attempt`), доступный повтор (`next_attempt_available`)
+и закрытое окно (`window_closed`). У `expired` окно тоже закрыто.
+Для `completed`, `expired` и `cancelled` список показывает только общие сведения.
+
+`GET /portal/test-assignments/{id}` принимает UUID назначения из строки списка
+или `assignment_id` из подтверждения самостоятельной выдачи. К полям строки
+добавляется `revision`, а для `assigned` и `in_progress` ещё и `instruction`
+из закреплённой версии. Число вопросов учитывает выборку, время попытки —
+индивидуальный лимит. Действия выбирайте по свежим флагам `can_*`.
+Оба GET оставляют редакцию и прогресс без изменений.
+
+```json test-player instruction
+{
+  "id": "18000000-0000-4000-8000-000000000001", "test_name": "Меры длины", "version": 1,
+  "assigned_at": "2026-12-30T09:30:00Z", "server_time": "2026-12-30T09:59:55Z",
+  "status": "assigned", "availability": "available", "available_from": null, "due_at": null,
+  "effective_due_at": null, "attempts_started": 0, "attempts_limit": 3, "attempts_remaining": 3,
+  "next_attempt_at": null, "can_start": true, "can_continue": false,
+  "can_start_next_attempt": false, "can_finalize": false, "revision": 1,
+  "instruction": {
+    "description": "", "instructions": "", "sections_count": 1, "questions_count": 1,
+    "time_limit_seconds": 120, "completion_period_days": 1, "deadline_policy": "hard",
+    "passing_mode": "points", "passing_percent": null, "passing_points": 1.2500,
+    "require_all_sections": false,
+    "attempts": {
+      "limit": 3, "allow_after_pass": true, "interval_seconds": 60, "result_policy": "best",
+      "reselect_questions": false
+    }
+  }
+}
+```
+
+#### Команды проигрывателя
+
+Отправляйте один объект JSON в `POST /portal/test-assignments/{id}/play` с
+разрешённым `Origin` и `Content-Type: application/json`. Лимит тела для этого
+пути с полным UUID составляет 1 МиБ. Общий предел для маршрутов без специального
+лимита — 8192 байта. Неизвестные и повторяющиеся поля отклоняются. UUID
+назначения указывайте только в пути. Сервер определяет сотрудника, версию,
+лимиты и время, проверяет ответ и вычисляет баллы. Команды предпросмотра
+`close` и `advance_wait` здесь недоступны.
+
+Для восстановления достаточно `{"action":"state"}`. Остальные команды требуют
+`action`, новый UUID `request_id` и положительную `expected_revision` из последней
+`revision` инструкции или ответа. В трёх командах с ответом обязательны также
+`attempt_id` активной попытки, `item_id` из `state.question` и поле `answer`.
+
+| `action` | Когда использовать | Дополнительные поля |
+| --- | --- | --- |
+| `start` | Первый запуск при `can_start` | — |
+| `state` | Продолжить при `can_continue`, сверить сроки или получить итог без нового запуска | Только `action` |
+| `attempt` | Отдельно отправить ответ при `max_attempts > 1`, оставаясь на вопросе | Поля ответа, `answer` непустой |
+| `move` | Перейти внутри раздела либо закончить раздел | Поля ответа и ровно одна цель — `position` с единицы либо `next_section: true` |
+| `finish` | Завершить попытку из последнего раздела | Поля ответа |
+| `next_attempt` | Начать следующую попытку при `can_start_next_attempt` в инструкции или `assignment.can_start_next` в сводке | — |
+| `finalize` | Завершить назначение между попытками при `can_finalize`, включая ожидание | — |
+
+Для `answer` используйте [примеры всех шести форматов](#выборка-навигация-и-ответы).
+UUID берите из текущего вопроса без повторов.
+
+| Тип | Содержимое объекта `answer` |
+| --- | --- |
+| `multiple_choice` | Один `option_id` |
+| `multiple_response` | Непустой массив `option_ids` с учётом `max_choices` |
+| `gap_fill` | Строка `text` с непробельным символом. Пробелы и переносы сохраняются |
+| `numerical_fill_in_blank` | Число `value` от −999999999,999999 до 999999999,999999 с точностью до шести знаков. В JSON используйте точку |
+| `match_item` | Массив `pairs` с `left_id` и `right_id` для всех пар |
+| `order` | Все элементы в массиве `ordered_ids`. Подтвердите порядок, даже если оставили исходный |
+
+Если в `state.question` нет `max_attempts`, доступна одна отправка.
+Тогда `move` и `finish` записывают ответ, а при разрешённом пропуске
+`answer: null` очищает его. При нескольких отправках каждая принятая команда
+`attempt` расходует одну из них. Следите за `state.attempts_used`,
+`state.attempts_remaining`, `state.answer_locked` и `state.time_expired`.
+При нескольких отправках или заблокированном вопросе передавайте в `move`
+и `finish` только `answer: null`. Принятый ответ при этом сохраняется.
+Для текста действует также [общий лимит попытки](#внутренний-контракт-go).
+
+При HTTP 200 сервер возвращает `assignment_id`, текущие `revision`, `status`
+и `server_time`. После запуска `assignment` описывает серию попыток. Во время
+прохождения `attempt_id` и `state` задают текущую попытку, вопрос, принятый
+ответ, подсказку при наличии, правила отображения и навигации. Сервер
+проверяет каждый переход. В режиме `sequential` карта показывает позиции,
+в `free` можно выбирать доступные позиции текущего раздела. Возврат требует
+`allow_back`, пропуск — `allow_skip`. Если время вопроса истекло, можно
+перейти дальше без ответа. У `assigned`, `expired` и `cancelled` данных
+вопроса и итогов нет.
+
+После фиксации записи ответ содержит `request_id`, `accepted_revision`,
+`replayed` и, если команда связана с попыткой, `accepted_attempt_id`.
+При `state` подтверждения нет. Сверка может обработать истёкшие сроки
+и открыть первый вопрос нового раздела, поэтому для неё требуется POST.
+
+#### Таймеры и повторная попытка
+
+Portal отсчитывает время по `server_time` и `performance.now()`. Сервер
+передаёт применимые сроки `test_deadline`, `section_deadline` и
+`question_deadline` в формате RFC 3339. У вопроса время идёт с первой выдачи
+даже после перехода на другую позицию. При `show_timer: false` сроки действуют.
+На ближайшей границе, при возврате на вкладку или восстановлении сети Portal
+сверяет `state`. Неподтверждённый ввод при истечении времени не отправляется.
+
+При совпадении сроков тест имеет приоритет над разделом, раздел — над вопросом.
+В момент истечения времени вопрос блокируется с последним принятым ответом.
+Продление из Admin учитывается по новым срокам сервера, отмена закрывает
+прохождение. Политики `hard`, `soft` и `require_full_time` и расчёт
+`effective_due_at` описаны в [правилах сроков](#сроки-и-восстановление).
+
+В примере ниже отправляйте только объект `request` каждой пары. Подставляйте
+свои UUID и редакции. На первой попытке отвечаем «м». Через 60 секунд
+`state` показывает возможность повтора без смены редакции. Окно открывается
+в `next_attempt_at` и закрывается строго в `start_before`, если граница задана.
+Второй запуск выдаёт новый `attempt_id`. Ответ «см» даёт ноль, по правилу
+`best` засчитывается первая попытка. Через `finalize` отказываемся от третьей.
+
+```json test-player sequence
+[
+  {
+    "request": {
+      "action": "start", "request_id": "18200000-0000-4000-8000-000000000001",
+      "expected_revision": 1
+    },
+    "response": {
+      "assignment_id": "18000000-0000-4000-8000-000000000001",
+      "request_id": "18200000-0000-4000-8000-000000000001", "accepted_revision": 2,
+      "replayed": false, "accepted_attempt_id": "18100000-0000-4000-8000-000000000001",
+      "attempt_id": "18100000-0000-4000-8000-000000000001", "revision": 2,
+      "status": "in_progress", "server_time": "2026-12-30T10:00:00Z",
+      "test_deadline": "2026-12-30T10:02:00Z", "question_deadline": "2026-12-30T10:00:30Z",
+      "assignment": {
+        "attempt_number": 1, "attempt_limit": 3, "attempts_remaining": 2,
+        "can_start_next": false, "is_final": false
+      },
+      "state": {
+        "name": "Меры длины",
+        "display": {
+          "show_section_name": true, "show_question_number": true, "show_progress": true,
+          "show_timer": true
+        },
+        "navigation": {"mode": "free", "allow_back": true, "allow_skip": false, "show_question_map": true},
+        "section_number": 1, "sections_count": 1, "section_name": "Основной",
+        "section_instructions": "", "position": 1, "section_answered": [false],
+        "section_expired": [false], "question_number": 1, "questions_count": 1,
+        "answered_count": 0,
+        "question": {
+          "item_id": "20000000-0000-4000-8000-000000000015", "type": "gap_fill",
+          "content": "Назовите единицу длины с корнем «метр» или укажите обозначение метра.",
+          "hint": "Вспомните приставки СИ.\nНапример, кило-."
+        },
+        "answer": null, "answer_locked": false, "time_expired": false
+      }
+    }
+  },
+  {
+    "request": {
+      "action": "finish", "request_id": "18200000-0000-4000-8000-000000000002",
+      "expected_revision": 2, "attempt_id": "18100000-0000-4000-8000-000000000001",
+      "item_id": "20000000-0000-4000-8000-000000000015", "answer": {"text": "м"}
+    },
+    "response": {
+      "assignment_id": "18000000-0000-4000-8000-000000000001",
+      "request_id": "18200000-0000-4000-8000-000000000002", "accepted_revision": 3,
+      "replayed": false, "accepted_attempt_id": "18100000-0000-4000-8000-000000000001",
+      "revision": 3, "status": "in_progress", "server_time": "2026-12-30T10:00:05Z",
+      "assignment": {
+        "attempt_number": 1, "attempt_limit": 3, "attempts_remaining": 2,
+        "can_start_next": false, "next_attempt_at": "2026-12-30T10:01:05Z", "is_final": false
+      },
+      "result": {
+        "completion_message": "Спасибо!", "score": 1.2500, "max_score": 1.2500,
+        "score_percent": 100.00, "is_passed": true
+      },
+      "credited_result": {
+        "attempt_number": 1, "score": 1.2500, "max_score": 1.2500, "score_percent": 100.00,
+        "is_passed": true
+      }
+    }
+  },
+  {
+    "request": {"action": "state"},
+    "response": {
+      "assignment_id": "18000000-0000-4000-8000-000000000001", "revision": 3,
+      "status": "in_progress", "server_time": "2026-12-30T10:01:05Z",
+      "assignment": {
+        "attempt_number": 1, "attempt_limit": 3, "attempts_remaining": 2, "can_start_next": true,
+        "start_before": "2026-12-31T10:00:00Z", "is_final": false
+      },
+      "result": {
+        "completion_message": "Спасибо!", "score": 1.2500, "max_score": 1.2500,
+        "score_percent": 100.00, "is_passed": true
+      },
+      "credited_result": {
+        "attempt_number": 1, "score": 1.2500, "max_score": 1.2500, "score_percent": 100.00,
+        "is_passed": true
+      }
+    }
+  },
+  {
+    "request": {
+      "action": "next_attempt", "request_id": "18200000-0000-4000-8000-000000000003",
+      "expected_revision": 3
+    },
+    "response": {
+      "assignment_id": "18000000-0000-4000-8000-000000000001",
+      "request_id": "18200000-0000-4000-8000-000000000003", "accepted_revision": 4,
+      "replayed": false, "accepted_attempt_id": "18100000-0000-4000-8000-000000000002",
+      "attempt_id": "18100000-0000-4000-8000-000000000002", "revision": 4,
+      "status": "in_progress", "server_time": "2026-12-30T10:01:05Z",
+      "test_deadline": "2026-12-30T10:03:05Z", "question_deadline": "2026-12-30T10:01:35Z",
+      "assignment": {
+        "attempt_number": 2, "attempt_limit": 3, "attempts_remaining": 1,
+        "can_start_next": false, "is_final": false
+      },
+      "state": {
+        "name": "Меры длины",
+        "display": {
+          "show_section_name": true, "show_question_number": true, "show_progress": true,
+          "show_timer": true
+        },
+        "navigation": {"mode": "free", "allow_back": true, "allow_skip": false, "show_question_map": true},
+        "section_number": 1, "sections_count": 1, "section_name": "Основной",
+        "section_instructions": "", "position": 1, "section_answered": [false],
+        "section_expired": [false], "question_number": 1, "questions_count": 1,
+        "answered_count": 0,
+        "question": {
+          "item_id": "20000000-0000-4000-8000-000000000015", "type": "gap_fill",
+          "content": "Назовите единицу длины с корнем «метр» или укажите обозначение метра.",
+          "hint": "Вспомните приставки СИ.\nНапример, кило-."
+        },
+        "answer": null, "answer_locked": false, "time_expired": false
+      }
+    }
+  },
+  {
+    "request": {
+      "action": "finish", "request_id": "18200000-0000-4000-8000-000000000004",
+      "expected_revision": 4, "attempt_id": "18100000-0000-4000-8000-000000000002",
+      "item_id": "20000000-0000-4000-8000-000000000015", "answer": {"text": "см"}
+    },
+    "response": {
+      "assignment_id": "18000000-0000-4000-8000-000000000001",
+      "request_id": "18200000-0000-4000-8000-000000000004", "accepted_revision": 5,
+      "replayed": false, "accepted_attempt_id": "18100000-0000-4000-8000-000000000002",
+      "revision": 5, "status": "in_progress", "server_time": "2026-12-30T10:01:10Z",
+      "assignment": {
+        "attempt_number": 2, "attempt_limit": 3, "attempts_remaining": 1,
+        "can_start_next": false, "next_attempt_at": "2026-12-30T10:02:10Z", "is_final": false
+      },
+      "result": {
+        "completion_message": "Спасибо!", "score": 0.0000, "max_score": 1.2500, "score_percent": 0.00,
+        "is_passed": false
+      },
+      "credited_result": {
+        "attempt_number": 1, "score": 1.2500, "max_score": 1.2500, "score_percent": 100.00,
+        "is_passed": true
+      }
+    }
+  },
+  {
+    "request": {
+      "action": "finalize", "request_id": "18200000-0000-4000-8000-000000000005",
+      "expected_revision": 5
+    },
+    "response": {
+      "assignment_id": "18000000-0000-4000-8000-000000000001",
+      "request_id": "18200000-0000-4000-8000-000000000005", "accepted_revision": 6,
+      "replayed": false, "revision": 6, "status": "completed",
+      "server_time": "2026-12-30T10:01:10Z",
+      "assignment": {
+        "attempt_number": 2, "attempt_limit": 3, "attempts_remaining": 0,
+        "can_start_next": false, "is_final": true
+      },
+      "result": {
+        "completion_message": "Спасибо!", "score": 0.0000, "max_score": 1.2500, "score_percent": 0.00,
+        "is_passed": false
+      },
+      "credited_result": {
+        "attempt_number": 1, "score": 1.2500, "max_score": 1.2500, "score_percent": 100.00,
+        "is_passed": true
+      }
+    }
+  }
+]
+```
+
+#### Потеря подтверждения и конфликты
+
+При обрыве, тайм-ауте, неполном ответе или неопределённом результате записи
+выберите «Повторить запрос». Portal повторит сохранённое тело с тем же
+`request_id`, редакцией и ответом. Пока подтверждения нет, проигрыватель
+блокирует другие записи в этой вкладке. Допустим, подтверждение первого
+`finish` потерялось, а во второй вкладке сотрудник уже завершил назначение.
+Повтор первого `finish` из примера вернёт `accepted_revision: 3` вместе
+с текущей `revision: 6`. Сервер не запишет ответ и не спишет попытку повторно.
+
+```json test-player replay
+{
+  "assignment_id": "18000000-0000-4000-8000-000000000001",
+  "request_id": "18200000-0000-4000-8000-000000000002", "accepted_revision": 3, "replayed": true,
+  "revision": 6, "status": "completed", "server_time": "2026-12-30T10:01:11Z",
+  "assignment": {
+    "attempt_number": 2, "attempt_limit": 3, "attempts_remaining": 0, "can_start_next": false,
+    "is_final": true
+  },
+  "result": {
+    "completion_message": "Спасибо!", "score": 0.0000, "max_score": 1.2500, "score_percent": 0.00,
+    "is_passed": false
+  },
+  "credited_result": {
+    "attempt_number": 1, "score": 1.2500, "max_score": 1.2500, "score_percent": 100.00,
+    "is_passed": true
+  },
+  "accepted_attempt_id": "18100000-0000-4000-8000-000000000001"
+}
+```
+
+Если другая вкладка отправит тот же ответ с новым ключом и устаревшей
+редакцией, сервер отклонит команду с HTTP 409.
+
+```json test-player conflict
+{
+  "request": {
+    "action": "finish", "request_id": "18200000-0000-4000-8000-000000000006",
+    "expected_revision": 2, "attempt_id": "18100000-0000-4000-8000-000000000001",
+    "item_id": "20000000-0000-4000-8000-000000000015", "answer": {"text": "м"}
+  },
+  "response": {
+    "error": "test_assignment_revision_conflict", "field": "expected_revision",
+    "message": "Состояние назначения изменилось"
+  }
+}
+```
+
+При конфликте Portal запрашивает `state` без автоматической отправки ответа.
+До первого запуска он также обновляет инструкцию. Сверьте попытку и вопрос
+перед новым действием. Прикладные ошибки содержат `error`, `field`, `message`.
+Для общих ошибок может прийти только `error`.
+
+| HTTP | Причина и действие |
+| --- | --- |
+| 400 | Проверьте поле из `test_validation_failed` или `test_assignment_validation_failed`, формат ответа и допустимость перехода. |
+| 401 | Сессия отсутствует, истекла или отозвана. Portal очищает данные проигрывателя. Войдите снова. |
+| 403 | Проверьте разрешённый `Origin` и доступ к Portal. |
+| 404 | `test_assignment_not_found` одинаков для чужого и отсутствующего назначения. Вернитесь к списку. |
+| 409 | `test_assignment_revision_conflict` означает смену редакции, `test_assignment_request_conflict` — другое содержимое с тем же ключом. При `test_attempt_closed` или `test_next_attempt_unavailable` также нужна сверка состояния. |
+| 413 / 415 | Сократите тело запроса или исправьте `Content-Type` соответственно. |
+| 500 / 503 | При временном сбое повторите исходный запрос. При `test_attempt_invalid_data` обратитесь к администратору для диагностики сохранённых данных. |
+
+#### Что видно после завершения
+
+Вместо вопроса приходит `result` с сообщением `completion_message` и
+разрешёнными показателями последней попытки. Для теста версии 2 при показе
+результата `credited_result` содержит номер и показатели засчитанной попытки.
+В версии 1 доступен только `result`.
+`assignment.is_final` отличает окончательный результат от паузы между попытками.
+Баллы, процент и оценка зависят от настроек. Для диагностики без условия
+успешности `is_passed` отсутствует. Отсутствующее поле нельзя считать нулём
+или неуспехом.
+
+В другом назначении с теми же попытками и `show_result: false` команда
+`state` после завершения возвращает только сообщение в `result`. Номер
+засчитанной попытки также скрыт.
+
+```json test-player hidden
+{
+  "assignment_id": "18000000-0000-4000-8000-000000000002", "revision": 6, "status": "completed",
+  "server_time": "2026-12-30T10:01:10Z",
+  "assignment": {
+    "attempt_number": 2, "attempt_limit": 3, "attempts_remaining": 0, "can_start_next": false,
+    "is_final": true
+  },
+  "result": {"completion_message": "Спасибо!"}
+}
+```
+
+Даже если в предпросмотре разрешён разбор, Portal не раскрывает разделы
+результата, эталоны, условия проверки, правильность ответа, объяснения
+и обратную связь. В публичной выдаче также нет полного снимка, будущих
+вопросов, кадровых снимков, служебных комментариев и отпечатков команд.
+
 ### Проверки банка вопросов и конструктора
 
-Приёмка этапов 11–17 охватывает обе версии вопросов и конструктора, пороги,
+Приёмка этапов 11–18 охватывает обе версии вопросов и конструктора, пороги,
 публикации 1/1, 2/2 и 3/3, восстановление, повторные прохождения в памяти
-и PostgreSQL, конкурентные команды, таймеры, назначения в Admin и Portal
-и переходы с заполненных схем 012 и 013.
+и PostgreSQL, конкурентные команды, таймеры, выдачу назначений в Admin
+и Portal, прохождение в Portal и переходы с заполненных схем 012 и 013.
 
 Для полного прогона нужны Docker Compose с поддержкой `!override`, образы
 `postgres:17-alpine` и `nginx:stable-alpine`, `psql`, OpenSSL, Go с поддержкой
@@ -3759,7 +4240,7 @@ stand=$(mktemp -d)
 export COMPOSE_PROJECT_NAME="llms-tests-$(openssl rand -hex 6)"
 export COMPOSE_FILE="$PWD/compose.yaml:$stand/db.yaml"
 export DB_PASSWORD="$(openssl rand -hex 32)"
-export AUTH_ALLOWED_ORIGINS=http://localhost:8082
+export AUTH_ALLOWED_ORIGINS=http://localhost:8081,http://localhost:8082
 cat > "$stand/db.yaml" <<'YAML'
 services:
   db:
@@ -3808,18 +4289,22 @@ test "$(docker compose exec -T db psql -XAt -U lms -d postgres -c \
   go test -race -count=1 -v -run '^TestBuilderPostgresReadiness$' .
   go test -race -count=1 -v -run '^TestPostgresSessions$/^Attempts$' .
   go test -race -count=1 -v -run '^TestPostgresSessions$/^TestAssignments$' .
+  go test -race -count=1 -v -run '^TestPostgresSessions$/^PortalPlayer$' .
   go test -race -count=10 -v -run '^TestPostgresSessions$/^TestAssignments$/^(Concurrency|Locks|Rollback)$' .
   go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency|Locks|Timeouts)$|^TestPreview.*Concurrent$' .
+  go test -race -count=10 -v -run '^TestPostgresSessions$/^PortalPlayer$/^(Concurrency|Locks|Rollback|Timeouts)$' .
 )
 (cd admin && npm run build)
 node --test tests/auth.test.mjs tests/questions.test.mjs tests/test-builder.test.mjs \
-  tests/test-publication.test.mjs tests/test-preview.test.mjs tests/test-assignments.test.mjs
+  tests/test-publication.test.mjs tests/test-preview.test.mjs tests/test-assignments.test.mjs \
+  tests/test-player.test.mjs
 ./tests/coverage.sh
 ./scripts/check-question-coverage.sh
 ./scripts/check-test-builder-coverage.sh
 ./scripts/check-test-publication-coverage.sh
 ./scripts/check-test-attempt-coverage.sh
 ./scripts/check-test-assignment-coverage.sh
+./scripts/check-test-player-coverage.sh
 node tests/auth-browser.mjs
 node tests/employees-browser.mjs
 node tests/structure-browser.mjs
@@ -3829,11 +4314,13 @@ node tests/test-builder-browser.mjs
 node tests/test-publication-browser.mjs
 node tests/test-preview-browser.mjs
 node tests/test-assignments-browser.mjs
+node tests/test-player-browser.mjs
 node tests/questions-e2e.mjs
 node tests/test-builder-e2e.mjs
 node tests/test-publication-e2e.mjs
 node tests/test-preview-e2e.mjs
 node tests/test-assignments-e2e.mjs
+node tests/test-player-e2e.mjs
 git diff --check
 )
 ```
@@ -3844,28 +4331,53 @@ git diff --check
 `TestPostgresSessions/Versions`, `TestPostgresSessions/Restore`,
 `TestPostgresSessions/Preview`, `TestPostgresSessions/Attempts`,
 `TestPostgresSessions/Attempts/Upgrade013`,
-`TestPostgresSessions/TestAssignments`, `TestPostgresSessions/TestAssignments/Upgrade014`
-и `TestBuilderPostgresReadiness`.
-Пропущенные проверки не засчитываются. Команды lint в Admin нет. Для Go
+`TestPostgresSessions/TestAssignments`, `TestPostgresSessions/TestAssignments/Upgrade014`,
+`TestBuilderPostgresReadiness` и следующих групп Portal.
+
+- `TestPostgresSessions/PortalPlayer`
+- `TestPostgresSessions/PortalPlayer/Read`
+- `TestPostgresSessions/PortalPlayer/Commands`
+- `TestPostgresSessions/PortalPlayer/Resume`
+- `TestPostgresSessions/PortalPlayer/AnswerTypes`
+- `TestPostgresSessions/PortalPlayer/Navigation`
+- `TestPostgresSessions/PortalPlayer/Timeouts`
+- `TestPostgresSessions/PortalPlayer/Series`
+- `TestPostgresSessions/PortalPlayer/Security`
+- `TestPostgresSessions/PortalPlayer/Concurrency`
+- `TestPostgresSessions/PortalPlayer/Locks`
+- `TestPostgresSessions/PortalPlayer/Rollback`
+- `TestPostgresSessions/PortalPlayer/README`
+
+`SKIP` или отсутствие группы в выводе не засчитываются. Команды lint в Admin и Portal нет. Для Go
 используйте `go vet`, для Admin — сборку, тесты и [правила React](admin/AGENTS.md).
 
 - Go и Node.js читают примеры `json question`, `json question-v2`, `json test-builder`,
-  `json test-publication`, `json test-preview` и `json test-assignment` прямо из README.
+  `json test-publication`, `json test-preview`, `json test-assignment` и `json test-player` прямо из README.
   Для быстрой проверки контрактов назначений без БД выполните из корня
   `(cd api && go test -count=1 -run '^TestAssignmentREADME$' .)` и
   `node --test --test-name-pattern=README tests/test-assignments.test.mjs`.
   Для `test-attempt` Go проверяет документы JSONB, выполняет примеры SQL
   в транзакциях только для чтения и сверяет строки с JSON и предпросмотром.
-- Девять наборов `*-browser.mjs` проверяют собранный Admin и Portal с подменой API.
-- Пять сценариев `*-e2e.mjs` используют `tests/admin-e2e.mjs`, временные БД,
+- Для быстрой проверки примеров проигрывателя без БД выполните из корня
+  `(cd api && go test -count=1 -run '^TestPortalPlayerREADME$' .)` и
+  `node --test --test-name-pattern=README tests/test-player.test.mjs`.
+  На подготовленном стенде команда
+  `(cd api && go test -race -count=1 -v -run '^TestPostgresSessions$/^PortalPlayer$/^README$' .)`
+  воспроизводит запросы через HTTP-обработчики и PostgreSQL, сверяет восстановление,
+  повтор, конфликт, журнал и скрытый результат с примерами.
+- Десять наборов `*-browser.mjs` проверяют собранный Admin и Portal с подменой API.
+- Шесть сценариев `*-e2e.mjs` используют `tests/admin-e2e.mjs`, временные БД,
   Nginx, Go API и Firefox без подмены запросов. Кроме операций банка вопросов
   проверяются сохранение всех вкладок, переносы, обмены и циклы замен,
   конкурирующие правки, повтор POST и неизменность публикаций, назначений,
   ответов и результатов. Проверки публикаций и предпросмотра охватывают
   восстановление, навигацию, повторные попытки, три таймера, расчёт и доступность разбора.
-  В сценарии назначений второй Nginx обслуживает Portal. Тест проверяет
-  выдачу, потерю ответа, продление, отмену, повторное назначение и сохранность
-  результатов. Состояние и статистика сверяются через SQL.
+  В проверках назначений и прохождений второй Nginx обслуживает Portal.
+  Сценарий назначений проверяет выдачу, потерю ответа, продление, отмену,
+  повторное назначение и сохранность результатов. В `tests/test-player-e2e.mjs`
+  сотрудник отвечает на вопросы шести типов, продолжает прохождение после
+  перезапуска API и работает в двух вкладках.
+  Состояние, ответы и журнал команд сверяются через SQL.
 - `./scripts/check-question-coverage.sh` измеряет покрытие пяти файлов Go
   (`question_data.go`, `question_conditions.go`, `question_validation.go`,
   `questions.go`, `question_usage.go`) и девяти модулей `admin/src/Questions/`,
@@ -3884,11 +4396,18 @@ git diff --check
   скрипт проверяет модель карточки, даты, фильтры, связанные списки, выбор
   получателей, подтверждение и повтор запросов в `admin/src/TestAssignments/`
   и самостоятельную выдачу в `portal/self-assignment.js`.
-  Все пять скриптов используют `scripts/testing-coverage.sh`.
-  Для каждого модуля отдельно требуется не менее 80% операторов Go,
-  для модулей с клиентом также 80% строк JavaScript по LCOV. Общие файлы обязательны в отчётах
-  и исключены из расчёта модуля. `./tests/coverage.sh` проверяет состав
-  отчётов, порог и отклонение неполных данных без подключения к БД.
+- `./scripts/check-test-player-coverage.sh` проверяет `api/test_portal_player.go`,
+  `api/test_portal_player_read.go`, `api/test_portal_player_data.go` и все
+  11 модулей `portal/test-player/*.js`. Общий код авторизации, назначений,
+  публикаций и движка Go, а также `portal/app.js` и `portal/self-assignment.js`
+  проверяются на присутствие в отчётах отдельно.
+
+Все шесть скриптов используют `scripts/testing-coverage.sh`. Для каждого
+модуля отдельно требуется не менее 80% операторов Go, для модулей с клиентом
+также 80% строк JavaScript по LCOV. Общие файлы обязательны в отчётах
+и исключены из расчёта модуля. Пороги проверяются до округления.
+`./tests/coverage.sh` проверяет состав отчётов, порог и отклонение неполных
+данных без подключения к БД.
 
 ### Обновление сервера до этапа 15
 

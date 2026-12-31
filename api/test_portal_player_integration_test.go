@@ -35,7 +35,11 @@ func testPostgresPortalPlayer(t *testing.T, ctx context.Context, pool *pgxpool.P
 	t.Run("Concurrency", db.concurrency)
 	t.Run("Locks", db.locks)
 	t.Run("Rollback", db.rollback)
-	t.Run("README", db.readme)
+	t.Run("README", func(t *testing.T) {
+		t.Run("Preview", db.readmePreview)
+		t.Run("Player", func(t *testing.T) { db.readmePlayer(t, false) })
+		t.Run("Hidden", func(t *testing.T) { db.readmePlayer(t, true) })
+	})
 }
 
 // Вручную готовим только публикацию и сотрудника. Назначение создаёт API
@@ -212,7 +216,7 @@ func (p *portalPlaySession) reject(t *testing.T, step attemptCommand, status int
 // Сверяем Portal с двумя прохождениями «Мер длины» из README. Из ответа
 // предпросмотра читаем только общие поля. Состав самого HTTP-ответа,
 // включая отсутствие разбора засчитанной попытки, проверяет p.response.
-func (db portalPlayDB) readme(t *testing.T) {
+func (db portalPlayDB) readmePreview(t *testing.T) {
 	var steps []struct {
 		Request  json.RawMessage
 		Response portalPlayerReceipt
@@ -252,6 +256,61 @@ func (db portalPlayDB) readme(t *testing.T) {
 		}
 		checkBuilderJSON(t, p.out, string(builderJSON(t, want)))
 	}
+}
+
+// Отправляем через HTTP тела из test-player. Подставляем только UUID,
+// которые PostgreSQL создаёт для назначения и каждого запуска.
+func (db portalPlayDB) readmePlayer(t *testing.T, hidden bool) {
+	e := readPortalPlayerExamples(t)
+	snapshot := readmeExtendedPublication(t).snapshot
+	snapshot.Test.Data.Results.ShowResult = !hidden
+	p := &portalPlaySession{portalReadFixture: newPortalReader(t, db.ctx, db.pool)}
+	v := p.publish(t, snapshot, 1)
+	p.open(t, p.assign(t, v, e.instruction.AssignedAt).id)
+	row := p.page(t, "?limit=10&offset=0", 1, 1)[0]
+	detail := p.detail(t, row)
+	// Время GET берётся из statement_timestamp(), для команд задаём часы примера.
+	row.ID, row.ServerTime = e.list.Items[0].ID, e.list.Items[0].ServerTime
+	detail.ID, detail.ServerTime = e.instruction.ID, e.instruction.ServerTime
+	checkBuilderJSON(t, row, string(builderJSON(t, e.list.Items[0])))
+	checkBuilderJSON(t, detail, string(builderJSON(t, e.instruction)))
+
+	ids := []string{e.instruction.ID, p.id}
+	replaceIDs := func(raw json.RawMessage) string {
+		return strings.NewReplacer(ids...).Replace(string(raw))
+	}
+	for _, step := range e.sequence {
+		want := step.Response
+		p.now = want.ServerTime
+		p.out = p.response(t, p.post([]byte(replaceIDs(step.Request))))
+		if want.AttemptID != "" {
+			ids = append(ids, want.AttemptID, p.out.AttemptID)
+		}
+		if hidden && want.Result != nil {
+			want.Result = &portalPlayerResult{CompletionMessage: want.Result.CompletionMessage}
+			want.CreditedResult = nil
+		}
+		checkBuilderJSON(t, p.out, replaceIDs(builderJSON(t, want)))
+		p.unchanged(t)
+	}
+	if hidden {
+		e.hidden.AssignmentID = p.id
+		checkBuilderJSON(t, p.out, string(builderJSON(t, e.hidden)))
+		return
+	}
+
+	p.now = e.replay.ServerTime
+	replayed := p.response(t, p.post([]byte(replaceIDs(e.sequence[1].Request))))
+	checkBuilderJSON(t, replayed, replaceIDs(builderJSON(t, e.replay)))
+	w := p.post([]byte(replaceIDs(e.conflict.Request)))
+	checkQuestionHTTPError(t, w, 409, e.conflict.Response.Code, e.conflict.Response.Field)
+	checkBuilderJSON(t, e.conflict.Response, w.Body.String())
+	p.unchanged(t)
+	checkAttemptRows(t, db.ctx, db.pool, `SELECT status='completed' AND revision=6 AND attempts_started=2
+		AND (SELECT count(*) FROM test_assignment_commands WHERE assignment_id=a.id)=5
+		AND (SELECT count(*) FROM test_assignment_attempts p JOIN test_assignment_answers b ON b.attempt_id=p.id
+			JOIN test_answer_attempts e ON e.assignment_answer_id=b.id WHERE p.assignment_id=a.id)=2
+		FROM test_assignments a WHERE id=$1`, p.id)
 }
 
 func (db portalPlayDB) commands(t *testing.T) {

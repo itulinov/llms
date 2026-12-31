@@ -16,6 +16,95 @@ const (
 	portalPlayerSubmit  = `{"action":"attempt"` + portalPlayerRequest + portalPlayerItem + `,"answer":`
 )
 
+type portalPlayerExamples struct {
+	list        portalPlayerList
+	instruction portalPlayerDetail
+	sequence    []struct {
+		Request  json.RawMessage     `json:"request"`
+		Response portalPlayerReceipt `json:"response"`
+	}
+	replay   portalPlayerReceipt
+	conflict struct {
+		Request  json.RawMessage `json:"request"`
+		Response testError       `json:"response"`
+	}
+	hidden portalPlayerReceipt
+}
+
+func readPortalPlayerExamples(t *testing.T) portalPlayerExamples {
+	t.Helper()
+	var e portalPlayerExamples
+	blocks := readmeTestExamples(t, "test-player", "list", "instruction", "sequence", "replay", "conflict", "hidden")
+	for name, value := range map[string]any{
+		"list": &e.list, "instruction": &e.instruction, "sequence": &e.sequence,
+		"replay": &e.replay, "conflict": &e.conflict, "hidden": &e.hidden,
+	} {
+		if err := json.Unmarshal(blocks[name], value); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		// В том числе отклоняем поля разбора, которые исчезли бы при чтении в структуру.
+		checkBuilderJSON(t, value, string(blocks[name]))
+	}
+	if e.list.Total != 1 || len(e.list.Items) != 1 || e.instruction.Instruction == nil || len(e.sequence) != 6 {
+		t.Fatal("ожидались одно назначение, инструкция и шесть шагов прохождения")
+	}
+	return e
+}
+
+func TestPortalPlayerREADME(t *testing.T) {
+	e := readPortalPlayerExamples(t)
+	row := e.list.Items[0]
+	if !row.CanStart || row.AssignedAt.After(row.ServerTime) || row.ServerTime.After(e.instruction.ServerTime) {
+		t.Fatal("неверная доступность или хронология назначения")
+	}
+	row.ServerTime = e.instruction.ServerTime
+	checkBuilderJSON(t, row, string(builderJSON(t, e.instruction.portalPlayerListItem)))
+	snapshot := readmeExtendedPublication(t).snapshot
+	var card assignmentReadRow
+	card.ID, card.Version, card.Status, card.AssignedAt = row.ID, 1, "assigned", row.AssignedAt
+	card.fillProgress(snapshot, row.ServerTime)
+	want := portalPlayerDetail{portalPlayerListItem: card.portalItem(), Revision: 1, Instruction: card.portalInstruction(snapshot)}
+	checkBuilderJSON(t, want, string(builderJSON(t, e.instruction)))
+
+	actions := []attemptAction{startAttempt, finishAttempt, readAttempt, nextAttempt, finishAttempt, finalizeAssignment}
+	revision, now := e.instruction.Revision, row.ServerTime
+	seen := make(map[string]bool)
+	for i, step := range e.sequence {
+		cmd, problem := parsePortalPlayerCommand(row.ID, step.Request)
+		r := step.Response
+		if problem != nil || cmd.action != actions[i] || r.AssignmentID != row.ID || r.ServerTime.Before(now) {
+			t.Fatalf("шаг %d: неверная команда, назначение или время: %v", i+1, problem)
+		}
+		now = r.ServerTime
+		if cmd.action == readAttempt {
+			if r.PortalPlayerConfirmation != nil {
+				t.Fatal("state содержит подтверждение")
+			}
+		} else {
+			if cmd.expectedRevision != revision || seen[cmd.requestID] || r.PortalPlayerConfirmation == nil ||
+				r.RequestID != cmd.requestID || r.Replayed || r.AcceptedRevision != revision+1 {
+				t.Fatalf("шаг %d: неверная редакция или подтверждение", i+1)
+			}
+			seen[cmd.requestID] = true
+			revision++
+		}
+		if r.Revision != revision {
+			t.Fatalf("шаг %d: ожидалась редакция %d", i+1, revision)
+		}
+	}
+	conflict, problem := parsePortalPlayerCommand(row.ID, e.conflict.Request)
+	if problem != nil || seen[conflict.requestID] || conflict.expectedRevision >= revision {
+		t.Fatalf("ожидалась команда со старой редакцией и новым ключом: %v", problem)
+	}
+	checkBuilderJSON(t, errAssignmentRevision.testError, string(builderJSON(t, e.conflict.Response)))
+	first := e.sequence[1].Response
+	if e.replay.PortalPlayerConfirmation == nil || !e.replay.Replayed || e.replay.RequestID != first.RequestID ||
+		e.replay.AcceptedRevision != first.Revision || e.replay.AcceptedAttemptID != first.AcceptedAttemptID ||
+		e.replay.Revision != revision || e.hidden.AssignmentID == row.ID || !questionUUID.MatchString(e.hidden.AssignmentID) {
+		t.Fatal("неверное подтверждение повтора или UUID назначения со скрытым результатом")
+	}
+}
+
 func TestPortalPlayerCommands(t *testing.T) {
 	for _, tc := range []struct {
 		action attemptAction

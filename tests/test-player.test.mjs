@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { listAssignments, playerCommand, readAssignment } from '../portal/test-player/api.js'
+import { listAssignments, play, playerCommand, readAssignment } from '../portal/test-player/api.js'
 import {
     checkAssignmentDetail, checkAssignmentPage, checkPlayerReceipt, isUUID, parsePlayerJSON
 } from '../portal/test-player/response.js'
@@ -15,7 +15,7 @@ import { assignmentInfo, assignmentPage, localTime } from '../portal/test-player
 import { instructionActions, instructionFacts, introduction } from '../portal/test-player/introduction.js'
 import { readmeExamples } from './test-publication-fixtures.mjs'
 
-const { preview } = readmeExamples()
+const { preview, player } = readmeExamples()
 const id = '10000000-0000-4000-8000-000000000001'
 const other = '10000000-0000-4000-8000-000000000002'
 const employee = '10000000-0000-4000-8000-000000000003'
@@ -202,6 +202,64 @@ async function started(t) {
     assert.equal(session.state.confirmed.attempt_id, first)
     return fixture
 }
+
+test('README — список, инструкция и две попытки в Portal с зачётом первой', async t => {
+    const { list, instruction, sequence } = player
+    const { session, calls, replies } = setup(t)
+    replies.push(list, instruction)
+    await session.list()
+    assert.deepEqual(session.state.page, list)
+    await session.open(list.items[0].id)
+    assert.deepEqual(session.state.detail, instruction)
+    const { revision, instruction: rules, ...row } = instruction
+    assert.deepEqual(row, { ...list.items[0], server_time: instruction.server_time })
+    assert.equal(revision, 1)
+    assert.equal(rules.attempts.result_policy, 'best')
+    assert.deepEqual(sequence.map(step => step.request.action),
+        ['start', 'finish', 'state', 'next_attempt', 'finish', 'finalize'])
+
+    // Фиксируем только новые ключи. Редакции и UUID попыток берёт сама сессия.
+    const keys = sequence.flatMap(({ request }) => request.request_id ?? [])
+    assert.equal(new Set(keys).size, 5)
+    assert.ok(keys.every(isUUID))
+    t.mock.method(crypto, 'randomUUID', () => keys.shift())
+    for (const { request, response } of sequence) {
+        if (request.answer) session.edit(request.answer)
+        replies.push(response)
+        await session.command(request.action)
+        assert.equal(session.state.problem, null)
+        assert.deepEqual(calls.at(-1).command, request)
+        assert.deepEqual(session.state.confirmed, response)
+    }
+    assert.equal(keys.length, 0)
+    const final = session.state.confirmed
+    assert.equal(final.status, 'completed')
+    assert.equal(final.result.score, 0)
+    assert.equal(final.credited_result.attempt_number, 1)
+    assert.equal(final.credited_result.score, rules.passing_points)
+})
+
+test('README — повтор finish, конфликт редакции и скрытая сводка Portal', async t => {
+    const { instruction, sequence, replay, conflict, hidden } = player
+    const { replies } = mockRequests(t)
+    const [start, finish] = sequence
+    replies.push(replay, Response.json(conflict.response, { status: 409 }), hidden)
+    const send = request => play(instruction, start.response, JSON.stringify(request))
+    const receipt = await send(finish.request)
+    assert.equal(receipt.replayed, true)
+    assert.equal(receipt.accepted_revision, finish.response.revision)
+    assert.equal(receipt.revision, sequence.at(-1).response.revision)
+    assert.notEqual(conflict.request.request_id, finish.request.request_id)
+    assert.deepEqual(conflict.request, { ...finish.request, request_id: conflict.request.request_id })
+    await assert.rejects(send(conflict.request), {
+        status: 409, code: 'test_assignment_revision_conflict', field: 'expected_revision'
+    })
+    const other = { ...instruction, id: hidden.assignment_id }
+    const result = await play(other, null, JSON.stringify(read))
+    assert.equal(result.status, 'completed')
+    assert.deepEqual(result.result, { completion_message: receipt.result.completion_message })
+    assert.equal(result.credited_result, undefined)
+})
 
 test('Личная страница и инструкция читаются по same-origin без команды запуска', async t => {
     const { replies, calls, session } = setup(t)
