@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {
+    readResult as readPortalResult, readAttempts, readReview
+} from '../portal/test-results/api.js'
+import {
+    checkResult, checkAttempts, checkReview
+} from '../portal/test-results/response.js'
+import { createResultSession } from '../portal/test-results/session.js'
 import { act } from '../admin/node_modules/react/index.js'
 import { openAdminCard } from './admin-card-helpers.mjs'
 import {
@@ -1346,3 +1353,406 @@ test('Переходы и номера событий сохраняют цел�
         assert.equal(getAnswerHistory(question, data)[0].sequence, end.total)
         assert.equal(getProtocolPage({ data, offset: 0 }).next, 1n)
     })
+
+const portalPath = '/api/portal/test-assignments/' + id + '/result'
+const hiddenResult = { completion_message: 'Готово' }
+const cancelledResult = { completion_message: 'Результат аннулирован' }
+const portalScore = { score: 7.4999, max_score: 10, score_percent: 75, is_passed: false }
+const portalSection = { section_id: section, name: 'Раздел', ...portalScore }
+const portalSummary = {
+    test_name: saved.test_name, version: saved.version, finished_at: saved.finished_at,
+    credited_attempt_number: 1, valid_until: null, validity: 'current', legacy: false,
+    can_review: true, sections: [portalSection], ...portalScore
+}
+const portalResult = { ...hiddenResult, summary: portalSummary }
+const portalAttempt = {
+    attempt_number: 1, is_credited: true, started_at: start, finished_at: end, ...portalScore
+}
+const portalQuery = { ...paging, id, summary: portalSummary }
+
+function reviewQuestion(row) {
+    const visible = [
+        'item_id', 'section_id', 'type', 'content', 'options', 'left', 'right', 'max_choices',
+        'answer', 'is_correct', 'correct_answers', 'correct_conditions', 'feedback', 'explanation'
+    ]
+    const fields = Object.entries(row).filter(([key]) => visible.includes(key))
+    return { ...Object.fromEntries(fields), question_number: row.position }
+}
+
+const reviewItems = protocolQuestions.map(reviewQuestion)
+const portalQuestion = reviewQuestion(question)
+
+function portalRequests(t) {
+    const replies = [], calls = []
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        calls.push({ url, options })
+        const reply = replies.shift()
+        if (reply instanceof Error) throw reply
+        if (reply instanceof Response || reply instanceof Promise) return reply
+        return Response.json(reply)
+    })
+    return { replies, calls }
+}
+
+// Те же шесть флагов, что и в TestPostgresSessions/TestResults/Portal/Matrix.
+// Настройки публикации не передаются в Portal, ответ проверяем целиком.
+test('Portal принимает только разрешённую выдачу во всех 64 сочетаниях настроек', async t => {
+    const { replies, calls } = portalRequests(t)
+    for (let mask = 0; mask < 64; mask++) {
+        const before = calls.length
+        const score = { is_passed: false }
+        if (mask & 2) Object.assign(score, { score: 7.4999, max_score: 10 })
+        if (mask & 4) score.score_percent = 75
+        const totals = { ...score }
+        if (mask & 8) totals.grade = 'Незачёт'
+        const part = { section_id: section, ...score }
+        if (!(mask & 4)) part.name = 'Раздел'
+        const summary = {
+            test_name: 'Тест', version: 1, finished_at: end, credited_attempt_number: 1,
+            valid_until: null, validity: 'current', legacy: false, can_review: Boolean(mask & 48),
+            sections: [part], ...totals
+        }
+        const expected = mask & 1 ? { ...hiddenResult, summary } : hiddenResult
+        replies.push(expected)
+        const result = await readPortalResult(id)
+        assert.deepEqual(result, expected, String(mask))
+        const query = { id, summary: result.summary }
+        if (result.summary) {
+            const attempts = page({
+                attempt_number: 1, is_credited: true, started_at: start, finished_at: end, ...totals
+            })
+            replies.push(attempts)
+            assert.deepEqual(await readAttempts(query), attempts)
+        } else {
+            await assert.rejects(readAttempts(query), RangeError)
+        }
+        if (result.summary?.can_review) {
+            const { type, content, answer, is_correct, correct_conditions, feedback, explanation } = question
+            const row = { item_id: item, section_id: section, type, content }
+            if (!(mask & 2)) row.question_number = 1
+            if (mask & 16) Object.assign(row, { answer, is_correct, correct_conditions })
+            if (mask & 32) row.feedback = feedback
+            if ((mask & 48) === 48) row.explanation = explanation
+            replies.push(page(row))
+            assert.deepEqual(await readReview(query), page(row))
+        } else {
+            await assert.rejects(readReview(query), RangeError)
+        }
+        assert.equal(calls.length - before, mask & 1 ? (mask & 48 ? 3 : 2) : 1)
+    }
+})
+
+test('Portal читает только GET своего назначения и не отправляет UUID попытки или сотрудника', async t => {
+    const { calls, replies } = portalRequests(t)
+    const query = { ...portalQuery, attempt_id: first, collaborator_id: employee, limit: 1, offset: 1 }
+    const secondPage = { total: 2, items: [reviewItems[1]] }
+    replies.push(portalResult, { total: 1, items: [] }, secondPage)
+    await readPortalResult(id)
+    await readAttempts(query)
+    assert.deepEqual(await readReview({ ...query, sectionId: section.toUpperCase() }), secondPage)
+    assert.deepEqual(calls.map(call => call.url), [
+        portalPath, portalPath + '/attempts?limit=1&offset=1',
+        portalPath + '/review?limit=1&offset=1&section_id=' + section
+    ])
+    for (const { options } of calls) {
+        assert.equal(options.method ?? 'GET', 'GET')
+        assert.equal(options.body, undefined)
+        assert.equal(options.cache, 'no-store')
+        assert.equal(options.credentials, 'same-origin')
+        assert.equal(options.mode, 'same-origin')
+        assert.ok(options.signal instanceof AbortSignal)
+    }
+    await assert.rejects(readPortalResult('../admin'), RangeError)
+    for (const change of [
+        { id: 'bad' }, { limit: 0 }, { limit: 101 }, { offset: -1 }, { offset: 2 ** 53 }, { limit: 1.1 }
+    ]) {
+        await assert.rejects(readAttempts({ ...portalQuery, ...change }), RangeError)
+        await assert.rejects(readReview({ ...portalQuery, ...change }), RangeError)
+    }
+    for (const sectionId of [other, '../', section + '&attempt_id=' + first]) {
+        await assert.rejects(readReview({ ...portalQuery, sectionId }), RangeError)
+    }
+    const controller = new AbortController()
+    controller.abort()
+    await assert.rejects(readPortalResult(id, controller.signal), { name: 'AbortError' })
+    assert.equal(calls.length, 3)
+})
+
+test('Portal различает скрытый, аннулированный, просроченный и диагностический результат', () => {
+    for (const result of [hiddenResult, cancelledResult]) {
+        checkResult(result)
+        for (const extra of [
+            { summary: null }, { score: null }, { is_passed: false }, { grade: '' },
+            { credited_attempt_number: 1 }, { invalidation_reason: reason }, { invalidated_by: admin }
+        ]) assert.throws(() => checkResult({ ...result, ...extra }))
+    }
+    const diagnostic = {
+        ...portalSummary, is_passed: undefined, validity: 'expired', valid_until: end
+    }
+    checkResult({ completion_message: '', summary: diagnostic })
+    checkAttempts(page({ ...portalAttempt, is_passed: undefined }), { ...paging, summary: diagnostic })
+    const legacy = { ...portalSummary, sections: [], legacy: true, can_review: false }
+    checkResult({ ...hiddenResult, summary: legacy })
+    assert.throws(() => checkReview(page(portalQuestion), { ...paging, summary: legacy }))
+    for (const change of [
+        { test_name: ' ' }, { version: '1' }, { finished_at: '2026-02-30T00:00:00Z' },
+        { valid_until: 0 }, { validity: 'expired' }, { validity: 'invalidated' }, { legacy: null },
+        { credited_attempt_number: 0 }, { can_review: 1 }, { snapshot: {} }, { test_id: testId },
+        { score: -1 }, { max_score: 0 }, { score: '0' }, { max_score: 7.4998 },
+        { score: 1.00001 }, { score_percent: 75.001 }, { score_percent: 101 },
+        { is_passed: null }, { grade: 5 }, { sections: [] }, { sections: null },
+        { sections: [portalSection, { ...portalSection, section_id: section.toUpperCase() }] }
+    ]) assert.throws(() => checkResult({ ...hiddenResult, summary: { ...portalSummary, ...change } }))
+    for (const change of [
+        { section_id: 1 }, { name: '' }, { score: null }, { grade: 'Да' }, { passing_percent: 75 },
+        { score_percent: undefined }, { score: undefined, max_score: undefined }, { review: [] }
+    ]) {
+        const summary = { ...portalSummary, sections: [{ ...portalSection, ...change }] }
+        assert.throws(() => checkResult({ ...hiddenResult, summary }))
+    }
+})
+
+test('Portal сверяет зачёт с сохранёнными баллами до десятитысячной и не пересчитывает 75,00 %', async t => {
+    const { replies } = portalRequests(t)
+    const precise = data => new Response(JSON.stringify(data)
+        .replaceAll('"score":7.4999', '"score":99999999999999.9998')
+        .replaceAll('"max_score":10', '"max_score":99999999999999.9999'))
+    replies.push(precise(portalResult), precise(page(portalAttempt)))
+    const { summary } = await readPortalResult(id)
+    assert.equal(JSON.stringify(summary.score), '99999999999999.9998')
+    assert.equal(JSON.stringify(summary.sections[0].max_score), '99999999999999.9999')
+    const history = await readAttempts({ id, summary })
+    assert.equal(JSON.stringify(history.items[0].score), '99999999999999.9998')
+    assert.throws(() => checkAttempts(page({ ...history.items[0], score: summary.max_score }), { ...paging, summary }))
+    replies.push(portalResult)
+    const result = await readPortalResult(id)
+    assert.equal(result.summary.score_percent, 75)
+    assert.equal(result.summary.is_passed, false)
+    assert.equal(result.summary.sections[0].is_passed, false)
+})
+
+test('История Portal сверяет номер, дату, видимость и показатели засчитанной попытки', () => {
+    const next = {
+        ...portalAttempt, attempt_number: 2, is_credited: false, started_at: end,
+        finished_at: saved.finished_at, score: 0, score_percent: 0
+    }
+    const verify = value => checkAttempts(value, portalQuery)
+    verify(page(portalAttempt, next))
+    for (const row of [
+        { ...next, is_credited: true }, { ...next, started_at: submitted },
+        { ...next, finished_at: now }, { ...next, score_percent: undefined },
+        { ...next, grade: 'Закрыто' }, { ...next, is_passed: undefined }
+    ]) assert.throws(() => verify(page(portalAttempt, row)))
+    for (const change of [
+        { attempt_number: 2 }, { is_credited: false }, { started_at: now }, { score: 7.5 },
+        { is_passed: true }, { score_percent: 74.99 }, { attempt_id: first }, { sections: [] }
+    ]) assert.throws(() => verify(page({ ...portalAttempt, ...change })))
+    for (const value of [
+        page(), { ...page(portalAttempt), total: 2 }, { ...page(portalAttempt), events: [] },
+        { items: null, total: 1 }, { total: 1.1, items: [] }
+    ]) assert.throws(() => verify(value))
+})
+
+test('Разбор Portal сохраняет шесть типов, оба формата эталонов, ноль и пропуски', async t => {
+    const { replies } = portalRequests(t)
+    const rows = reviewItems.slice(0, 10)
+    const result = page(...rows)
+    replies.push(result)
+    assert.deepEqual(await readReview(portalQuery), result)
+    assert.equal(new Set(rows.map(row => row.type)).size, 6)
+    const filtered = { ...portalQuery, sectionId: section, offset: 1 }
+    const row = { ...portalQuestion, question_number: 5 }
+    checkReview({ items: [row], total: 2 }, filtered)
+    checkReview({ items: [], total: 1 }, filtered)
+    checkReview(page(), filtered)
+    assert.throws(() => checkReview({ items: [portalQuestion], total: 2 }, filtered))
+    assert.throws(() => checkReview({ items: [row], total: 2 ** 31 }, { ...filtered, limit: 1 }))
+    for (const change of [
+        { item_id: null }, { section_id: other }, { question_number: 0 },
+        { question_number: 2 }, { question_id: item }, { attempt_id: first }, { max_attempts: 2 },
+        { score: 0 }, { hint: 'Текст' }, { data: {} }, { content: '' }, { type: 'other' },
+        { answer: { value: '0' } }, { answer: { value: 0.0000001 } }, { answer: { value: 0, score: 1 } },
+        { answer: null }, { is_correct: null }, { is_correct: 1 }, { feedback: {} }, { explanation: 1 },
+        { correct_conditions: [] }, { correct_answers: [{ value: 0 }] }
+    ]) assert.throws(() => checkReview(page({ ...portalQuestion, ...change }), portalQuery))
+    for (const condition of [
+        { operator: 'unknown', value: 0 }, { operator: 'gt', value: 0, tolerance: 0 },
+        { operator: 'range', value: 0 }, { operator: 'range', value: 0, upper_bound: -1 },
+        { operator: 'tolerance', value: -1, tolerance: -0.000001 }, { operator: 'eq', value: 1e9 },
+        { operator: 'eq', value: 1, id: first }, { operator: 'eq', text: '2' }
+    ]) {
+        const row = { ...portalQuestion, correct_conditions: [condition] }
+        assert.throws(() => checkReview(page(row), portalQuery))
+    }
+    for (const condition of [
+        { operator: 'contains', text: ' ' }, { operator: 'gt', text: '1' },
+        { operator: 'eq', text: 'Да', case_sensitive: true }
+    ]) {
+        const row = { ...rows[2], question_number: 1, correct_conditions: [condition] }
+        assert.throws(() => checkReview(page(row), portalQuery))
+    }
+})
+
+test('Разбор отклоняет посторонние UUID, неполные решения и служебные поля даже внутри ответа', () => {
+    const [choice, multiple, , , match, order] = reviewItems
+    const [a, b] = choice.options
+    const { pairs } = match.answer
+    for (const row of [
+        { ...choice, answer: { option_id: id } },
+        { ...choice, correct_answers: [{ option_id: id }] },
+        { ...choice, correct_answers: [null] },
+        { ...choice, correct_answers: [choice.answer, choice.answer] },
+        { ...choice, options: [a, { ...b, is_correct: false }] },
+        { ...choice, options: [a, { ...a, id: a.id.toUpperCase() }] },
+        { ...multiple, answer: { option_ids: [first, first] } },
+        { ...multiple, answer: { option_ids: [first, second, other] } },
+        { ...match, answer: { pairs: [pairs[0], { ...pairs[1], score: 10 }] } },
+        { ...order, correct_answers: [{ ordered_ids: [first, second] }] }
+    ]) assert.throws(() => checkReview(page({ ...row, question_number: 1 }), portalQuery))
+
+    const feedback = { item_id: item, section_id: section, type: 'gap_fill', content: 'Вопрос', feedback: 'Верно' }
+    checkReview(page(feedback), portalQuery)
+    for (const change of [
+        { answer: null }, { is_correct: null }, { correct_answers: [{ text: 'Да' }] },
+        { correct_conditions: [] }, { explanation: 'Решение' }, { score: 0 }
+    ]) assert.throws(() => checkReview(page({ ...feedback, ...change }), portalQuery))
+    for (const second of [
+        { ...feedback, question_number: 2 }, { ...reviewItems[1], item_id: choice.item_id.toUpperCase() },
+        { ...reviewItems[1], question_number: 3 }, { ...reviewItems[1], question_number: undefined }
+    ]) assert.throws(() => checkReview(page(choice, second), portalQuery))
+})
+
+test('Только неполный legacy допускает отсутствие вариантов, оценки и пропуски в нумерации', () => {
+    const summary = { ...portalSummary, legacy: true, sections: [] }
+    const rows = [0, 1, 4, 5].map(i => {
+        const { options, left, right, ...row } = reviewItems[i]
+        return { ...row, is_correct: null }
+    })
+    const query = { ...portalQuery, summary }
+    checkReview(page(...rows), query)
+    for (const row of rows) {
+        const normal = { ...row, question_number: 1, is_correct: true }
+        assert.throws(() => checkReview(page(normal), portalQuery))
+    }
+    const bad = { ...rows[1], answer: { option_ids: [first, first.toUpperCase()] } }
+    assert.throws(() => checkReview(page(bad), query))
+    assert.throws(() => checkReview(page({ ...rows[0], answer: { option_id: 'x' } }), query))
+})
+
+function portalSession(t) {
+    const transport = portalRequests(t)
+    const expired = t.mock.fn()
+    const rendered = []
+    const session = createResultSession(state => rendered.push(state), expired)
+    session.onAuthChange({ action: 'check', user: { id: employee } })
+    t.after(session.close)
+    return { ...transport, session, rendered, expired }
+}
+
+test('После обрыва Portal повторяет только нужный GET с исходным фильтром и смещением', async t => {
+    const { session, calls, replies } = portalSession(t)
+    replies.push(new TypeError('сеть'), portalResult, new Response('{"items":'), page(portalAttempt))
+    await session.open(id)
+    assert.equal(session.state.problem.status, 0)
+    assert.equal(session.state.result, null)
+    await session.retry()
+    await session.attempts()
+    assert.equal(session.state.page, null)
+    assert.ok(session.state.problem)
+    await session.retry()
+    assert.deepEqual(session.state.page, page(portalAttempt))
+    const lastPage = { items: [reviewItems.at(-1)], total: 51 }
+    replies.push(new Response('{"error":"test_result_invalid_data","message":"Секрет"}', { status: 500 }), lastPage)
+    await session.review(section, 50)
+    assert.equal(session.state.page, null)
+    assert.doesNotMatch(session.state.problem.message, /Секрет/)
+    assert.equal(session.state.problem.status, 500)
+    await session.retry()
+    assert.deepEqual(session.state.page, lastPage)
+    assert.equal(session.state.problem, null)
+    await session.retry()
+    assert.equal(calls.length, 6)
+    assert.deepEqual(calls.map(call => call.url), [
+        portalPath, portalPath,
+        ...Array(2).fill(portalPath + '/attempts?limit=50&offset=0'),
+        ...Array(2).fill(portalPath + '/review?limit=50&offset=50&section_id=' + section)
+    ])
+})
+
+test('После аннулирования между GET Portal удаляет прежние данные до запроса сообщения', async t => {
+    const { session, calls, replies, rendered } = portalSession(t)
+    replies.push(portalResult, page(portalQuestion), new Response('', { status: 404 }), cancelledResult)
+    await session.open(id)
+    await session.review()
+    assert.deepEqual(session.state.page, page(portalQuestion))
+    await session.attempts()
+    assert.equal(rendered.at(-2).result, null)
+    assert.equal(rendered.at(-2).page, null)
+    assert.deepEqual(session.state.result, cancelledResult)
+    assert.equal(session.state.view, 'result')
+    assert.equal(session.state.problem, null)
+    await session.attempts()
+    await session.review()
+    assert.equal(calls.length, 4)
+    assert.equal(calls.at(-1).url, portalPath)
+    replies.push(hiddenResult)
+    await session.open(other)
+    await session.attempts()
+    await session.review()
+    assert.equal(calls.length, 5)
+    assert.deepEqual(session.state.result, hiddenResult)
+})
+
+test('При 403, 404 и оборванном 401 в модели Portal не остаётся итога или решений', async t => {
+    const { session, calls, replies, expired } = portalSession(t)
+    const denied = status => new Response('{"error":', { status })
+    replies.push(portalResult, page(portalQuestion), denied(403), denied(404), portalResult, denied(401))
+    await session.open(id)
+    await session.review()
+    await session.attempts()
+    assert.equal(session.state.problem.status, 403)
+    assert.equal(session.state.result, null)
+    assert.equal(session.state.page, null)
+    await session.retry()
+    assert.equal(session.state.problem.status, 404)
+    assert.equal(expired.mock.callCount(), 0)
+    await session.retry()
+    await session.review()
+    assert.equal(expired.mock.callCount(), 1)
+    assert.equal(session.state.id, null)
+    assert.equal(session.state.result, null)
+    assert.equal(session.state.page, null)
+    await session.open(id)
+    assert.equal(calls.length, 6)
+})
+
+test('Выбор страницы, назначения и закрытие отменяют даже чтение начатого тела ответа', async t => {
+    const { session, calls, replies, expired } = portalSession(t)
+    const reading = Promise.withResolvers()
+    const body = Promise.withResolvers()
+    const history = Promise.withResolvers()
+    const stale = Promise.withResolvers()
+    replies.push(portalResult, Promise.resolve({
+        status: 200, text() { reading.resolve(); return body.promise }
+    }), history.promise, hiddenResult, stale.promise)
+    await session.open(id)
+    const old = session.review()
+    await reading.promise
+    const attempts = session.attempts()
+    await session.open(other)
+    assert.ok(calls[1].options.signal.aborted && calls[2].options.signal.aborted)
+    body.resolve(JSON.stringify(page(portalQuestion)))
+    history.resolve(new Response('', { status: 401 }))
+    await Promise.all([old, attempts])
+    assert.deepEqual(session.state.result, hiddenResult)
+    assert.equal(session.state.id, other)
+    assert.equal(session.state.page, null)
+    assert.equal(expired.mock.callCount(), 0)
+    const closing = session.open(id)
+    session.close()
+    assert.ok(calls.at(-1).options.signal.aborted)
+    stale.resolve(Response.json(portalResult))
+    await closing
+    assert.equal(session.state.result, null)
+    assert.equal(session.state.id, null)
+})

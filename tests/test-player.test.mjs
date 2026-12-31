@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { createAuth } from '../portal/auth.js'
+import { createResultSession } from '../portal/test-results/session.js'
 import { listAssignments, play, playerCommand, readAssignment } from '../portal/test-player/api.js'
 import {
     checkAssignmentDetail, checkAssignmentPage, checkPlayerReceipt, isUUID, parsePlayerJSON
@@ -2329,4 +2331,117 @@ test('Единственное прохождение без credited_result о�
     assert.equal(session.state.problem, null)
     assert.match(visibleText(dialog), /Последняя попытка 1\nРезультат\nТест пройден\nОценка\nЗачёт/)
     assert.doesNotMatch(visibleText(dialog), /Баллы|Выполнение|Засчит|Повторить попытку/)
+})
+
+const completed = {
+    completion_message: 'Готово',
+    summary: {
+        test_name: 'Меры длины', version: 4, finished_at: later, validity: 'current',
+        valid_until: null, credited_attempt_number: 1, legacy: false, can_review: true,
+        sections: [{ section_id: first, name: 'Основной' }]
+    }
+}
+const reviewed = {
+    items: [{
+        item_id: second, section_id: first, type: 'gap_fill', content: 'Единица длины',
+        answer: { text: 'м' }, is_correct: true, correct_answers: [{ text: 'м' }]
+    }],
+    total: 51
+}
+
+async function authenticatedResult(t) {
+    globalThis.window = new EventTarget()
+    globalThis.document = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+    const { replies, calls } = mockRequests(t)
+    const results = createResultSession(() => {}, () => auth.check())
+    const auth = createAuth(results.onAuthChange, 'portal/auth/')
+    t.after(() => {
+        auth.dispose()
+        results.close()
+        delete globalThis.window
+        delete globalThis.document
+    })
+    replies.push({ id: employee }, completed, reviewed)
+    await auth.check()
+    await results.open(id)
+    await results.review(first, 50)
+    assert.deepEqual(results.state.page, reviewed)
+    return { replies, calls, results, auth }
+}
+
+test('Возврат на вкладку через createAuth очищает разбор и перечитывает его только после нового me', async t => {
+    const { replies, calls, results } = await authenticatedResult(t)
+    const old = Promise.withResolvers()
+    const current = Promise.withResolvers()
+    replies.push(old.promise, current.promise, completed, reviewed)
+    document.dispatchEvent(new Event('visibilitychange'))
+    assert.equal(results.state.result, null)
+    assert.equal(results.state.page, null)
+    window.dispatchEvent(new Event('focus'))
+    assert.ok(calls[3].options.signal.aborted)
+    await results.open(other)
+    await results.review(first)
+    assert.equal(calls.length, 5)
+    current.resolve(Response.json({ id: employee }))
+    await new Promise(setImmediate)
+    assert.deepEqual(results.state.page, reviewed)
+    old.resolve(Response.json({ id: other }))
+    await new Promise(setImmediate)
+    const base = path + '/' + id + '/result'
+    assert.deepEqual(calls.slice(3).map(c => c.url), [
+        '/api/portal/auth/me', '/api/portal/auth/me', base,
+        base + '/review?limit=50&offset=50&section_id=' + first
+    ])
+    assert.equal(results.state.id, id)
+    assert.equal(results.state.offset, 50)
+    assert.deepEqual(results.state.page, reviewed)
+    assert.ok(calls.every(c => !c.command))
+})
+
+test('Обрыв me не возвращает данные, после аннулирования остаётся только сообщение', async t => {
+    const { replies, calls, results, auth } = await authenticatedResult(t)
+    const message = { completion_message: 'Результат аннулирован' }
+    replies.push(new TypeError('сеть'), { id: employee }, message)
+    await auth.check()
+    assert.equal(results.state.result, null)
+    assert.equal(results.state.page, null)
+    await results.refresh()
+    assert.equal(calls.length, 4)
+    await auth.check()
+    await new Promise(setImmediate)
+    assert.deepEqual(results.state.result, message)
+    assert.equal(results.state.page, null)
+    assert.equal(results.state.sectionId, null)
+    assert.equal(calls.length, 6)
+    assert.equal(calls.at(-1).url, path + '/' + id + '/result')
+})
+
+test('Смена сотрудника и выход отменяют GET результатов, даже если сервер ещё отвечает', async t => {
+    const { replies, calls, results, auth } = await authenticatedResult(t)
+    const stale = Promise.withResolvers()
+    replies.push(stale.promise, { id: other }, completed)
+    const loading = results.attempts()
+    await auth.check()
+    assert.ok(calls[3].options.signal.aborted)
+    assert.equal(results.state.id, null)
+    assert.equal(results.state.result, null)
+    assert.equal(results.state.page, null)
+    await results.open(other)
+    stale.resolve(new Response('', { status: 401 }))
+    await loading
+    assert.equal(results.state.id, other)
+    assert.deepEqual(results.state.result, completed)
+    const pending = Promise.withResolvers()
+    replies.push(pending.promise, new TypeError('сеть'))
+    const review = results.review(first, 50)
+    const logout = auth.logout()
+    assert.ok(calls.at(-2).options.signal.aborted)
+    assert.equal(results.state.id, null)
+    assert.equal(results.state.result, null)
+    pending.resolve(Response.json(reviewed))
+    await Promise.all([review, logout])
+    window.dispatchEvent(new Event('focus'))
+    await results.open(id)
+    assert.equal(results.state.page, null)
+    assert.equal(calls.at(-1).url, '/api/portal/auth/logout')
 })
