@@ -1,11 +1,28 @@
 import { listAssignments, play, playerCommand, readAssignment } from './api.js';
+import { serializeAnswer } from './answers.js';
 
 function emptySession() {
   return {
     busy: null, problem: null, page: null, offset: 0, size: 10,
     id: null, detail: null, confirmed: null,
-    input: null, dirty: false, pending: null, needsState: false
+    input: null, dirty: false, pending: null, needsState: false, notice: ''
   };
+}
+
+// Порядок выбора флажков и составления пар не меняет ответ.
+function changed(input, saved) {
+  if (!input || !saved) return input !== saved;
+  if (input.option_ids) {
+    const ids = new Set(saved.option_ids);
+    return ids.size !== input.option_ids.length || input.option_ids.some(id => !ids.has(id));
+  }
+  if (input.pairs) {
+    const pairs = new Map(saved.pairs.map(pair => [pair.left_id, pair.right_id]));
+    return pairs.size !== input.pairs.length || input.pairs.some(pair => pairs.get(pair.left_id) !== pair.right_id);
+  }
+  if (input.value !== undefined) return String(input.value) !== String(saved.value);
+  if (input.ordered_ids) return input.ordered_ids.some((id, i) => id !== saved.ordered_ids[i]);
+  return Boolean(input.unconfirmedOrder) || input.option_id !== saved.option_id || input.text !== saved.text;
 }
 
 // Ввод может быть незавершённым, например строкой с десятичной запятой.
@@ -13,10 +30,16 @@ function emptySession() {
 function accept(model, confirmed, action) {
   const { state, attempt_id } = confirmed;
   const previous = model.confirmed;
-  const keep = action === 'state' && model.dirty && state && !state.answer_locked &&
+  const keep = action === 'state' && model.dirty && state && !state.answer_locked && !state.time_expired &&
     attempt_id === previous?.attempt_id && state.question.item_id === previous.state.question.item_id;
+  let notice = '';
+  if (confirmed.replayed && confirmed.accepted_revision < confirmed.revision) {
+    notice = 'Команда принята. Показано актуальное состояние.';
+  } else if (model.pending?.sendsAnswer) {
+    notice = 'Ответ сохранён.';
+  }
   return {
-    confirmed, pending: null, needsState: false, dirty: Boolean(keep),
+    confirmed, pending: null, needsState: false, notice, dirty: Boolean(keep && changed(model.input, state.answer)),
     input: keep ? model.input : structuredClone(state?.answer ?? null)
   };
 }
@@ -48,7 +71,7 @@ export function createPlayerSession(render, onExpired) {
     controller?.abort();
     controller = new AbortController();
     const { signal } = controller;
-    update({ ...patch, busy, problem: null });
+    update({ ...patch, busy, problem: null, notice: '' });
     let change;
     try {
       change = await load(signal);
@@ -88,8 +111,8 @@ export function createPlayerSession(render, onExpired) {
 
   function edit(input) {
     const state = model.confirmed?.state;
-    if (!state || state.answer_locked || model.pending || model.needsState) return;
-    update({ input: structuredClone(input), dirty: true, problem: null });
+    if (!state || state.answer_locked || state.time_expired || model.pending || model.needsState) return;
+    update({ input: structuredClone(input), dirty: changed(input, state.answer), problem: null, notice: '' });
   }
 
   async function restore(signal, conflict = null) {
@@ -125,14 +148,24 @@ export function createPlayerSession(render, onExpired) {
     if (!employee || !model.detail || model.busy || model.pending) return;
     if (action === 'state') return run(action, {}, restore);
     if (model.needsState) return;
-    let body;
+    let pending;
     try {
-      body = playerCommand(model.detail, model.confirmed, action, { answer: model.input, ...params });
+      const state = model.confirmed?.state;
+      const values = { answer: model.input, ...params };
+      const moving = action === 'move' || action === 'finish';
+      const submit = state && (action === 'attempt' ||
+        (moving && (state.question.max_attempts ?? 1) === 1 && !state.answer_locked));
+      // При переходе из проигрывателя ответ уже подготовлен до подтверждения.
+      if (submit && params.answer === undefined) {
+        values.answer = serializeAnswer(state.question, values.answer);
+      }
+      const body = playerCommand(model.detail, model.confirmed, action, values);
+      pending = Object.freeze({ action, body, sendsAnswer: Boolean(submit && values.answer) });
     } catch (problem) {
       update({ problem });
       return;
     }
-    return send(Object.freeze({ action, body }));
+    return send(pending);
   }
 
   function retry() {

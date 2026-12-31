@@ -7,6 +7,8 @@ import {
 import { createPlayerSession } from '../portal/test-player/session.js'
 import { changePair, moveOrder, serializeAnswer } from '../portal/test-player/answers.js'
 import { questionEditor } from '../portal/test-player/question.js'
+import { exitPrompt, navigation, positionLabel, transition } from '../portal/test-player/navigation.js'
+import { createPlayer } from '../portal/test-player/player.js'
 import { assignmentInfo, assignmentPage } from '../portal/test-player/assignments.js'
 import { instructionActions, instructionFacts } from '../portal/test-player/introduction.js'
 import { readmeExamples } from './test-publication-fixtures.mjs'
@@ -162,10 +164,13 @@ function accepted(command, data, changes = {}) {
     return { ...result, ...changes }
 }
 
-function setup(t) {
+function setup(t, render) {
     const replies = [], calls = [], renders = []
     const expired = t.mock.fn()
-    const session = createPlayerSession(model => renders.push(model), expired)
+    const session = createPlayerSession(model => {
+        renders.push(model)
+        render?.(model)
+    }, expired)
     t.mock.method(globalThis, 'fetch', async (url, options) => {
         const command = options.body && JSON.parse(options.body)
         calls.push({ url, options, command })
@@ -829,27 +834,38 @@ test('Перестановки сохраняют все UUID, сам перен
 
 // Для проверки обработчиков без браузера достаточно дерева созданных узлов.
 // События ввода вызываем явно, изменения читаем через тот же onEdit, что у сессии.
-function editors(t) {
-    function nodes(root) {
-        return [root, ...root.children.flatMap(nodes)]
-    }
+function nodes(root) {
+    return [root, ...root.children.flatMap(nodes)]
+}
+
+function stubDocument(t) {
     globalThis.document = {
         createElement(tag) {
             return {
                 tag, children: [],
                 get options() { return this.children },
-                append(...children) { this.children.push(...children) },
+                append(...children) {
+                    for (const child of children) child.parentElement = this
+                    this.children.push(...children)
+                },
                 replaceChildren(...children) { this.children = children },
                 setAttribute(name, value) { this[name] = value },
                 focus() { document.activeElement = this },
+                showModal() { this.open = true },
+                close() { this.open = false },
                 querySelector(selector) {
-                    assert.equal(selector, ':enabled')
+                    if (selector === '[aria-current="step"]') return nodes(this).find(n => n['aria-current'] === 'step')
+                    if (selector !== ':enabled') return nodes(this).find(n => n.tag === selector)
                     return nodes(this).find(n => ['button', 'select', 'input', 'textarea'].includes(n.tag) && !n.disabled)
                 }
             }
         }
     }
     t.after(() => { delete globalThis.document })
+}
+
+function editors(t) {
+    stubDocument(t)
     return (question, answer = null, flags = {}, input = answer) => {
         const state = { question: { item_id: first, content: 'Вопрос', ...question }, answer, ...flags }
         const edits = []
@@ -1016,4 +1032,434 @@ test('Ранжирование требует подтверждения исх�
     assert.equal(saved.edits.at(-1), null)
     assert.equal(saved.find('input')[0].checked, false)
     assert.deepEqual(saved.find('span').slice(0, 3).map(n => n.textContent), ['А', 'Б', 'В'])
+})
+
+test('Матрица навигации учитывает соседство, запреты возврата, пропуска и видимость карты', () => {
+    const confirmed = series()
+    const state = confirmed.state
+    Object.assign(state, {
+        position: 3, section_answered: [true, true, false, false, false],
+        section_expired: [false, false, false, false, false]
+    })
+    const positions = nav => [0, 1, 2, 3, 4, 5, 6].filter(nav.canMove)
+    for (const mode of ['sequential', 'free']) {
+        for (const allow_back of [false, true]) {
+            for (const allow_skip of [false, true]) {
+                for (const show_question_map of [undefined, false, true]) {
+                    state.navigation = { mode, allow_back, allow_skip, show_question_map }
+                    const free = mode === 'free'
+                    const back = !allow_back ? [] : free ? [1, 2] : [2]
+                    const forward = free && allow_skip ? [4, 5] : [4]
+                    const nav = navigation(confirmed, { text: 'Ответ' })
+                    assert.equal(nav.showMap, show_question_map ?? free)
+                    assert.equal(nav.canFinish, allow_skip)
+                    assert.equal(nav.canSkip, allow_skip)
+                    assert.deepEqual(positions(nav), [...back, ...forward])
+                    for (const empty of [null, { text: ' \t\n' }]) {
+                        const blank = navigation(confirmed, empty)
+                        assert.equal(blank.canAdvance, false)
+                        assert.deepEqual(positions(blank), allow_skip ? [...back, ...forward] : [])
+                    }
+                }
+            }
+        }
+    }
+    state.navigation = { mode: 'free', allow_back: true, allow_skip: false }
+    state.section_expired[3] = true
+    const input = { text: 'А' }
+    assert.deepEqual(positions(navigation(confirmed, input)), [1, 2, 4, 5])
+    state.section_answered[0] = false
+    assert.deepEqual(positions(navigation(confirmed, input)), [1])
+    const model = { confirmed, input }
+    for (const target of [0, 2, 3, 4, 1.5, '1', null]) assert.throws(() => transition(model, target))
+    assert.throws(() => transition(model, 1, true))
+})
+
+test('Статусы позиций и число пропусков учитывают отдельно ответы, истечение и текущий ввод', () => {
+    const confirmed = series()
+    const state = confirmed.state
+    Object.assign(state, {
+        position: 4, section_number: 2, sections_count: 3,
+        section_answered: [true, false, false, true], section_expired: [true, true, false, false],
+        questions_count: 8, answered_count: 3, answer: { text: 'м' }
+    })
+    state.navigation.allow_skip = true
+    const model = { confirmed, input: null, dirty: true }
+    assert.match(positionLabel(state, 0), /есть ответ, время истекло/)
+    assert.match(positionLabel(state, 1), /без ответа, время истекло/)
+    assert.match(positionLabel(state, 2), /пропущен/)
+    assert.match(positionLabel(state, 3), /текущая, есть ответ/)
+    const clear = transition(model)
+    assert.equal(clear.action, 'move')
+    assert.deepEqual(clear.params, { next_section: true, answer: null })
+    assert.equal(clear.prompt.label, 'Завершить раздел')
+    assert.match(clear.prompt.message, /удалён.*без ответа — 3.*к этому разделу будет нельзя/)
+    model.input = { text: ' см ' }
+    assert.match(transition(model).prompt.message, /без ответа — 2/)
+    assert.deepEqual(transition(model, 1), {
+        action: 'move', params: { position: 1, answer: model.input }, prompt: null
+    })
+    state.sections_count = 2
+    assert.equal(transition(model).action, 'finish')
+    assert.equal(transition(model).prompt.label, 'Завершить попытку')
+    assert.match(transition(model).prompt.message, /без ответа — 5/)
+    confirmed.assignment.attempt_limit = 1
+    state.answer = null
+    state.section_answered[3] = false
+    const finish = transition(model)
+    assert.equal(finish.prompt.label, 'Завершить тест')
+    assert.match(finish.prompt.message, /без ответа — 4/)
+    assert.deepEqual(finish.params, { answer: model.input })
+})
+
+test('Пропуск, переход без возврата и выход предупреждают о потере ввода и недоступных вопросах', () => {
+    const confirmed = series()
+    const state = confirmed.state
+    state.navigation = { mode: 'free', allow_skip: true, allow_back: false }
+    state.section_answered = [false, false, true, false]
+    const model = { confirmed, input: { text: 'Один' }, dirty: true }
+    assert.match(transition(model, 4).prompt.message, /без ответа — 1/)
+    const skip = transition(model, 4, true)
+    assert.deepEqual(skip.params, { position: 4, answer: null })
+    assert.match(skip.prompt.message, /потеряны.*без ответа — 2/)
+    assert.equal(transition(model, 2).prompt, null)
+    assert.match(exitPrompt(model).message, /Таймеры.*потеряны/)
+    assert.match(exitPrompt({ pending: {} }).message, /Подтверждение не получено/)
+    assert.doesNotMatch(exitPrompt({ dirty: false }).message, /потеряны/)
+})
+
+test('Отдельная отправка и истечение разрешают переход только с серверным результатом', () => {
+    const confirmed = series()
+    const state = confirmed.state
+    Object.assign(state, { attempts_used: 0, attempts_remaining: 3 })
+    state.question.max_attempts = 3
+    const model = { confirmed, input: { text: 'м' }, dirty: true }
+    const nav = () => navigation(confirmed, model.input)
+    assert.ok(nav().canSubmit && !nav().canFinish)
+    assert.throws(() => transition(model))
+    Object.assign(state, {
+        attempts_used: 1, attempts_remaining: 2, answer: { text: 'см' }, answered_count: 1, section_answered: [true]
+    })
+    assert.ok(nav().canSubmit && nav().canFinish)
+    assert.deepEqual(transition(model).params, { answer: null })
+    assert.match(transition(model).prompt.message, /потеряны/)
+    assert.doesNotMatch(transition(model).prompt.message, /без ответа/)
+    model.dirty = false
+    for (const answer_locked of [false, true]) {
+        state.answer_locked = answer_locked
+        assert.equal(nav().canSubmit, !answer_locked)
+        assert.ok(nav().canFinish)
+        assert.doesNotMatch(transition(model).prompt.message, /потеряны/)
+    }
+    Object.assign(state, {
+        time_expired: true, section_expired: [true], answer: null, answered_count: 0, section_answered: [false]
+    })
+    for (const max_attempts of [3, 1, undefined]) {
+        state.question.max_attempts = max_attempts
+        assert.ok(nav().canFinish && !nav().canSubmit && !nav().save)
+        assert.match(transition(model).prompt.message, /без ответа — 1/)
+        assert.equal(transition(model).params.answer, null)
+    }
+})
+
+// Кнопки запускают настоящий обработчик сессии и запросы через API Portal.
+// Заглушка DOM позволяет проверить фокус и блокировку в процессе отправки.
+async function openPlayer(t, initial = series()) {
+    stubDocument(t)
+    const dialog = document.createElement('dialog')
+    const prompt = document.createElement('dialog')
+    let render
+    const fixture = setup(t, model => render?.(model))
+    const { session, replies } = fixture
+    render = createPlayer(dialog, prompt, session, session.close)
+    const row = detail({ test_name: initial.state.name })
+    row.instruction.questions_count = initial.state.questions_count
+    row.instruction.sections_count = initial.state.sections_count
+    replies.push(row, command => accepted(command, initial))
+    await session.open(id)
+    await session.command('start')
+    assert.equal(session.state.problem, null)
+    assert.ok(dialog.open)
+    const find = tag => nodes(dialog).filter(node => node.tag === tag)
+    const button = (label, root = dialog) => nodes(root).find(n => n.tag === 'button' && n.textContent === label)
+    function click(label, root = dialog, detail = 1) {
+        const node = button(label, root)
+        assert.ok(node && !node.disabled && !node.hidden, label)
+        node.focus()
+        return node.onclick({ detail })
+    }
+    function enter(value) {
+        const node = find('textarea')[0] ?? find('input')[0]
+        node.value = value
+        node.oninput()
+    }
+    return { ...fixture, dialog, prompt, find, button, click, enter }
+}
+
+test('Проигрыватель оставляет поле и подсказку на месте, отменяет выход по Esc и очищает страницу', async t => {
+    const { dialog, prompt, find, button, click, enter, calls, session } = await openPlayer(t)
+    assert.equal(find('h1')[0].textContent, series().state.name)
+    assert.equal(find('h2')[0].textContent, 'Основной')
+    assert.equal(find('strong')[0].textContent, 'Попытка 1 из 3')
+    assert.equal(find('progress')[0].value, 0)
+    assert.equal(find('progress')[0].max, 1)
+    assert.ok(find('p').some(n => n.textContent === 'Вопрос 1'))
+    assert.equal(document.activeElement, find('h3')[0])
+    assert.ok(button('Завершить попытку').disabled)
+    const field = find('textarea')[0]
+    find('details')[0].open = true
+    enter('  текст\n')
+    assert.ok(!button('Завершить попытку').disabled)
+    assert.equal(field, find('textarea')[0])
+    assert.ok(find('details')[0].open)
+    field.focus()
+    const esc = { preventDefault: t.mock.fn() }
+    dialog.oncancel(esc)
+    assert.ok(prompt.open)
+    assert.match(prompt.querySelector('p').textContent, /Таймеры.*потеряны/)
+    assert.equal(document.activeElement, button('Отмена', prompt))
+    prompt.oncancel(esc)
+    assert.equal(esc.preventDefault.mock.callCount(), 2)
+    assert.equal(document.activeElement, field)
+    assert.equal(field.value, '  текст\n')
+    enter('')
+    assert.equal(session.state.dirty, false)
+    click('Выйти из теста')
+    assert.doesNotMatch(prompt.querySelector('p').textContent, /потеряны/)
+    click('Выйти из теста', prompt)
+    assert.ok(!dialog.open && !prompt.open)
+    assert.equal(session.state.confirmed, null)
+    assert.equal(calls.length, 2)
+})
+
+test('Скрытая карта даёт доступные позиции, повтор move сохраняет число и восстанавливает ответ', async t => {
+    const initial = series()
+    const state = initial.state
+    Object.assign(state, {
+        questions_count: 3, section_answered: [false, false, false], section_expired: [false, false, false],
+        section_instructions: '<b>Инструкция</b>\nСтрока'
+    })
+    state.navigation.show_question_map = false
+    Object.assign(state.question, numeric)
+    Object.assign(state.display, { show_progress: false, show_section_name: false, show_question_number: false })
+    delete state.section_name
+    const { find, click, enter, replies, calls, session } = await openPlayer(t, initial)
+    assert.deepEqual(find('h2'), [])
+    assert.deepEqual(find('progress'), [])
+    assert.ok(!find('p').some(n => n.textContent === 'Вопрос 1'))
+    assert.ok(find('p').some(n => n.textContent === state.section_instructions))
+    assert.ok(find('select')[0].disabled)
+    enter('1,')
+    await click('Далее')
+    const problem = find('p').find(n => n.role === 'alert')
+    assert.match(problem.textContent, /Введите число/)
+    assert.equal(document.activeElement, problem)
+    assert.equal(calls.length, 2)
+    enter('-0,025')
+    assert.equal(problem.textContent, '')
+    const picker = find('select')[0]
+    assert.equal(picker['aria-label'], 'Перейти к вопросу')
+    assert.deepEqual(picker.options.map(n => n.value), ['', '2'])
+    const moved = structuredClone(initial)
+    moved.revision = 3
+    Object.assign(moved.state, {
+        question: { ...state.question, item_id: other }, question_number: 2, position: 2,
+        section_answered: [true, false, false], answered_count: 1
+    })
+    replies.push(new Error('обрыв'), command => accepted(command, moved, { replayed: true }))
+    picker.value = '2'
+    picker.onchange()
+    assert.ok(find('fieldset')[0].disabled && find('nav')[0].inert)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(find('input')[0].value, '-0,025')
+    assert.equal(calls[2].command.answer.value, -0.025)
+    assert.equal(calls[2].command.position, 2)
+    await click('Повторить запрос')
+    assert.equal(calls[2].options.body, calls[3].options.body)
+    assert.equal(session.state.confirmed.state.position, 2)
+    assert.equal(find('input')[0].value, '')
+    assert.ok(find('p').some(n => n.textContent === 'Ответ сохранён.'))
+    const returned = structuredClone(initial)
+    returned.revision = 4
+    Object.assign(returned.state, {
+        answer: { value: -0.025 }, answered_count: 2, section_answered: [true, true, false]
+    })
+    replies.push(command => accepted(command, returned))
+    enter('0')
+    await click('Назад')
+    assert.equal(calls.at(-1).command.position, 1)
+    assert.equal(calls.at(-1).command.answer.value, 0)
+    assert.equal(find('input')[0].value, '-0.025')
+    assert.equal(session.state.dirty, false)
+    enter('-0.025')
+    assert.equal(session.state.dirty, false)
+})
+
+test('Карта и счётчик меняются после attempt, повтора и подтверждения перехода с черновиком', async t => {
+    const initial = series()
+    Object.assign(initial.state, {
+        questions_count: 2, section_answered: [false, false], section_expired: [false, false],
+        attempts_used: 0, attempts_remaining: 3
+    })
+    Object.assign(initial.state.question, numeric, { max_attempts: 3 })
+    const { dialog, prompt, enter, click, find, button, calls, replies, session } = await openPlayer(t, initial)
+    const map = () => find('button').filter(n => n['aria-label']?.startsWith('Позиция'))
+    assert.equal(map()[0]['aria-current'], 'step')
+    assert.ok(map().every(n => n.disabled))
+    assert.ok(button('Ответить').disabled)
+    assert.ok(button('Далее').disabled)
+    assert.equal(button('Пропустить'), undefined)
+    enter('1,')
+    await click('Ответить')
+    assert.match(session.state.problem.message, /Введите число/)
+    enter('1,5')
+    assert.ok(!button('Ответить').disabled && button('Далее').disabled)
+    await click('Ответить', dialog, 2)
+    assert.equal(calls.length, 2)
+    const saved = structuredClone(initial)
+    saved.revision++
+    Object.assign(saved.state, {
+        attempts_used: 1, attempts_remaining: 2, answer: { value: 1.5 },
+        section_answered: [true, false], answered_count: 1
+    })
+    replies.push(new Error('обрыв'), command => accepted(command, saved, { replayed: true }))
+    find('details')[0].open = true
+    await click('Ответить')
+    assert.equal(calls[2].command.action, 'attempt')
+    assert.deepEqual(calls[2].command.answer, { value: 1.5 })
+    assert.match(find('nav')[0].querySelector('span').textContent, /0 из 3.*Осталось — 3/)
+    assert.equal(button('Повторить запрос'), document.activeElement)
+    await click('Повторить запрос')
+    assert.equal(calls[3].options.body, calls[2].options.body)
+    assert.match(find('nav')[0].querySelector('span').textContent, /1 из 3.*Осталось — 2/)
+    assert.ok(find('details')[0].open)
+    assert.equal(find('progress')[0].value, 1)
+    assert.equal(map()[0]['data-answered'], 'true')
+    assert.equal(map()[1].disabled, false)
+    enter('-')
+    const target = map()[1]
+    click(target.textContent)
+    assert.match(prompt.querySelector('p').textContent, /потеряны/)
+    click('Отмена', prompt)
+    assert.equal(document.activeElement, target)
+    assert.equal(find('input')[0].value, '-')
+    assert.equal(calls.length, 4)
+    const moved = structuredClone(initial)
+    moved.revision = 4
+    moved.state.question.item_id = other
+    Object.assign(moved.state, { question_number: 2, position: 2, answered_count: 1, section_answered: [true, false] })
+    replies.push(command => accepted(command, moved))
+    click('Далее')
+    await click('Перейти', prompt)
+    assert.equal(calls[4].command.answer, null)
+    assert.equal(calls[4].command.position, 2)
+    assert.equal(find('input')[0].value, '')
+    assert.ok(!find('details')[0].open)
+    assert.equal(map()[1]['aria-current'], 'step')
+    assert.equal(session.state.dirty, false)
+})
+
+test('Последовательная карта служит указателем, завершение раздела и попытки сохраняет только разрешённый ответ', async t => {
+    const initial = series()
+    const state = initial.state
+    Object.assign(state, {
+        questions_count: 3, sections_count: 2,
+        section_answered: [false, false], section_expired: [false, false]
+    })
+    Object.assign(state.navigation, { mode: 'sequential', allow_skip: true })
+    const { dialog, prompt, enter, click, find, button, replies, calls, session } = await openPlayer(t, initial)
+    assert.deepEqual(find('select'), [])
+    assert.ok(find('button').filter(n => n.title).every(n => n.disabled))
+    enter('Ввод')
+    click('Пропустить')
+    assert.match(prompt.querySelector('p').textContent, /потеряны/)
+    click('Отмена', prompt)
+    click('Завершить раздел')
+    assert.match(prompt.querySelector('p').textContent, /без ответа — 1.*к этому разделу/)
+    const next = series()
+    next.revision++
+    Object.assign(next.state, {
+        questions_count: 3, question_number: 3, sections_count: 2, section_number: 2, answered_count: 1,
+        attempts_used: 0, attempts_remaining: 3
+    })
+    Object.assign(next.state.question, { item_id: other, max_attempts: 3 })
+    const locked = structuredClone(next)
+    locked.revision++
+    Object.assign(locked.state, {
+        answer: { text: 'Второй' }, answer_locked: true, attempts_used: 1,
+        attempts_remaining: 2, answered_count: 2, section_answered: [true]
+    })
+    replies.push(...[next, locked, { ...series(1), revision: 5 }].map(data => command => accepted(command, data)))
+    await click('Завершить раздел', prompt)
+    assert.equal(calls[2].command.action, 'move')
+    assert.equal(calls[2].command.next_section, true)
+    assert.deepEqual(calls[2].command.answer, { text: 'Ввод' })
+    assert.equal(button('Назад'), undefined)
+    enter('Второй')
+    await click('Ответить')
+    assert.ok(find('fieldset')[0].disabled && button('Ответить').disabled)
+    assert.doesNotMatch(find('span')[0].textContent, /правиль|верно/i)
+    click('Завершить попытку')
+    assert.match(prompt.querySelector('p').textContent, /без ответа — 1/)
+    await click('Завершить попытку', prompt)
+    assert.equal(calls[4].command.action, 'finish')
+    assert.equal(calls[4].command.answer, null)
+    assert.equal(session.state.problem, null)
+    assert.ok(session.state.confirmed.result)
+    assert.ok(!dialog.open && !prompt.open)
+    assert.equal(dialog.children.length, 0)
+})
+
+test('При конфликте восстанавливается серверная позиция с истёкшим сроком, смена сотрудника снимает подтверждение', async t => {
+    const initial = series()
+    Object.assign(initial.state, { questions_count: 2, section_answered: [false, false], section_expired: [false, false] })
+    const { click, enter, replies, calls, dialog, prompt, session, find } = await openPlayer(t, initial)
+    const resumed = structuredClone(initial)
+    resumed.revision = 4
+    resumed.server_time = resumed.question_deadline
+    resumed.state.question.item_id = other
+    Object.assign(resumed.state, {
+        position: 2, question_number: 2, answer_locked: true, time_expired: true, section_expired: [false, true],
+        answer: { text: 'Принято' }, section_answered: [true, true], answered_count: 2
+    })
+    replies.push(new Response('', { status: 409 }), resumed)
+    enter('черновик')
+    await click('Далее')
+    assert.deepEqual(calls.slice(2).map(c => c.command.action), ['move', 'state'])
+    assert.equal(find('textarea')[0].value, 'Принято')
+    assert.ok(find('fieldset')[0].disabled)
+    assert.ok(find('button').some(n => n['data-expired'] && n['data-answered'] && n['aria-current']))
+    click('Завершить попытку')
+    assert.ok(prompt.open)
+    session.setEmployee(other)
+    assert.ok(!dialog.open && !prompt.open)
+    assert.equal(dialog.children.length + prompt.children.length, 0)
+    assert.equal(prompt.oncancel, null)
+})
+
+test('Возврат к принятому набору флажков, парам и порядку снимает предупреждение о черновике', async t => {
+    const { session, replies } = setup(t)
+    const row = detail({
+        revision: 2, attempts_started: 1, attempts_remaining: 2,
+        status: 'in_progress', availability: 'in_progress', can_start: false, can_continue: true
+    })
+    const ordered_ids = options.map(option => option.id)
+    for (const [question, answer, edit, restored] of [
+        [multiple, { option_ids: [id, other] }, { option_ids: [employee, id] }, { option_ids: [other, id] }],
+        [matchQuestion, { pairs }, { pairs: pairs.slice(1) }, { pairs: pairs.toReversed() }],
+        [orderQuestion, { ordered_ids }, { unconfirmedOrder: ordered_ids }, { ordered_ids }],
+        [orderQuestion, { ordered_ids }, { ordered_ids: ordered_ids.toReversed() }, { ordered_ids }]
+    ]) {
+        const data = series()
+        Object.assign(data.state.question, question)
+        Object.assign(data.state, { answer, answered_count: 1, section_answered: [true] })
+        replies.push(row, data)
+        await session.open(id)
+        await session.command('state')
+        assert.equal(session.state.problem, null)
+        session.edit(edit)
+        assert.equal(session.state.dirty, true)
+        session.edit(restored)
+        assert.equal(session.state.dirty, false)
+    }
 })

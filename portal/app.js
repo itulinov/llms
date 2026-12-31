@@ -1,8 +1,9 @@
 import { createAuth } from './auth.js';
 import { createSelfAssignment } from './self-assignment.js';
 import { createPlayerSession } from './test-player/session.js';
-import { assignmentCard, assignmentPage, availabilityLabel, element } from './test-player/assignments.js';
+import { assignmentCard, assignmentPage, availabilityLabel } from './test-player/assignments.js';
 import { introduction } from './test-player/introduction.js';
+import { createPlayer } from './test-player/player.js';
 
 const el = id => document.getElementById(id);
 let state, employee, lockedUntil = 0;
@@ -42,6 +43,18 @@ const tests = createPlayerSession(renderTests, expired);
 const title = el('tests-title');
 const content = el('tests-content');
 let listOffset = 0;
+const renderPlayer = createPlayer(el('test-player'), el('player-confirm'), tests, () => {
+  const { id } = tests.state;
+  tests.close();
+  return showPage(listOffset, id);
+});
+
+window.addEventListener('beforeunload', event => {
+  if (tests.state.dirty || tests.state.pending) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+});
 
 function setEmployee(id) {
   if (employee === id) return;
@@ -83,6 +96,7 @@ function renderPage({ page, offset, size }) {
 }
 
 function renderTests(s) {
+  if (renderPlayer(s)) return;
   const { busy, page, detail, confirmed, problem } = s;
   const retry = Boolean(s.pending || s.needsState);
   const playing = Boolean(confirmed && confirmed.status !== 'assigned');
@@ -111,8 +125,8 @@ function renderTests(s) {
   } else if (page) {
     renderPage(s);
   } else if (playing) {
-    status.textContent = availabilityLabel(confirmed);
-    if (confirmed.state) content.append(element('p', confirmed.state.question.content, 'test-text'));
+    status.textContent = confirmed.result && !confirmed.assignment.is_final ?
+      'Попытка завершена.' : availabilityLabel(confirmed);
     title.focus();
   } else if (detail) {
     content.append(introduction(detail, tests.command));
