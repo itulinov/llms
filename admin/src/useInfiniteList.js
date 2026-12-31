@@ -62,7 +62,7 @@ export function useInfiniteList(path, {
                         return
                     }
                     if (getPageInfo) {
-                        info = getPageInfo(page, path, offset)
+                        info = getPageInfo(page, path, offset, limit)
                         // Сохраняем в DOM и последнюю загруженную строку,
                         // даже если новая версия вытеснила её на другую страницу.
                         if (current.offset && page.total > current.total) {

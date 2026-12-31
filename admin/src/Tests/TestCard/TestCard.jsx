@@ -26,7 +26,7 @@ export default function TestCard(props) {
 
     const title = saved.id ? saved.name + ' — Тест' : 'Новый тест'
     const checkQuestions = saved.questions_count > 0
-    const sections = getTestPages(card)
+    const sections = getTestPages(card, saved.id)
     const notice = model.notice && (
         <div className={styles.notice}>{model.notice}</div>
     )

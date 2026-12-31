@@ -1,6 +1,9 @@
 import {firefox} from '../admin/node_modules/playwright/index.mjs';
 import { getStatesAfterSave } from '../admin/src/AdminWorkspace/helpers.js'
 import { getEditorCallbacks } from '../admin/src/AdminWorkspace/RecordDialog/helpers.js'
+import {
+    history, publishedTest, savedTest, versionPage
+} from './test-publication-fixtures.mjs'
 import {createServer} from 'node:http';import {readFile} from 'node:fs/promises';import {resolve,extname} from 'node:path';import assert from 'node:assert/strict';
 
 // Проверяем уведомление о сохранении независимо от реализации формы вопроса.
@@ -49,6 +52,66 @@ const requests = []
 const questionRequests = []
 const testRequests = []
 const assignmentRequests = []
+const resultRequests = []
+const resultPath = '/api/admin/test-results'
+const closedTest = { ...publishedTest(savedTest(), 2), status: 'closed' }
+const versions = history(closedTest, 2)
+const resultRows = Array.from({ length: 124 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    collaborator_id: crypto.randomUUID(),
+    collaborator_fullname: 'Смирнов ' + i,
+    test_id: closedTest.id,
+    test_name: 'Охрана труда & 1',
+    test_version_id: versions[1].id,
+    version: 1,
+    finished_at: '2026-12-31T10:00:00Z',
+    credited_attempt_id: crypto.randomUUID(),
+    credited_attempt_number: 2,
+    valid_until: i < 2 ? '2027-01-01T00:00:00Z' : null,
+    validity: ['invalidated', 'expired'][i] ?? 'current',
+    server_time: '2027-01-01T00:00:00Z',
+    score: i ? 7.4999 : JSON.rawJSON('99999999999999.9998'),
+    max_score: i ? 10 : JSON.rawJSON('99999999999999.9999'),
+    score_percent: i ? 75 : 100,
+    is_passed: i === 1 ? null : i === 0,
+    grade: i ? null : 'Отлично',
+    finish_reason: 'submitted',
+    duration_seconds: 60
+}))
+const organization = { id: crypto.randomUUID(), name: 'Филиал' }
+const unit = {
+    id: crypto.randomUUID(), name: 'Бухгалтерия', org_name: 'Другая организация'
+}
+function resultPage(params) {
+    assert.equal(params.get('limit'), '50')
+    const query = Object.fromEntries(params)
+    resultRequests.push(query)
+    const person = query.collaborator_id
+    const matches = resultRows.filter(row => {
+        const outcome = row.is_passed === null ? 'diagnostic' :
+            row.is_passed ? 'passed' : 'failed'
+        return row.test_name.includes(query.q ?? '') &&
+            (!query.outcome || query.outcome === outcome) &&
+            (!query.validity || query.validity === row.validity) &&
+            (!person || person === row.collaborator_id)
+    })
+    const start = Number(query.offset)
+    return { items: matches.slice(start, start + 50), total: matches.length }
+}
+function resultCard(row) {
+    return {
+        ...row, revision: 4, source_type: 'manual', result_policy: 'best',
+        test_code: null, position_id: null, position_name: null,
+        org_id: organization.id, org_name: organization.name,
+        subdivision_id: unit.id, subdivision_name: unit.name,
+        attempts_started: 3, assigned_at: '2026-12-31T08:00:00Z',
+        started_at: '2026-12-31T09:00:00Z',
+        credited_started_at: '2026-12-31T09:30:00Z',
+        credited_finished_at: '2026-12-31T09:31:00Z',
+        invalidated_at: null, invalidated_by: null,
+        invalidated_by_login: null, invalidation_reason: null
+    }
+}
 const assignmentRows = Array.from({ length: 123 }, (_, i) => ({
     id: 'a' + i,
     collaborator_fullname: 'Петров ' + i,
@@ -78,6 +141,18 @@ let failOnce = true
 let passwordChanges = 0
 const mock=async route=>{const r=route.request(),u=new URL(r.url()),path=u.pathname;let data;
 if(path==='/api/auth/me')data={id:'a',login:'admin',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
+else if (path === resultPath) {
+    assert.equal(r.method(), 'GET')
+    const results = resultPage(u.searchParams)
+    const body = JSON.stringify(results)
+    return route.fulfill({ contentType: 'application/json', body })
+}
+else if (path.startsWith(resultPath + '/')) {
+    assert.equal(r.method(), 'GET')
+    const row = resultRows.find(item => path === resultPath + '/' + item.id)
+    assert.ok(row)
+    data = resultCard(row)
+}
 else if (path === '/api/admin/questions') {
     assert.equal(r.method(), 'GET')
     assert.equal(u.searchParams.get('limit'), '50')
@@ -431,7 +506,7 @@ const question = id => workspace.locator('[data-record-id="q' + id + '"]')
 await testing.click()
 await question(0).waitFor()
 assert.deepEqual(await testingMenu.getByRole('button').allTextContents(), [
-    'База вопросов', 'Тесты', 'Назначения'
+    'База вопросов', 'Тесты', 'Назначения', 'Результаты'
 ])
 const bankMenu = testingMenu.getByRole('button', { name: 'База вопросов' })
 const testsMenu = testingMenu.getByRole('button', { name: 'Тесты' })
@@ -520,7 +595,183 @@ assert.deepEqual(assignmentRequests, [
     ['', '', 0], ['Петров', '', 0], ['Петров', '', 50],
     ['Петров', 'assigned', 0], ['Петров', 'assigned', 50]
 ])
+
+const resultMenu = testingMenu.getByRole('button', { name: 'Результаты' })
+const resultRow = i => {
+    const id = resultRows[i].id
+    return workspace.locator('[data-record-id="' + id + '"]')
+}
+const outcome = workspace.getByLabel('Результат прохождения', { exact: true })
+const validity = workspace.getByLabel('Состояние результата', { exact: true })
+const applyFilters = workspace.getByRole('button', { name: 'Применить' })
+await resultMenu.click()
+await resultRow(49).waitFor()
+assert.equal(await search.inputValue(), '')
+assert.equal(await filters.getAttribute('aria-expanded'), 'false')
+assert.equal(await workspace.getByRole('button', {
+    name: /Новая запись|Массовое назначение/
+}).count(), 0)
+assert.deepEqual(await workspace.getByRole('columnheader').allTextContents(), [
+    'Сотрудник', 'Тест', 'Версия', 'Дата завершения', 'Засчитанная попытка',
+    'Баллы', 'Процент', 'Оценка', 'Результат прохождения', 'Срок действия',
+    'Состояние результата'
+])
+const firstResult = await resultRow(0).locator('td').allTextContents()
+assert.deepEqual(firstResult.slice(4, 9), [
+    '2', '99999999999999,9998 из 99999999999999,9999', '100,00 %',
+    'Отлично', 'Пройден'
+])
+assert.equal(firstResult[10], 'Аннулирован')
+assert.deepEqual(await resultRow(1).getByRole('img').evaluateAll(icons =>
+    icons.map(icon => icon.getAttribute('aria-label'))
+), ['Диагностический тест', 'Срок истёк'])
+assert.deepEqual((await resultRow(2).locator('td').allTextContents()).slice(5), [
+    '7,4999 из 10', '75,00 %', '—', 'Не пройден', 'Бессрочно', 'Действует'
+])
+const resultSearch = 'труда & 1'
+await search.fill('тру')
+await search.fill(resultSearch)
+await resultRow(49).waitFor()
+await filters.click()
+await outcome.selectOption('failed')
+await validity.selectOption('current')
+assert.equal(resultRequests.length, 2)
+await applyFilters.click()
+await resultRow(51).waitFor()
+await bottom()
+await resultRow(101).waitFor()
+await resultRow(64).click()
+await tableScroll.evaluate(el => { el.scrollLeft = 143 })
+const resultPosition = await scrollTop()
+assert.ok(resultPosition > 0)
+await assignmentMenu.click()
+await checkAssignmentState()
+await resultMenu.click()
+await personnel.click()
+await testing.click()
+assert.equal(await resultMenu.getAttribute('aria-current'), 'page')
+assert.equal(await search.inputValue(), resultSearch)
+assert.equal(await outcome.inputValue(), 'failed')
+assert.equal(await validity.inputValue(), 'current')
+assert.equal(await filters.textContent(), 'Фильтры (2)')
+assert.equal(await selectedRows.getAttribute('data-record-id'), resultRows[64].id)
+assert.equal(await scrollTop(), resultPosition)
+assert.equal(await tableScroll.evaluate(el => el.scrollLeft), 143)
+assert.equal(await workspace.locator('tbody tr').count(), 100)
+const firstPage = { limit: '50', offset: '0' }
+const searched = { ...firstPage, q: resultSearch }
+const filtered = { ...searched, outcome: 'failed', validity: 'current' }
+assert.deepEqual(resultRequests, [
+    firstPage, searched, filtered, { ...filtered, offset: '50' }
+])
+
+const resultTitle = /Охрана труда & 1.*Смирнов 64/
+const resultDialog = page.getByRole('dialog', { name: resultTitle })
+await resultRow(64).press('Enter')
+await resultDialog.waitFor()
+const closeResult = resultDialog.getByRole('button', { name: 'Закрыть карточку' })
+assert.ok(await closeResult.evaluate(el => document.activeElement === el))
+await page.keyboard.press('Escape')
+await workspace.locator('tr[aria-selected="true"]:focus').waitFor()
+await resultRow(64).dblclick()
+await closeResult.click()
+await page.waitForFunction(id => document.activeElement.dataset.recordId === id,
+    resultRows[64].id)
+
+// Строка исчезает из отбора после закрытия диалога. При изменившемся total
+// подгрузка обновляет обе прежние страницы и возвращает фокус в поиск.
+resultRows[64].validity = 'invalidated'
+await bottom()
+await resultRow(64).waitFor({ state: 'detached' })
+await workspace.locator('input[aria-label="Поиск"]:focus').waitFor()
+assert.equal(await selectedRows.count(), 0)
+assert.equal(await search.inputValue(), resultSearch)
+await checkResultFilters()
+await assignmentMenu.click()
+await checkAssignmentState()
 await bankMenu.click()
+
+async function checkResultFilters() {
+    const employee = {
+        id: resultRows[4].collaborator_id,
+        fullname: 'Бывший сотрудник',
+        is_dismiss: true
+    }
+    const options = {
+        collaborators: employee,
+        tests: { ...closedTest, name: 'Закрытый тест' },
+        orgs: organization,
+        subdivisions: unit
+    }
+    const lookups = '**/api/admin/**'
+    async function lookup(route) {
+        const url = new URL(route.request().url())
+        const path = url.pathname.slice('/api/admin/'.length)
+        if (path === 'tests/' + closedTest.id + '/versions') {
+            return route.fulfill({ json: versionPage(closedTest, versions) })
+        }
+        const item = options[path]
+        if (!item) {
+            return route.fallback()
+        }
+        const query = Object.fromEntries(url.searchParams)
+        assert.deepEqual(query, { ...firstPage, q: '' })
+        return route.fulfill({ json: { items: [item], total: 1 } })
+    }
+    await page.route(lookups, lookup)
+    const form = workspace.getByRole('form', { name: 'Фильтры результатов' })
+    const picker = page.getByRole('dialog', { name: 'Выбор объекта' })
+    async function choose(object, name) {
+        const trigger = form.getByRole('button', { name: 'Выбрать ' + object })
+        await trigger.click()
+        await picker.getByRole('gridcell', { name, exact: true }).dblclick()
+        await picker.waitFor({ state: 'hidden' })
+        assert.ok(await trigger.evaluate(el => document.activeElement === el))
+    }
+    const publication = form.getByRole('button', {
+        name: 'Выбрать опубликованную версию'
+    })
+    assert.ok(await publication.isDisabled())
+    await choose('сотрудника', employee.fullname)
+    await choose('тест', 'Закрытый тест')
+    await choose('опубликованную версию', '1')
+    await choose('организацию', organization.name)
+    await choose('подразделение', unit.name)
+    const from = form.getByLabel('Дата завершения от')
+    const to = form.getByLabel('Дата завершения до')
+    await from.fill('2026-12-31T00:00')
+    await to.fill('2026-12-30T12:00')
+    const count = resultRequests.length
+    await applyFilters.click()
+    await form.getByRole('alert').waitFor()
+    assert.ok(await to.evaluate(el => document.activeElement === el))
+    assert.equal(resultRequests.length, count)
+    await to.fill('2027-01-01T00:00')
+    const utc = input => input.evaluate(el => new Date(el.value).toISOString())
+    await applyFilters.click()
+    await resultRow(4).waitFor()
+    assert.equal(await workspace.locator('tbody tr').count(), 1)
+    assert.equal(await scrollTop(), 0)
+    assert.deepEqual(resultRequests.at(-1), {
+        ...filtered, test_id: closedTest.id, test_version_id: versions[1].id,
+        collaborator_id: employee.id, org_id: organization.id,
+        subdivision_id: unit.id,
+        finished_from: await utc(from), finished_to: await utc(to)
+    })
+    await filters.click()
+    await filters.click()
+    await form.getByText('Версия 1', { exact: true }).waitFor()
+    await form.getByRole('button', { name: 'Очистить тест' }).click()
+    assert.ok(await publication.isDisabled())
+    assert.equal(await form.getByText('Версия 1').count(), 0)
+    await form.getByRole('button', { name: 'Сбросить' }).click()
+    await resultRow(0).waitFor()
+    assert.deepEqual(resultRequests.at(-1), searched)
+    assert.equal(await validity.inputValue(), '')
+    assert.equal(await outcome.inputValue(), '')
+    assert.equal(await from.inputValue(), '')
+    await page.unroute(lookups, lookup)
+}
 
 async function checkAssignmentState() {
     await assignment(100).waitFor()
@@ -678,6 +929,29 @@ assert.ok(await tableScroll.evaluate(el => el.scrollWidth > el.clientWidth))
 assert.equal(mobileMenu[0].top, mobileMenu[1].top)
 assert.equal(mobileMenu[2].top - mobileMenu[1].bottom, 8)
 await page.getByRole('button',{name:'Курсы',exact:true}).click();await page.getByText('Раздел находится в разработке. Функциональность появится в следующих версиях LMS.',{exact:true}).waitFor();const touchContext=await browser.newContext({hasTouch:true,viewport:{width:375,height:812}});const touch=await touchContext.newPage();await touch.route('**/api/**',mock);await touch.goto(`http://127.0.0.1:${server.address().port}/`);await touch.getByRole('row',{name:'Иванов 50',exact:true}).scrollIntoViewIfNeeded()
-await touch.getByRole('row',{name:'Иванов 51',exact:true}).tap();await touch.getByRole('button',{name:'Открыть выбранную запись',exact:true}).tap();assert.equal(await touch.locator('dialog').evaluate(d=>d.open),true);await touchContext.close();
+const touchOpen = touch.getByRole('button', { name: 'Открыть выбранную запись' })
+await touch.getByRole('row', { name: 'Иванов 51', exact: true }).tap()
+await touchOpen.tap()
+assert.equal(await touch.locator('dialog').evaluate(d => d.open), true)
+await touch.keyboard.press('Escape')
+await touch.getByRole('button', { name: 'Тестирование', exact: true }).tap()
+await touch.getByRole('button', { name: 'Результаты', exact: true }).tap()
+const touchList = touch.getByRole('main')
+await touchList.getByRole('row', { name: 'Смирнов 2', exact: true }).tap()
+await touchOpen.tap()
+const summary = touch.getByRole('dialog', { name: /Охрана труда & 1.*Смирнов 2/ })
+await summary.getByRole('button', { name: 'Закрыть карточку' }).tap()
+await touchList.locator('button:focus').waitFor()
+assert.ok(await touchOpen.evaluate(el => document.activeElement === el))
+await touchList.getByRole('button', { name: 'Фильтры' }).tap()
+const panel = touchList.getByRole('form', { name: 'Фильтры результатов' })
+assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth))
+assert.ok(await touchList.locator('[data-list-scroll]').evaluate(el =>
+    el.scrollWidth > el.clientWidth && el.clientHeight > 0))
+const fits = await touch.evaluate(() => {
+    return document.documentElement.scrollWidth <= innerWidth
+})
+assert.ok(fits)
+await touchContext.close()
 console.log('PASS Firefox: состояние разделов и таблиц, вложенные карточки, сброс выделения, фокус, Escape и мобильная ширина')
 }finally{await browser?.close();await new Promise(r=>server.close(r))}

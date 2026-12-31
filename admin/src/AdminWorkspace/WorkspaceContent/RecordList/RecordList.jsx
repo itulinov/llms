@@ -1,12 +1,15 @@
 import React from "react"
 import Button from '../../../Button'
 import AssignmentFilters from '../../../TestAssignments/AssignmentFilters'
+import ResultFilters from '../../../TestResults/ResultFilters'
 import RecordToolbar from '../../RecordToolbar'
 import RecordTable from '../../RecordTable'
 import styles from './RecordList.module.css'
 
 export default function RecordList({ model }) {
     const { result, selected, open } = model
+    const results = model.entity === 'test-results'
+    const Filters = results ? ResultFilters : AssignmentFilters
     const canOpen = selected && result.items.some((row) => row.id === selected)
 
     function openSelected(event) {
@@ -24,7 +27,7 @@ export default function RecordList({ model }) {
     return (
         <>
             <RecordToolbar model={model} />
-            <AssignmentFilters model={model} />
+            <Filters model={model} />
             <RecordTable model={model} />
             {emptyMessage}
             {touchButton}

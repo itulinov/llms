@@ -1,7 +1,7 @@
-# Общая проверка банка вопросов, конструктора, публикаций, прохождений, назначений и проигрывателя Portal.
+# Общая проверка покрытия модулей тестирования.
 # Скрипт вызова задаёт обязательные файлы server и client. Общие файлы
 # shared_server и shared_client тоже должны присутствовать в отчётах,
-# но не могут повысить итоговый процент проверяемого модуля.
+# но не участвуют в расчёте порога.
 check_server_coverage() (
     local title=$1 reports
     : "${AUTH_TEST_DATABASE_URL:?Нужен изолированный стенд PostgreSQL 17}"
@@ -15,17 +15,23 @@ check_server_coverage() (
     check_go_coverage "$title" "$reports/go.cover"
 )
 
-check_module_coverage() (
+check_module_coverage() {
+    check_server_coverage "$1"
+    check_client_coverage "$@"
+}
+
+check_client_coverage() (
     local title=$1 reports file
     local -a includes=()
     shift
-    check_server_coverage "$title"
     reports=$(mktemp -d)
     trap 'rm -rf "$reports"' EXIT
     for file in "${client[@]}" "${shared_client[@]}"; do
         includes+=("--test-coverage-include=$file")
     done
-    node --test --experimental-test-coverage --test-coverage-lines=80 "${includes[@]}" \
+    # Встроенный порог Node учитывает и общие файлы. Применяем порог
+    # только к строкам модуля в check_js_coverage.
+    node --test --experimental-test-coverage "${includes[@]}" \
         --test-reporter=spec --test-reporter-destination=stdout \
         --test-reporter=lcov --test-reporter-destination="$reports/js.info" "$@"
     check_js_coverage "$title" "$reports/js.info"
@@ -57,15 +63,16 @@ check_go_coverage() {
         }
         {
             parts = split($1, path, ":")
-            if (!(path[1] in tracked)) next
             split(path[2], pos, /[.,]/)
-            if (NF != 3 || parts != 2 || path[2] !~ /^[1-9][0-9]*\.[1-9][0-9]*,[1-9][0-9]*\.[1-9][0-9]*$/ ||
+            if (NF != 3 || parts != 2 || path[1] == "" ||
+                path[2] !~ /^[1-9][0-9]*\.[1-9][0-9]*,[1-9][0-9]*\.[1-9][0-9]*$/ ||
                 pos[1] > pos[3] || (pos[1] == pos[3] && pos[2] > pos[4]) ||
                 $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) {
                 print "Некорректный блок Go для " path[1] > "/dev/stderr"
                 invalid = 1
                 next
             }
+            if (!(path[1] in tracked)) next
             if (seen[$1]++) {
                 print "Повтор блока Go: " $1 > "/dev/stderr"
                 invalid = 1
@@ -86,8 +93,7 @@ check_go_coverage() {
     ' "$2"
 }
 
-# Встроенный порог Node проверяет общий итог. По LCOV отдельно
-# проверяем число выполненных строк только в файлах модуля.
+# В отчёте LCOV от Node считаем выполненные строки только в файлах модуля.
 check_js_coverage() {
     awk -F: -v title="$1" -v files="${client[*]}" -v shared="${shared_client[*]}" '
         BEGIN {
@@ -105,12 +111,12 @@ check_js_coverage() {
             file = ""
         }
         $1 == "SF" {
-            if (file in tracked) {
+            if (file != "") {
                 print "Незаконченная запись LCOV для " file > "/dev/stderr"
                 invalid = 1
             }
             file = $2
-            if ((file in tracked) && (NF != 2 || !(file in required))) {
+            if (NF != 2 || file == "" || ((file in tracked) && !(file in required))) {
                 print "Некорректная или повторная запись LCOV для " file > "/dev/stderr"
                 invalid = 1
             }
@@ -118,7 +124,16 @@ check_js_coverage() {
             counted = executed = 0
             next
         }
-        !(file in tracked) { next }
+        $1 == "TN" || NF == 0 { next }
+        file == "" {
+            print "Строка LCOV вне записи: " $0 > "/dev/stderr"
+            invalid = 1
+            next
+        }
+        !(file in tracked) {
+            if ($1 == "end_of_record") file = ""
+            next
+        }
         # При наличии построчных данных Node проверяем и сами строки,
         # и соответствие их числа итогам LF/LH.
         $1 == "DA" {
@@ -158,6 +173,10 @@ check_js_coverage() {
             file = ""
         }
         END {
+            if (file != "") {
+                print "Незаконченная запись LCOV для " file > "/dev/stderr"
+                invalid = 1
+            }
             for (file in required) print "В профиле отсутствует " file > "/dev/stderr"
             if (invalid || length(required) || !total) exit 1
             printf "%s JavaScript: %d из %d строк (%.2f%%)\n", title, covered, total, 100 * covered / total

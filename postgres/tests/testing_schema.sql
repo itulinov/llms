@@ -216,8 +216,17 @@ BEGIN
         invalidation_reason='' '' WHERE status=''completed''',actor));
     PERFORM pg_temp.reject(format('UPDATE test_assignments SET invalidated_at=now(),invalidated_by=%L,
         invalidation_reason=''Ошибка'',score=0 WHERE id=%L',actor,aid));
+    SET CONSTRAINTS ALL DEFERRED;
     UPDATE test_assignments SET invalidated_at=now(),invalidated_by=actor,invalidation_reason='Ошибка'
         WHERE status='completed';
+    IF to_regclass('test_assignment_operations') IS NOT NULL THEN
+        INSERT INTO test_assignment_operations(action,actor_account_id,actor_login,idempotency_key,
+            request_hash,assignment_id,accepted_revision,created_count,data)
+        SELECT 'invalidate',actor,'author',gen_random_uuid(),sha256('invalidate'),id,revision,0,
+            jsonb_build_object('schema_version',1,'reason',invalidation_reason)
+        FROM test_assignments WHERE status='completed';
+        SET CONSTRAINTS ALL IMMEDIATE;
+    END IF;
     PERFORM pg_temp.reject('UPDATE test_assignments SET invalidation_reason=''Ещё раз'' WHERE status=''completed''');
     ASSERT NOT EXISTS (SELECT FROM v_test_results);
     ASSERT NOT EXISTS (SELECT FROM v_test_question_statistics);
@@ -423,12 +432,70 @@ BEGIN
         PERFORM pg_temp.reject(format('DELETE FROM %I',relation));
         PERFORM pg_temp.reject(format('TRUNCATE %I CASCADE',relation));
     END LOOP;
-    UPDATE test_assignments SET invalidated_at=now(),invalidated_by=(SELECT id FROM accounts),
-        invalidation_reason='Ошибка' WHERE id=aid;
+END;
+$$;
+
+-- Сначала меняется завершённое назначение, затем подтверждается именно
+-- эта редакция. Любой из двух шагов по отдельности должен быть отклонён.
+DO $$
+DECLARE
+    actor uuid := (SELECT id FROM accounts WHERE login='author');
+    other_actor uuid;
+    person uuid := (SELECT id FROM collaborators);
+    aid uuid := (SELECT id FROM test_assignments WHERE assignment_key='diag');
+    rev bigint := (SELECT revision FROM test_assignments WHERE id=aid);
+    sample jsonb;
+    bad jsonb;
+    record_sql text := 'INSERT INTO test_assignment_operations
+        SELECT * FROM jsonb_populate_record(NULL::test_assignment_operations,%L)';
+BEGIN
+    INSERT INTO accounts(login,password_hash,role) VALUES ('reviewer','hash','admin') RETURNING id INTO other_actor;
+    sample := jsonb_build_object('id',gen_random_uuid(),'action','invalidate','actor_account_id',actor,
+        'actor_login','author','idempotency_key',gen_random_uuid(),'request_hash',sha256('invalidate'),
+        'assignment_id',aid,'accepted_revision',rev,'created_count',0,'created_at',clock_timestamp(),
+        'data','{"schema_version":1,"reason":"Ошибка"}'::jsonb);
+    PERFORM pg_temp.reject(format(record_sql,sample));
+    SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.reject_deferred(format('UPDATE test_assignments SET invalidated_at=now(),
+        invalidated_by=%L,invalidation_reason=''Ошибка'' WHERE id=%L',actor,aid));
+    sample := sample || jsonb_build_object('accepted_revision',rev+1);
+    -- При совпадающем тексте причины отдельно проверяем тип JSON и пробельные символы.
+    FOREACH bad IN ARRAY ARRAY['123'::jsonb, to_jsonb(E' \t\n'::text)] LOOP
+        PERFORM pg_temp.reject(format('UPDATE test_assignments SET invalidated_at=now(),
+            invalidated_by=%L,invalidation_reason=%L WHERE id=%L;',actor,bad #>> '{}',aid)
+            || format(record_sql,jsonb_set(sample,'{data,reason}',bad)));
+    END LOOP;
+    UPDATE test_assignments SET invalidated_at=now(),invalidated_by=actor,invalidation_reason='Ошибка' WHERE id=aid;
+    FOREACH bad IN ARRAY ARRAY[
+        '{"data":{"schema_version":1}}'::jsonb, '{"data":{"schema_version":1,"reason":null}}',
+        '{"data":{"schema_version":1,"reason":""}}', '{"data":{"schema_version":1,"reason":"Другая"}}',
+        '{"actor_account_id":null}', jsonb_build_object('actor_collaborator_id',person),
+        jsonb_build_object('actor_account_id',other_actor,'actor_login','reviewer'),
+        '{"actor_login":"reviewer"}', '{"assignment_id":null}', '{"accepted_revision":null}',
+        jsonb_build_object('assignment_id',(SELECT id FROM test_assignments WHERE assignment_key='c')),
+        jsonb_build_object('accepted_revision',rev), '{"created_count":1}'
+    ] LOOP
+        PERFORM pg_temp.reject(format(record_sql,sample || bad));
+    END LOOP;
+    EXECUTE format(record_sql,sample);
+    SET CONSTRAINTS ALL IMMEDIATE;
+    PERFORM pg_temp.reject(format(record_sql,sample || jsonb_build_object(
+        'id',gen_random_uuid(),'idempotency_key',gen_random_uuid())),'23505');
     PERFORM pg_temp.reject(format('UPDATE test_assignments SET invalidated_at=now() WHERE id=%L',aid));
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET invalidated_at=NULL,
+        invalidated_by=NULL,invalidation_reason=NULL WHERE id=%L',aid));
+    PERFORM pg_temp.reject(format('UPDATE test_assignment_operations SET data=''{"schema_version":1}''
+        WHERE assignment_id=%L',aid));
+    PERFORM pg_temp.reject(format('DELETE FROM test_assignment_operations WHERE assignment_id=%L',aid));
+    ASSERT (SELECT a.status='completed' AND a.revision=rev+1 AND a.score=2 AND a.grade='A'
+        AND a.invalidated_by=o.actor_account_id AND a.invalidation_reason=o.data->>'reason'
+        AND a.revision=o.accepted_revision AND a.invalidated_at=o.created_at
+        FROM test_assignments a JOIN test_assignment_operations o ON o.assignment_id=a.id
+        WHERE a.id=aid AND o.action='invalidate');
     ASSERT NOT EXISTS (SELECT FROM v_test_results);
     ASSERT NOT EXISTS (SELECT FROM v_test_question_statistics);
-    ASSERT (SELECT count(*)=3 FROM test_answer_attempts WHERE assignment_answer_id=first_answer);
+    ASSERT (SELECT count(*)=3 FROM test_answer_attempts e JOIN test_assignment_answers b ON b.id=e.assignment_answer_id
+        JOIN test_assignments a ON a.credited_attempt_id=b.attempt_id WHERE a.id=aid);
 END;
 $$;
 

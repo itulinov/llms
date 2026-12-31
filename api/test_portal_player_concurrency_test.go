@@ -286,6 +286,15 @@ func (db portalPlayDB) changeCredentialsDuringAnswer(t *testing.T) {
 	}
 }
 
+func (p *portalPlaySession) logout(ctx context.Context) *httptest.ResponseRecorder {
+	mux := http.NewServeMux()
+	auth := &authService{store: portalStore{p.pool}, portal: true, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
+	auth.register(mux)
+	client := p.client
+	client.handler = auth.csrf(mux)
+	return client.request(ctx, "POST", "/portal/auth/logout", nil)
+}
+
 func (db portalPlayDB) revokeDuringAnswer(t *testing.T, reason string) {
 	p := db.assign(t, storedSnapshot(t, 3), assignmentPeriod{})
 	p.send(t, attemptCommand{action: startAttempt})
@@ -313,14 +322,14 @@ func (db portalPlayDB) revokeDuringAnswer(t *testing.T, reason string) {
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- p.postContext(ctx, body) }()
 	waitForBlockedRequests(t, ctx, tx, done, 1)
-	mux := http.NewServeMux()
-	config := authConfig{origins: map[string]bool{questionOrigin: true}}
 	switch reason {
 	case "SessionExpiry":
 		if _, err := tx.Exec(ctx, `SELECT pg_sleep_until(expires_at) FROM portal_sessions WHERE collaborator_id=$1`, p.owner); err != nil {
 			t.Fatal(err)
 		}
 	case "Dismissal":
+		mux := http.NewServeMux()
+		config := authConfig{origins: map[string]bool{questionOrigin: true}}
 		auth := &authService{store: pgAuthStore{db.pool}, config: config}
 		registerEmployees(mux, auth, db.pool)
 		admin := db.admin
@@ -333,11 +342,7 @@ func (db portalPlayDB) revokeDuringAnswer(t *testing.T, reason string) {
 			t.Fatal("увольнение не зафиксировано")
 		}
 	case "Logout":
-		auth := &authService{store: portalStore{db.pool}, portal: true, config: config}
-		auth.register(mux)
-		client := p.client
-		client.handler = auth.csrf(mux)
-		if w := client.request(ctx, "POST", "/portal/auth/logout", nil); w.Code != 204 {
+		if w := p.logout(ctx); w.Code != 204 {
 			t.Fatalf("ошибка выхода из Portal: HTTP %d", w.Code)
 		}
 	}

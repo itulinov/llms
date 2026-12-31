@@ -1,10 +1,10 @@
 // Проверяем только публичный контракт Portal. Поля снимка и разбора ответов
 // недопустимы даже во вложенных объектах.
-function check(valid) {
+export function check(valid) {
   if (!valid) throw new Error('Получены некорректные данные прохождения.');
 }
 
-function fields(value, allowed) {
+export function fields(value, allowed) {
   check(value && typeof value === 'object' && !Array.isArray(value) && !JSON.isRawJSON(value));
   const keys = allowed.split(' ');
   check(Object.keys(value).every(key => keys.includes(key)));
@@ -16,7 +16,7 @@ export const filled = value => text(value) && /\P{White_Space}/u.test(value);
 const flag = value => typeof value === 'boolean';
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const count = value => Number.isInteger(value) && value >= 0 && value <= 2147483647;
-const limit = value => count(value) && value > 0;
+export const limit = value => count(value) && value > 0;
 const percent = value => Number.isFinite(value) && value >= 0 && value <= 100 &&
   /^\d+(\.\d{1,2})?$/.test(String(value));
 
@@ -35,7 +35,7 @@ export function parsePlayerJSON(source) {
   });
 }
 
-function pointUnits(value) {
+export function pointUnits(value) {
   check(Number.isFinite(value) || JSON.isRawJSON(value));
   const literal = JSON.isRawJSON(value) ? value.rawJSON : String(value);
   check(/^\d{1,14}(\.\d{1,4})?$/.test(literal));
@@ -88,10 +88,14 @@ function checkRow(row, detail = false) {
   if (row.can_start || row.can_continue || row.can_finalize) check(filled(row.test_name));
 }
 
-export function checkAssignmentPage(page, offset, size) {
+export function checkPage(page, offset, size) {
   fields(page, 'items total');
   check(Number.isSafeInteger(page.total) && page.total >= 0 && Array.isArray(page.items) &&
     page.items.length === Math.min(size, Math.max(0, page.total - offset)));
+}
+
+export function checkAssignmentPage(page, offset, size) {
+  checkPage(page, offset, size);
   const ids = new Set();
   for (const row of page.items) {
     checkRow(row);
@@ -136,7 +140,7 @@ function options(values, ids = new Set()) {
   return ids;
 }
 
-function checkQuestion(question) {
+export function checkQuestion(question, partial = false) {
   const base = 'item_id type content hint max_attempts';
   check(isUUID(question?.item_id) && filled(question.content) &&
     (question.hint === undefined || text(question.hint)) &&
@@ -148,6 +152,7 @@ function checkQuestion(question) {
       break;
     case 'match_item':
       fields(question, base + ' left right');
+      if (partial && question.left === undefined && question.right === undefined) break;
       options(question.right, options(question.left));
       check(question.left.length === question.right.length);
       break;
@@ -155,10 +160,10 @@ function checkQuestion(question) {
     case 'multiple_response':
     case 'order':
       fields(question, base + ' options max_choices');
-      options(question.options);
+      if (!partial || question.options !== undefined) options(question.options);
       if (question.max_choices !== undefined) {
         check(question.type === 'multiple_response' && limit(question.max_choices) &&
-          question.max_choices <= question.options.length);
+          (!question.options || question.max_choices <= question.options.length));
       }
       break;
     default:
@@ -166,11 +171,18 @@ function checkQuestion(question) {
   }
 }
 
-function checkSelection(items, ids) {
+function checkSelection(items, ids, partial) {
+  check(Array.isArray(ids) && ids.length);
+  // Только в разборе закрытой до 013 попытки может не быть порядка
+  // вариантов. Проверяем известные UUID без восстановления этого порядка.
+  if (partial && items === undefined) {
+    check(ids.every(isUUID) && new Set(ids.map(id => id.toLowerCase())).size === ids.length);
+    return ids;
+  }
+  check(Array.isArray(items));
   // В перенесённой попытке регистр UUID ответа и выданного элемента
   // может различаться. Для редактора берём написание из варианта.
   const remaining = new Map(items.map(item => [item.id.toLowerCase(), item.id]));
-  check(Array.isArray(ids) && ids.length);
   const selected = [];
   for (const id of ids) {
     check(isUUID(id));
@@ -182,7 +194,7 @@ function checkSelection(items, ids) {
 }
 
 // Проверяем только формат и принадлежность выданным элементам, без оценивания.
-export function checkAnswer(question, answer) {
+export function checkAnswer(question, answer, partial = false) {
   if (answer === null) return null;
   switch (question.type) {
     case 'gap_fill':
@@ -191,31 +203,37 @@ export function checkAnswer(question, answer) {
       return answer;
     case 'numerical_fill_in_blank':
       fields(answer, 'value');
-      check(Number.isFinite(answer.value) && /^-?\d{1,9}(\.\d{1,6})?$/.test(String(answer.value)));
+      check(isOperand(answer.value));
       return answer;
     case 'multiple_choice':
       fields(answer, 'option_id');
-      return { option_id: checkSelection(question.options, [answer.option_id])[0] };
+      return { option_id: checkSelection(question.options, [answer.option_id], partial)[0] };
     case 'multiple_response':
       fields(answer, 'option_ids');
       check(Array.isArray(answer.option_ids));
-      check(answer.option_ids.length <= (question.max_choices ?? question.options.length));
-      return { option_ids: checkSelection(question.options, answer.option_ids) };
+      if (question.max_choices !== undefined) check(answer.option_ids.length <= question.max_choices);
+      return { option_ids: checkSelection(question.options, answer.option_ids, partial) };
     case 'order':
       fields(answer, 'ordered_ids');
-      check(answer.ordered_ids?.length === question.options.length);
-      return { ordered_ids: checkSelection(question.options, answer.ordered_ids) };
+      check(Array.isArray(answer.ordered_ids) && answer.ordered_ids.length >= 2 &&
+        (!question.options || answer.ordered_ids.length === question.options.length));
+      return { ordered_ids: checkSelection(question.options, answer.ordered_ids, partial) };
     case 'match_item': {
       fields(answer, 'pairs');
-      check(Array.isArray(answer.pairs) && answer.pairs.length === question.left.length);
+      check(Array.isArray(answer.pairs) && answer.pairs.length >= 2 &&
+        (!question.left || answer.pairs.length === question.left.length));
       for (const pair of answer.pairs) fields(pair, 'left_id right_id');
-      const left = checkSelection(question.left, answer.pairs.map(pair => pair.left_id));
-      const right = checkSelection(question.right, answer.pairs.map(pair => pair.right_id));
+      const left = checkSelection(question.left, answer.pairs.map(pair => pair.left_id), partial);
+      const right = checkSelection(question.right, answer.pairs.map(pair => pair.right_id), partial);
       return { pairs: left.map((left_id, i) => ({ left_id, right_id: right[i] })) };
     }
     default:
       check(false);
   }
+}
+
+export function isOperand(value) {
+  return Number.isFinite(value) && /^-?\d{1,9}(\.\d{1,6})?$/.test(String(value));
 }
 
 function checkAnswerAttempts(state, deadline, now) {
@@ -275,6 +293,10 @@ function checkResult(row, credited = false) {
   const totals = 'score max_score score_percent is_passed grade';
   fields(row, (credited ? 'attempt_number ' : 'completion_message ') + totals);
   check(credited ? limit(row.attempt_number) : text(row.completion_message));
+  checkTotals(row);
+}
+
+export function checkTotals(row) {
   if (row.score !== undefined || row.max_score !== undefined) {
     const max = pointUnits(row.max_score);
     check(max > 0n && pointUnits(row.score) <= max);

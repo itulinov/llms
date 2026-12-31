@@ -273,6 +273,9 @@ func TestPostgresSessions(t *testing.T) {
 		})
 		t.Run("History", func(t *testing.T) {
 			testPostgresAssignmentHistory(t, ctx, newTestDatabase(t, ctx, raw))
+			t.Run("LegacyInvalidation", func(t *testing.T) {
+				testLegacyInvalidationHistory(t, ctx, newEmptyTestDatabase(t, ctx, raw))
+			})
 		})
 		t.Run("Read", func(t *testing.T) {
 			testPostgresAssignmentRead(t, ctx, newTestDatabase(t, ctx, raw))
@@ -297,6 +300,7 @@ func TestPostgresSessions(t *testing.T) {
 			testPortalLegacy(t, ctx, newEmptyTestDatabase(t, ctx, raw))
 		})
 	})
+	t.Run("TestResults", func(t *testing.T) { testPostgresResults(t, raw) })
 }
 
 // Выполняется только как дочерний процесс интеграционного теста.

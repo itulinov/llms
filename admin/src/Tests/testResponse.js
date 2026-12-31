@@ -12,11 +12,7 @@ import {
 } from './helpers.js'
 import { getScaleError } from './gradingScale.js'
 import { getPassingModes } from './sections.js'
-import {
-    getTestNumberText,
-    isTestInteger,
-    parsePassingPointUnits
-} from './numbers.js'
+import { isTestInteger, pointUnits } from './numbers.js'
 import { getNewerQuestion } from './structure.js'
 import { getQuestionTypes } from '../Questions/answers.js'
 import {
@@ -56,7 +52,7 @@ function isDecimal(value, scale) {
     return Number(fixed) === value
 }
 
-function isPercent(value) {
+export function isPercent(value) {
     return isDecimal(value, 2) && value >= 0 && value <= 100
 }
 
@@ -86,21 +82,6 @@ function hasMetadata(record) {
         (record.updated_by === null || isText(record.updated_by))
 }
 
-function isPassingPoints(value) {
-    if (!Number.isFinite(value) && !JSON.isRawJSON(value)) {
-        return false
-    }
-    const text = getTestNumberText(value)
-    try {
-        return parsePassingPointUnits(text) !== null
-    } catch (error) {
-        if (!(error instanceof RangeError)) {
-            throw error
-        }
-        return false
-    }
-}
-
 function hasThreshold(row, data) {
     const { passing_percent, passing_points } = row
     const map = data.navigation?.show_question_map
@@ -114,7 +95,7 @@ function hasThreshold(row, data) {
         Object.hasOwn(modes, mode) && (map == null || isFlag(map)) &&
         (passing_percent === null || mode === modes.percent) &&
         (passing_points == null || mode === modes.points &&
-            isPassingPoints(passing_points))
+            pointUnits(passing_points) !== null)
 }
 
 function hasFields(row, data) {
@@ -627,11 +608,11 @@ export function checkPreviewStart(response, record, questions) {
     }
 }
 
-function isOperand(value) {
+export function isOperand(value) {
     return isDecimal(value, 6) && Math.abs(value) <= 999999999.999999
 }
 
-function getValidConditionByType(type, condition) {
+export function getValidConditionByType(type, condition) {
     if (!isText(condition?.operator)) {
         return false
     }

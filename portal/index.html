@@ -38,6 +38,17 @@
           <button id="tests-retry" hidden>Повторить запрос</button>
         </div>
       </section>
+      <section id="test-result" aria-labelledby="result-title" hidden>
+        <div class="tests-toolbar">
+          <h3 id="result-title" tabindex="-1">Результат теста</h3>
+          <button id="result-back" class="secondary">Вернуться к списку</button>
+          <button id="result-refresh" class="secondary">Обновить</button>
+        </div>
+        <p id="result-status" role="status"></p>
+        <p id="result-error" role="alert"></p>
+        <button id="result-retry" hidden>Повторить запрос</button>
+        <div id="result-content"></div>
+      </section>
       <section id="self-panel" aria-labelledby="self-title" hidden>
         <h3 id="self-title">Назначить себе тест</h3>
         <form id="self-search" role="search">

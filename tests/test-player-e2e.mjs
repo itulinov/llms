@@ -3,26 +3,13 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { button, runAdminE2E } from './admin-e2e.mjs'
 import {
-    admin, cancelAssignment, changeQuestion, create, deadline, extendAssignment,
-    learningHistory, prepareBank, publishTest, request, section, submit
+    admin, answerPractice, cancelAssignment, changeQuestion, create, deadline, employee,
+    extendAssignment, learningHistory, play, playPath, prepareBank, prompt, publishTest,
+    request, section, submit, versionFields
 } from './test-e2e-helpers.mjs'
 
 const assignedTitle = 'Проверка знаний'
 const openTitle = 'Столицы'
-const playPath = id => 'portal/test-assignments/' + id + '/play'
-
-async function employee(page, lastname, login) {
-    const password = randomUUID()
-    const { id } = await create(page, 'collaborators', { lastname, login, portal_password: password })
-    return { id, lastname, login, password }
-}
-
-function versionFields(version) {
-    return {
-        test_id: version.test_id, test_version_id: version.id,
-        expected_published_version: version.version
-    }
-}
 
 async function prepareIndividual(page, person, bank) {
     const org = await create(page, 'orgs', { name: 'Университет' })
@@ -64,47 +51,6 @@ async function replaceQuestion({ page, sql }, { job, unit, card }, question) {
     await admin(page, 'positions/' + job.id, { method: 'PUT', body: {
         name: 'Доцент', subdivision_id: unit.id, updated_at: job.updated_at
     } })
-}
-
-// Подписываемся до щелчка. На конфликт запись и автоматический state
-// могут прийти подряд, а при возврате на вкладку возможна фоновая сверка.
-function responseFor(page, id, action) {
-    return page.waitForResponse(r => r.url().endsWith('/api/' + playPath(id)) &&
-        r.request().method() === 'POST' && r.request().postDataJSON().action === action)
-}
-
-async function play(control, id, action, conflict = false) {
-    const page = control.page()
-    const [response, restored] = await Promise.all([
-        responseFor(page, id, action),
-        conflict && responseFor(page, id, 'state'),
-        control.click()
-    ])
-    const command = response.request().postDataJSON()
-    assert.equal(response.status(), conflict ? 409 : 200, action + ' ' + await response.text())
-    const data = await response.json()
-    if (conflict) {
-        assert.equal(data.error, 'test_assignment_revision_conflict')
-        assert.equal(restored.status(), 200)
-        const current = await restored.json()
-        assert.equal(current.assignment_id, id)
-        assert.ok(current.revision > command.expected_revision)
-        return current
-    }
-    assert.equal(data.assignment_id, id)
-    if (action === 'state') {
-        assert.deepEqual(command, { action })
-    } else {
-        assert.equal(data.request_id, command.request_id)
-        assert.equal(data.accepted_revision, command.expected_revision + 1)
-        assert.equal(data.replayed, false)
-    }
-    return data
-}
-
-async function prompt(page, label) {
-    await button(page.locator('#test-player'), label).click()
-    return button(page.locator('#player-confirm'), label)
 }
 
 async function openInstruction(page, id, name, resume = false) {
@@ -224,16 +170,7 @@ async function finishQuestions(page, id, bank) {
     await view.getByRole('heading', { name: bank[2].content }).waitFor()
     await view.getByLabel('Текстовый ответ').fill('метр')
     await play(await prompt(page, 'Завершить раздел'), id, 'move')
-    await view.getByLabel('Числовой ответ').fill('0,333333')
-    await play(button(view, 'Далее'), id, 'move')
-    for (const { left, right } of bank[4].data.answers) {
-        await view.getByRole('combobox', { name: left.text }).selectOption(right.id)
-    }
-    await play(button(view, 'Далее'), id, 'move')
-    const up = button(view, 'Переместить вверх «Минута»')
-    if (await up.isEnabled()) await up.click()
-    await view.getByLabel('Подтверждаю порядок').check()
-    const done = await play(await prompt(page, 'Завершить тест'), id, 'finish')
+    const { done } = await answerPractice(page, id, bank, 'Завершить тест')
     assert.equal(done.status, 'completed')
     assert.equal(done.result.score_percent, 100)
     assert.equal(done.result.is_passed, true)

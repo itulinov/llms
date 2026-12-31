@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -324,11 +325,22 @@ func testInvalidationRace(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	p := startAnswerSession(t, ctx, pool, singleQuestionAssignment(t))
 	p.out = p.finish(t, time.Second, p.request(finishStep(rightChoice)))
 	checkAttemptRows(t, ctx, pool, "SELECT count(*)=1 FROM v_test_results WHERE id=$1", p.id)
+	before := preservedOnInvalidate(t, ctx, pool, p.id)
 	invalidate := func(reason string) func(context.Context) error {
 		return func(ctx context.Context) error {
-			_, err := pool.Exec(ctx, `UPDATE test_assignments SET invalidated_at=now(),
-				invalidated_by=(SELECT id FROM accounts WHERE login='attempts'), invalidation_reason=$2 WHERE id=$1`, p.id, reason)
-			return err
+			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `UPDATE test_assignments SET invalidated_at=clock_timestamp(),
+					invalidated_by=(SELECT id FROM accounts WHERE login='attempts'), invalidation_reason=$2
+					WHERE id=$1`, p.id, reason); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `INSERT INTO test_assignment_operations(action,actor_account_id,actor_login,
+					idempotency_key,request_hash,assignment_id,accepted_revision,created_count,data)
+					SELECT 'invalidate',u.id,u.login,gen_random_uuid(),sha256('invalidate'),a.id,a.revision,0,
+						jsonb_build_object('schema_version',1,'reason',a.invalidation_reason)
+					FROM test_assignments a JOIN accounts u ON u.id=a.invalidated_by WHERE a.id=$1`, p.id)
+				return err
+			})
 		}
 	}
 	results := blockedRequests(t, ctx, pool, lockAssignmentRow, []any{p.id}, invalidate("Ошибка"), invalidate("Дубликат"))
@@ -339,8 +351,14 @@ func testInvalidationRace(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	if results[0] != nil || !errors.As(results[1], &dbErr) || dbErr.Code != "23514" {
 		t.Fatalf("ожидалось одно аннулирование: %v", results)
 	}
+	if preservedOnInvalidate(t, ctx, pool, p.id) != before {
+		t.Fatal("конкурентное аннулирование изменило итог или историю прохождения")
+	}
 	checkAttemptRows(t, ctx, pool, `SELECT a.revision=$2 AND a.invalidated_at IS NOT NULL AND a.score=b.max_score
 		AND NOT EXISTS (SELECT FROM v_test_results WHERE id=a.id)
+		AND (SELECT count(*)=1 AND bool_and(accepted_revision=a.revision AND actor_account_id=a.invalidated_by
+			AND data->>'reason'=a.invalidation_reason) FROM test_assignment_operations
+			WHERE assignment_id=a.id AND action='invalidate')
 		AND p.revision=2 AND b.revision=2 AND p.score=a.score AND b.score=a.score
 		AND (SELECT count(*)=1 AND bool_and(score=b.score AND answer=b.answer) FROM test_answer_attempts WHERE assignment_answer_id=b.id)
 		AND (SELECT count(*)=2 FROM test_assignment_commands WHERE assignment_id=a.id)

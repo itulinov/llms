@@ -148,3 +148,26 @@ const assignmentTestSearchSQL = `v.test_version_id IN (
 	WHERE (jsonb_typeof(p.data #> '{test,name}')='string' AND p.data #>> '{test,name}' ILIKE @q)
 		OR (jsonb_typeof(p.data #> '{test,code}')='string' AND p.data #>> '{test,code}' ILIKE @q)
 )`
+
+// Ищем по снимку первого запуска и сохранённым показателям зачёта.
+// Название и код публикации проверяет assignmentTestSearchSQL. Внутренние
+// документы, технические ключи и причина аннулирования в поиск не входят.
+const resultSearchDocument = `jsonb_build_array(
+	v.collaborator_fullname, v.position_name, v.subdivision_name, v.org_name,
+	v.version, v.source_type, v.assigned_at, v.started_at, v.finished_at, v.valid_until,
+	v.attempts_started, p.attempt_number, p.started_at, p.finished_at, p.finish_reason, p.grade,
+	state.duration_seconds, replace(state.duration_seconds::text, '.', ','),
+	p.score, replace(p.score::text, '.', ','),
+	p.max_score, replace(p.max_score::text, '.', ','),
+	p.score_percent, replace(p.score_percent::text, '.', ','),
+	state.outcome, CASE state.outcome
+		WHEN 'passed' THEN 'Пройден'
+		WHEN 'failed' THEN 'Не пройден'
+		WHEN 'diagnostic' THEN 'Диагностический тест'
+	END,
+	state.validity, CASE state.validity
+		WHEN 'current' THEN 'Действует'
+		WHEN 'expired' THEN 'Срок истёк'
+		WHEN 'invalidated' THEN 'Аннулирован'
+	END
+)`

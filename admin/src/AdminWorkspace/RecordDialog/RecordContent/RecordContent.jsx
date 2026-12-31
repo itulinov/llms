@@ -7,54 +7,48 @@ import Structure from '../../../Structure'
 import TestCard from '../../../Tests'
 import BulkAssignment from '../../../TestAssignments/BulkAssignment'
 import AssignmentCard from '../../../TestAssignments/AssignmentCard'
+import ResultCard from '../../../TestResults/ResultCard'
 
 export default function RecordContent(props) {
     const { editor, service, currentUserId, ...callbacks } = props
     if (!editor) {
         return null
     }
-    if (editor.entity === 'service') {
+    const { entity, id } = editor
+    if (entity === 'service') {
         return (
             <p className={styles.root} role="status">
                 {service}
             </p>
         )
     }
-    if (editor.entity === 'accounts') {
+    if (entity === 'accounts') {
         return (
-            <AccountCard currentUserId={currentUserId}
-                login={editor.id}
+            <AccountCard currentUserId={currentUserId} login={id}
                 {...callbacks}
             />
         )
     }
-    if (editor.entity === 'collaborators') {
+    const card = { initialId: id, ...callbacks }
+    if (entity === 'collaborators') {
         return (
-            <Employees embedded currentUserId={currentUserId}
-                initialId={editor.id} {...callbacks} />
+            <Employees embedded currentUserId={currentUserId} {...card} />
         )
     }
-    if (editor.entity === 'questions') {
-        return (
-            <QuestionCard key={editor.id} initialId={editor.id} {...callbacks} />
-        )
+    if (entity === 'questions') {
+        return <QuestionCard key={id} {...card} />
     }
-    if (editor.entity === 'tests') {
-        return (
-            <TestCard key={editor.id} initialId={editor.id} {...callbacks} />
-        )
+    if (entity === 'tests') {
+        return <TestCard key={id} {...card} />
     }
-    if (editor.entity === 'test-assignments') {
+    if (entity === 'test-assignments') {
         if (editor.bulk) {
             return <BulkAssignment {...callbacks} />
         }
-        return (
-            <AssignmentCard key={editor.id}
-                initialId={editor.id} {...callbacks} />
-        )
+        return <AssignmentCard key={id} {...card} />
     }
-    return (
-        <Structure embedded initialType={editor.entity}
-            initialId={editor.id} {...callbacks} />
-    )
+    if (entity === 'test-results') {
+        return <ResultCard key={id} {...card} />
+    }
+    return <Structure embedded initialType={entity} {...card} />
 }

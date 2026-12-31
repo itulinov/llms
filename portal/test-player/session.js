@@ -92,6 +92,11 @@ export function createPlayerSession(render, onExpired) {
       }
     }
     if (signal.aborted) return;
+    // За время ожидания могли аннулировать даже окончательный результат.
+    // Не показываем запоздалую сводку между двумя запросами state.
+    if (checkAfterRequest && change.confirmed?.result) {
+      return run('state', { ...change, needsState: true }, signal => restore(signal, change.problem));
+    }
     update({ ...change, busy: null });
     // После задержанного ответа срок уже мог наступить. При обрыве
     // записи оставляем только явный повтор исходной команды.
@@ -163,9 +168,12 @@ export function createPlayerSession(render, onExpired) {
     // Объединяем одновременные события возврата. Если предыдущий запрос
     // начался до сна, даже его state на момент получения уже мог устареть.
     if (synchronizing) return;
+    // Пока нет подтверждения записи, скрываем прежние баллы, сохраняя
+    // исходную команду для явного повтора после обрыва.
+    if (model.pending && model.confirmed?.result && !model.needsState) update({ needsState: true });
     if (model.busy && (model.pending || model.busy === 'state')) {
       checkAfterRequest = true;
-    } else if (model.timing && !model.pending) {
+    } else if ((model.timing || model.confirmed?.result) && !model.pending) {
       synchronizing = true;
       queueMicrotask(() => { synchronizing = false; });
       return command('state');
@@ -174,7 +182,10 @@ export function createPlayerSession(render, onExpired) {
 
   function command(action, params = {}) {
     if (!employee || !model.detail || model.busy || model.pending) return;
-    if (action === 'state') return run(action, { needsState: model.needsState || Boolean(model.timing) }, restore);
+    if (action === 'state') {
+      const needsState = Boolean(model.needsState || model.timing || model.confirmed?.result);
+      return run(action, { needsState }, restore);
+    }
     if (model.needsState || model.answerConflict) return;
     // Второе касание может прийти после подтверждения первой отправки.
     if (action === 'attempt' && !model.dirty) return;

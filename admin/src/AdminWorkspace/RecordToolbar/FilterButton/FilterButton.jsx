@@ -4,7 +4,7 @@ import styles from './FilterButton.module.css'
 
 export default function FilterButton({ model }) {
     const { state, updateState } = model
-    if (model.entity !== 'test-assignments') {
+    if (!model.hasFilters) {
         return null
     }
     const { filtersOpen = false, filters = {} } = state

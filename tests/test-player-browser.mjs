@@ -431,6 +431,14 @@ async function editors(ctx) {
     await focused(heading(view, 'Назначение завершено'))
     await heading(view, 'Засчитана попытка 1').waitFor()
     assert.equal(await finalize.count(), 0)
+    const check = Promise.withResolvers()
+    api.expect(read, check.promise)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await view.getByText('Сверяем состояние теста…').waitFor()
+    assert.doesNotMatch(await view.textContent(), /Баллы|Засчитана|4,5 из 6|75,00 %/)
+    check.resolve({ ...result(13, { final: true }), result: { completion_message: 'Результат аннулирован' } })
+    await view.getByText('Результат аннулирован').waitFor()
+    assert.doesNotMatch(await view.textContent(), /Баллы|Засчитана|4,5 из 6|75,00 %/)
     Object.assign(api.row, {
         status: 'completed', availability: 'completed', attempts_remaining: 0, can_continue: false
     })

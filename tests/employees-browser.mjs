@@ -95,7 +95,8 @@ const assignedTab = nav.getByRole('button', { name: 'Назначенные те
 const assignTest = page.getByRole('button', { name: 'Назначить тест', exact: true })
 assert.ok(await assignTest.isDisabled())
 assert.deepEqual(await nav.getByRole('button').allTextContents(), [
-    'Общие сведения', 'Должности и история', 'Назначенные тесты'
+    'Общие сведения', 'Должности и история', 'Назначенные тесты',
+    'Результаты тестирования'
 ])
 await assignedTab.tap()
 const testList = page.getByRole('region', { name: 'Связанные назначения' })
@@ -533,6 +534,7 @@ for (const password of ['valid-password-123','']) {
     const card=page.getByRole('dialog',{name:'Новый сотрудник'})
     const initialPassword=card.getByLabel('Новый пароль портала')
     await initialPassword.waitFor()
+    assert.equal(await card.getByRole('button', { name: 'Результаты тестирования' }).count(), 0)
     await checkEmptyWorkFields()
     assert.equal(await positionArrow.count(),0)
     assert.equal(await more.count(),0)

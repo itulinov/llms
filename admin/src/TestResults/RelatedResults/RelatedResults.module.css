@@ -1,0 +1,4 @@
+.filters {
+    max-width: 1040px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}

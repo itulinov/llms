@@ -1,5 +1,6 @@
 import React from "react"
 import RelatedAssignments from '../../../TestAssignments/RelatedAssignments'
+import RelatedResults from '../../../TestResults/RelatedResults'
 import GeneralFields from '../GeneralFields'
 import AttemptSettings from '../AttemptSettings'
 import DisplaySettings from '../DisplaySettings'
@@ -17,11 +18,10 @@ import styles from './TestPanels.module.css'
 export default function TestPanels({ model, sections }) {
     const { card, saved, update, updateData, page } = model
     const hideGeneral = page !== 'general'
-    const state = <SavedState saved={saved} />
-    const generalState = hideGeneral ? null : state
-    const structureState = page === 'structure' ? state : null
+    const generalState = !hideGeneral && <SavedState saved={saved} />
+    const structureState = page === 'structure' && <SavedState saved={saved} />
 
-    const restriction = model.assignmentRestriction
+    const { assignmentRestriction: restriction, results } = model
     const message = restriction && (
         <p className={styles.restriction}>{restriction}</p>
     )
@@ -31,6 +31,7 @@ export default function TestPanels({ model, sections }) {
     const fields = { card, update }
     const content = {
         assignments,
+        results: page === 'results' && <RelatedResults links={results} />,
         attempts: <AttemptSettings {...fields} updateData={updateData} />,
         display: <DisplaySettings {...settings} />,
         navigation: <NavigationSettings {...settings} />,

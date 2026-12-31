@@ -26,6 +26,7 @@ func portalPlayerRoutes(store authStore, attempts pgAttemptStore) http.Handler {
 	registerSelfAssignments(mux, portal, assignments)
 	registerPortalPlayerRead(mux, portal, assignments)
 	registerPortalPlayer(mux, portal, attempts)
+	registerPortalResults(mux, portal, assignments)
 	return portal.csrf(mux)
 }
 

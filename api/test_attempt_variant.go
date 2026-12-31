@@ -148,15 +148,11 @@ func restoreVariantSelection(s *testSnapshot, first []attemptPlacement) (variant
 	return selection, nil
 }
 
-// Восстановление не вызывает buildVariant и не зависит от генератора.
-// Состав для следующего запуска читается отдельно по первой попытке.
-func restoreAttemptVariant(s *testSnapshot, rows []attemptQuestionRecord, legacy bool) (*testVariant, error) {
+// Состав и стоимость восстанавливаются без генератора и состояния движка.
+// Порядок вариантов ответа можно заполнить отдельно для нужной страницы.
+func restoreIssuedVariant(s *testSnapshot, placements []attemptPlacement) (*testVariant, error) {
 	if !supportedAttemptSnapshot(s) {
 		return nil, errAttemptData
-	}
-	placements := make([]attemptPlacement, len(rows))
-	for i := range rows {
-		placements[i] = rows[i].attemptPlacement
 	}
 	items, err := resolveAttemptItems(s, placements)
 	if err != nil {
@@ -172,14 +168,24 @@ func restoreAttemptVariant(s *testSnapshot, rows []attemptQuestionRecord, legacy
 		}
 	}
 	v.sortSections()
+	return v, nil
+}
+
+func restoreAttemptVariant(s *testSnapshot, rows []attemptQuestionRecord, legacy bool) (*testVariant, error) {
+	placements := make([]attemptPlacement, len(rows))
+	for i := range rows {
+		placements[i] = rows[i].attemptPlacement
+	}
+	v, err := restoreIssuedVariant(s, placements)
+	if err != nil {
+		return nil, err
+	}
 	n := 0
 	for _, part := range v.sections {
 		for j := range part.items {
 			item, row := &part.items[j], &rows[n]
 			n++
-			if row.position != n || row.sectionPosition != j+1 || !strings.EqualFold(row.questionID, item.source.QuestionID) ||
-				row.questionRevision != item.source.QuestionRevision || row.maxScore != item.maxPoints ||
-				row.maxAttempts != item.maxAttempts() || !item.restoreOrder(row.data, legacy) {
+			if row.position != n || row.sectionPosition != j+1 || !item.restoreIssuedQuestion(row, legacy) {
 				return nil, errAttemptData
 			}
 		}
@@ -187,10 +193,19 @@ func restoreAttemptVariant(s *testSnapshot, rows []attemptQuestionRecord, legacy
 	return v, nil
 }
 
-func (item *variantItem) restoreOrder(raw json.RawMessage, legacy bool) bool {
-	o, _, problem := readTestDocument(raw, "data", 1)
+func (item *variantItem) restoreIssuedQuestion(row *attemptQuestionRecord, legacy bool) bool {
+	return item.matchesQuestion(row) && row.maxAttempts == item.maxAttempts() && item.restoreOrder(row.orderDocument(legacy))
+}
+
+func (item *variantItem) matchesQuestion(row *attemptQuestionRecord) bool {
+	return strings.EqualFold(row.questionID, item.source.QuestionID) && row.questionRevision == item.source.QuestionRevision &&
+		row.maxScore == item.maxPoints
+}
+
+func (row *attemptQuestionRecord) orderDocument(legacy bool) *questionObject {
+	o, _, problem := readTestDocument(row.data, "data", 1)
 	if problem != nil {
-		return false
+		return nil
 	}
 	if legacy {
 		// Миграция 013 перенесла эти значения в изменяемые колонки.
@@ -198,6 +213,13 @@ func (item *variantItem) restoreOrder(raw json.RawMessage, legacy bool) bool {
 		for _, key := range []string{"attempts_used", "answer_locked", "question_deadline", "time_expired"} {
 			delete(o.fields, key)
 		}
+	}
+	return o
+}
+
+func (item *variantItem) restoreOrder(o *questionObject) bool {
+	if o == nil {
+		return false
 	}
 	item.copyAnswers()
 	if len(item.options) > 0 {

@@ -1,0 +1,7 @@
+button.invalidate[type] {
+    color: #ac3434;
+}
+
+button.invalidate[type]:hover {
+    background: #fff2f2;
+}

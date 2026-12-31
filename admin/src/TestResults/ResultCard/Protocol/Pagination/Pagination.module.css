@@ -1,0 +1,18 @@
+.pages {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 32px;
+    font-variant-numeric: tabular-nums;
+    scroll-margin-top: 110px;
+}
+
+.pages:focus-visible {
+    outline: 1px dashed #5273a6;
+    outline-offset: 2px;
+}
+
+.pages > span {
+    margin-right: auto;
+}

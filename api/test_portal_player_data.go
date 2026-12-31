@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const invalidatedResultMessage = "Результат аннулирован"
+
 type portalPlayerList = testPage[portalPlayerListItem]
 
 // Из карточки назначения сотруднику нужны только сведения о публикации,

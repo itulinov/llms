@@ -35,7 +35,8 @@ func testPostgresAssignmentHistory(t *testing.T, ctx context.Context, pool *pgxp
 		}
 		for i, item := range page.Items {
 			if item.Action != actions[i] || item.CreatedAt.IsZero() || item.ActorLogin == "" ||
-				!questionUUID.MatchString(item.OperationID) || (item.Reason != nil) != (item.Action == "cancel") {
+				!questionUUID.MatchString(item.OperationID) || (item.AcceptedRevision != nil) != (item.Action == "invalidate") ||
+				(item.Reason != nil) != (item.Action == "cancel" || item.Action == "invalidate") {
 				t.Fatalf("неверная операция: %s", w.Body)
 			}
 			if i > 0 && item.CreatedAt.After(page.Items[i-1].CreatedAt) {
@@ -150,4 +151,55 @@ func testPostgresAssignmentHistory(t *testing.T, ctx context.Context, pool *pgxp
 			}
 		}
 	})
+	t.Run("Invalidate", func(t *testing.T) {
+		s := singleQuestionAssignment(t)
+		s.Test.Data.Attempts.Limit = 1
+		p := (portalPlayDB{ctx, pool, author}).assign(t, s, assignmentPeriod{})
+		p.send(t, attemptCommand{action: startAttempt})
+		done := p.send(t, finishStep(rightChoice))
+		c := resultReader{admin, ctx}
+		c.handler = resultHandler(pool, pgAuthStore{pool})
+		const reason = "Повторная выдача теста"
+		saved := checkAssignmentChange(t, c.invalidate(t, p.id, p.id, done.Revision, reason), p.id, done.Revision+1)
+		f.exec(t, "UPDATE accounts SET login='renamed.editor' WHERE login=$1", admin.login)
+		card := c.card(t, p.id)
+		item := history(t, p.id, "?limit=1", 2, "invalidate")[0]
+		if item.OperationID != saved.OperationID || *item.AcceptedRevision != saved.Revision ||
+			item.ActorLogin != admin.login || *item.Reason != reason ||
+			card.InvalidatedAt == nil || !item.CreatedAt.Equal(*card.InvalidatedAt) ||
+			item.Before != nil || item.After != nil || item.PreviousAssignmentID != nil {
+			t.Fatalf("история не соответствует аннулированию: %+v", item)
+		}
+		// Вторая страница не должна приписывать назначению старое аннулирование.
+		history(t, p.id, "?limit=1&offset=1", 2, "create")
+		history(t, p.id, "?offset=2", 2)
+	})
+}
+
+// Аннулирование сохранено ещё на схеме 012. В истории оно доступно
+// отдельно от реальных операций и не занимает место на странице журнала.
+func testLegacyInvalidationHistory(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	prepareLegacyResults(t, ctx, pool)
+	c, db := resultClients(t, ctx, pool)
+	var id string
+	if err := pool.QueryRow(ctx, "SELECT id::text FROM test_assignments WHERE assignment_key='invalidated'").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	card := c.card(t, id)
+	if card.InvalidationReason == nil || *card.InvalidationReason != "Ошибка назначения" ||
+		card.InvalidatedBy == nil || card.InvalidatedAt == nil || card.InvalidatedByLogin == nil || *card.InvalidatedByLogin != "examiner" {
+		t.Fatal("потеряны сведения об аннулировании до 015")
+	}
+	w := db.admin.request(ctx, "GET", testAssignmentsPath+"/"+id+"/history", nil)
+	want := map[string]any{
+		"items": []assignmentHistoryItem{}, "total": 0,
+		"legacy_invalidation": map[string]any{
+			"invalidated_at": card.InvalidatedAt, "invalidated_by": card.InvalidatedBy,
+			"invalidated_by_login": card.InvalidatedByLogin, "invalidation_reason": card.InvalidationReason,
+			"revision": card.Revision,
+		},
+	}
+	checkPlayError(t, w, 200, want)
+	checkPlayError(t, c.invalidate(t, id, answerID1, card.Revision, "Повтор"), 409, errResultAlreadyInvalidated)
+	checkAttemptRows(t, ctx, pool, "SELECT NOT EXISTS (SELECT FROM test_assignment_operations WHERE assignment_id=$1)", id)
 }

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { getEditorCallbacks } from './helpers'
+import { getEditorCallbacks, getRelatedCallbacks } from './helpers'
 
 // У каждого уровня своя форма, прокрутка и подтверждение закрытия.
 export function useRecordDialog(model) {
@@ -43,15 +43,11 @@ export function useRecordDialog(model) {
         if (saving.current || related) {
             return
         }
-        function refreshParent() {
-            // При возврате обновляем связи и на предыдущих уровнях вложенности.
-            changed.current = true
-            return refresh?.()
-        }
-        const { initialAssignment, bulk } = context
-        setRelated({
-            entity, id, origin, refresh: refreshParent, initialAssignment, bulk
+        const callbacks = getRelatedCallbacks({
+            editor, changed, refresh, refreshLists
         })
+        const { initialAssignment, bulk } = context
+        setRelated({ entity, id, origin, initialAssignment, bulk, ...callbacks })
     }
 
     function requestClose() {
@@ -80,7 +76,8 @@ export function useRecordDialog(model) {
         }
     }
     const callbacks = getEditorCallbacks({
-        dirty, saving, changed, entity: editor?.entity, refreshLists
+        dirty, saving, changed, refreshLists,
+        entity: editor?.entity, id: editor?.id
     })
     const card = {
         ...callbacks,
@@ -100,7 +97,7 @@ export function useRecordDialog(model) {
     const nested = related && {
         editor: related,
         close: () => setRelated(null),
-        refreshLists
+        refreshLists: related.refreshLists
     }
     return { dialog, cancel, close, card, nested }
 }

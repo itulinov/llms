@@ -216,8 +216,10 @@ async function go(context, label, next) {
     replies.push(next)
     await button(view, label).click()
     if (next.state) {
-        await view.getByRole('heading', { name: next.state.question.content })
-            .waitFor()
+        // При повторном запуске тот же текст ещё виден в разборе как h4.
+        await view.getByRole('heading', {
+            level: 2, name: next.state.question.content, exact: true
+        }).waitFor()
     } else {
         await view.getByText('Результат предпросмотра').waitFor()
     }
@@ -352,6 +354,7 @@ async function walkthrough(browser) {
         preview_id: 'first', state_version: 10, action: 'close'
     })
     assert.deepEqual(calls.at(-1), start)
+    assert.equal(await view.getByRole('checkbox').count(), options.length)
     assert.equal(await view.getByText('Готово!').count(), 0)
     await page.keyboard.press('Escape')
     const prompt = dialog(page, 'Закрыть предпросмотр?')

@@ -4,10 +4,10 @@ import { duration, repeatActions } from './introduction.js';
 // JSON.stringify сохраняет исходный литерал numeric(18,4) у JSON.rawJSON.
 const points = value => JSON.stringify(value).replace('.', ',');
 
-function totals(result) {
+export function totals(result, subject = 'Тест') {
   const facts = [];
   if (result.is_passed !== undefined) {
-    facts.push(['Результат', result.is_passed ? 'Тест пройден' : 'Тест не пройден']);
+    facts.push(['Результат', subject + (result.is_passed ? ' пройден' : ' не пройден')]);
   }
   if (result.score !== undefined) {
     facts.push(['Баллы', points(result.score) + ' из ' + points(result.max_score)]);

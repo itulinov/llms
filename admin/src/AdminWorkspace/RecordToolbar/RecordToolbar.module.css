@@ -70,39 +70,39 @@
     transform: rotate(90deg);
 }
 
-.assignments {
+.filterable {
     composes: root;
     flex: none;
     flex-wrap: wrap;
 }
 
-.assignments .search {
+.filterable .search {
     flex: 1 1 160px;
     max-width: 320px;
     min-height: 44px;
 }
 
-.assignments .create {
+.filterable .create {
     min-height: 44px;
 }
 
 @media (max-width: 980px) {
-    .assignments .search {
+    .filterable .search {
         max-width: none;
     }
 
-    .assignments .create {
+    .filterable .create {
         padding: 0 10px;
         gap: 6px;
     }
 }
 
 @media (max-width: 560px) {
-    .assignments .search {
+    .filterable .search {
         flex-basis: 55%;
     }
 
-    .assignments .create {
+    .filterable .create {
         flex: auto;
         border-top: 1px solid #edf0f7;
     }

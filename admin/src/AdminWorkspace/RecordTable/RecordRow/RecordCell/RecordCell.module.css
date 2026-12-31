@@ -11,6 +11,8 @@
 }
 
 .indicator[data-status='active'],
+.indicator[data-status='current'],
+.indicator[data-status='passed'],
 .indicator[data-status='completed'] {
     fill: #249854;
 }
@@ -24,7 +26,8 @@
     fill: #8792a2;
 }
 
-.indicator[data-status='assigned'] {
+.indicator[data-status='assigned'],
+.indicator[data-status='diagnostic'] {
     fill: #315cff;
 }
 
@@ -32,6 +35,8 @@
     fill: #d98b12;
 }
 
+.indicator[data-status='invalidated'],
+.indicator[data-status='failed'],
 .indicator[data-status='expired'] {
     fill: #c13b48;
 }

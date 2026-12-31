@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useCardSnapshot, useRestoredCard } from '../App/useCardSession.js'
+import { useResultLinks } from '../TestResults/RelatedResults/useResultLinks.js'
 import {
     useAssignmentLinks
 } from '../TestAssignments/RelatedAssignments/useAssignmentLinks.js'
@@ -60,7 +61,9 @@ export function useTest(props) {
     const [historyRevision, refreshHistory] = useState(0)
     const requests = useRef(null)
     const { saved, original, draft, questions } = state
-    const assignments = useAssignmentLinks(props, { test_id: saved?.id })
+    const scope = { test_id: saved?.id }
+    const assignments = useAssignmentLinks(props, scope)
+    const results = useResultLinks(props, scope)
     const assignmentRestriction = getAssignmentRestriction(saved)
     const card = draft ?? original
     const summary = useMemo(() => {
@@ -252,7 +255,7 @@ export function useTest(props) {
             const next = getTestState(result, { card, questions })
             setState(next)
             refreshHistory(value => value + 1)
-            const pages = getTestPages(next.draft ?? next.original)
+            const pages = getTestPages(next.draft ?? next.original, next.saved.id)
             if (!Object.hasOwn(pages, page)) {
                 setPage('general')
             }
@@ -293,7 +296,7 @@ export function useTest(props) {
 
     return {
         ...actions,
-        assignments, assignmentRestriction, assign,
+        assignments, assignmentRestriction, assign, results,
         historyRevision, onHistory, onUnauthorized,
         saved, card, draft, questions, update, updateData, save, busy, dirty,
         summary, picker, openPicker, openQuestion,

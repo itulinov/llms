@@ -26,7 +26,8 @@ function problem(status, data) {
   return Object.assign(new Error(message), { status, code, field });
 }
 
-async function request(path, signal, body) {
+export async function requestAssignment(path, signal, { body, failure = problem } = {}) {
+  signal?.throwIfAborted();
   const timeout = AbortSignal.timeout(10000);
   const options = {
     credentials: 'same-origin', cache: 'no-store', mode: 'same-origin',
@@ -46,7 +47,7 @@ async function request(path, signal, body) {
     // Даже если тело ответа оборвалось, сохраняем известный статус HTTP.
   }
   signal?.throwIfAborted();
-  if (status !== 200 || !data) throw problem(status, data);
+  if (status !== 200 || !data) throw failure(status, data);
   return data;
 }
 
@@ -55,14 +56,14 @@ export async function listAssignments(offset, size, signal) {
     throw new RangeError('Неверные параметры страницы назначений.');
   }
   const query = new URLSearchParams({ limit: size, offset });
-  const page = await request('?' + query, signal);
+  const page = await requestAssignment('?' + query, signal);
   checkAssignmentPage(page, offset, size);
   return page;
 }
 
 export async function readAssignment(id, signal) {
   if (!isUUID(id)) throw new RangeError('Неверный идентификатор назначения.');
-  const detail = await request('/' + id, signal);
+  const detail = await requestAssignment('/' + id, signal);
   checkAssignmentDetail(detail, id.toLowerCase());
   return detail;
 }
@@ -119,7 +120,7 @@ export function playerCommand(detail, confirmed, action, { answer, position, nex
 
 export async function play(detail, confirmed, body, signal) {
   if (!isUUID(detail?.id)) throw new RangeError('Неверный идентификатор назначения.');
-  const data = await request('/' + detail.id + '/play', signal, body);
+  const data = await requestAssignment('/' + detail.id + '/play', signal, { body });
   checkPlayerReceipt(data, detail, confirmed, JSON.parse(body));
   return data;
 }

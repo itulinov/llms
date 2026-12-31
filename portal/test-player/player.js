@@ -141,7 +141,7 @@ function questionView(layout, confirmed, timers, input, onEdit) {
   return editor;
 }
 
-function playerView({ confirmed, detail, input, answerConflict }, session, leave, ask) {
+function playerView({ confirmed, detail, input, answerConflict, needsState }, session, leave, ask, onResult) {
   const { state } = confirmed;
   const layout = element('div', null, 'player-layout');
   const header = element('header');
@@ -170,6 +170,10 @@ function playerView({ confirmed, detail, input, answerConflict }, session, leave
         button('Загрузить сохранённый ответ', () => session.resolveAnswer(false)));
       layout.append(warning, conflict);
     }
+  } else if (needsState) {
+    heading = element('h2', 'Проверка результата');
+    heading.tabIndex = -1;
+    layout.append(heading);
   } else {
     const result = completion(confirmed, detail.instruction, timers);
     layout.append(result.content);
@@ -180,7 +184,10 @@ function playerView({ confirmed, detail, input, answerConflict }, session, leave
       const run = warning ? () => ask({ label, message: warning }, send) : send;
       actions.append(button(label, run, false, action === 'next_attempt'));
     }
-    actions.hidden = !result.actions.length;
+    if (confirmed.assignment.is_final && onResult) {
+      actions.append(button('Посмотреть результат', () => onResult(detail.id), false, true));
+    }
+    actions.hidden = !actions.childElementCount;
   }
   layout.append(status, error, retry, actions);
   return { layout, heading, editor, status, error, retry, exit, actions, timers, conflict };
@@ -188,8 +195,9 @@ function playerView({ confirmed, detail, input, answerConflict }, session, leave
 
 // Оба диалога модальные. Esc и кнопка выхода проходят через одну проверку,
 // а отмена подтверждения возвращает фокус на вызвавший его элемент.
-export function createPlayer(dialog, confirmation, session, onLeave) {
+export function createPlayer(dialog, confirmation, session, onLeave, onResult) {
   let current, view, lastNav, stopCountdown, restoreFocus;
+  let checkingResult = false;
 
   function dismiss() {
     confirmation.oncancel = null;
@@ -287,23 +295,25 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
       const target = fromRetry ? restoreFocus?.target ?? view.heading : document.activeElement;
       restoreFocus = { target, preventScroll: !fromRetry };
     }
-    const conflictChanged = Boolean(view?.conflict) !== model.answerConflict;
-    if (current !== confirmed || conflictChanged) {
+    const checking = Boolean(confirmed.result && needsState);
+    const modeChanged = Boolean(view?.conflict) !== model.answerConflict || checking !== checkingResult;
+    if (current !== confirmed || modeChanged) {
       stopCountdown?.();
       const sameQuestion = state && current?.attempt_id === confirmed.attempt_id &&
         current.state.question.item_id === state.question.item_id;
       // Окончание ожидания меняет доступные действия без новой редакции.
       const sameResult = current?.result && confirmed.result &&
         current.assignment.can_start_next === confirmed.assignment.can_start_next;
-      if (conflictChanged || (!sameQuestion && !sameResult) || current.revision !== confirmed.revision) {
+      if (modeChanged || (!sameQuestion && !sameResult) || current.revision !== confirmed.revision) {
         const hintOpen = sameQuestion && view.editor.querySelector('details')?.open;
         dismiss();
         lastNav = restoreFocus = null;
-        view = playerView(model, session, leave, ask);
+        view = playerView(model, session, leave, ask, onResult);
         const hint = view.editor?.querySelector('details');
         if (hint && hintOpen) hint.open = true;
       }
       current = confirmed;
+      checkingResult = checking;
       stopCountdown = model.timing && (!state || state.display.show_timer) ? showTimers(view.timers, model.timing) : null;
     }
     if (!dialog.contains(view.layout)) {

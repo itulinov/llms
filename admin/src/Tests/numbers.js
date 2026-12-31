@@ -25,6 +25,20 @@ export function getTestNumberText(value) {
     return JSON.isRawJSON(value) ? value.rawJSON : String(value ?? '')
 }
 
+// parseTestJSON сохраняет непредставимый литерал в JSON.rawJSON.
+// В запросе оставляем сам литерал, BigInt нужен только для сравнения.
+export function positiveInt64(value) {
+    if (!Number.isInteger(value) && !JSON.isRawJSON(value)) {
+        return null
+    }
+    const text = getTestNumberText(value)
+    if (!/^[1-9]\d{0,18}$/.test(text)) {
+        return null
+    }
+    const integer = BigInt(text)
+    return integer <= 9223372036854775807n ? integer : null
+}
+
 function invalid(field, message) {
     const error = new RangeError(message)
     error.field = field
@@ -102,6 +116,22 @@ export function parsePassingPointUnits(input, field = 'passing_points') {
         invalid(field, message)
     }
     return BigInt(significant || '0')
+}
+
+// Для чисел из ответа API нужны точные единицы или признак неверного поля.
+export function pointUnits(value) {
+    if (!Number.isFinite(value) && !JSON.isRawJSON(value)) {
+        return null
+    }
+    const text = getTestNumberText(value)
+    try {
+        return parsePassingPointUnits(text)
+    } catch (error) {
+        if (!(error instanceof RangeError)) {
+            throw error
+        }
+        return null
+    }
 }
 
 export function parsePassingPoints(input, field) {
