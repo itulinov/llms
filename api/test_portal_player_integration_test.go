@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,16 +31,21 @@ func testPostgresPortalPlayer(t *testing.T, ctx context.Context, pool *pgxpool.P
 	t.Run("Navigation", db.navigation)
 	t.Run("Timeouts", db.timeouts)
 	t.Run("Series", db.series)
+	t.Run("Security", db.security)
+	t.Run("Concurrency", db.concurrency)
+	t.Run("Locks", db.locks)
+	t.Run("Rollback", db.rollback)
 }
 
 // Вручную готовим только публикацию и сотрудника. Назначение создаёт API
 // этапа 17, а UUID попытки, вопроса и редакцию клиент узнаёт из ответов Portal.
 type portalPlaySession struct {
 	portalReadFixture
-	version  assignmentVersion
-	id       string
-	sequence int
-	out      portalPlayerReceipt
+	version   assignmentVersion
+	id        string
+	sequence  int
+	forbidden []string
+	out       portalPlayerReceipt
 }
 
 func (db portalPlayDB) player(t *testing.T, s *testSnapshot) *portalPlaySession {
@@ -74,7 +80,7 @@ func (p *portalPlaySession) open(t *testing.T, id string) {
 		t.Fatalf("назначение не готово к запуску: %s", w.Body)
 	}
 	// Точка отсчёта после выдачи назначения. Срок сессии проверяет сама БД.
-	p.now = detail.ServerTime.Add(time.Second)
+	p.now = detail.ServerTime
 	p.connect(p.pool, keepVariantOrder)
 	before := p.read(t)
 	if before.Status != "assigned" || before.Revision != detail.Revision || before.State != nil || before.Assignment != nil {
@@ -84,23 +90,31 @@ func (p *portalPlaySession) open(t *testing.T, id string) {
 }
 
 func (p *portalPlaySession) post(body []byte) *httptest.ResponseRecorder {
-	return p.client.request(p.ctx, "POST", portalPlayerPath+"/"+p.id+"/play", body)
+	return p.postContext(p.ctx, body)
+}
+
+func (p *portalPlaySession) postContext(ctx context.Context, body []byte) *httptest.ResponseRecorder {
+	return p.client.request(ctx, "POST", portalPlayerPath+"/"+p.id+"/play", body)
 }
 
 func (p *portalPlaySession) response(t *testing.T, w *httptest.ResponseRecorder) portalPlayerReceipt {
 	t.Helper()
 	got := questionResult[portalPlayerReceipt](t, w, 200)
 	checkBuilderJSON(t, got, w.Body.String())
+	p.checkPortalFields(t, w, "play")
 	if got.AssignmentID != p.id || !got.ServerTime.Equal(p.now) || got.Revision < 1 {
 		t.Fatalf("неверное назначение, редакция или серверное время: %s", w.Body)
 	}
+	active := got.AttemptID != ""
+	if !active && (got.TestDeadline != nil || got.SectionDeadline != nil || got.QuestionDeadline != nil) {
+		t.Fatal("таймеры без активной попытки")
+	}
 	if got.Status != "in_progress" && got.Status != "completed" {
-		if got.Assignment != nil || got.AttemptID != "" || got.State != nil || got.Result != nil || got.CreditedResult != nil {
+		if got.Assignment != nil || active || got.State != nil || got.Result != nil || got.CreditedResult != nil {
 			t.Fatalf("лишние данные прохождения при статусе %s", got.Status)
 		}
 		return got
 	}
-	active := got.AttemptID != ""
 	if got.Assignment == nil || got.Assignment.IsFinal != (got.Status == "completed") ||
 		active != (got.State != nil) || active == (got.Result != nil) ||
 		active && (got.Assignment.IsFinal || got.CreditedResult != nil) {
@@ -152,7 +166,12 @@ func (p *portalPlaySession) command(t *testing.T, step attemptCommand) (string, 
 func (p *portalPlaySession) send(t *testing.T, step attemptCommand) portalPlayerReceipt {
 	t.Helper()
 	key, body := p.command(t, step)
-	got := p.response(t, p.post(body))
+	return p.accept(t, step, key, p.post(body))
+}
+
+func (p *portalPlaySession) accept(t *testing.T, step attemptCommand, key string, w *httptest.ResponseRecorder) portalPlayerReceipt {
+	t.Helper()
+	got := p.response(t, w)
 	attempt := p.out.AttemptID
 	switch step.action {
 	case startAttempt, nextAttempt:
@@ -481,6 +500,8 @@ func (db portalPlayDB) navigation(t *testing.T) {
 }
 
 func (db portalPlayDB) timeouts(t *testing.T) {
+	t.Run("Answer", db.answerTimeout)
+
 	// 5 с на вопрос, 30 с на раздел, 45 с на попытку вместо 90 из публикации.
 	// Сотрудник возвращается через 35 с. Отсчёт второго раздела уже начался,
 	// а время ответа на его первый вопрос должно отсчитываться с выдачи.
@@ -744,4 +765,188 @@ func (db portalPlayDB) series(t *testing.T) {
 				FROM test_assignments WHERE id=$1`, p.id, first.AttemptID, finished, wait.ServerTime, tc.finalizeCommands)
 		})
 	}
+}
+
+// Перечень независим от структур Go. Проверяем и вложенные объекты исходного
+// HTTP-ответа, в том числе элементы вариантов, ответ сотрудника и обе сводки.
+const portalListFields = `id test_name version assigned_at status available_from due_at availability attempts_started
+	attempts_limit attempts_remaining can_start can_continue can_start_next_attempt can_finalize next_attempt_at effective_due_at server_time`
+
+var portalPublicFields = map[string]string{
+	"list":   "items total",
+	"items":  portalListFields,
+	"detail": portalListFields + " revision instruction",
+	"instruction": `description instructions sections_count questions_count time_limit_seconds completion_period_days
+		deadline_policy attempts passing_mode passing_percent passing_points require_all_sections`,
+	"attempts": "limit allow_after_pass interval_seconds result_policy reselect_questions",
+	"play": `assignment_id revision status server_time request_id accepted_revision accepted_attempt_id replayed
+		attempt_id assignment state test_deadline section_deadline question_deadline result credited_result`,
+	"assignment": "attempt_number attempt_limit attempts_remaining can_start_next next_attempt_at start_before is_final",
+	"state": `name display navigation section_number sections_count section_name section_instructions position
+		section_answered section_expired question_number questions_count answered_count question answer
+		attempts_used attempts_remaining answer_locked time_expired`,
+	"display":         "show_section_name show_question_number show_progress show_timer",
+	"navigation":      "mode allow_back allow_skip show_question_map",
+	"question":        "item_id type content options left right max_choices max_attempts hint",
+	"options":         "id text",
+	"left":            "id text",
+	"right":           "id text",
+	"answer":          "option_id option_ids text value pairs ordered_ids",
+	"pairs":           "left_id right_id",
+	"result":          "completion_message score max_score score_percent is_passed grade",
+	"credited_result": "attempt_number score max_score score_percent is_passed grade",
+}
+
+func (p *portalPlaySession) checkPortalFields(t *testing.T, w *httptest.ResponseRecorder, root string) {
+	t.Helper()
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("разрешено кэширование личных данных")
+	}
+	var check func(string, any)
+	check = func(name string, value any) {
+		t.Helper()
+		switch v := value.(type) {
+		case map[string]any:
+			allowed := strings.Fields(portalPublicFields[name])
+			for key, field := range v {
+				if !slices.Contains(allowed, key) {
+					t.Fatalf("лишнее поле %s.%s в ответе Portal", name, key)
+				}
+				check(key, field)
+			}
+		case []any:
+			for _, entry := range v {
+				check(name, entry)
+			}
+		case string:
+			for _, secret := range p.forbidden {
+				if strings.Contains(v, secret) {
+					t.Fatalf("служебные или чужие данные в значении %s", name)
+				}
+			}
+		}
+	}
+	check(root, questionResult[map[string]any](t, w, 200))
+}
+
+func (db portalPlayDB) security(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		t.Run(fmt.Sprintf("Hidden=%t", hidden), func(t *testing.T) {
+			s := storedSnapshot(t, 3)
+			s.Sections = s.Sections[:1]
+			items := s.Sections[0].Items
+			future := "Неоткрытая формулировка"
+			items[1].Question.Content = &future
+			items[0].Question.Data.Comment = "Внутренний комментарий"
+			items[0].Question.Data.Feedback.Incorrect = "Разбор ошибки"
+			items[2].Question.Data.Answers[0].(*textCondition).Text = "Скрытый эталон"
+			s.Test.Data.Attempts.IntervalSeconds = 10
+			// Остальные флаги, включая показ решений и обратной связи,
+			// остаются включёнными даже при скрытом результате.
+			s.Test.Data.Results.ShowResult = !hidden
+			p := db.assign(t, s, assignmentPeriod{})
+			// У второго сотрудника та же публикация и тот же текущий item_id.
+			other := &portalPlaySession{portalReadFixture: p.portalReadFixture, version: p.version}
+			other.client, other.owner = p.portalEmployee(t, creationID("other", t.Name(), "security").String())
+			other.client.handler = p.client.handler
+			in := assignmentCreateInput{TestID: p.testID, CollaboratorID: other.owner, assignmentVersion: p.version}
+			c := assignmentAccepted(t, assignmentPost(t, db.admin, "", other.owner, in)(db.ctx))
+			other.open(t, c.AssignmentID)
+			foreign := other.send(t, attemptCommand{action: startAttempt})
+			p.forbidden = []string{
+				future, items[1].ID, items[2].ID, items[0].QuestionID, "Внутренний комментарий", "Разбор ошибки", "Скрытый эталон",
+				"bank.author", db.admin.login, "Сотрудник", p.owner, p.client.login, p.client.cookie.Value, p.testID, p.version.TestVersionID,
+				other.owner, other.client.login, other.client.cookie.Value, other.id, foreign.AttemptID, foreign.RequestID,
+			}
+			checkReads := func() {
+				t.Helper()
+				list := p.client.request(db.ctx, "GET", portalPlayerPath, nil)
+				p.checkPortalFields(t, list, "list")
+				page := questionResult[portalPlayerList](t, list, 200)
+				if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != p.id {
+					t.Fatal("личный список содержит чужое назначение")
+				}
+				detail := p.client.request(db.ctx, "GET", portalPlayerPath+"/"+p.id, nil)
+				p.checkPortalFields(t, detail, "detail")
+			}
+			checkReads()
+			p.unchanged(t)
+			start := p.send(t, attemptCommand{action: startAttempt})
+			checkReads()
+			step := answerStep(wrongChoice)
+			key, body := p.command(t, step)
+			before := p.history(t)
+			wrongAttempt := strings.Replace(string(body), start.AttemptID, foreign.AttemptID, 1)
+			checkPlayError(t, p.post([]byte(wrongAttempt)), 409, errAttemptClosed)
+			if p.history(t) != before {
+				t.Fatal("чужая попытка изменила прохождение")
+			}
+			answer := p.accept(t, step, key, p.post(body))
+			checkBuilderJSON(t, answer.State.Answer, wrongChoice)
+			p.unchanged(t)
+			// Даже с полным телом уже принятой команды чужой сотрудник
+			// получает тот же ответ, что и для отсутствующего назначения.
+			for _, id := range []string{p.id, answerID3} {
+				path := portalPlayerPath + "/" + id
+				checkPlayError(t, other.client.request(db.ctx, "GET", path, nil), 404, errAssignmentMissing)
+				for _, raw := range [][]byte{[]byte(playerStateBody), body} {
+					checkPlayError(t, other.client.request(db.ctx, "POST", path+"/play", raw), 404, errAssignmentMissing)
+				}
+			}
+			checkResult := func(out portalPlayerReceipt) {
+				t.Helper()
+				if out.Result == nil || out.Result.CompletionMessage != s.Test.Data.CompletionMessage {
+					t.Fatal("нет сообщения о завершении")
+				}
+				if hidden {
+					if out.CreditedResult != nil || out.Result.playerTotals != (playerTotals{}) {
+						t.Fatal("скрытый результат раскрыл показатели или номер засчитанной попытки")
+					}
+				} else if out.CreditedResult == nil || out.Result.ScorePercent != "0.00" {
+					t.Fatal("нет разрешённой сводки")
+				}
+				p.replay(t, body, *answer.PortalPlayerConfirmation)
+				p.unchanged(t)
+				checkReads()
+			}
+			p.forbidden = append(p.forbidden, items[0].ID, *items[0].Question.Content)
+			wait := p.send(t, finishStep("null"))
+			if wait.Assignment.NextAttemptAt == nil {
+				t.Fatal("нет интервала")
+			}
+			checkResult(wait)
+			p.now = *wait.Assignment.NextAttemptAt
+			ready := p.read(t)
+			if !ready.Assignment.CanStartNext {
+				t.Fatal("не открыт повтор")
+			}
+			checkResult(ready)
+			checkResult(p.send(t, attemptCommand{action: finalizeAssignment}))
+		})
+	}
+	t.Run("Cancelled", func(t *testing.T) {
+		p := db.assign(t, storedSnapshot(t, 3), assignmentPeriod{})
+		p.send(t, attemptCommand{action: startAttempt})
+		step := answerStep(wrongChoice)
+		key, body := p.command(t, step)
+		accepted := p.accept(t, step, key, p.post(body))
+		input := assignmentCancelInput{accepted.Revision, "Внутренняя причина отмены"}
+		w := assignmentPost(t, db.admin, "/"+p.id+"/cancel", p.id, input)(db.ctx)
+		cancelled := checkAssignmentChange(t, w, p.id, accepted.Revision+1)
+		p.forbidden = []string{input.Reason, cancelled.OperationID, accepted.State.Question.ItemID, accepted.State.Question.Content}
+		if got := p.read(t); got.Status != "cancelled" || got.Revision != cancelled.Revision {
+			t.Fatal("после отмены доступно прохождение")
+		}
+		p.replay(t, body, *accepted.PortalPlayerConfirmation)
+		p.checkPortalFields(t, p.client.request(db.ctx, "GET", portalPlayerPath+"/"+p.id, nil), "detail")
+	})
+	t.Run("Expired", func(t *testing.T) {
+		due := attemptInstant(time.Now().Add(time.Hour))
+		p := db.assign(t, singleQuestionAssignment(t), assignmentPeriod{DueAt: &due})
+		p.now = due
+		if got := p.read(t); got.Status != "expired" || got.Revision != 2 {
+			t.Fatal("назначение не закрыто по сроку")
+		}
+		p.unchanged(t)
+	})
 }
