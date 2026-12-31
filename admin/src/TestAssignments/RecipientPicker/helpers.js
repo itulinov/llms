@@ -1,6 +1,10 @@
 export function getRecipientGroups() {
     return [
-        { field: 'collaborator_ids', path: 'collaborators', label: 'Сотрудники' },
+        {
+            field: 'collaborator_ids',
+            path: 'collaborators?status=active',
+            label: 'Сотрудники'
+        },
         { field: 'org_ids', path: 'orgs', label: 'Организации' },
         {
             field: 'subdivision_ids',

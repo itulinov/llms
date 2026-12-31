@@ -120,6 +120,9 @@ var assignmentReadSQL = `WITH matches AS NOT MATERIALIZED (
 			FROM jsonb_path_query(p.data, 'strict $.sections[*]', '{}', true) part)
 	) AS settings
 	FROM test_versions p WHERE p.id IN (SELECT test_version_id FROM page)
+		-- Как в readSnapshot, несовпадение с метаданными исключает запуск.
+		AND p.data #> '{test,id}' = to_jsonb(p.test_id)
+		AND p.data #> '{test,revision}' = to_jsonb(p.source_revision)
 )
 SELECT (SELECT jsonb_agg(cards ORDER BY assigned_at DESC, id DESC) FROM cards),
 	(SELECT count(*) FROM matches), statement_timestamp(),

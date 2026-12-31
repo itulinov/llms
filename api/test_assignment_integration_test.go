@@ -170,6 +170,24 @@ func testPostgresAssignmentRead(t *testing.T, ctx context.Context, pool *pgxpool
 		c.page(t, query+"&q=secret", 0, 0)
 		c.page(t, query+"&q=ABC-1", 1, 1)
 		c.page(t, query+"&test_version_id="+rows[1].TestVersionID, 1, 1)
+
+		// Движок не запускает попытку, если документ не соответствует
+		// идентификатору теста или редакции строки публикации.
+		current.Test.Revision++
+		wrongRevision := add(4, builderJSON(t, current))
+		current.Test.Revision, current.Test.ID = old.Test.Revision, answerID2
+		wrongTest := add(5, builderJSON(t, current))
+		for _, id := range []string{wrongRevision, wrongTest} {
+			card := c.card(t, id)
+			if card.CanStart || card.Availability != "window_closed" {
+				t.Errorf("разрешён запуск несовместимого снимка: %+v", card)
+			}
+		}
+		for _, row := range c.page(t, query, 5, 5) {
+			if row.CanStart != (row.ID == first.id || row.ID == second) {
+				t.Errorf("неверная доступность публикации в списке: %+v", row)
+			}
+		}
 	})
 	t.Run("Progress", func(t *testing.T) { c.readProgress(t, pool) })
 }

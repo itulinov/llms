@@ -1,6 +1,7 @@
 import { isTestUUID } from '../../Tests/testResponse.js'
 import { getAssignmentPeriod, getAssignmentVersion } from '../helpers.js'
 import { getRecipientGroups } from '../RecipientPicker/helpers.js'
+import { invalid } from '../validation.js'
 import {
     previousWarning,
     publicationText
@@ -17,12 +18,6 @@ export function newBulkAssignment() {
         card[group.field] = []
     }
     return card
-}
-
-function invalid(field, message) {
-    const error = new RangeError(message)
-    error.field = field
-    throw error
 }
 
 export function getPreviewBody(card) {

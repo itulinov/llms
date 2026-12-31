@@ -46,18 +46,28 @@ export function getSourceLabels() {
     }
 }
 
+function getAuthorBySource(saved) {
+    const label = 'Автор назначения'
+    const login = saved.assigned_by_login
+    if (saved.source_type === 'self') {
+        const author = login ?? saved.collaborator_fullname
+        return [label, author, 'collaborators', saved.collaborator_id]
+    }
+
+    return [label, login, 'accounts', saved.assigned_by ? login : null]
+}
+
 export function getGeneralFields(saved) {
     const statuses = getStatusLabels()
     const sources = getSourceLabels()
     const methods = { ...sources, automatic: 'Автоматически' }
     const assigned = displayTime(saved.assigned_at)
-    const author = saved.assigned_by_login ??
-        (saved.source_type === 'self' ? saved.collaborator_fullname : null)
+    const author = getAuthorBySource(saved)
     const fields = [
         ['Статус', statuses[saved.status]],
         ['Источник', sources[saved.source_type] ?? saved.source_type],
         ['Способ создания', methods[saved.creation_method]],
-        ['Автор назначения', author, 'accounts', saved.assigned_by_login],
+        author,
         ['Дата назначения', assigned]
     ]
     const previous = saved.previous_assignment_id

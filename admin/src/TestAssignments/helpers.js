@@ -1,5 +1,6 @@
 import { isTestInteger, parseTestInteger } from '../Tests/numbers.js'
 import { isTestUUID } from '../Tests/testResponse.js'
+import { invalid } from './validation.js'
 import {
     formatAssignmentDate,
     isEarlier,
@@ -58,7 +59,8 @@ export function getAvailableActions(saved) {
 
     if (status === statuses.inProgress) {
         const extend = Boolean(due_at && effective_due_at) &&
-            isEarlier(server_time, effective_due_at)
+            isEarlier(server_time, effective_due_at) &&
+            !isEarlier(effective_due_at, due_at)
         return { extend, cancel: true }
     }
 
@@ -116,12 +118,6 @@ export function changeAssignment(state, changes) {
     }
     const changed = fields.some(field => next[field] !== original[field])
     return { ...state, draft: changed ? next : null }
-}
-
-function invalid(field, message) {
-    const error = new RangeError(message)
-    error.field = field
-    throw error
 }
 
 export function getAssignmentPeriod(card, saved) {

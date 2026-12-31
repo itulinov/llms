@@ -14,7 +14,7 @@ shared_server=(
 )
 client=(
     portal/self-assignment.js
-    admin/src/TestAssignments/{helpers,dates,assignmentApi,assignmentResponse,useTestAssignment}.js
+    admin/src/TestAssignments/{helpers,dates,validation,assignmentApi,assignmentResponse,useTestAssignment}.js
     admin/src/TestAssignments/AssignmentCard/{helpers,publications}.js
     admin/src/TestAssignments/AssignmentFilters/helpers.js
     admin/src/TestAssignments/RelatedAssignments/{useAssignmentLinks,useRelatedAssignments}.js

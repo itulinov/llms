@@ -7,6 +7,7 @@ import {
 } from 'react'
 import { useCardSnapshot, useRestoredCard } from '../App/useCardSession.js'
 import { useCardError } from '../RecordCard/useCardError.js'
+import { validDateInputs } from './validation.js'
 import {
     changeAssignment,
     getAssignmentActions,
@@ -31,9 +32,8 @@ function initialState(id, restored, initialAssignment) {
         return {}
     }
     if (restored) {
-        const { saved, draft, pending, conflict } = restored
+        const { saved, draft, pending, conflict, command } = restored
         const state = getAssignmentState(saved, draft)
-        const command = pending ? null : restored.command
         return { ...state, pending, conflict, command }
     }
     const record = newAssignment(initialAssignment)
@@ -197,6 +197,7 @@ export function useTestAssignment(props) {
             }
             if (result.edit) {
                 setState(result.edit)
+                setNotice(result.notice ?? '')
                 return false
             }
             const { record, confirmation } = result
@@ -220,9 +221,6 @@ export function useTestAssignment(props) {
             if (!current.signal.aborted) {
                 if (problem.code === 'test_assignment_revision_conflict') {
                     setState({ ...latest.current, conflict: true })
-                }
-                if (latest.current.pending && command) {
-                    setState({ ...latest.current, command: null })
                 }
                 if (isTestUUID(problem.details?.id)) {
                     setRelatedId(problem.details.id)
@@ -250,7 +248,30 @@ export function useTestAssignment(props) {
         })
     }
 
+    function refreshRelated() {
+        if (!saved?.id || pending) {
+            return
+        }
+        return run(async signal => {
+            const record = await readAssignment(saved.id, signal, saved.revision)
+            if (draft && record.revision !== saved.revision) {
+                const notice = 'Назначение изменилось. Ваши правки сохранены ' +
+                    'в черновике.'
+                return { edit: { ...state, conflict: true }, notice }
+            }
+            const edit = getAssignmentState(record, draft)
+            return { edit }
+        })
+    }
+
+    function openRelated(entity, id, trigger) {
+        props.onOpenRelated(entity, id, trigger, refreshRelated)
+    }
+
     function submit(action, input) {
+        if (pending) {
+            return false
+        }
         return run(signal => {
             const request = getAssignmentRequest(action, state, input)
             return writeAssignment({ saved, request, onPending }, signal)
@@ -342,26 +363,31 @@ export function useTestAssignment(props) {
     }
 
     function answer(accepted) {
-        if (!command || lifetime.current.running) {
+        if (!command || pending || lifetime.current.running) {
             return
         }
         if (accepted && conflict) {
             return reload()
         }
         if (accepted) {
+            const dialog = form.current?.querySelector('dialog[open]')
+            if (!validDateInputs(dialog, reportError)) {
+                return false
+            }
             return submit(command.action, command.input)
         }
         clearError()
         setState({ ...state, command: null })
     }
 
-    const extend = due_at => submit(actions.extend, { due_at })
-    const cancel = reason => submit(actions.cancel, { reason })
-    const reassign = input => submit(actions.reassign, input)
+    // До определённого ответа храним ввод вместе с запросом. После обрыва
+    // показываем только повтор, при отказе снова открываем исходную форму.
+    const visibleCommand = pending && !busy ? null : command
     return {
         saved, card, draft, page, setPage, dirty, busy, allowed,
-        change, update, save, extend, cancel, reassign,
-        prompt, command, origin, begin, answer, chooseVersion, relatedId,
+        change, update, save, openRelated,
+        prompt, command: visibleCommand, origin, begin, answer, chooseVersion,
+        relatedId,
         onUnauthorized, requestReload,
         pending, retry, conflict, reload, form, error, errorId, notice
     }

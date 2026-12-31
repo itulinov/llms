@@ -40,16 +40,7 @@ function getRouteByAction(action, id) {
 
 export function getAssignmentRequest(action, state, input) {
     const body = getBodyByAction(action, state, input)
-    const { saved, pending } = state
-    if (pending) {
-        const before = JSON.stringify(pending.body)
-        if (pending.action !== action || before !== JSON.stringify(body)) {
-            throw new Error('Повторите исходный запрос назначения.')
-        }
-        return pending
-    }
-
-    const id = saved.id
+    const id = state.saved.id
     const route = getRouteByAction(action, id)
     const key = newUUID()
     return { action, id, ...route, body, key }

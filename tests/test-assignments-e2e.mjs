@@ -182,6 +182,9 @@ async function assignBulk(page, sql, team, version) {
         await button(card, 'Выбрать — ' + group).click()
         const picker = dialog(page, group)
         await picker.getByRole('checkbox', { name }).check()
+        if (group === 'Сотрудники') {
+            assert.equal(await picker.getByRole('checkbox', { name: dismissed.lastname }).count(), 0)
+        }
         await button(picker, 'Применить').click()
     }
     const calculate = button(card, 'Рассчитать получателей')
@@ -290,6 +293,10 @@ async function manageSelf(page, sql, employee, self, startAttempt) {
     const record = row(main, employee.lastname)
     await record.getByText('Самостоятельно').waitFor()
     const assigned = await openAssignment(record, self, employee)
+    await button(assigned, employee.login).press('Enter')
+    const author = dialog(page, employee.lastname + ' — Сотрудник')
+    await author.waitFor()
+    await close(author)
     const due = await deadline(page, 2)
     await assigned.getByLabel('Срок окончания', { exact: true }).fill(due.local)
     const update = await submit(button(assigned, 'Сохранить и закрыть'), path, 200, 'PUT')

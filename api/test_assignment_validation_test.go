@@ -92,6 +92,7 @@ func TestAssignmentProtectedFields(t *testing.T) {
 }
 
 func TestAssignmentCriteria(t *testing.T) {
+	const defaults = `"include_descendants":true,"include_reassignments":false`
 	for _, field := range []string{"collaborator_ids", "org_ids", "subdivision_ids", "position_ids", "position_common_ids", "excluded_collaborator_ids"} {
 		base := assignmentTestJSON
 		if field == "excluded_collaborator_ids" {
@@ -105,9 +106,13 @@ func TestAssignmentCriteria(t *testing.T) {
 				if p == nil || p.Field != field+"[1]" {
 					t.Errorf("принят неверный UUID %s: %v", field, p)
 				}
-			} else if p != nil || !strings.Contains(string(builderJSON(t, in)), `"`+field+`":["`+answerID2+`"`) {
-				t.Errorf("не принят повтор UUID %s: %v", field, p)
+				continue
 			}
+			if p != nil {
+				t.Fatalf("не принят повтор UUID %s: %v", field, p)
+			}
+			want := "{" + base + "," + assignmentPeriodJSON + "," + defaults + `,"` + field + `":["` + answerID2 + `"]}`
+			checkBuilderJSON(t, in, want)
 		}
 	}
 }

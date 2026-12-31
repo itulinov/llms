@@ -1,3 +1,5 @@
+import { invalid } from './validation.js'
+
 function localStamp(date) {
     const year = date.getFullYear()
     const month = date.getMonth()
@@ -74,9 +76,7 @@ export function parseAssignmentDate(value, field, original = null) {
             }
         }
     }
-    const problem = new RangeError('Укажите существующую дату и время')
-    problem.field = field
-    throw problem
+    invalid(field, 'Укажите существующую дату и время')
 }
 
 function microseconds(value) {

@@ -1,11 +1,6 @@
 import { isTestUUID } from '../../Tests/testResponse.js'
 import { isEarlier, parseAssignmentDate } from '../dates.js'
-
-function invalid(field, message) {
-    const error = new RangeError(message)
-    error.field = field
-    throw error
-}
+import { invalid } from '../validation.js'
 
 // Имена из полей выбора нужны только для отображения в панели.
 export function getAssignmentFilters(draft) {

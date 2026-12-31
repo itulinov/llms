@@ -131,6 +131,13 @@ async function focused(control) {
         'Ожидался фокус на ' + control)
 }
 
+async function partialDate(input) {
+    await input.focus()
+    await input.page().keyboard.type('12')
+    assert.equal(await input.inputValue(), '')
+    assert.ok(await input.evaluate(el => el.validity.badInput))
+}
+
 function sendPage(route, items, offset, limit) {
     const page = items.slice(offset, offset + limit)
     return route.fulfill({ json: { items: page, total: items.length } })
@@ -402,6 +409,13 @@ async function manage(page, state) {
     const repeat = dialog(page, 'Повторное назначение')
     await repeat.getByText(/Версия предыдущего назначения — 3/).waitFor()
     await repeat.getByText(/Версия 3 ·/).waitFor()
+    const incomplete = field(repeat, 'Срок окончания')
+    const writes = state.writes.length
+    await partialDate(incomplete)
+    await button(repeat, 'Назначить повторно').click()
+    await repeat.getByText(/Укажите дату и время полностью/).waitFor()
+    await focused(incomplete)
+    assert.equal(state.writes.length, writes)
     await page.keyboard.press('Escape')
     await focused(reassign)
     await reassign.click()
@@ -616,6 +630,7 @@ async function directoryActions(page, state) {
     await field(person, 'Фамилия').fill('Орлов')
     await button(person, 'Сохранить и закрыть').click()
     await person.waitFor({ state: 'hidden' })
+    await button(card, 'Орлов Пётр').waitFor()
     await page.keyboard.press('Escape')
     const renamed = main.getByRole('row', { name: 'Орлов Пётр' })
     await renamed.waitFor()
@@ -785,6 +800,7 @@ async function chooseCriteria(page, card, bulk) {
     await focused(choosePeople)
     assert.ok(bulk.lookups.some(query => query.offset === '50'))
     assert.ok(bulk.lookups.some(query => query.q === 'Кандидат 2'))
+    assert.ok(bulk.lookups.every(query => query.status === 'active'))
     await choosePeople.click()
     await check('Кандидат 1').uncheck()
     await page.keyboard.press('Escape')
@@ -955,10 +971,19 @@ async function checkBulk(page, state, touch) {
     await button(card, 'Выбрать опубликованную версию').click()
     await picker.getByText('2', { exact: true }).dblclick()
     await card.getByText(/Выбрана предыдущая версия 2/).waitFor()
-    await field(card, 'Доступен с').fill('2027-01-10T10:00')
+    await chooseCriteria(page, card, bulk)
+    await button(card, 'Параметры назначения').click()
+    const available = field(card, 'Доступен с')
+    await partialDate(available)
+    await button(card, 'Выбрать получателей').click()
+    await button(card, 'Рассчитать получателей').click()
+    await card.getByText(/Укажите дату и время полностью/).waitFor()
+    await focused(available)
+    assert.equal(bulk.previews.length, 0)
+    await available.fill('2027-01-10T10:00')
     await field(card, 'Срок окончания').fill('2027-02-03T13:30')
     await field(card, 'Индивидуальный лимит времени, с').fill('120')
-    await chooseCriteria(page, card, bulk)
+    await button(card, 'Выбрать получателей').click()
     await reviewBulk(page, card, bulk)
     await submitBulk(page, card, state)
 }
@@ -1190,6 +1215,9 @@ async function checkRelatedCards(browser) {
         await page.keyboard.press('Escape')
         await button(dialog(page, 'Внимание'), 'Нет').click()
         await person.waitFor({ state: 'hidden' })
+        const end = field(assignment, 'Срок окончания')
+        await page.waitForFunction(input => input.value === '2027-02-03T13:30',
+            await end.elementHandle())
         await close(assignment)
         await row.getByText(/03.02.2027.*13:30/).waitFor()
         await focused(row)
@@ -1230,6 +1258,20 @@ async function checkRelatedBulk(page, state, testCard) {
     await button(picker, 'Применить').click()
     await button(card, 'Рассчитать получателей').click()
     const confirm = 'Назначить 1 сотруднику'
+    await button(card, confirm).waitFor()
+    // Из пустого значения неполная дата может не вызвать onChange.
+    // Подтверждение прежнего расчёта тоже должно проверить ввод.
+    await button(card, 'Параметры назначения').click()
+    const dueDate = field(card, 'Срок окончания')
+    await partialDate(dueDate)
+    await button(card, 'Предварительный просмотр').click()
+    await button(card, confirm).click()
+    await card.getByText(/Укажите дату и время полностью/).waitFor()
+    await focused(dueDate)
+    assert.equal(bulk.writes.length, 0)
+    await dueDate.fill('2027-02-03T13:30')
+    await button(card, 'Предварительный просмотр').click()
+    await button(card, 'Рассчитать получателей').click()
     await button(card, confirm).click()
     await button(dialog(page, 'Подтвердите назначение'), confirm).click()
     await button(card, 'Открыть назначения').click()

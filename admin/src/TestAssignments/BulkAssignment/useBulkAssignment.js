@@ -3,6 +3,7 @@ import { useCardSnapshot, useRestoredCard } from '../../App/useCardSession.js'
 import { useCardError } from '../../RecordCard/useCardError.js'
 import { selectPublication } from '../AssignmentCard/publications.js'
 import { toggleRecipient } from '../RecipientPicker/helpers.js'
+import { validDateInputs } from '../validation.js'
 import { bulkRequest, readPreview, writeBulk } from './bulkApi.js'
 import {
     assignLabel,
@@ -135,8 +136,16 @@ export function useBulkAssignment(props) {
         })
     }
 
+    function checkDates() {
+        if (validDateInputs(form.current, reportError)) {
+            return true
+        }
+        setState({ draft })
+        return false
+    }
+
     function calculate() {
-        if (pending) {
+        if (!available() || pending || !checkDates()) {
             return
         }
         return run(async signal => {
@@ -168,7 +177,8 @@ export function useBulkAssignment(props) {
     }
 
     function confirm(event) {
-        if (!available() || !preview?.counts.recipients || prompt) {
+        if (!available() || !preview?.counts.recipients || prompt ||
+            !checkDates()) {
             return
         }
         const origin = event.currentTarget

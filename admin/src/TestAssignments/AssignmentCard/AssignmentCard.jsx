@@ -11,7 +11,7 @@ import AssignmentProgress from './AssignmentProgress'
 import styles from './AssignmentCard.module.css'
 
 export default function AssignmentCard(props) {
-    const { onClose, onOpenRelated, closePrompt } = props
+    const { onClose, closePrompt } = props
     const formId = React.useId()
     const model = useTestAssignment(props)
     const { saved, page, setPage, save, busy, allowed, pending } = model
@@ -29,7 +29,7 @@ export default function AssignmentCard(props) {
         ? { progress: 'Прохождение', history: 'История изменений' }
         : {}
     const showSave = !pending && Boolean(allowed.create || allowed.update)
-    const shared = { model, onOpen: onOpenRelated }
+    const shared = { model, onOpen: model.openRelated }
     const actions = <AssignmentActions {...shared} />
     const hidden = page !== 'general'
     const progress = page === 'progress' && <AssignmentProgress saved={saved} />
@@ -41,7 +41,7 @@ export default function AssignmentCard(props) {
         : model.notice
     return (
         <RecordCard title={title} record={saved} onClose={onClose}
-            onOpenRelated={onOpenRelated} closePrompt={closePrompt}
+            onOpenRelated={model.openRelated} closePrompt={closePrompt}
             sections={sections} page={page} onChange={setPage}
             save={save} busy={busy} dirty={model.dirty} extraActions={actions}
             formId={formId} sharedForm showSave={showSave}>
