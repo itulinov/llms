@@ -56,6 +56,7 @@ func main() {
 	registerTestAssignments(mux, auth, assignments)
 	registerSelfAssignments(mux, portal, assignments)
 	registerPortalPlayerRead(mux, portal, assignments)
+	registerPortalPlayer(mux, portal, pgAttemptStore{pool: pool})
 	previews := newPreviewSessions(time.Now)
 	registerTestPreview(mux, auth, tests, previews)
 

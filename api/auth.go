@@ -114,7 +114,7 @@ func (a *authService) csrf(next http.Handler) http.Handler {
 				return
 			}
 			limit := int64(8192)
-			if isQuestionWrite(r) || isTestWrite(r) || isTestAction(r) || isBulkAssignment(r) {
+			if isQuestionWrite(r) || isTestWrite(r) || isTestAction(r) || isBulkAssignment(r) || isPortalPlayerCommand(r) {
 				limit = 1 << 20
 			}
 			body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))

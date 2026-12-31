@@ -269,6 +269,9 @@ func TestPostgresSessions(t *testing.T) {
 		})
 	})
 	t.Run("PortalPlayer", func(t *testing.T) {
+		t.Run("HTTP", func(t *testing.T) {
+			testPostgresPortalPlayerHTTP(t, ctx, newTestDatabase(t, ctx, raw))
+		})
 		t.Run("Read", func(t *testing.T) {
 			testPostgresPortalPlayerRead(t, ctx, newTestDatabase(t, ctx, raw))
 		})

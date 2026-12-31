@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,29 @@ const portalJoin = ` FROM collaborators c JOIN portal_credentials p ON p.collabo
 const activePortalSession = portalJoin + `JOIN portal_sessions s ON s.collaborator_id=c.id
 	WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND p.is_active AND NOT c.is_dismiss AND c.login IS NOT NULL`
 const portalLoginMatch = `lower(c.login COLLATE pg_catalog.pg_c_utf8)=lower($1::text COLLATE pg_catalog.pg_c_utf8)`
+
+var errPortalSession = errors.New("портальная сессия недействительна")
+
+// Удерживаем доступ и конкретную сессию до фиксации. Проверяем срок ещё
+// раз после получения обеих блокировок, если пришлось ждать внутри SELECT.
+func lockPortalSession(ctx context.Context, tx pgx.Tx, owner string) error {
+	actor, ok := ctx.Value(userKey{}).(user)
+	hash, hasHash := ctx.Value(sessionHashKey{}).([32]byte)
+	if !ok || !hasHash || actor.ID != owner || actor.Role != "" {
+		return errPortalSession
+	}
+	session, err := tx.Exec(ctx, `WITH locked AS MATERIALIZED (
+		SELECT s.expires_at`+activePortalSession+`
+		AND c.id=$2 AND c.login=$3 FOR SHARE OF p, s
+	) SELECT 1 FROM locked WHERE expires_at>clock_timestamp()`, hash[:], owner, actor.Login)
+	if err != nil {
+		return err
+	}
+	if session.RowsAffected() != 1 {
+		return errPortalSession
+	}
+	return nil
+}
 
 func (s portalStore) credentials(ctx context.Context, login string) (u user, hash string, active bool, err error) {
 	err = s.pool.QueryRow(ctx, "SELECT "+portalIdentity+",p.password_hash,p.is_active AND NOT c.is_dismiss"+portalJoin+"WHERE "+portalLoginMatch, login).Scan(&u.ID, &u.Login, &u.Fullname, &hash, &active)

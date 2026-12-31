@@ -17,6 +17,7 @@ func portalPlayerHandler(store authStore, pool *pgxpool.Pool) http.Handler {
 	portal := &authService{portal: true, store: store, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
 	mux := http.NewServeMux()
 	registerPortalPlayerRead(mux, portal, newAssignmentStore(pool))
+	registerPortalPlayer(mux, portal, pgAttemptStore{pool: pool})
 	return portal.csrf(mux)
 }
 

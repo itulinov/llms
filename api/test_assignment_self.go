@@ -43,8 +43,6 @@ func (s pgAssignmentStore) selfOptions(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, testPage[assignmentSelfOption]{Items: items, Total: page.Total})
 }
 
-var errSelfSession = errors.New("портальная сессия недействительна")
-
 func (s pgAssignmentStore) selfAssign(w http.ResponseWriter, r *http.Request) {
 	id, problem := assignmentUUID("id", r.PathValue("id"))
 	if problem != nil {
@@ -58,7 +56,7 @@ func (s pgAssignmentStore) selfAssign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.create(r.Context(), key, id, &in)
-	if errors.Is(err, errSelfSession) {
+	if errors.Is(err, errPortalSession) {
 		fail(w, http.StatusUnauthorized)
 		return
 	}
@@ -101,19 +99,8 @@ func (in assignmentSelfInput) assignSelf(ctx context.Context, tx pgx.Tx, op assi
 		return assignmentChange{}, problem
 	}
 
-	// За время ожидания сотруднику могли заблокировать вход или отозвать
-	// именно эту сессию. Удерживаем обе строки до фиксации назначения.
-	hash, ok := ctx.Value(sessionHashKey{}).([32]byte)
-	if !ok {
-		return assignmentChange{}, errSelfSession
-	}
-	session, err := tx.Exec(ctx, "SELECT 1"+activePortalSession+`
-		AND c.id=$2 AND c.login=$3 FOR SHARE OF p, s`, hash[:], next.CollaboratorID, op.login)
-	if err != nil {
+	if err := lockPortalSession(ctx, tx, next.CollaboratorID); err != nil {
 		return assignmentChange{}, err
-	}
-	if session.RowsAffected() != 1 {
-		return assignmentChange{}, errSelfSession
 	}
 	next.TestVersionID = p.publication.ID
 	return next.insert(ctx, tx, op, e.closedID, snapshot)
