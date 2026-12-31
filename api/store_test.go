@@ -297,6 +297,12 @@ func TestPostgresSessions(t *testing.T) {
 			testPortalLegacy(t, ctx, newEmptyTestDatabase(t, ctx, raw))
 		})
 	})
+	t.Run("TestResults", func(t *testing.T) {
+		ctx := postgresTestContext(t)
+		t.Run("Upgrade015", func(t *testing.T) {
+			testResultsUpgrade(t, ctx, newEmptyTestDatabase(t, ctx, raw))
+		})
+	})
 }
 
 // Выполняется только как дочерний процесс интеграционного теста.

@@ -88,8 +88,11 @@ check_upgrade_014() {
         cat postgres/tests/testing_upgrade_013.sql "$migration_013" postgres/tests/testing_upgrade_014.sql
         echo 'SET CONSTRAINTS check_assignment IMMEDIATE;'
         cat "$migration_014"
-    } | psql_db -d "$check_db" -c BEGIN -f - -c 'SELECT pg_temp.check_migrated_014()' -c ROLLBACK
+        echo 'SELECT pg_temp.check_migrated_014();'
+        cat postgres/tests/testing_upgrade_015.sql
+    } | psql_db -d "$check_db" -c BEGIN -f - -c 'SELECT pg_temp.check_upgrade_015()' -c ROLLBACK
     echo 'Перенос сроков и сохранность данных при миграции 014 проверены'
+    echo 'Исходные данные схемы 014 для перехода на 015 проверены'
 }
 
 for file in postgres/migrations/*.sql; do
