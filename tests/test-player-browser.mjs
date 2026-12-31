@@ -545,6 +545,54 @@ async function synchronize(ctx) {
     assert.doesNotMatch(await view.textContent(), /Баллы|Засчитана|Тест (не )?пройден/)
 }
 
+async function answerConflict({ api, view, page }) {
+    const protectedInput = () => page.evaluate(() => {
+        const event = new Event('beforeunload', { cancelable: true })
+        window.dispatchEvent(event)
+        return event.defaultPrevented
+    })
+    assert.equal(await protectedInput(), false)
+    // Потеряно подтверждение запуска. Ответа ещё нет, но нужно сохранить request_id.
+    api.expect(start, 'lost')
+    await button(page, 'Начать тест').press('Enter')
+    await button(page, 'Повторить запрос').waitFor()
+    assert.equal(await protectedInput(), true)
+    api.expect(start, question(2, 1), true)
+    await button(page, 'Повторить запрос').press('Enter')
+    const field = editor(view)
+    await field.waitFor()
+    assert.equal(await protectedInput(), false)
+
+    await field.fill('черновик')
+    assert.equal(await protectedInput(), true)
+    api.expect(read, question(4, 1, [text]))
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    const keep = button(view, 'Оставить черновик')
+    await focused(keep)
+    await view.getByText(/Ответ изменён в другой вкладке/).waitFor()
+    assert.ok(await field.isDisabled())
+    assert.equal(await field.inputValue(), 'черновик')
+    assert.ok(await view.locator('nav').evaluate(el => el.inert))
+    await fits(view)
+    await button(view, 'Загрузить сохранённый ответ').press('Enter')
+    assert.equal(await field.inputValue(), text.text)
+    assert.equal(await protectedInput(), false)
+
+    await field.fill('новый черновик')
+    api.expect(read, question(6, 1, [{ text: 'другая правка' }]))
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await focused(keep)
+    await keep.press('Enter')
+    assert.equal(await field.inputValue(), 'новый черновик')
+    assert.equal(await protectedInput(), true)
+    assert.deepEqual(api.bodies.slice(2).map(body => JSON.parse(body)), [read, read])
+    const draft = { text: 'новый черновик' }
+    api.expect(write('move', 6, 1, draft, { position: 2 }), question(7, 2, [draft]))
+    await button(view, 'Далее').press('Enter')
+    await heading(view, questions[1].content).waitFor()
+    assert.equal(await protectedInput(), false)
+}
+
 async function recovery(ctx) {
     const { api, view, page } = ctx
     await begin(ctx)
@@ -667,6 +715,7 @@ await runPortalBrowser(async (browser, base) => {
     await run(browser, base, 'три таймера, интервал, повторный запуск и зачёт', timers, { clock: true })
     await run(browser, base, 'возврат к вводу, список переходов, скрытые таймеры и сводка', synchronize,
         { clock: true, due: 180 })
+    await run(browser, base, 'выбор ответа при конфликте вкладок и защита перед уходом', answerConflict, { touch: true })
     await run(browser, base, '413, конфликт редакции, потеря подтверждения, 503 и повтор', recovery)
     for (const status of [401, 403, 404]) {
         await run(browser, base, 'очистка проигрывателя после HTTP ' + status, ctx => access(ctx, status), { clock: true })

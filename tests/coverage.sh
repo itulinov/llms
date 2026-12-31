@@ -142,7 +142,7 @@ diff -u <(player_files | sort) <(sort <<<"$player")
 (
     source scripts/check-test-player-coverage.sh
     shared=$(printf 'api/%s.go\n' "${shared_server[@]}"; printf '%s\n' "${shared_client[@]}")
-    for file in api/{main,auth,portal,test_assignment_read,test_assignment_self}.go \
+    for file in api/{main,auth,portal,employees,test_assignment_read,test_assignment_self}.go \
         api/test_attempt_{command,state,store}.go portal/{app,self-assignment}.js; do
         if ! grep -Fxq "$file" <<<"$shared"; then
             echo "В составе общих файлов проигрывателя отсутствует $file" >&2

@@ -287,6 +287,13 @@ test('Проверка страницы сверяет количество, д�
     const page = (items, total = items.length) => checkAssignmentPage({ items, total }, 0, 10)
     page([])
     page([item(), item({ id: other, availability: 'waiting_start', available_from: later, can_start: false })])
+    const unavailable = item({
+        id: other, test_name: '', availability: 'window_closed', can_start: false,
+        attempts_limit: 1, attempts_remaining: 0
+    })
+    page([item(), unavailable])
+    page([item(), { ...unavailable, status: 'in_progress', attempts_started: 2, attempts_limit: 2 }])
+    assert.throws(() => page([item(), { ...unavailable, attempts_limit: 0 }]))
     for (const status of ['cancelled', 'expired', 'completed']) {
         const closed = item({
             status, availability: status === 'expired' ? 'window_closed' : status,
@@ -322,6 +329,21 @@ test('Проверка страницы сверяет количество, д�
         Object.assign(row.instruction, change)
         assert.throws(() => checkAssignmentDetail(row, id))
     }
+})
+
+test('Инструкция и ошибки доступа не сбрасывают страницу списка, смена сотрудника сбрасывает', async t => {
+    const { session, replies } = setup(t)
+    replies.push({ items: [item()], total: 11 }, detail(), new Response('', { status: 404 }))
+    await session.list(10)
+    await session.open(id)
+    assert.equal(session.state.offset, 10)
+    assert.equal(session.state.detail.id, id)
+    await session.open(other)
+    assert.equal(session.state.problem.status, 404)
+    assert.equal(session.state.offset, 10)
+    assert.equal(session.state.detail, null)
+    session.setEmployee(other)
+    assert.equal(session.state.offset, 0)
 })
 
 test('Неполный GET не передаёт в интерфейс запись или инструкцию', async t => {
@@ -798,6 +820,31 @@ const pairs = [{ left_id: id, right_id: second }, { left_id: other, right_id: fi
 const orderQuestion = { type: 'order', options }
 const multiple = { type: 'multiple_response', options, max_choices: 2 }
 const numeric = { type: 'numerical_fill_in_blank' }
+
+test('При восстановлении legacy редакторы сопоставляют разный регистр UUID ответа и варианта', t => {
+    stubDocument(t)
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(letter => letter + id.slice(1))
+    const options = [{ id: a, text: 'А' }, { id: b, text: 'Б' }]
+    const right = [{ id: c, text: 'В' }, { id: d, text: 'Г' }]
+    for (const [question, expected] of [
+        [{ type: 'multiple_choice', options }, { option_id: b }],
+        [{ type: 'multiple_response', options, max_choices: 1 }, { option_ids: [b] }],
+        [{ type: 'match_item', left: options, right }, { pairs: [{ left_id: a, right_id: d }, { left_id: b, right_id: c }] }],
+        [{ type: 'order', options }, { ordered_ids: [b, a] }]
+    ]) {
+        const data = series()
+        const answer = JSON.parse(JSON.stringify(expected), (_, v) => isUUID(v) ? v.toUpperCase() : v)
+        Object.assign(data.state.question, question)
+        Object.assign(data.state, { answer, answered_count: 1, section_answered: [true] })
+        checkPlayerReceipt(data, detail(), null, read)
+        assert.deepEqual(data.state.answer, expected)
+        const panel = questionEditor(data.state, () => {})
+        const find = tag => nodes(panel).filter(el => el.tag === tag)
+        if (question.type === 'match_item') assert.deepEqual(find('select').map(el => el.value), [d, c])
+        else if (question.type === 'order') assert.deepEqual(find('li').map(el => el.querySelector('span').textContent), ['Б', 'А'])
+        else assert.deepEqual(find('input').filter(el => el.checked && !el.disabled).map(el => el.value), [b])
+    }
+})
 
 test('Для шести типов команда передаёт только ответ, принятый ответ восстанавливается без потерь', () => {
     for (const [question, input, expected = input] of [
@@ -1344,6 +1391,43 @@ async function openPlayer(t, initial = series(), row = detail()) {
     return { ...fixture, dialog, prompt, find, button, click, enter }
 }
 
+test('Изменение ответа в другой вкладке требует выбора даже после повторной сверки', async t => {
+    const { session, calls, replies, enter, find, button, click, prompt } = await openPlayer(t)
+    const saved = series()
+    saved.revision += 2
+    Object.assign(saved.state, { answer: { text: 'из другой вкладки' }, answered_count: 1, section_answered: [true] })
+    enter('черновик')
+    replies.push(saved, saved)
+    await session.synchronize()
+    assert.ok(session.state.answerConflict && find('fieldset')[0].disabled)
+    assert.equal(find('textarea')[0].value, 'черновик')
+    assert.equal(document.activeElement, button('Оставить черновик'))
+    await session.synchronize()
+    await session.command('finish')
+    click('Завершить попытку')
+    assert.ok(!prompt.open && find('nav')[0].inert)
+    assert.deepEqual(calls.slice(2).map(c => c.command), [read, read])
+    click('Загрузить сохранённый ответ')
+    assert.equal(find('textarea')[0].value, saved.state.answer.text)
+    assert.ok(!session.state.dirty && !find('fieldset')[0].disabled)
+
+    enter('ещё один черновик')
+    const cleared = { ...series(), revision: saved.revision + 2 }
+    replies.push(new Response('', { status: 409 }), cleared)
+    await session.command('finish')
+    assert.ok(session.state.answerConflict)
+    click('Оставить черновик')
+    assert.ok(session.state.dirty && !find('nav')[0].inert)
+    assert.equal(find('textarea')[0].value, 'ещё один черновик')
+    const done = { ...series(1), revision: cleared.revision + 1 }
+    replies.push(command => accepted(command, done))
+    click('Завершить попытку')
+    await click('Завершить попытку', prompt)
+    assert.equal(calls.at(-1).command.expected_revision, cleared.revision)
+    assert.equal(calls.at(-1).command.answer.text, 'ещё один черновик')
+    assert.equal(session.state.problem, null)
+})
+
 test('Проигрыватель оставляет поле и подсказку на месте, отменяет выход по Esc и очищает страницу', async t => {
     const { dialog, prompt, find, button, click, enter, calls, session } = await openPlayer(t)
     assert.equal(find('h1')[0].textContent, series().state.name)
@@ -1701,6 +1785,7 @@ test('Три таймера обновляются независимо от р�
     assert.deepEqual(labels(), ['Тест 01:56', 'Раздел 00:12', 'Вопрос 00:00'])
     const expired = expiredQuestion(start)
     Object.assign(expired.state, { answer: { text: 'принято' }, answered_count: 1, section_answered: [true] })
+    replies.push({ ...expired, server_time: at(4250) })
     response.resolve(Response.json(expired))
     await clock.tick()
     assert.equal(session.state.problem, null)
@@ -1709,7 +1794,7 @@ test('Три таймера обновляются независимо от р�
     assert.equal(session.state.dirty, false)
     assert.equal(session.state.timing.next, 15500)
     await clock.tick(500)
-    assert.deepEqual(calls.slice(2).map(c => c.command), [read, read])
+    assert.deepEqual(calls.slice(2).map(c => c.command), [read, read, read])
 })
 
 test('Скрытые таймеры с общей границей запрашивают один state без отправки черновика', async t => {
@@ -1851,6 +1936,24 @@ test('После долгого отсутствия один state открыв
     session.setEmployee(other)
     await clock.tick(30000)
     assert.equal(calls.length, 4)
+})
+
+test('Возврат во время продолжения сверяет отмену после задержанного state ровно один раз', async t => {
+    const { session, calls, replies } = setup(t)
+    const delayed = Promise.withResolvers()
+    replies.push(detail({ status: 'in_progress', availability: 'in_progress', attempts_started: 1,
+        attempts_remaining: 2, can_start: false, can_continue: true, revision: 2 }),
+        delayed.promise, { assignment_id: id, revision: 3, server_time: at(5000), status: 'cancelled' })
+    await session.open(id)
+    const sent = session.command('state')
+    await Promise.all([session.synchronize(), session.synchronize()])
+    assert.equal(calls.length, 2)
+    delayed.resolve(Response.json(series()))
+    await sent
+    assert.equal(session.state.problem, null)
+    assert.equal(session.state.confirmed.status, 'cancelled')
+    assert.equal(session.state.timing, null)
+    assert.deepEqual(calls.slice(1).map(c => c.command), [read, read])
 })
 
 test('Возврат во время запуска откладывает одну сверку до получения подтверждения', async t => {

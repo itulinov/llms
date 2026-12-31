@@ -2,11 +2,11 @@ import { listAssignments, play, playerCommand, readAssignment } from './api.js';
 import { serializeAnswer } from './answers.js';
 import { atDeadline, playerTiming } from './timers.js';
 
-function emptySession() {
+function emptySession({ offset = 0, size = 10 } = {}) {
   return {
-    busy: null, problem: null, page: null, offset: 0, size: 10,
+    busy: null, problem: null, page: null, offset, size,
     id: null, detail: null, confirmed: null, timing: null,
-    input: null, dirty: false, pending: null, needsState: false, notice: ''
+    input: null, dirty: false, answerConflict: false, pending: null, needsState: false, notice: ''
   };
 }
 
@@ -33,6 +33,10 @@ function accept(model, confirmed, action, sentAt) {
   const previous = model.confirmed;
   const keep = action === 'state' && model.dirty && state && !state.answer_locked && !state.time_expired &&
     attempt_id === previous?.attempt_id && state.question.item_id === previous.state.question.item_id;
+  const dirty = Boolean(keep && changed(model.input, state.answer));
+  // Новая редакция может отражать только продление срока. Если изменился
+  // сам ответ, не разрешаем затереть его черновиком без выбора сотрудника.
+  const answerConflict = dirty && (model.answerConflict || changed(previous.state.answer, state.answer));
   let notice = '';
   if (confirmed.replayed && confirmed.accepted_revision < confirmed.revision) {
     notice = 'Команда принята. Показано актуальное состояние.';
@@ -41,14 +45,15 @@ function accept(model, confirmed, action, sentAt) {
   }
   return {
     timing: playerTiming(model.timing, confirmed, sentAt, performance.now()),
-    confirmed, pending: null, needsState: false, notice, dirty: Boolean(keep && changed(model.input, state.answer)),
+    confirmed, pending: null, needsState: false, notice, dirty, answerConflict,
     input: keep ? model.input : structuredClone(state?.answer ?? null)
   };
 }
 
 export function createPlayerSession(render, onExpired) {
   let employee, controller, stopDeadline;
-  let checkAfterWrite = false;
+  let checkAfterRequest = false;
+  let synchronizing = false;
   let model = emptySession();
 
   function update(change) {
@@ -59,7 +64,7 @@ export function createPlayerSession(render, onExpired) {
   function stop() {
     stopDeadline?.();
     stopDeadline = null;
-    checkAfterWrite = false;
+    checkAfterRequest = false;
     controller?.abort();
   }
 
@@ -93,7 +98,7 @@ export function createPlayerSession(render, onExpired) {
         return;
       }
       if ([403, 404].includes(problem.status)) {
-        change = { ...emptySession(), problem };
+        change = { ...emptySession(model), problem };
       } else if ([400, 409, 413, 415].includes(problem.status)) {
         change = { pending: null, problem };
       } else {
@@ -107,29 +112,36 @@ export function createPlayerSession(render, onExpired) {
     // После задержанного ответа срок уже мог наступить. При обрыве
     // записи оставляем только явный повтор исходной команды.
     if (!model.pending && !model.needsState && !model.busy) {
-      if (checkAfterWrite && !model.problem) return synchronize();
+      if (checkAfterRequest && model.timing && !model.problem) return command('state');
       stopDeadline = atDeadline(model.timing, synchronize);
     }
   }
 
   function list(offset = 0, size = 10) {
     if (!employee || model.pending) return;
-    return run('list', { ...emptySession(), offset, size }, async signal => ({
+    return run('list', emptySession({ offset, size }), async signal => ({
       page: await listAssignments(offset, size, signal)
     }));
   }
 
   function open(id) {
     if (!employee || model.pending) return;
-    return run('detail', { ...emptySession(), id }, async signal => ({
+    return run('detail', { ...emptySession(model), id }, async signal => ({
       detail: await readAssignment(id, signal)
     }));
   }
 
   function edit(input) {
     const state = model.confirmed?.state;
-    if (!state || state.answer_locked || state.time_expired || model.busy || model.pending || model.needsState) return;
+    if (!state || state.answer_locked || state.time_expired ||
+        model.busy || model.pending || model.needsState || model.answerConflict) return;
     update({ input: structuredClone(input), dirty: changed(input, state.answer), problem: null, notice: '' });
+  }
+
+  function resolveAnswer(keepDraft) {
+    if (!model.answerConflict || model.busy || model.needsState) return;
+    const input = keepDraft ? model.input : structuredClone(model.confirmed.state.answer);
+    update({ input, dirty: keepDraft, answerConflict: false, problem: null });
   }
 
   async function restore(signal, conflict = null) {
@@ -164,16 +176,22 @@ export function createPlayerSession(render, onExpired) {
   }
 
   function synchronize() {
-    // Во время сна ответ мог остаться в пути, а часы — остановиться.
-    // Несколько событий возврата требуют одной сверки после записи.
-    if (model.busy && model.pending) checkAfterWrite = true;
-    else if (model.timing) return command('state');
+    // Объединяем одновременные события возврата. Если предыдущий запрос
+    // начался до сна, даже его state на момент получения уже мог устареть.
+    if (synchronizing) return;
+    if (model.busy && (model.pending || model.busy === 'state')) {
+      checkAfterRequest = true;
+    } else if (model.timing && !model.pending) {
+      synchronizing = true;
+      queueMicrotask(() => { synchronizing = false; });
+      return command('state');
+    }
   }
 
   function command(action, params = {}) {
     if (!employee || !model.detail || model.busy || model.pending) return;
     if (action === 'state') return run(action, { needsState: model.needsState || Boolean(model.timing) }, restore);
-    if (model.needsState) return;
+    if (model.needsState || model.answerConflict) return;
     // Событие от кнопки может опередить задержанный браузером таймер.
     if (model.timing && performance.now() >= model.timing.next) return synchronize();
     let pending;
@@ -202,5 +220,5 @@ export function createPlayerSession(render, onExpired) {
     if (model.needsState) return command('state');
   }
 
-  return { setEmployee, list, open, edit, command, synchronize, retry, close, get state() { return model; } };
+  return { setEmployee, list, open, edit, resolveAnswer, command, synchronize, retry, close, get state() { return model; } };
 }

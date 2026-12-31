@@ -193,8 +193,10 @@ func (db portalPlayDB) locks(t *testing.T) {
 		t.Run(action+"/AdminFirst", func(t *testing.T) { db.adminRace(t, action, true) })
 		t.Run(action+"/PortalFirst", func(t *testing.T) { db.adminRace(t, action, false) })
 	}
-	t.Run("Dismissal", func(t *testing.T) { db.revokeDuringAnswer(t, true) })
-	t.Run("Logout", func(t *testing.T) { db.revokeDuringAnswer(t, false) })
+	for _, reason := range []string{"Dismissal", "Logout", "SessionExpiry"} {
+		t.Run(reason, func(t *testing.T) { db.revokeDuringAnswer(t, reason) })
+	}
+	t.Run("Credentials", db.changeCredentialsDuringAnswer)
 }
 
 func (db portalPlayDB) adminRace(t *testing.T, action string, adminFirst bool) {
@@ -251,8 +253,40 @@ func (db portalPlayDB) adminRace(t *testing.T, action string, adminFirst bool) {
 }
 
 const lockLastAnswer = "SELECT FROM test_assignment_answers WHERE assignment_id=$1 AND position=6 FOR UPDATE"
+const lockPlayerSession = "SELECT FROM portal_sessions WHERE collaborator_id=$1 FOR UPDATE"
 
-func (db portalPlayDB) revokeDuringAnswer(t *testing.T, dismiss bool) {
+func (db portalPlayDB) changeCredentialsDuringAnswer(t *testing.T) {
+	p := db.assign(t, storedSnapshot(t, 3), assignmentPeriod{})
+	p.send(t, attemptCommand{action: startAttempt})
+	_, body := p.command(t, answerStep(rightChoice))
+	before := p.history(t)
+	mux := http.NewServeMux()
+	auth := &authService{store: pgAuthStore{db.pool}, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
+	registerEmployees(mux, auth, db.pool)
+	admin := db.admin
+	admin.handler = auth.csrf(mux)
+	path := "/admin/collaborators/" + p.owner
+	card := questionResult[employeeInput](t, admin.request(db.ctx, "GET", path, nil), 200)
+	edit := builderJSON(t, map[string]any{"updated_at": card.UpdatedAt, "lastname": card.Lastname,
+		"login": "new-" + p.owner, "portal_password": "test-" + p.owner})
+
+	// PUT дошёл до удаления сессии, а команда уже прошла проверку cookie.
+	// Оба запроса должны брать portal_credentials до portal_sessions.
+	var change, answer *httptest.ResponseRecorder
+	races := assignmentRaces{ctx: db.ctx, pool: db.pool}
+	races.queue(t, lockPlayerSession, p.owner,
+		func(ctx context.Context) { change = admin.request(ctx, "PUT", path, edit) },
+		func(ctx context.Context) { answer = p.postContext(ctx, body) })
+	if questionResult[struct{ ID string }](t, change, 200).ID != p.owner {
+		t.Fatal("не удалось изменить доступ сотрудника")
+	}
+	checkPlayError(t, answer, 401, map[string]string{"error": "Unauthorized"})
+	if p.history(t) != before {
+		t.Fatal("после смены логина и пароля принят ответ со старой сессией")
+	}
+}
+
+func (db portalPlayDB) revokeDuringAnswer(t *testing.T, reason string) {
 	p := db.assign(t, storedSnapshot(t, 3), assignmentPeriod{})
 	p.send(t, attemptCommand{action: startAttempt})
 	_, body := p.command(t, answerStep(rightChoice))
@@ -264,17 +298,29 @@ func (db portalPlayDB) revokeDuringAnswer(t *testing.T, dismiss bool) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
-	if tag, err := tx.Exec(ctx, lockLastAnswer, p.id); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("блокировка последнего вопроса: %v, %v", tag, err)
+	stmt, id := lockLastAnswer, p.id
+	if reason == "SessionExpiry" {
+		// Фиксируем срок до захвата строки, чтобы ожидающий SELECT видел
+		// действующую сессию и после ожидания не перечитывал изменённую строку.
+		p.exec(t, `UPDATE portal_sessions SET expires_at=clock_timestamp()+interval '1 second'
+			WHERE collaborator_id=$1`, p.owner)
+		stmt, id = lockPlayerSession, p.owner
 	}
-	// Проверка cookie уже прошла, команда держит назначение и пытается
-	// заблокировать последний вопрос. Доступ меняем через штатный HTTP.
+	if tag, err := tx.Exec(ctx, stmt, id); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("блокировка строки для %s: %v, %v", reason, tag, err)
+	}
+	// После проверки cookie команда ждёт последний вопрос или саму сессию.
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- p.postContext(ctx, body) }()
 	waitForBlockedRequests(t, ctx, tx, done, 1)
 	mux := http.NewServeMux()
 	config := authConfig{origins: map[string]bool{questionOrigin: true}}
-	if dismiss {
+	switch reason {
+	case "SessionExpiry":
+		if _, err := tx.Exec(ctx, `SELECT pg_sleep_until(expires_at) FROM portal_sessions WHERE collaborator_id=$1`, p.owner); err != nil {
+			t.Fatal(err)
+		}
+	case "Dismissal":
 		auth := &authService{store: pgAuthStore{db.pool}, config: config}
 		registerEmployees(mux, auth, db.pool)
 		admin := db.admin
@@ -286,7 +332,7 @@ func (db portalPlayDB) revokeDuringAnswer(t *testing.T, dismiss bool) {
 		if saved.ID != p.owner {
 			t.Fatal("увольнение не зафиксировано")
 		}
-	} else {
+	case "Logout":
 		auth := &authService{store: portalStore{db.pool}, portal: true, config: config}
 		auth.register(mux)
 		client := p.client
@@ -307,8 +353,13 @@ func (db portalPlayDB) revokeDuringAnswer(t *testing.T, dismiss bool) {
 	if p.history(t) != before {
 		t.Fatal("команда изменила прохождение после отзыва доступа")
 	}
+	if reason == "SessionExpiry" {
+		checkAttemptRows(t, db.ctx, db.pool, `SELECT expires_at<=clock_timestamp()
+			FROM portal_sessions WHERE collaborator_id=$1`, p.owner)
+		return
+	}
 	checkAttemptRows(t, db.ctx, db.pool, `SELECT is_dismiss=$2 AND NOT EXISTS
-		(SELECT FROM portal_sessions WHERE collaborator_id=$1) FROM collaborators WHERE id=$1`, p.owner, dismiss)
+		(SELECT FROM portal_sessions WHERE collaborator_id=$1) FROM collaborators WHERE id=$1`, p.owner, reason == "Dismissal")
 }
 
 func (db portalPlayDB) answerTimeout(t *testing.T) {

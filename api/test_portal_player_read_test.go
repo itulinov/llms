@@ -66,6 +66,21 @@ func TestPortalPlayerLegacyInstruction(t *testing.T) {
 	}
 }
 
+func TestPortalPlayerUnavailablePublication(t *testing.T) {
+	s := singleQuestionAssignment(t)
+	s.Test.Data.Attempts.Limit = 1
+	for _, status := range []string{"in_progress", "completed", "cancelled"} {
+		var row assignmentReadRow
+		row.Status, row.AttemptsStarted, row.NextAttemptAt = status, 2, &attemptStartTime
+		row.fillProgress(s, attemptStartTime)
+		item := row.portalItem()
+		if item.AttemptsLimit != 2 || item.AttemptsRemaining != 0 || item.NextAttemptAt != nil ||
+			item.CanStart || item.CanContinue || item.CanStartNextAttempt || item.CanFinalize {
+			t.Fatalf("некорректные счётчики или действия при %s: %+v", status, item)
+		}
+	}
+}
+
 type portalReadFixture struct {
 	recipientFixture
 	client questionAdmin
@@ -396,19 +411,30 @@ func (f portalReadFixture) damaged(t *testing.T) {
 	f.assign(t, testPublication{ID: badRevision}, f.now)
 	s.GradingEngineVersion++
 	f.assign(t, f.publish(t, s, 3), f.now)
-	s.GradingEngineVersion--
+	s = singleQuestionAssignment(t)
 	s.Sections[0].Items[0].Question.Content = nil
 	f.assign(t, f.publish(t, s, 4), f.now)
+	s = singleQuestionAssignment(t)
+	s.Test.Data.Attempts.Limit = 0
+	f.assign(t, f.publish(t, s, 5), f.now)
+	noLimit := f.insert(t, `INSERT INTO test_versions(test_id,version,source_revision,published_by,published_by_login,data)
+		SELECT test_id,6,source_revision,published_by,published_by_login,data #- '{test,data,attempts,limit}'
+		FROM test_versions WHERE id=$1`, v.ID)
+	f.assign(t, testPublication{ID: noLimit}, f.now)
+	s = singleQuestionAssignment(t)
+	s.Test.Name = " "
+	f.assign(t, f.publish(t, s, 7), f.now)
 	before := publishedHistory(t, f.ctx, f.pool, v)
-	for _, row := range f.page(t, "", 4, 4) {
+	for _, row := range f.page(t, "", 7, 7) {
 		if row.ID == good.id {
 			if !row.CanStart || f.detail(t, row).Instruction == nil {
 				t.Fatal("некорректная публикация помешала чтению соседней")
 			}
 			continue
 		}
-		if row.Version != 4 && (row.CanStart || row.Availability != "window_closed") {
-			t.Fatal("разрешён запуск с неверной редакцией или версией алгоритма")
+		if row.Version != 4 && (row.CanStart || row.Availability != "window_closed" ||
+			row.AttemptsLimit < 1 || row.AttemptsRemaining != 0 || row.NextAttemptAt != nil) {
+			t.Fatalf("некорректная строка недоступной публикации: %+v", row)
 		}
 		w := f.client.request(f.ctx, "GET", portalPlayerPath+"/"+row.ID, nil)
 		checkQuestionHTTPError(t, w, 500, "test_attempt_invalid_data", "attempt")

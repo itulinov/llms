@@ -184,19 +184,19 @@ func scanAssignmentPage(result pgx.Row) ([]assignmentCard, int64, error) {
 func (r *assignmentReadRow) fillProgress(snapshot *testSnapshot, now time.Time) {
 	r.ServerTime = now
 	r.Availability = "window_closed"
-	r.AttemptsLimit = 1
-	if snapshot != nil {
-		r.TestName = snapshot.Test.Name
-		if !r.Legacy {
-			r.AttemptsLimit = snapshot.Test.Data.attemptSettings().Limit
-		}
-	}
+	// При повреждении настроек сохраняем число начатых попыток, но
+	// не обещаем новых запусков и не показываем прежний срок ожидания.
+	nextAt := r.NextAttemptAt
+	r.NextAttemptAt = nil
+	r.AttemptsLimit = max(1, r.AttemptsStarted)
 	if r.Status == "completed" || r.Status == "cancelled" {
 		r.Availability = r.Status
+	}
+	if snapshot == nil {
 		return
 	}
-	if r.Status == "expired" || !supportedAttemptSnapshot(snapshot) || !validTestInteger(r.AttemptsLimit) ||
-		r.AttemptsStarted > r.AttemptsLimit {
+	r.TestName = snapshot.Test.Name
+	if !supportedAttemptSnapshot(snapshot) || strings.TrimSpace(r.TestName) == "" {
 		return
 	}
 	data := snapshot.Test.Data
@@ -208,8 +208,19 @@ func (r *assignmentReadRow) fillProgress(snapshot *testSnapshot, now time.Time) 
 	default:
 		return
 	}
+	limit := data.attemptSettings().Limit
+	if r.Legacy {
+		limit = 1
+	}
+	if !validTestInteger(limit) || r.AttemptsStarted > limit {
+		return
+	}
+	r.AttemptsLimit = limit
+	if r.Status != "assigned" && r.Status != "in_progress" {
+		return
+	}
+	r.AttemptsRemaining = limit - r.AttemptsStarted
 	if r.Status == "assigned" {
-		r.AttemptsRemaining = r.AttemptsLimit
 		if r.AvailableFrom != nil && now.Before(*r.AvailableFrom) {
 			r.Availability = "waiting_start"
 		} else if r.assignmentPeriod.validate(snapshot, now) == nil {
@@ -228,12 +239,11 @@ func (r *assignmentReadRow) fillProgress(snapshot *testSnapshot, now time.Time) 
 			return
 		}
 		series.startBefore = before
-		if r.NextAttemptAt != nil {
-			series.nextAt = *r.NextAttemptAt
+		if nextAt != nil {
+			series.nextAt = *nextAt
 		}
 	}
 	progress := series.forPlayer(r.Active, now)
-	r.AttemptsRemaining = progress.AttemptsRemaining
 	r.NextAttemptAt, r.CanStartNextAttempt = progress.NextAttemptAt, progress.CanStartNext
 	switch {
 	case r.Active && r.canContinue(snapshot.Sections, now):

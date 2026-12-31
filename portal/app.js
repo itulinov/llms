@@ -42,11 +42,10 @@ setInterval(() => {
 const tests = createPlayerSession(renderTests, expired);
 const title = el('tests-title');
 const content = el('tests-content');
-let listOffset = 0;
 const renderPlayer = createPlayer(el('test-player'), el('player-confirm'), tests, () => {
-  const { id } = tests.state;
+  const { id, offset } = tests.state;
   tests.close();
-  return showPage(listOffset, id);
+  return showPage(offset, id);
 });
 
 // Во время сна устройства монотонные часы могли остановиться.
@@ -68,7 +67,6 @@ function setEmployee(id) {
   employee = id;
   assignment.setEmployee(id);
   tests.setEmployee(id);
-  listOffset = 0;
   if (id) tests.list();
 }
 
@@ -83,10 +81,9 @@ function openTest(id) {
 }
 
 async function showPage(offset = 0, returnTo) {
-  listOffset = offset;
   const owner = employee;
   await tests.list(offset);
-  if (owner !== employee || !tests.state.page || listOffset !== offset) return;
+  if (owner !== employee || !tests.state.page || tests.state.offset !== offset) return;
   const previous = returnTo && el('open-test-' + returnTo);
   (previous || title).focus();
 }
@@ -139,8 +136,8 @@ function renderTests(s) {
   }
 }
 
-el('tests-refresh').onclick = () => tests.state.id ? openTest(tests.state.id) : showPage(listOffset);
-el('tests-back').onclick = () => showPage(listOffset, tests.state.id);
+el('tests-refresh').onclick = () => tests.state.id ? openTest(tests.state.id) : showPage(tests.state.offset);
+el('tests-back').onclick = () => showPage(tests.state.offset, tests.state.id);
 el('tests-retry').onclick = tests.retry;
 
 function publication(item) {
@@ -200,7 +197,6 @@ function renderAssignment(s) {
 
   if (step === 'confirm' || step === 'retry') el('self-confirm').focus();
   if (step === 'done') {
-    listOffset = 0;
     tests.list();
     el('self-open').focus();
   }

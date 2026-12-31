@@ -167,44 +167,52 @@ function checkQuestion(question) {
 }
 
 function checkSelection(items, ids) {
-  const remaining = new Set(items.map(item => item.id.toLowerCase()));
+  // В перенесённой попытке регистр UUID ответа и выданного элемента
+  // может различаться. Для редактора берём написание из варианта.
+  const remaining = new Map(items.map(item => [item.id.toLowerCase(), item.id]));
   check(Array.isArray(ids) && ids.length);
-  for (const id of ids) check(isUUID(id) && remaining.delete(id.toLowerCase()));
+  const selected = [];
+  for (const id of ids) {
+    check(isUUID(id));
+    const key = id.toLowerCase();
+    selected.push(remaining.get(key));
+    check(remaining.delete(key));
+  }
+  return selected;
 }
 
 // Проверяем только формат и принадлежность выданным элементам, без оценивания.
 export function checkAnswer(question, answer) {
-  if (answer === null) return;
+  if (answer === null) return null;
   switch (question.type) {
     case 'gap_fill':
       fields(answer, 'text');
       check(filled(answer.text));
-      break;
+      return answer;
     case 'numerical_fill_in_blank':
       fields(answer, 'value');
       check(Number.isFinite(answer.value) && /^-?\d{1,9}(\.\d{1,6})?$/.test(String(answer.value)));
-      break;
+      return answer;
     case 'multiple_choice':
       fields(answer, 'option_id');
-      checkSelection(question.options, [answer.option_id]);
-      break;
+      return { option_id: checkSelection(question.options, [answer.option_id])[0] };
     case 'multiple_response':
       fields(answer, 'option_ids');
-      checkSelection(question.options, answer.option_ids);
+      check(Array.isArray(answer.option_ids));
       check(answer.option_ids.length <= (question.max_choices ?? question.options.length));
-      break;
+      return { option_ids: checkSelection(question.options, answer.option_ids) };
     case 'order':
       fields(answer, 'ordered_ids');
-      checkSelection(question.options, answer.ordered_ids);
-      check(answer.ordered_ids.length === question.options.length);
-      break;
-    case 'match_item':
+      check(answer.ordered_ids?.length === question.options.length);
+      return { ordered_ids: checkSelection(question.options, answer.ordered_ids) };
+    case 'match_item': {
       fields(answer, 'pairs');
       check(Array.isArray(answer.pairs) && answer.pairs.length === question.left.length);
       for (const pair of answer.pairs) fields(pair, 'left_id right_id');
-      checkSelection(question.left, answer.pairs.map(pair => pair.left_id));
-      checkSelection(question.right, answer.pairs.map(pair => pair.right_id));
-      break;
+      const left = checkSelection(question.left, answer.pairs.map(pair => pair.left_id));
+      const right = checkSelection(question.right, answer.pairs.map(pair => pair.right_id));
+      return { pairs: left.map((left_id, i) => ({ left_id, right_id: right[i] })) };
+    }
     default:
       check(false);
   }
@@ -256,7 +264,7 @@ function checkState(data, detail, now) {
   const answered = flags.filter(Boolean).length;
   check(count(s.answered_count) && s.answered_count >= answered && s.answered_count <= before + answered);
   checkQuestion(s.question);
-  checkAnswer(s.question, s.answer);
+  s.answer = checkAnswer(s.question, s.answer);
   check((s.answer !== null) === flags[s.position - 1]);
   checkAnswerAttempts(s, data.question_deadline, now);
   if (data.test_deadline !== undefined) check(instant(data.test_deadline) > now);

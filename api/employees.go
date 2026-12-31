@@ -332,14 +332,17 @@ func registerEmployees(mux *http.ServeMux, a *authService, pool *pgxpool.Pool) {
 					fail(w, 409)
 					return
 				}
-				if input.Login != nil && !sameLogin(oldLogin, input.login) {
+				// При смене пароля setPortalPassword сам отзовёт сессии после
+				// записи portal_credentials. Этот же порядок нужен lockPortalSession.
+				loginChanged := input.Login != nil && !sameLogin(oldLogin, input.login)
+				if passwordHash == "" && (loginChanged || !old && input.IsDismiss) {
 					if _, e = tx.Exec(ctx, "DELETE FROM portal_sessions WHERE collaborator_id=$1", id); e != nil {
 						dbFail(w, e)
 						return
 					}
 				}
 				if old != input.IsDismiss {
-					if e = transitionAccess(ctx, tx, id, !input.IsDismiss); e != nil {
+					if e = transitionAdminAccess(ctx, tx, id, !input.IsDismiss); e != nil {
 						if errors.Is(e, errConflict) {
 							reply(w, 409, map[string]string{"error": "last_active_admin"})
 						} else {
@@ -398,12 +401,9 @@ func sameLogin(a, b *string) bool {
 }
 
 // Вызывается под adminLock после блокировки сотрудника.
-func transitionAccess(ctx context.Context, tx pgx.Tx, collaborator string, restoring bool) error {
+func transitionAdminAccess(ctx context.Context, tx pgx.Tx, collaborator string, restoring bool) error {
 	if restoring {
 		_, err := tx.Exec(ctx, "UPDATE accounts SET is_active=true,blocked_by_dismissal=false WHERE collaborator_id=$1 AND blocked_by_dismissal", collaborator)
-		return err
-	}
-	if _, err := tx.Exec(ctx, "DELETE FROM portal_sessions WHERE collaborator_id=$1", collaborator); err != nil {
 		return err
 	}
 	var id string

@@ -138,7 +138,7 @@ function questionView(layout, confirmed, timers, input, onEdit) {
   return editor;
 }
 
-function playerView({ confirmed, detail, input }, session, leave, ask) {
+function playerView({ confirmed, detail, input, answerConflict }, session, leave, ask) {
   const { state } = confirmed;
   const layout = element('div', null, 'player-layout');
   const header = element('header');
@@ -155,10 +155,18 @@ function playerView({ confirmed, detail, input }, session, leave, ask) {
   const actions = element('nav');
   actions.setAttribute('aria-label', 'Навигация по тесту');
   const retry = button('Повторить запрос', session.retry, false, true);
-  let editor, heading;
+  let editor, heading, conflict;
   if (state) {
     editor = questionView(layout, confirmed, timers, input, session.edit);
     heading = editor.querySelector('h3');
+    if (answerConflict) {
+      const warning = message('alert');
+      warning.textContent = 'Ответ изменён в другой вкладке. Сейчас показан ваш черновик. Выберите, какой ответ оставить.';
+      conflict = element('div', null, 'actions');
+      conflict.append(button('Оставить черновик', () => session.resolveAnswer(true)),
+        button('Загрузить сохранённый ответ', () => session.resolveAnswer(false)));
+      layout.append(warning, conflict);
+    }
   } else {
     const result = completion(confirmed, detail.instruction, timers);
     layout.append(result.content);
@@ -172,7 +180,7 @@ function playerView({ confirmed, detail, input }, session, leave, ask) {
     actions.hidden = !result.actions.length;
   }
   layout.append(status, error, retry, actions);
-  return { layout, heading, editor, status, error, retry, exit, actions, timers };
+  return { layout, heading, editor, status, error, retry, exit, actions, timers, conflict };
 }
 
 // Оба диалога модальные. Esc и кнопка выхода проходят через одну проверку,
@@ -228,7 +236,7 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
 
   function move(target, skip) {
     const model = session.state;
-    if (model.busy || model.pending || model.needsState) return;
+    if (model.busy || model.pending || model.needsState || model.answerConflict) return;
     try {
       const { action, params, prompt } = transition(model, target, skip);
       const send = () => session.command(action, params);
@@ -261,14 +269,15 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
       const target = fromRetry ? restoreFocus?.target ?? view.heading : document.activeElement;
       restoreFocus = { target, preventScroll: !fromRetry };
     }
-    if (current !== confirmed) {
+    const conflictChanged = Boolean(view?.conflict) !== model.answerConflict;
+    if (current !== confirmed || conflictChanged) {
       stopCountdown?.();
       const sameQuestion = state && current?.attempt_id === confirmed.attempt_id &&
         current.state.question.item_id === state.question.item_id;
       // Окончание ожидания меняет доступные действия без новой редакции.
       const sameResult = current?.result && confirmed.result &&
         current.assignment.can_start_next === confirmed.assignment.can_start_next;
-      if ((!sameQuestion && !sameResult) || current.revision !== confirmed.revision) {
+      if (conflictChanged || (!sameQuestion && !sameResult) || current.revision !== confirmed.revision) {
         const hintOpen = sameQuestion && view.editor.querySelector('details')?.open;
         dismiss();
         lastNav = restoreFocus = null;
@@ -297,8 +306,10 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
     }
     const retry = Boolean(pending || needsState);
     view.exit.disabled = Boolean(busy);
-    if (nav) view.editor.querySelector('fieldset').disabled = nav.locked || retry || Boolean(busy);
-    view.actions.inert = retry || Boolean(busy);
+    const blocked = retry || Boolean(busy);
+    if (view.conflict) view.conflict.inert = blocked;
+    if (nav) view.editor.querySelector('fieldset').disabled = nav.locked || blocked || model.answerConflict;
+    view.actions.inert = blocked || model.answerConflict;
     view.retry.hidden = !retry || Boolean(busy);
     view.error.textContent = problem?.message || '';
     view.status.textContent = busy === 'state' ? 'Сверяем состояние теста…' :
@@ -306,6 +317,7 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
       pending ? 'Подтверждение не получено. Повторите запрос.' :
       needsState ? 'Нужно сверить состояние теста.' : notice;
     if (!view.retry.hidden) view.retry.focus();
+    else if (view.conflict && !busy) view.conflict.querySelector('button').focus();
     else if (problem) view.error.focus();
     else if (!busy && restoreFocus) restoreFocus.target.focus({ preventScroll: restoreFocus.preventScroll });
     if (!busy && !needsState) restoreFocus = null;
