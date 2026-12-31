@@ -33,7 +33,8 @@ export function getAssignmentFilters(draft) {
     return filters
 }
 
-export function getFilterForm({ state, params, updateState }) {
+export function getFilterForm(model, buildFilters = getAssignmentFilters) {
+    const { state, params, updateState } = model
     const card = state.filterDraft ?? state.filterValues ?? {}
     const change = fields => {
         const filterDraft = { ...card, ...fields }
@@ -44,7 +45,7 @@ export function getFilterForm({ state, params, updateState }) {
     function apply(event) {
         event.preventDefault()
         try {
-            const filters = getAssignmentFilters(card)
+            const filters = buildFilters(card)
             params({ filters, filterValues: card, filterDraft: null })
         } catch (error) {
             updateState({ filterError: error.message })

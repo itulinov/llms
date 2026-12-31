@@ -1,4 +1,6 @@
 import { getAssignmentColumns } from '../TestAssignments/helpers.js'
+import { getResultColumns } from '../TestResults/helpers.js'
+import { getResultPageInfo } from '../TestResults/resultResponse.js'
 import { useInfiniteList } from '../useInfiniteList.js'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { CardSession } from '../App/useCardSession.js'
@@ -20,7 +22,8 @@ const entities = {
     orgs: 'Организации',
     questions: 'База вопросов',
     tests: 'Тесты',
-    'test-assignments': 'Назначения'
+    'test-assignments': 'Назначения',
+    'test-results': 'Результаты'
 }
 const sections = [
     ['structure', null, 'Персонал'],
@@ -30,6 +33,7 @@ const sections = [
 ]
 const columns = {
     'test-assignments': getAssignmentColumns(),
+    'test-results': getResultColumns(),
     tests: [
         ['name', 'Название'],
         ['code', 'Код'],
@@ -123,9 +127,13 @@ export function useAdminWorkspace(props) {
     const state = states[entity]
     const selected = state?.selected
     const path = getListPath(entity, state)
+    const results = entity === 'test-results'
+    const hasFilters = results || entity === 'test-assignments'
+    const precise = results || entity === 'tests'
     const result = useInfiniteList(path, {
         slot: entity,
-        parse: entity === 'tests' ? parseTestJSON : undefined,
+        parse: precise ? parseTestJSON : undefined,
+        getPageInfo: results ? getResultPageInfo : undefined,
         revision: state?.revision,
         delay: state?.q ? 300 : 0,
         onUnauthorized
@@ -184,6 +192,9 @@ export function useAdminWorkspace(props) {
     }
 
     function open(id, event) {
+        if (results && !id) {
+            return
+        }
         origin.current = { element: event.currentTarget, id, entity }
         if (entity === 'accounts' && id !== null) {
             const account = result.items.find(row => row.id === id)
@@ -231,6 +242,8 @@ export function useAdminWorkspace(props) {
         showService,
         entities: currentEntities,
         entity,
+        hasFilters,
+        readOnly: results,
         scroll,
         setEntity,
         fallbackFocus,

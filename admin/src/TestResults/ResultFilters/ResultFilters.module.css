@@ -1,0 +1,11 @@
+.panel {
+    composes: panel from '../../TestAssignments/AssignmentFilters/AssignmentFilters.module.css';
+}
+
+.relations {
+    composes: relations from '../../TestAssignments/AssignmentFilters/FilterRelations/FilterRelations.module.css';
+}
+
+.actions {
+    composes: actions from '../../TestAssignments/AssignmentFilters/AssignmentFilters.module.css';
+}

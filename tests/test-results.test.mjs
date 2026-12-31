@@ -3,11 +3,33 @@ import test from 'node:test'
 import { act } from '../admin/node_modules/react/index.js'
 import { openAdminCard } from './admin-card-helpers.mjs'
 import {
+    getListPath,
+    getSectionEntities,
+    getStatesAfterSave
+} from '../admin/src/AdminWorkspace/helpers.js'
+import {
+    getEditorCallbacks
+} from '../admin/src/AdminWorkspace/RecordDialog/helpers.js'
+import {
+    getCellValue,
+    getIndicatorByField,
+    getRowStateByEntity
+} from '../admin/src/AdminWorkspace/RecordTable/RecordRow/helpers.js'
+import {
+    getFilterForm
+} from '../admin/src/TestAssignments/AssignmentFilters/helpers.js'
+import {
+    getResultFilters,
+    getSnapshotPickers
+} from '../admin/src/TestResults/ResultFilters/helpers.js'
+import {
     getTestNumberText,
     parseTestJSON
 } from '../admin/src/Tests/numbers.js'
 import {
     getInvalidationRequest,
+    getResultColumns,
+    getResultSummaryFields,
     positiveInt64
 } from '../admin/src/TestResults/helpers.js'
 import {
@@ -21,7 +43,8 @@ import {
     checkInvalidationConfirmation,
     checkResultAttempt,
     checkResultAttempts,
-    checkResultResponse
+    checkResultResponse,
+    getResultPageInfo
 } from '../admin/src/TestResults/resultResponse.js'
 import {
     checkResultEvents,
@@ -119,6 +142,180 @@ function openResult(t, response = Response.json(saved)) {
     const params = { initialId: id, first: response, useModel, admin }
     return openAdminCard(t, params)
 }
+
+test('Вложенная запись результата обновляет результаты и назначения', () => {
+    const entity = 'test-results'
+    assert.deepEqual(getSectionEntities().tests, [
+        'questions', 'tests', 'test-assignments', entity
+    ])
+    const results = {
+        q: 'Петров', filters: { validity: 'current' }, selected: id,
+        revision: 1, filtersOpen: true, filterDraft: { outcome: 'passed' }
+    }
+    const assignments = { revision: 2, filters: { status: 'completed' } }
+    const lists = {
+        [entity]: results, 'test-assignments': assignments,
+        tests: { revision: 3 }, collaborators: { revision: 4 }
+    }
+    let updated
+    const changed = { current: false }
+    const nested = getEditorCallbacks({
+        entity, changed,
+        refreshLists(name) {
+            updated = getStatesAfterSave(lists, name)
+        }
+    })
+    nested.onSaved()
+    assert.equal(changed.current, true)
+    assert.deepEqual(updated, {
+        ...lists, [entity]: { ...results, revision: 2 },
+        'test-assignments': { ...assignments, revision: 3 }
+    })
+    for (const name of ['tests', 'collaborators', 'test-assignments']) {
+        assert.equal(getStatesAfterSave(lists, name)[entity], results)
+    }
+})
+
+test('Фильтры передают UUID и время в UTC отдельно от поиска', () => {
+    const q = 'Петров + 5 & 1'
+    const draft = {
+        ...saved, subdivision_id: section, org_id: other,
+        q: 'чужой поиск', offset: 100, limit: 1, status: 'completed',
+        outcome: 'failed', finished_from: '2026-12-30T23:45:07.012',
+        finished_to: '2027-01-01T00:00'
+    }
+    const filters = getResultFilters(draft)
+    const path = getListPath('test-results', { q, filters })
+    const url = new URL(path, 'http://localhost/api/admin/')
+    assert.equal(url.pathname, '/api/admin/test-results')
+    assert.deepEqual(Object.fromEntries(url.searchParams), {
+        q, test_id: testId, test_version_id: version, collaborator_id: employee,
+        subdivision_id: section, org_id: other, outcome: 'failed',
+        validity: 'current',
+        finished_from: new Date(2026, 11, 30, 23, 45, 7, 12).toISOString(),
+        finished_to: new Date(2027, 0, 1).toISOString()
+    })
+    assert.deepEqual(getResultFilters({
+        test_version_id: version, outcome: '', validity: '', finished_from: ''
+    }), {})
+    for (const [field, value] of [
+        ['test_id', 'x'], ['org_id', '0'], ['outcome', 'toString'],
+        ['validity', 'completed'], ['finished_from', '2026-02-29T12:00']
+    ]) {
+        assert.throws(() => getResultFilters({ [field]: value }), { field })
+    }
+})
+
+test('Организация и подразделение снимка выбираются независимо', () => {
+    const card = {}
+    const change = patch => Object.assign(card, patch)
+    const picker = () => getSnapshotPickers({ card, change })
+    const org = { id, name: 'Филиал', code: '01' }
+    const unit = { id: section, name: 'Отдел', org_name: 'Новая организация' }
+    picker().org.onChange(org)
+    assert.equal(picker().subdivision.path, 'subdivisions')
+    picker().subdivision.onChange(unit)
+    const selected = picker()
+    assert.equal(selected.org.name, org.name)
+    assert.equal(selected.subdivision.name, unit.name)
+    assert.equal(selected.org.columns[1][1](org), org.code)
+    assert.equal(selected.subdivision.columns[0][1](unit), unit.name)
+    assert.equal(selected.subdivision.columns[1][1](unit), unit.org_name)
+    selected.org.onChange(null)
+    assert.deepEqual(getResultFilters(card), { subdivision_id: unit.id })
+    selected.subdivision.onChange(null)
+    assert.deepEqual(getResultFilters(card), {})
+})
+
+test('Ошибка периода сохраняет выдачу, сброс сохраняет поиск', () => {
+    const filters = { validity: 'expired' }
+    const state = { filters, filterValues: filters, q: 'Архив', selected: id }
+    const updateState = patch => Object.assign(state, patch)
+    const params = patch => updateState({ ...patch, selected: null })
+    const model = { state, params, updateState }
+    const form = () => getFilterForm(model, getResultFilters)
+    let focused
+    const event = {
+        preventDefault() {},
+        currentTarget: {
+            querySelector: field => ({ focus() { focused = field } })
+        }
+    }
+    const local = '2026-12-31T12:00'
+    form().change({ finished_from: local, finished_to: '2026-12-31T11:59' })
+    form().apply(event)
+    assert.match(state.filterError, /периода/)
+    assert.match(focused, /finished_to/)
+    assert.equal(state.filters, filters)
+    assert.equal(state.selected, id)
+    form().change({ finished_to: local, outcome: 'diagnostic' })
+    form().apply(event)
+    assert.equal(state.filterError, null)
+    assert.equal(state.selected, null)
+    assert.equal(form().card.finished_from, local)
+    const utc = new Date(local).toISOString()
+    assert.deepEqual(state.filters, {
+        ...filters, outcome: 'diagnostic', finished_from: utc, finished_to: utc
+    })
+    form().reset()
+    assert.deepEqual(form().card, {})
+    assert.deepEqual(state.filters, {})
+    assert.equal(state.q, 'Архив')
+})
+
+test('Список проверяет состав страницы, UUID, сроки и точность до показа', () => {
+    const info = (value, offset = 0) =>
+        getResultPageInfo(value, 'test-results', offset, 50)
+    assert.equal(info(page()), 0)
+    assert.equal(info({ ...page(saved), total: 51 }, 50), 51)
+    assert.equal(info({ ...page(), total: 49 }, 50), 49)
+    for (const value of [
+        null, {}, { total: -1, items: [] }, { ...page(saved), total: 2 },
+        page(saved, saved), page({ ...saved, credited_attempt_id: 'x' }),
+        page({ ...saved, valid_until: start }), page({ ...saved, score: '0' })
+    ]) {
+        assert.throws(() => info(value), /результатов/)
+    }
+})
+
+test('Итог и состояние действия независимы от округлённого процента', () => {
+    const entity = 'test-results'
+    const value = (field, row = saved) => getCellValue(entity, field, row)
+    const fields = getResultSummaryFields(saved)
+    const columns = getResultColumns()
+    assert.equal(fields.length, 11)
+    assert.deepEqual(fields, columns.map(([key, label]) => [label, value(key)]))
+    assert.equal(value('score'), '7,4999 из 10')
+    assert.equal(value('score_percent'), '75,00 %')
+    assert.equal(value('grade'), '—')
+    assert.equal(value('valid_until'), 'Бессрочно')
+    const big = {
+        ...saved, score: parseTestJSON('99999999999999.9998'),
+        max_score: parseTestJSON('99999999999999.9999')
+    }
+    const expected = '99999999999999,9998 из 99999999999999,9999'
+    assert.equal(value('score', big), expected)
+    assert.equal(value('score', last), '0 из 10')
+    assert.equal(value('score_percent', last), '0,00 %')
+    for (const [passed, status, label] of [
+        [null, 'diagnostic', 'Диагностический тест'],
+        [false, 'failed', 'Не пройден'], [true, 'passed', 'Пройден']
+    ]) {
+        for (const [validity, text] of [
+            ['current', 'Действует'], ['expired', 'Срок истёк'],
+            ['invalidated', 'Аннулирован']
+        ]) {
+            const row = { ...saved, is_passed: passed, validity }
+            assert.equal(value('is_passed', row), label)
+            assert.equal(value('validity', row), text)
+            assert.equal(getIndicatorByField(entity, 'is_passed', row), status)
+            assert.equal(getIndicatorByField(entity, 'validity', row), validity)
+            const { description } = getRowStateByEntity(entity, row)
+            const title = 'Проверка, версия 3, ' + label + ', ' + text
+            assert.equal(description, title)
+        }
+    }
+})
 
 test('Маршруты Admin, точные баллы, микросекунды и зачёт', async t => {
     const replies = [

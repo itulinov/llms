@@ -102,3 +102,43 @@
 .test-assignments th:nth-child(8) {
     width: 148px;
 }
+
+.root .test-results {
+    min-width: 1590px;
+}
+
+.root .test-results th:nth-child(2) {
+    width: auto;
+}
+
+.test-results th:nth-child(3) {
+    width: 64px;
+}
+
+.test-results th:is(:nth-child(4), :nth-child(10)) {
+    width: 150px;
+}
+
+.test-results th:nth-child(5) {
+    width: 154px;
+}
+
+.test-results th:nth-child(6) {
+    width: 280px;
+}
+
+.test-results th:nth-child(7) {
+    width: 82px;
+}
+
+.test-results th:nth-child(8) {
+    width: 96px;
+}
+
+.test-results th:nth-child(9) {
+    width: 180px;
+}
+
+.test-results th:last-child {
+    width: 166px;
+}

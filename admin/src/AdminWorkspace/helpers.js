@@ -8,7 +8,7 @@ export function getSectionEntities() {
             'subdivisions',
             'orgs'
         ],
-        tests: ['questions', 'tests', 'test-assignments']
+        tests: ['questions', 'tests', 'test-assignments', 'test-results']
     }
 }
 
@@ -30,7 +30,7 @@ function getAffectedByEntity(entity) {
         return [...structure, 'test-assignments']
     }
 
-    if (entity === 'tests') {
+    if (entity === 'tests' || entity === 'test-results') {
         return [entity, 'test-assignments']
     }
 

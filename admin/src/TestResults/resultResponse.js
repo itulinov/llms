@@ -156,6 +156,21 @@ export function hasResultPage(page, query, total = page?.total) {
     return page.items.length === size
 }
 
+export function getResultPageInfo(page, _path, offset, limit) {
+    if (!Number.isSafeInteger(page?.total) ||
+        !hasResultPage(page, { offset, limit })) {
+        throw new Error('Не удалось прочитать список результатов.')
+    }
+    const ids = new Set()
+    for (const row of page.items) {
+        if (!hasResultSummary(row) || ids.has(row.id)) {
+            throw new Error('Некорректная запись в списке результатов.')
+        }
+        ids.add(row.id)
+    }
+    return page.total
+}
+
 export function checkResultAttempts(page, query) {
     const { saved, offset } = query
     const ids = new Set()

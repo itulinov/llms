@@ -6,6 +6,10 @@ import {
 } from '../../../TestAssignments/AssignmentCard/helpers.js'
 import { getSavedThresholdByMode } from '../../../Tests/summary.js'
 import {
+    getOutcomeByStatus,
+    getResultValueByField
+} from '../../../TestResults/helpers.js'
+import {
     formatTestPublication,
     getTestStatusLabels
 } from '../../../Tests/helpers.js'
@@ -15,6 +19,14 @@ import {
 } from '../../../Questions/helpers.js'
 
 export function getRowStateByEntity(entity, row) {
+    if (entity === 'test-results') {
+        const outcome = getResultValueByField('is_passed', row)
+        const validity = getResultValueByField('validity', row)
+        const description = row.test_name + ', версия ' + row.version +
+            ', ' + outcome + ', ' + validity
+        return { description }
+    }
+
     if (entity === 'test-assignments') {
         const labels = getStatusLabels()
         const status = labels[row.status] ?? row.status
@@ -33,6 +45,22 @@ export function getRowStateByEntity(entity, row) {
     }
 
     return {}
+}
+
+export function getIndicatorByField(entity, field, row) {
+    if (entity === 'test-results' && field === 'is_passed') {
+        return getOutcomeByStatus(row.is_passed)
+    }
+
+    if (entity === 'test-results' && field === 'validity') {
+        return row.validity
+    }
+
+    if (entity === 'test-assignments' && field === 'status') {
+        return row.status
+    }
+
+    return null
 }
 
 function getAssignmentValueByField(field, row) {
@@ -66,6 +94,10 @@ function getAssignmentValueByField(field, row) {
 }
 
 export function getCellValue(entity, field, row) {
+    if (entity === 'test-results') {
+        return getResultValueByField(field, row)
+    }
+
     if (entity === 'test-assignments') {
         return getAssignmentValueByField(field, row)
     }
