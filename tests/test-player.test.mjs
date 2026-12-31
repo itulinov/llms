@@ -1568,10 +1568,9 @@ test('Карта и счётчик меняются после attempt, повт
     enter('1,')
     await click('Ответить')
     assert.match(session.state.problem.message, /Введите число/)
+    assert.equal(calls.length, 2)
     enter('1,5')
     assert.ok(!button('Ответить').disabled && button('Далее').disabled)
-    await click('Ответить', dialog, 2)
-    assert.equal(calls.length, 2)
     const saved = structuredClone(initial)
     saved.revision++
     Object.assign(saved.state, {
@@ -1580,7 +1579,8 @@ test('Карта и счётчик меняются после attempt, повт
     })
     replies.push(new Error('обрыв'), command => accepted(command, saved, { replayed: true }))
     find('details')[0].open = true
-    await click('Ответить')
+    // После исправления числа Chrome может продолжить серию кликов.
+    await click('Ответить', dialog, 2)
     assert.equal(calls[2].command.action, 'attempt')
     assert.deepEqual(calls[2].command.answer, { value: 1.5 })
     assert.match(find('nav')[0].querySelector('span').textContent, /0 из 3.*Осталось — 3/)

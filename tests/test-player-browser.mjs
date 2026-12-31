@@ -249,6 +249,20 @@ async function begin({ api, page, view }, initial = question(2, 1)) {
     await fits(view)
 }
 
+async function rapidNavigation(ctx) {
+    const { api, view } = ctx
+    await begin(ctx)
+    await editor(view).fill(text.text)
+    api.expect(write('move', 2, 1, text, { position: 2 }), question(3, 2, [text]))
+    // Chrome может продолжить счётчик касаний на другой кнопке.
+    // Повторное событие до подтверждения не должно создавать второй запрос.
+    await button(view, 'Позиция 2, без ответа').evaluate(node => {
+        for (const detail of [2, 3]) node.dispatchEvent(new MouseEvent('click', { detail, bubbles: true }))
+    })
+    await heading(view, questions[1].content).waitFor()
+    assert.deepEqual(api.bodies.map(body => JSON.parse(body).action), ['start', 'move'])
+}
+
 async function editors(ctx) {
     const { api, page, view, confirm } = ctx
     await begin(ctx)
@@ -817,6 +831,7 @@ async function checkSession(ctx) {
 }
 
 await runPortalBrowser(async (browser, base) => {
+    await run(browser, base, 'быстрый переход по карте без повторной отправки', rapidNavigation, { touch: true })
     await run(browser, base, 'шесть редакторов, карта, выход и продолжение, клавиатура и касания', editors, { touch: true })
     await run(browser, base, 'три таймера, интервал, повторный запуск и зачёт', timers, { clock: true })
     await run(browser, base, 'возврат к вводу, список переходов, скрытые таймеры и сводка', synchronize,

@@ -8,8 +8,10 @@ function button(label, click, disabled = false, primary = false) {
   const node = element('button', label, primary ? '' : 'secondary');
   node.type = 'button';
   node.disabled = disabled;
-  node.onclick = event => {
-    if (!node.disabled && event.detail <= 1) return click();
+  node.onclick = () => {
+    // Chrome может считать касания разных кнопок двойным кликом.
+    // Повторную отправку блокирует сессия проигрывателя.
+    if (!node.disabled) return click();
   };
   return node;
 }
@@ -196,8 +198,9 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
   }
 
   function ask({ label, message }, accept) {
-    const origin = document.activeElement;
     const model = session.state;
+    if (model.busy || confirmation.open) return;
+    const origin = document.activeElement;
     const title = element('h2', label + '?');
     title.id = 'player-confirm-title';
     const text = element('p', message);
