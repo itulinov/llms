@@ -18,7 +18,7 @@ func TestResultAdminJSON(t *testing.T) {
 	const row = `"id":"` + answerID1 + `","collaborator_id":"` + answerID2 + `","collaborator_fullname":"Петров",
 		"test_id":"` + answerID3 + `","test_name":"Диагностика","test_version_id":"` + answerID1 + `","version":3,
 		"finished_at":"2026-12-31T14:00:00Z","credited_attempt_id":"` + answerID2 + `","credited_attempt_number":1,
-		"valid_until":null,"validity":"invalidated",` + totals
+		"valid_until":null,"validity":"invalidated","server_time":"2026-12-31T14:02:00Z",` + totals
 	const attempt = `"id":"` + answerID2 + `","assignment_id":"` + answerID1 + `","attempt_number":1,"is_credited":true,
 		"started_at":"2026-12-31T12:00:00Z","finished_at":"2026-12-31T12:00:12.000001Z",
 		"effective_due_at":null,"issued_count":0,"legacy":true,` + totals

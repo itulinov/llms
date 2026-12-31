@@ -302,6 +302,9 @@ func TestPostgresSessions(t *testing.T) {
 		t.Run("Upgrade015", func(t *testing.T) {
 			testResultsUpgrade(t, ctx, newEmptyTestDatabase(t, ctx, raw))
 		})
+		t.Run("Read", func(t *testing.T) {
+			testPostgresResultsRead(t, ctx, newTestDatabase(t, ctx, raw))
+		})
 	})
 }
 

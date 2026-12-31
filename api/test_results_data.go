@@ -37,6 +37,7 @@ type resultListItem struct {
 	CreditedAttemptNumber int        `json:"credited_attempt_number"`
 	ValidUntil            *time.Time `json:"valid_until"`
 	Validity              string     `json:"validity"`
+	ServerTime            time.Time  `json:"server_time"`
 	resultTotals
 }
 

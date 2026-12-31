@@ -46,8 +46,10 @@ Corporate LMS — разрабатываемая корпоративная си
 Из карточки действующего сотрудника доступно индивидуальное назначение.
 Действие «Массовое назначение» открывает выбор публикации и получателей,
 предварительный расчёт и подтверждение количества назначений. Из результата
-можно открыть справочник с фильтром по операции. Отдельные страницы результатов
-и импорт WebSoft HCM ещё не реализованы.
+можно открыть справочник с фильтром по операции. На этапе 19 административные
+`GET /admin/test-results` и `GET /admin/test-results/{id}` выдают список
+и карточку завершённого назначения, включая аннулированные результаты.
+Отдельные страницы результатов и импорт WebSoft HCM ещё не реализованы.
 
 ## Структура
 
@@ -128,6 +130,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_results_data.go`, `api/test_results_validation.go` | Отдельные контракты результатов Admin и Portal, ошибки, проверка UUID, фильтров и страниц. Для аннулирования `resultInvalidateInput` разбирается через `readAssignmentRequest` |
 | `api/test_results_data_test.go`, `api/test_results_validation_test.go` | Проверки состава JSON, точности чисел, пропущенных значений, ошибок чтения и параметров запросов результатов |
+| `api/test_results.go`, `api/test_results_read.go`, `api/search.go` | Справочник и карточка результатов Admin по кадровому снимку, публикации и засчитанной попытке. Для `server_time` и проверки `valid_until` используется `statement_timestamp()` |
+| `api/test_results_read_test.go` | Доступ, поиск, фильтры, пагинация, границы срока действия и сохранность исторических показателей в `TestPostgresSessions/TestResults/Read` |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
 | `api/test_portal_player_read.go`, `api/test_portal_player_read_test.go` | Личный список назначений и инструкция, проверка доступности и неизменности прохождения в `TestPostgresSessions/PortalPlayer/Read` |
