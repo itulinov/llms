@@ -15,6 +15,7 @@ let browser;
 try {
  browser=await firefox.launch();
  await checkSelfAssignment(browser, `http://127.0.0.1:${server.address().port}`);
+ await checkMyTests(browser, `http://127.0.0.1:${server.address().port}`);
  // Реальный fetch в браузере при зависшем HTTP-запросе должен завершиться по таймауту.
  {
  const context=await browser.newContext();const page=await context.newPage();
@@ -36,7 +37,7 @@ try {
   if(url.pathname.endsWith('/login')){if(mode!==200){status=mode;data={error:'error'};}else{user={...admin};data=user;}}
   else if(url.pathname.endsWith('/logout')){user=null;status=204;}
   else if(url.pathname.endsWith('/me')){status=user?200:401;data=user||{error:'Unauthorized'};}
-  else if(url.pathname==='/api/admin/collaborators')data={items:[],total:0};
+  else if(['/api/admin/collaborators','/api/portal/test-assignments'].includes(url.pathname))data={items:[],total:0};
   else data={status:'ok',database:'connected'};
   await route.fulfill({status,headers:{'Content-Type':'application/json','Retry-After':'1'},body:status===204?'':JSON.stringify(data)});
  });
@@ -59,6 +60,27 @@ try {
  }
 }finally{await browser?.close();await new Promise(r=>server.close(r));}
 
+function assignmentRow(i, changes = {}) {
+ return {
+  id: '30000000-0000-4000-8000-' + String(i).padStart(12, '0'),
+  test_name: 'Проверка знаний ' + i, version: 4, status: 'assigned', availability: 'available',
+  server_time: '2026-12-31T10:00:00Z', assigned_at: '2026-12-30T12:30:00Z',
+  available_from: null, due_at: '2027-01-02T14:00:00Z', effective_due_at: null, next_attempt_at: null,
+  attempts_started: 0, attempts_remaining: 2, attempts_limit: 2, can_start: true, can_continue: false,
+  can_start_next_attempt: false, can_finalize: false, ...changes
+ };
+}
+
+function assignmentDetail(item) {
+ return { ...item, revision: 1, instruction: {
+  description: 'Описание публикации', instructions: 'Первая строка\n<b>Вторая строка</b>',
+  sections_count: 2, questions_count: 7, time_limit_seconds: 180, completion_period_days: null,
+  deadline_policy: 'hard', passing_mode: 'percent', passing_percent: 80, passing_points: null,
+  require_all_sections: false, attempts: { limit: 2, allow_after_pass: true, result_policy: 'last',
+   interval_seconds: 60, reselect_questions: false }
+ }};
+}
+
 async function checkSelfAssignment(browser, base) {
  const context = await browser.newContext({ viewport: { width: 375, height: 812 } });
  const page = await context.newPage();
@@ -74,7 +96,8 @@ async function checkSelfAssignment(browser, base) {
   published_version: 3, published_at: '2026-12-20T12:00:00Z'
  }));
  const test = catalog.at(-1);
- let user = null, outcome;
+ const created = assignmentRow(1, { test_name: test.name });
+ let user = null, outcome, assigned = false, lists = 0, details = 0;
  await page.route('**/api/**', async route => {
   const request = route.request();
   const { pathname, searchParams } = new URL(request.url());
@@ -89,6 +112,15 @@ async function checkSelfAssignment(browser, base) {
   }
   if (!user) return reply(401, {});
   if (pathname === '/api/portal/auth/me') return reply(200, user);
+  if (pathname === '/api/portal/test-assignments' && request.method() === 'GET') {
+   lists++;
+   const items = assigned && user === employee ? [created] : [];
+   return reply(200, { items, total: items.length });
+  }
+  if (pathname === '/api/portal/test-assignments/' + created.id && request.method() === 'GET') {
+   details++;
+   return reply(200, assignmentDetail(created));
+  }
   if (pathname === '/api/portal/tests/self-options' && request.method() === 'GET') {
    const query = searchParams.get('q');
    const offset = Number(searchParams.get('offset'));
@@ -104,9 +136,10 @@ async function checkSelfAssignment(browser, base) {
     return reply(401, {});
    }
    if (outcome) return reply(409, { error: outcome });
+   assigned = true;
    return reply(201, {
     operation_id: '20000000-0000-4000-8000-000000000001',
-    assignment_id: '30000000-0000-4000-8000-000000000001', revision: 1
+    assignment_id: created.id, revision: 1
    });
   }
   errors.push(request.method() + ' ' + pathname);
@@ -130,6 +163,7 @@ async function checkSelfAssignment(browser, base) {
   assert.equal(await panel.isHidden(), true);
   assert.equal(await page.locator('#self-query').inputValue(), '');
   assert.doesNotMatch(await panel.textContent(), /Охрана труда|Подтверждение не получено|Тест назначен/);
+  assert.doesNotMatch(await page.locator('#my-tests').textContent(), /Охрана труда|Описание публикации/);
  };
  const pick = async () => {
   await start.click();
@@ -141,6 +175,7 @@ async function checkSelfAssignment(browser, base) {
  await button('Войти').waitFor();
  assert.equal(await start.count(), 0);
  await login();
+ await page.getByText('У вас пока нет назначенных тестов.').waitFor();
  await start.click();
  await panel.getByText('Показаны тесты 1–5 из 6').waitFor();
  await button('Далее').click();
@@ -188,11 +223,20 @@ async function checkSelfAssignment(browser, base) {
  assert.equal(new Set(writes.map(w => w.key)).size, 3);
  assert.deepEqual(writes[2], writes[3]);
  assert.match(writes[2].key, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
- assert.doesNotMatch(await page.locator('body').textContent(), /Мои тесты|Мои назначения|Назначенные тесты|Результат|Пройти тест|Начать прохождение/i);
- assert.deepEqual(await page.getByRole('button').allTextContents(), ['Выйти', 'Готово']);
+ await page.locator('#tests-content').getByText(test.name).waitFor({ state: 'attached' });
+ assert.equal(lists, 2, 'После подтверждения обновляется первая страница списка');
+ assert.equal(details, 0);
+ assert.deepEqual(await page.getByRole('button').allTextContents(), ['Выйти', 'Открыть инструкцию', 'Готово']);
  assert.equal(await page.getByRole('link').count(), 0);
  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
- await button('Готово').click();
+ await button('Открыть инструкцию').press('Enter');
+ await button('Начать тест').waitFor();
+ assert.equal(details, 1);
+ assert.equal(await panel.isHidden(), true);
+ await page.getByRole('heading', { name: test.name }).waitFor();
+ await button('Вернуться к списку').click();
+ await page.getByRole('heading', { name: 'Мои тесты' }).waitFor();
+ await page.getByRole('article', { name: test.name }).waitFor();
 
  await pick();
  outcome = 'lost';
@@ -226,4 +270,159 @@ async function checkSelfAssignment(browser, base) {
  assert.deepEqual(errors, []);
  await context.close();
  console.log('PASS Firefox Portal: поиск, публикация, повтор назначения, смена сотрудника, выход и истечение сессии');
+}
+
+async function checkMyTests(browser, base) {
+ const context = await browser.newContext({ viewport: { width: 320, height: 700 } });
+ const page = await context.newPage();
+ page.setDefaultTimeout(5000);
+ const errors = [], reads = [], commands = [];
+ page.on('pageerror', error => errors.push(error.message));
+ const button = name => page.getByRole('button', { name, exact: true });
+ const list = page.locator('#my-tests');
+ const title = page.locator('#tests-title');
+ const open = button('Открыть инструкцию');
+ const refresh = button('Обновить');
+ const back = button('Вернуться к списку');
+ const rows = Array.from({ length: 11 }, (_, i) => assignmentRow(i + 1));
+ Object.assign(rows[0], { status: 'expired', availability: 'window_closed', due_at: rows[0].server_time,
+  can_start: false, attempts_remaining: 0 });
+ const last = rows.at(-1);
+ const detail = assignmentDetail(last);
+ detail.instruction.description = 'Описание ' + 'Я'.repeat(300);
+ let user = { id: 'first', login: 'anna', fullname: 'Анна' };
+ let failure = 503, total = rows.length;
+ await page.route('**/api/**', async route => {
+  const request = route.request();
+  const { pathname, searchParams } = new URL(request.url());
+  const reply = (status, json) => route.fulfill({ status, json });
+  if (pathname === '/api/portal/auth/me') return reply(user ? 200 : 401, user || {});
+  if (pathname === '/api/portal/auth/logout') {
+   user = null;
+   return route.fulfill({ status: 204 });
+  }
+  if (request.method() === 'POST' && pathname === '/api/portal/test-assignments/' + last.id + '/play') {
+   const command = request.postDataJSON();
+   commands.push(command);
+   if (commands.length === 1) return route.abort();
+   if (command.action === 'state') return reply(200, {
+    assignment_id: last.id, status: 'cancelled', revision: 3, server_time: last.server_time
+   });
+   return reply(400, { error: 'test_validation_failed', message: 'Проверьте сроки назначения.' });
+  }
+  if (failure) {
+   const status = failure;
+   failure = null;
+   if (status === 401) user = null;
+   return reply(status, { message: 'Служебная информация' });
+  }
+  if (request.method() === 'GET' && pathname === '/api/portal/test-assignments') {
+   const offset = Number(searchParams.get('offset'));
+   const size = Number(searchParams.get('limit'));
+   reads.push(offset);
+   return reply(200, { total, items: rows.slice(offset, Math.min(offset + size, total)) });
+  }
+  if (request.method() === 'GET' && pathname === '/api/portal/test-assignments/' + last.id) {
+   return reply(200, detail);
+  }
+  errors.push(request.method() + ' ' + pathname);
+  return reply(404, {});
+ });
+
+ await page.goto(base + '/portal/');
+ await list.getByText(/Сервис временно недоступен/).waitFor();
+ assert.doesNotMatch(await list.textContent(), /Служебная информация/);
+ await refresh.click();
+ await list.getByText('Показаны тесты 1–10 из 11').waitFor();
+ const expired = page.getByRole('article', { name: rows[0].test_name, exact: true });
+ await expired.getByText('Срок истёк').waitFor();
+ assert.equal(await expired.getByRole('button').count(), 0);
+ await button('Следующая страница').click();
+ await open.waitFor();
+ await list.getByText('Показан тест 11 из 11').waitFor();
+ await list.getByText('Версия 4').waitFor();
+ await list.getByText('0 из 2').waitFor();
+ assert.equal(await button('Следующая страница').count(), 0);
+ await button('Предыдущая страница').click();
+ await button('Следующая страница').click();
+ await open.press('Enter');
+ await button('Начать тест').waitFor();
+ assert.equal(await title.evaluate(el => document.activeElement === el), true);
+ assert.equal(await page.getByText('3 мин').count(), 1);
+ const text = list.locator('.test-text').last();
+ assert.equal(await text.textContent(), detail.instruction.instructions);
+ assert.equal(await text.evaluate(el => getComputedStyle(el).whiteSpace), 'pre-wrap');
+ assert.equal(await list.locator('b').count(), 0);
+ assert.equal(await button('Выйти').evaluate(el => {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  return range.getClientRects().length;
+ }), 1);
+ assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+ assert.deepEqual(commands, []);
+ await button('Начать тест').click();
+ await button('Повторить запрос').waitFor();
+ assert.equal(await back.isDisabled(), true);
+ assert.equal(await button('Начать тест').count(), 0);
+ await button('Повторить запрос').click();
+ await list.getByText('Проверьте сроки назначения.').waitFor();
+ assert.equal(commands.length, 2);
+ assert.equal(commands[0].action, 'start');
+ assert.equal(commands[0].expected_revision, detail.revision);
+ assert.deepEqual(commands[1], commands[0]);
+ await back.click();
+ await open.waitFor();
+ assert.equal(await open.evaluate(el => document.activeElement === el), true);
+ assert.deepEqual(reads, [0, 10, 0, 10, 10]);
+
+ // За время показа списка состояние изменилось. Состав кнопок задаёт новый GET.
+ Object.assign(detail, { status: 'in_progress', availability: 'in_progress', attempts_started: 1,
+  attempts_remaining: 1, can_start: false, can_continue: true, revision: 2 });
+ failure = 503;
+ await open.click();
+ await list.getByText(/Сервис временно недоступен/).waitFor();
+ await refresh.click();
+ await button('Продолжить тест').waitFor();
+ assert.equal(await button('Начать тест').count(), 0);
+ assert.equal(commands.length, 2);
+ await button('Продолжить тест').click();
+ await list.getByText('Отменён').waitFor();
+ assert.deepEqual(commands.slice(2), [{ action: 'state' }]);
+ await back.click();
+ Object.assign(detail, { availability: 'next_attempt_available', can_continue: false,
+  can_finalize: true, can_start_next_attempt: true, revision: 3 });
+ await open.click();
+ await button('Повторить попытку').waitFor();
+ await refresh.click();
+ for (const name of ['Повторить попытку', 'Завершить назначение']) {
+  page.once('dialog', dialog => dialog.dismiss());
+  await button(name).click();
+ }
+ assert.equal(commands.length, 3);
+ await back.click();
+ await open.waitFor();
+ total = 1;
+ await refresh.click();
+ await expired.waitFor();
+ assert.deepEqual(reads.slice(-2), [10, 0]);
+ total = 11;
+ await refresh.click();
+ await button('Следующая страница').click();
+ await open.click();
+ await button('Повторить попытку').waitFor();
+ total = 0;
+ user = { id: 'second', login: 'petr', fullname: 'Пётр' };
+ await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+ await page.getByRole('heading', { name: user.fullname }).waitFor();
+ await list.getByText('У вас пока нет назначенных тестов.').waitFor();
+ assert.doesNotMatch(await list.textContent(), /Проверка знаний|Вторая строка/);
+ failure = 401;
+ await refresh.click();
+ await button('Войти').waitFor();
+ assert.equal(await list.isHidden(), true);
+ assert.equal(await page.locator('#tests-content').textContent(), '');
+ assert.equal(commands.length, 3);
+ assert.deepEqual(errors, []);
+ await context.close();
+ console.log('PASS Firefox Portal: страницы, инструкция, доступные действия, возврат фокуса и очистка');
 }

@@ -120,7 +120,7 @@ export function createSelfAssignment(render, onExpired) {
       if (status === 201 && uuid.test(data?.operation_id) && uuid.test(data.assignment_id) &&
           Number.isSafeInteger(data.revision) && data.revision > 0) {
         pending = null;
-        show({ step: 'done', item });
+        show({ step: 'done', item, assignmentId: data.assignment_id });
       } else if ([400, 403, 404, 409, 413].includes(status)) {
         pending = null;
         show({ step: 'search', query, error: rejection(status, data?.error) });

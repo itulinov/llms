@@ -1,8 +1,11 @@
 import { createAuth } from './auth.js';
 import { createSelfAssignment } from './self-assignment.js';
+import { createPlayerSession } from './test-player/session.js';
+import { assignmentCard, assignmentPage, availabilityLabel, element } from './test-player/assignments.js';
+import { introduction } from './test-player/introduction.js';
 
 const el = id => document.getElementById(id);
-let state, lockedUntil = 0;
+let state, employee, lockedUntil = 0;
 
 function render(s) {
   state = s;
@@ -16,7 +19,7 @@ function render(s) {
   el('logout').hidden = Boolean(s.busy || (!s.user && !s.logoutPending));
   el('retry').hidden = Boolean(s.busy || !s.unavailable);
   el('login').querySelector('button').disabled = s.busy || Date.now() < lockedUntil;
-  if (!s.busy || !s.user) assignment.setEmployee(s.user?.id);
+  if (!s.busy || !s.user) setEmployee(s.user?.id);
 }
 
 const client = createAuth(render, 'portal/auth/');
@@ -34,6 +37,91 @@ el('retry').onclick = () => state.logoutPending ? client.logout() : client.check
 setInterval(() => {
   el('login').querySelector('button').disabled = state?.busy || Date.now() < lockedUntil;
 }, 1000);
+
+const tests = createPlayerSession(renderTests, expired);
+const title = el('tests-title');
+const content = el('tests-content');
+let listOffset = 0;
+
+function setEmployee(id) {
+  if (employee === id) return;
+  employee = id;
+  assignment.setEmployee(id);
+  tests.setEmployee(id);
+  listOffset = 0;
+  if (id) tests.list();
+}
+
+function expired() {
+  setEmployee(null);
+  client.check();
+}
+
+function openTest(id) {
+  tests.open(id);
+  title.focus();
+}
+
+async function showPage(offset = 0, returnTo) {
+  listOffset = offset;
+  const owner = employee;
+  await tests.list(offset);
+  if (owner !== employee || !tests.state.page || listOffset !== offset) return;
+  const previous = returnTo && el('open-test-' + returnTo);
+  (previous || title).focus();
+}
+
+function renderPage({ page, offset, size }) {
+  if (offset && !page.items.length) return showPage();
+  const { previous, next, message } = assignmentPage(page, offset, size);
+  el('tests-status').textContent = message;
+  for (const item of page.items) content.append(assignmentCard(item, openTest));
+  el('tests-previous').hidden = previous == null;
+  el('tests-next').hidden = next == null;
+  el('tests-previous').onclick = () => showPage(previous);
+  el('tests-next').onclick = () => showPage(next);
+}
+
+function renderTests(s) {
+  const { busy, page, detail, confirmed, problem } = s;
+  const retry = Boolean(s.pending || s.needsState);
+  const playing = Boolean(confirmed && confirmed.status !== 'assigned');
+  const sending = busy && busy !== 'detail' && busy !== 'list';
+  let heading = 'Мои тесты';
+  if (s.id) heading = detail && !detail.instruction ? 'Сведения о тесте' : 'Инструкция';
+  title.textContent = playing ? detail.test_name : heading;
+  el('assign').hidden = Boolean(s.id);
+  el('tests-back').hidden = !s.id;
+  el('tests-back').disabled = Boolean(sending || retry);
+  el('tests-refresh').hidden = playing || retry;
+  el('tests-refresh').disabled = Boolean(busy);
+  el('tests-retry').hidden = !retry || Boolean(busy);
+  el('tests-error').textContent = problem?.message || '';
+  const status = el('tests-status');
+  status.textContent = '';
+  content.replaceChildren();
+  el('tests-previous').hidden = el('tests-next').hidden = true;
+  if (busy) {
+    status.textContent = sending ? 'Получаем состояние теста…' :
+      busy === 'list' ? 'Загружаем тесты…' : 'Загружаем инструкцию…';
+    if (sending) title.focus();
+  } else if (retry) {
+    status.textContent = s.pending ? 'Подтверждение не получено. Повторите запрос.' : 'Нужно сверить состояние теста.';
+    el('tests-retry').focus();
+  } else if (page) {
+    renderPage(s);
+  } else if (playing) {
+    status.textContent = availabilityLabel(confirmed);
+    if (confirmed.state) content.append(element('p', confirmed.state.question.content, 'test-text'));
+    title.focus();
+  } else if (detail) {
+    content.append(introduction(detail, tests.command));
+  }
+}
+
+el('tests-refresh').onclick = () => tests.state.id ? openTest(tests.state.id) : showPage(listOffset);
+el('tests-back').onclick = () => showPage(listOffset, tests.state.id);
+el('tests-retry').onclick = tests.retry;
 
 function publication(item) {
   const name = document.createElement('strong');
@@ -59,7 +147,7 @@ function assignmentStatus({ step, error, total, query, offset, items }) {
 const query = el('self-query');
 function renderAssignment(s) {
   const { step, item, previous, next } = s;
-  el('assign').hidden = step !== 'closed';
+  el('my-tests').hidden = step !== 'closed';
   el('self-panel').hidden = step === 'closed';
   el('self-search').hidden = step !== 'loading' && step !== 'search';
   query.value = s.query || '';
@@ -82,15 +170,24 @@ function renderAssignment(s) {
   el('self-confirm').hidden = step !== 'confirm' && step !== 'retry';
   el('self-confirm').textContent = step === 'retry' ? 'Повторить запрос' : 'Подтвердить назначение';
   el('self-back').hidden = step !== 'confirm';
+  el('self-open').hidden = step !== 'done';
+  el('self-open').onclick = step === 'done' ? () => {
+    assignment.close();
+    openTest(s.assignmentId);
+  } : null;
   el('self-close').disabled = step === 'saving';
   el('self-close').textContent = step === 'done' ? 'Готово' : 'Закрыть';
 
   if (step === 'confirm' || step === 'retry') el('self-confirm').focus();
-  if (step === 'done') el('self-close').focus();
+  if (step === 'done') {
+    listOffset = 0;
+    tests.list();
+    el('self-open').focus();
+  }
   if (step === 'loading' || (step === 'search' && s.error)) query.focus();
 }
 
-const assignment = createSelfAssignment(renderAssignment, () => client.check());
+const assignment = createSelfAssignment(renderAssignment, expired);
 el('assign').onclick = assignment.open;
 el('self-search').onsubmit = event => {
   event.preventDefault();

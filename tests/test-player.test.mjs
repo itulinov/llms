@@ -5,6 +5,8 @@ import {
     checkAssignmentDetail, checkAssignmentPage, checkPlayerReceipt, isUUID, parsePlayerJSON
 } from '../portal/test-player/response.js'
 import { createPlayerSession } from '../portal/test-player/session.js'
+import { assignmentInfo, assignmentPage } from '../portal/test-player/assignments.js'
+import { instructionActions, instructionFacts } from '../portal/test-player/introduction.js'
 import { readmeExamples } from './test-publication-fixtures.mjs'
 
 const { preview } = readmeExamples()
@@ -43,6 +45,99 @@ function detail(overrides = {}) {
         ...overrides
     }
 }
+
+test('Мои тесты различают сроки, состояние назначения и разрешённые сервером действия', () => {
+    const between = { can_finalize: true, attempts_started: 1, attempts_remaining: 2 }
+    for (const [status, availability, label, flags, actions] of [
+        ['assigned', 'available', 'Доступен', { can_start: true }, ['start']],
+        ['assigned', 'waiting_start', 'Ещё недоступен', { available_from: later }, []],
+        ['assigned', 'window_closed', 'Окно запуска закрыто', {}, []],
+        ['in_progress', 'in_progress', 'В процессе',
+            { ...between, can_continue: true, can_finalize: false }, ['state']],
+        ['in_progress', 'waiting_next_attempt', 'Ожидание следующей попытки',
+            { ...between, next_attempt_at: later }, ['finalize']],
+        ['in_progress', 'next_attempt_available', 'Доступна повторная попытка',
+            { ...between, can_start_next_attempt: true }, ['next_attempt', 'finalize']],
+        ['completed', 'completed', 'Завершён', { attempts_remaining: 0, attempts_started: 1 }, []],
+        ['expired', 'window_closed', 'Срок истёк', { attempts_remaining: 0 }, []],
+        ['cancelled', 'cancelled', 'Отменён', { attempts_remaining: 0 }, []]
+    ]) {
+        const row = detail({ status, availability, can_start: false, ...flags })
+        const open = ['assigned', 'in_progress'].includes(status)
+        if (!open) delete row.instruction
+        checkAssignmentDetail(row, id)
+        const info = assignmentInfo(row)
+        assert.equal(info.open, open)
+        assert.equal(info.status, label)
+        assert.equal(info.version, 'Версия 4')
+        const facts = Object.fromEntries(info.facts)
+        assert.equal(facts['Использовано попыток'], row.attempts_started + ' из 3')
+        assert.equal(facts['Осталось попыток'], open ? row.attempts_remaining : undefined)
+        assert.equal(Boolean(facts['Следующая попытка с']), Boolean(row.next_attempt_at))
+        assert.equal(Boolean(facts['Доступен с']), Boolean(row.available_from))
+        assert.deepEqual(instructionActions(row).map(a => a.action), actions)
+    }
+    const unavailable = assignmentInfo(item({ test_name: '', due_at: later, effective_due_at: now }))
+    assert.ok(unavailable.name)
+    assert.deepEqual(unavailable.facts.slice(0, 3).map(([key]) => key),
+        ['Назначен', 'Срок назначения', 'Фактический срок'])
+})
+
+test('Мои тесты показывают пустую выдачу, диапазоны и переходы по страницам', () => {
+    const page = (offset, total) => assignmentPage({ items: Array(Math.min(10, total - offset)), total }, offset, 10)
+    assert.match(page(0, 0).message, /пока нет/)
+    assert.match(page(0, 1).message, /Всего тестов — 1/)
+    assert.equal(page(0, 21).previous, null)
+    assert.deepEqual(page(10, 21), { message: 'Показаны тесты 11–20 из 21', previous: 0, next: 20 })
+    assert.deepEqual(page(20, 21), { message: 'Показан тест 21 из 21', previous: 10, next: null })
+})
+
+test('Инструкция учитывает точный порог, требования разделов, индивидуальный лимит и повторную выборку', () => {
+    const row = detail()
+    const info = row.instruction
+    const facts = () => Object.fromEntries(instructionFacts(row))
+    assert.equal(facts()['Время на попытку'], '2 мин')
+    assert.match(facts()['Условия прохождения'], /75 %/)
+    assert.match(facts()['Правило срока'], /автоматически/)
+    assert.equal(facts()['Срок с первого запуска'], '1 сут.')
+    assert.equal(facts()['Интервал между попытками'], '1 мин')
+    assert.match(facts()['Засчитывается'], /Лучшая/)
+    assert.match(facts()['При повторе'], /заново/)
+    Object.assign(info, {
+        passing_mode: 'points', passing_percent: null, passing_points: parsePlayerJSON('99999999999999.9999'),
+        require_all_sections: true, time_limit_seconds: 3663, deadline_policy: 'require_full_time'
+    })
+    Object.assign(info.attempts, {
+        result_policy: 'last', reselect_questions: false, interval_seconds: 0, allow_after_pass: false
+    })
+    assert.match(facts()['Условия прохождения'], /99999999999999,9999.*все разделы/)
+    assert.equal(facts()['Время на попытку'], '1 ч 1 мин 3 с')
+    assert.match(facts()['Правило срока'], /всю попытку/)
+    assert.match(facts()['Засчитывается'], /Последняя.*ухудшить/)
+    assert.equal(facts()['Повтор после успеха'], 'Недоступен')
+    assert.equal(facts()['Интервал между попытками'], 'Без ожидания')
+    assert.match(facts()['При повторе'], /сохраняется/)
+    Object.assign(info, { passing_mode: 'none', passing_points: null, deadline_policy: 'soft' })
+    assert.match(facts()['Правило срока'], /после срока/)
+    assert.match(facts()['Условия прохождения'], /^Нужно пройти все разделы/)
+    info.require_all_sections = false
+    assert.match(facts()['Условия прохождения'], /Диагностический/)
+    assert.equal(facts()['Повтор после успеха'], undefined)
+    Object.assign(info, { time_limit_seconds: null, completion_period_days: null })
+    info.attempts.limit = 1
+    assert.equal(facts()['Время на попытку'], 'Без общего таймера')
+    assert.equal(facts()['Правило срока'], undefined)
+    assert.equal(facts()['Засчитывается'], undefined)
+})
+
+test('Выбор между попытками предупреждает об отказе и риске ухудшения только при last', () => {
+    const row = detail({ can_start: false, can_start_next_attempt: true, can_finalize: true })
+    const [repeat, finish] = instructionActions(row)
+    assert.equal(repeat.warning, null)
+    assert.match(finish.warning, /отказаться/)
+    row.instruction.attempts.result_policy = 'last'
+    assert.match(instructionActions(row)[0].warning, /ухудшиться/)
+})
 
 // Поля движка берём из проверяемой Go последовательности предпросмотра.
 // В Portal окончание ожидания не увеличивает revision, разбора нет.
