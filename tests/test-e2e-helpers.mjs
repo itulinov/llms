@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { button } from './admin-e2e.mjs'
 import { questionExamples } from './test-publication-fixtures.mjs'
 
 // Все запросы проходят через Firefox и Nginx с cookie текущего контекста.
@@ -47,6 +48,30 @@ export async function submit(control, path, status = 201, method = 'POST') {
     const key = request.headers()['idempotency-key']
     assert.match(key, /^[\da-f-]{36}$/)
     return { data: await response.json(), body: request.postDataJSON(), key }
+}
+
+export async function deadline(page, days) {
+    const date = new Date(Date.now() + days * 86400000)
+    const local = date.toISOString().slice(0, 10) + 'T12:00'
+    const utc = await page.evaluate(stamp => new Date(stamp).toISOString(), local)
+    return { local, utc }
+}
+
+export async function extendAssignment(card, id, due) {
+    await button(card, 'Продлить').click()
+    const prompt = card.page().getByRole('dialog', { name: 'Продление назначения', exact: true })
+    await prompt.getByLabel('Новый срок окончания').fill(due.local)
+    const path = 'admin/test-assignments/' + id + '/extend'
+    const result = await submit(button(prompt, 'Продлить'), path, 200)
+    assert.equal(result.body.due_at, due.utc)
+    return result
+}
+
+export async function cancelAssignment(card, id, reason) {
+    await button(card, 'Отменить назначение').click()
+    const prompt = card.page().getByRole('dialog', { name: 'Отмена назначения', exact: true })
+    await prompt.getByLabel('Причина отмены').fill(reason)
+    return submit(button(prompt, 'Отменить назначение'), 'admin/test-assignments/' + id + '/cancel', 200)
 }
 
 export async function prepareBank(page, customize = () => {}) {

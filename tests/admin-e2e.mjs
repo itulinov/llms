@@ -178,29 +178,36 @@ async function startServices(stand, connection, sql, withPortal) {
         ...connection, PGHOST: stand.host, PGPORT: '5432', PGDATABASE: database,
         PGAPPNAME: database, AUTH_ALLOWED_ORIGINS: origins.join(',')
     }
-    startContainer([
+    const server = startContainer([
         '--network', 'container:' + nginx, '--user', '65534:65534',
         '-v', binary + ':/server:ro', '--entrypoint', '/server',
         ...Object.keys(env).flatMap(name => ['-e', name])
     ], env)
 
     assert.equal(await ready(origin), readFileSync(join(dist, 'index.html'), 'utf8'))
-    for (const url of [api + '/health', ...origins.map(base => base + '/api/health')]) {
-        assert.deepEqual(JSON.parse(await ready(url)), {
-            status: 'ok', database: 'connected'
-        })
+    async function checkAPI() {
+        for (const url of [api + '/health', ...origins.map(base => base + '/api/health')]) {
+            assert.deepEqual(JSON.parse(await ready(url)), {
+                status: 'ok', database: 'connected'
+            })
+        }
+        // Успешный Ping сам по себе не подтверждает, какую базу использует API.
+        assert.equal(sql(`SELECT bool_and(datname = current_database())
+            FROM pg_stat_activity WHERE application_name = '${database}'`), 't')
     }
-    // Успешный Ping сам по себе не подтверждает, какую базу использует API.
-    assert.equal(sql(`SELECT bool_and(datname = current_database())
-        FROM pg_stat_activity WHERE application_name = '${database}'`), 't')
-    return { origin, portal }
+    await checkAPI()
+    async function restartAPI() {
+        docker('restart', server)
+        await checkAPI()
+    }
+    return { origin, portal, restartAPI }
 }
 
 export function button(scope, name) {
     return scope.getByRole('button', { name, exact: true })
 }
 
-async function runBrowser({ origin, portal }, { sql, testURL }, scenario) {
+async function runBrowser({ origin, portal, restartAPI }, { sql, testURL }, scenario) {
     const browser = await firefox.launch()
     const errors = []
     async function loginAt(url, login, password, action) {
@@ -232,7 +239,7 @@ async function runBrowser({ origin, portal }, { sql, testURL }, scenario) {
 
     try {
         const page = await signIn()
-        await scenario({ page, signIn, signInPortal, sql, startAttempt })
+        await scenario({ page, signIn, signInPortal, sql, startAttempt, restartAPI })
         assert.deepEqual(errors, [])
     } finally {
         await browser.close()
