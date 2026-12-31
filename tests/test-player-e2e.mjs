@@ -162,6 +162,7 @@ async function interrupt({ sql, signInPortal }, person, id) {
     assert.equal(saved.state.position, 2)
     assert.equal(saved.state.attempts_used, 1)
     await view.getByText(/Отправлено ответов — 1 из 2/).waitFor()
+    assert.ok(await button(view, 'Ответить').isDisabled())
 
     // Вторая вкладка осталась на том же вопросе с другим локальным вводом.
     // Даже после получения новой revision выбор ответа не расходует отправку.
@@ -175,6 +176,7 @@ async function interrupt({ sql, signInPortal }, person, id) {
     await draft.getByText(/Отправлено ответов — 1 из 2/).waitFor()
     assert.ok(await draft.getByRole('checkbox', { name: '2' }).isChecked())
     assert.ok(!await draft.getByRole('checkbox', { name: '4' }).isChecked())
+    assert.ok(await button(draft, 'Ответить').isDisabled())
     assert.equal(learningHistory(sql), before)
     await tab.close()
 
@@ -207,7 +209,9 @@ async function resume({ sql, signInPortal }, person, id, saved, progress) {
     await button(view, 'Позиция 1, есть ответ').waitFor()
     const checked = await view.locator('input:checked').evaluateAll(nodes => nodes.map(n => n.value))
     assert.deepEqual(checked, saved.state.answer.option_ids)
+    assert.ok(await button(view, 'Ответить').isDisabled())
     await view.getByRole('checkbox', { name: '4' }).check()
+    assert.ok(await button(view, 'Ответить').isEnabled())
     const accepted = await play(button(view, 'Ответить'), id, 'attempt')
     assert.equal(accepted.state.answer_locked, true)
     await view.getByText('Ответ изменить нельзя.').waitFor()

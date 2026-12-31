@@ -14,13 +14,18 @@ function render(s) {
   el('status').textContent = s.busy ? 'Проверяем доступ…' : s.user ? 'Вы вошли в систему.' : 'Вход в корпоративную LMS';
   el('error').textContent = s.error || '';
   el('login').hidden = Boolean(s.busy || s.user || s.unavailable);
-  el('profile').hidden = Boolean(s.busy || !s.user || s.error);
+  const visible = Boolean(s.user && !s.busy && !s.error);
+  el('profile').hidden = !visible;
   el('fullname').textContent = s.user?.fullname || s.user?.login || '';
   el('username').textContent = s.user?.login || '';
   el('logout').hidden = Boolean(s.busy || (!s.user && !s.logoutPending));
   el('retry').hidden = Boolean(s.busy || !s.unavailable);
   el('login').querySelector('button').disabled = s.busy || Date.now() < lockedUntil;
-  if (!s.busy || !s.user) setEmployee(s.user?.id);
+  if (visible || !s.user) setEmployee(s.user?.id);
+  // Диалоги расположены вне профиля. Возвращаем их только после проверки
+  // владельца, в том числе при повторной проверке после сетевой ошибки.
+  renderPlayer(tests.state, visible);
+  if (visible && s.action === 'check') tests.synchronize();
 }
 
 const client = createAuth(render, 'portal/auth/');
@@ -48,11 +53,10 @@ const renderPlayer = createPlayer(el('test-player'), el('player-confirm'), tests
   return showPage(offset, id);
 });
 
-// Во время сна устройства монотонные часы могли остановиться.
-window.addEventListener('focus', tests.synchronize);
-window.addEventListener('online', tests.synchronize);
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) tests.synchronize();
+// При focus и visibilitychange проверку сессии уже запускает createAuth.
+window.addEventListener('online', () => {
+  if (state?.unavailable && state.user) client.check();
+  else if (!el('profile').hidden) tests.synchronize();
 });
 
 window.addEventListener('beforeunload', event => {
@@ -100,7 +104,7 @@ function renderPage({ page, offset, size }) {
 }
 
 function renderTests(s) {
-  if (renderPlayer(s)) return;
+  if (renderPlayer(s, !el('profile').hidden)) return;
   const { busy, page, detail, confirmed, problem } = s;
   const retry = Boolean(s.pending || s.needsState);
   const playing = Boolean(confirmed && confirmed.status !== 'assigned');

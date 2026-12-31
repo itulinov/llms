@@ -17,8 +17,29 @@ function decimal(source) {
   return value;
 }
 
+// Порядок выбора флажков и составления пар не меняет ответ.
+export function answerChanged(input, saved) {
+  if (!input || !saved) return input !== saved;
+  if (input.option_ids) {
+    const ids = new Set(saved.option_ids);
+    return ids.size !== input.option_ids.length || input.option_ids.some(id => !ids.has(id));
+  }
+  if (input.pairs) {
+    const pairs = new Map(saved.pairs.map(pair => [pair.left_id, pair.right_id]));
+    return pairs.size !== input.pairs.length || input.pairs.some(pair => pairs.get(pair.left_id) !== pair.right_id);
+  }
+  if (typeof input.value === 'string') {
+    // «1,50» и «1.5» дают одну команду. Незавершённое число остаётся черновиком.
+    try { return decimal(input.value) !== saved.value; }
+    catch { return true; }
+  }
+  if (input.value !== undefined) return input.value !== saved.value;
+  if (input.ordered_ids) return input.ordered_ids.some((id, i) => id !== saved.ordered_ids[i]);
+  return Boolean(input.unconfirmedOrder) || input.option_id !== saved.option_id || input.text !== saved.text;
+}
+
 // Пустой ввод допускает пропуск. Незавершённый ввод остаётся в редакторе
-// до исправления или явной очистки. Принятый ответ можно отправить без правок.
+// до исправления или явной очистки.
 export function serializeAnswer(question, input) {
   if (input === null) return null;
   let answer = input;

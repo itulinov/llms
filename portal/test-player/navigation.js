@@ -1,4 +1,4 @@
-import { serializeAnswer } from './answers.js';
+import { answerChanged, serializeAnswer } from './answers.js';
 import { filled } from './response.js';
 
 // Карту и прогресс строим по принятым ответам. Только для проверки
@@ -30,7 +30,7 @@ export function navigation({ state, assignment }, input = state.answer) {
 
   return {
     separate, locked, save, canAdvance, canMove, last, label,
-    canSubmit: separate && !locked && state.attempts_remaining > 0 && hasInput,
+    canSubmit: separate && !locked && state.attempts_remaining > 0 && hasInput && answerChanged(input, state.answer),
     canSkip: rules.allow_skip && (save || !canAdvance),
     canFinish: !blocked && gap < 0,
     free, showMap: rules.show_question_map ?? free

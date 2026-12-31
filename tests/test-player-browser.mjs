@@ -297,6 +297,13 @@ async function editors(ctx) {
     await submit.tap()
     await view.getByText(/Отправлено ответов — 1 из 2/).waitFor()
     assert.ok(await red.isChecked())
+    // Второе касание может попасть уже в заново созданную кнопку с detail=1.
+    await submit.tap({ force: true })
+    assert.ok(await submit.isDisabled())
+    await green.tap()
+    assert.ok(await submit.isEnabled())
+    await red.tap()
+    assert.ok(await submit.isDisabled())
     await green.tap()
     await next.tap()
     await confirm.getByText(/Неотправленные изменения ответа/).waitFor()
@@ -628,6 +635,9 @@ async function recovery(ctx) {
     assert.ok(await field.isDisabled())
     assert.ok(await view.locator('nav').evaluate(el => el.inert))
     await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await focused(retry)
+    assert.equal(await field.inputValue(), text.text)
     assert.equal(api.bodies.length, 5)
     api.expect(move, 503, true)
     await retry.press('Enter')
@@ -710,6 +720,64 @@ async function changeEmployee(ctx) {
     assert.equal(api.bodies.length, 2)
 }
 
+async function checkSession(ctx) {
+    const { api, view, page, confirm } = ctx
+    await page.setViewportSize({ width: 420, height: 380 })
+    await begin(ctx)
+    const field = editor(view)
+    await field.fill(text.text)
+    await field.press('ArrowLeft')
+    await field.scrollIntoViewIfNeeded()
+    const scroll = await view.evaluate(el => el.scrollTop)
+    assert.ok(scroll > 0)
+    await page.keyboard.press('Escape')
+    await focused(button(confirm, 'Отмена'))
+    const retry = button(page, 'Повторить проверку')
+    const refresh = () => page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    const hidden = async () => {
+        assert.ok(await page.locator('#profile').isHidden())
+        assert.equal(await page.locator('dialog[open], dialog > *').count(), 0)
+    }
+    const check = Promise.withResolvers()
+    await page.route('**/api/portal/auth/me', async route => {
+        await check.promise
+        await route.fulfill({ status: 503, json: {} })
+    }, { times: 1 })
+    await refresh()
+    await hidden()
+    check.resolve()
+    await retry.waitFor()
+    await hidden()
+    assert.equal(api.bodies.length, 1)
+
+    api.expect(read, question(2, 1))
+    await retry.click()
+    await view.locator('fieldset:enabled').waitFor()
+    await focused(field)
+    assert.equal(await field.inputValue(), text.text)
+    assert.equal(await field.evaluate(el => el.selectionStart), text.text.length - 1)
+    assert.equal(await view.evaluate(el => el.scrollTop), scroll)
+    assert.ok(await confirm.isHidden())
+
+    // Запоздалый state не должен снова открыть диалог при недоступной проверке сессии.
+    const delayed = Promise.withResolvers()
+    api.expect(read, delayed.promise)
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await view.getByText('Сверяем состояние теста…').waitFor()
+    api.user = { id: crypto.randomUUID(), login: 'petr', fullname: 'Пётр Сидоров' }
+    await page.route('**/api/portal/auth/me', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+    await refresh()
+    await retry.waitFor()
+    const response = page.waitForResponse(r => r.url().endsWith('/play'))
+    delayed.resolve(question(3, 2, [text]))
+    await (await response).finished()
+    await hidden()
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await heading(page, api.user.fullname).waitFor()
+    await page.getByText('У вас пока нет назначенных тестов.').waitFor()
+    await cleared(page)
+}
+
 await runPortalBrowser(async (browser, base) => {
     await run(browser, base, 'шесть редакторов, карта, выход и продолжение, клавиатура и касания', editors, { touch: true })
     await run(browser, base, 'три таймера, интервал, повторный запуск и зачёт', timers, { clock: true })
@@ -721,4 +789,5 @@ await runPortalBrowser(async (browser, base) => {
         await run(browser, base, 'очистка проигрывателя после HTTP ' + status, ctx => access(ctx, status), { clock: true })
     }
     await run(browser, base, 'смена сотрудника во время записи', changeEmployee, { clock: true })
+    await run(browser, base, 'проверка сессии, HTTP 503, восстановление ввода и смена сотрудника', checkSession)
 })

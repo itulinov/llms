@@ -444,6 +444,8 @@ test('move передаёт ввод, attempt сохраняет отдельн�
         attempt_id: first, item_id: moved.state.question.item_id, answer: { text: 'см' }
     })
     assert.equal(session.state.confirmed.state.attempts_remaining, 2)
+    await session.command('attempt')
+    assert.equal(calls.length, 4, 'Повторное нажатие без изменения ответа не расходует попытку')
     session.state.input.text = 'локально'
     assert.equal(session.state.confirmed.state.answer.text, 'см')
     await session.command('move', { position: 1 })
@@ -1334,6 +1336,7 @@ test('Отдельная отправка и истечение разрешаю
         attempts_used: 1, attempts_remaining: 2, answer: { text: 'см' }, answered_count: 1, section_answered: [true]
     })
     assert.ok(nav().canSubmit && nav().canFinish)
+    assert.equal(navigation(confirmed, { text: 'см' }).canSubmit, false)
     assert.deepEqual(transition(model).params, { answer: null })
     assert.match(transition(model).prompt.message, /потеряны/)
     assert.doesNotMatch(transition(model).prompt.message, /без ответа/)
@@ -1388,8 +1391,29 @@ async function openPlayer(t, initial = series(), row = detail()) {
         node.value = value
         node.oninput()
     }
-    return { ...fixture, dialog, prompt, find, button, click, enter }
+    return { ...fixture, dialog, prompt, find, button, click, enter, render }
 }
+
+test('Проверка сессии скрывает диалоги и сохраняет фокус и ввод до подтверждения владельца', async t => {
+    const { session, dialog, prompt, enter, find, render } = await openPlayer(t)
+    enter('локальный ввод')
+    const field = find('textarea')[0]
+    field.focus()
+    render(session.state, false)
+    assert.ok(!dialog.open && !dialog.children.length)
+    render(session.state, true)
+    assert.ok(dialog.open)
+    assert.equal(document.activeElement, field)
+    assert.equal(find('textarea')[0].value, 'локальный ввод')
+    dialog.oncancel({ preventDefault() {} })
+    assert.ok(prompt.open)
+    render(session.state, false)
+    assert.ok(!prompt.open && !prompt.children.length)
+    session.setEmployee(other)
+    render(session.state, true)
+    assert.ok(!dialog.open && !dialog.children.length)
+    assert.equal(session.state.input, null)
+})
 
 test('Изменение ответа в другой вкладке требует выбора даже после повторной сверки', async t => {
     const { session, calls, replies, enter, find, button, click, prompt } = await openPlayer(t)
@@ -1564,6 +1588,13 @@ test('Карта и счётчик меняются после attempt, повт
     await click('Повторить запрос')
     assert.equal(calls[3].options.body, calls[2].options.body)
     assert.match(find('nav')[0].querySelector('span').textContent, /1 из 3.*Осталось — 2/)
+    assert.ok(button('Ответить').disabled)
+    enter('1,500')
+    assert.ok(button('Ответить').disabled)
+    enter('1,51')
+    assert.ok(!button('Ответить').disabled)
+    enter('1.5')
+    assert.ok(button('Ответить').disabled)
     assert.ok(find('details')[0].open)
     assert.equal(find('progress')[0].value, 1)
     assert.equal(map()[0]['data-answered'], 'true')

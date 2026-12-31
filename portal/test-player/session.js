@@ -1,5 +1,5 @@
 import { listAssignments, play, playerCommand, readAssignment } from './api.js';
-import { serializeAnswer } from './answers.js';
+import { answerChanged, serializeAnswer } from './answers.js';
 import { atDeadline, playerTiming } from './timers.js';
 
 function emptySession({ offset = 0, size = 10 } = {}) {
@@ -10,22 +10,6 @@ function emptySession({ offset = 0, size = 10 } = {}) {
   };
 }
 
-// Порядок выбора флажков и составления пар не меняет ответ.
-function changed(input, saved) {
-  if (!input || !saved) return input !== saved;
-  if (input.option_ids) {
-    const ids = new Set(saved.option_ids);
-    return ids.size !== input.option_ids.length || input.option_ids.some(id => !ids.has(id));
-  }
-  if (input.pairs) {
-    const pairs = new Map(saved.pairs.map(pair => [pair.left_id, pair.right_id]));
-    return pairs.size !== input.pairs.length || input.pairs.some(pair => pairs.get(pair.left_id) !== pair.right_id);
-  }
-  if (input.value !== undefined) return String(input.value) !== String(saved.value);
-  if (input.ordered_ids) return input.ordered_ids.some((id, i) => id !== saved.ordered_ids[i]);
-  return Boolean(input.unconfirmedOrder) || input.option_id !== saved.option_id || input.text !== saved.text;
-}
-
 // Ввод может быть незавершённым, например строкой с десятичной запятой.
 // Не подменяем им серверный ответ и не переносим в следующую попытку.
 function accept(model, confirmed, action, sentAt) {
@@ -33,10 +17,10 @@ function accept(model, confirmed, action, sentAt) {
   const previous = model.confirmed;
   const keep = action === 'state' && model.dirty && state && !state.answer_locked && !state.time_expired &&
     attempt_id === previous?.attempt_id && state.question.item_id === previous.state.question.item_id;
-  const dirty = Boolean(keep && changed(model.input, state.answer));
+  const dirty = Boolean(keep && answerChanged(model.input, state.answer));
   // Новая редакция может отражать только продление срока. Если изменился
   // сам ответ, не разрешаем затереть его черновиком без выбора сотрудника.
-  const answerConflict = dirty && (model.answerConflict || changed(previous.state.answer, state.answer));
+  const answerConflict = dirty && (model.answerConflict || answerChanged(previous.state.answer, state.answer));
   let notice = '';
   if (confirmed.replayed && confirmed.accepted_revision < confirmed.revision) {
     notice = 'Команда принята. Показано актуальное состояние.';
@@ -135,7 +119,7 @@ export function createPlayerSession(render, onExpired) {
     const state = model.confirmed?.state;
     if (!state || state.answer_locked || state.time_expired ||
         model.busy || model.pending || model.needsState || model.answerConflict) return;
-    update({ input: structuredClone(input), dirty: changed(input, state.answer), problem: null, notice: '' });
+    update({ input: structuredClone(input), dirty: answerChanged(input, state.answer), problem: null, notice: '' });
   }
 
   function resolveAnswer(keepDraft) {
@@ -192,6 +176,8 @@ export function createPlayerSession(render, onExpired) {
     if (!employee || !model.detail || model.busy || model.pending) return;
     if (action === 'state') return run(action, { needsState: model.needsState || Boolean(model.timing) }, restore);
     if (model.needsState || model.answerConflict) return;
+    // Второе касание может прийти после подтверждения первой отправки.
+    if (action === 'attempt' && !model.dirty) return;
     // Событие от кнопки может опередить задержанный браузером таймер.
     if (model.timing && performance.now() >= model.timing.next) return synchronize();
     let pending;

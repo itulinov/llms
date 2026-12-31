@@ -105,8 +105,9 @@ function controls(state, nav, move, submit) {
     nodes.push(line);
   }
   if (!nav.locked) {
-    const help = nav.separate ? 'Чтобы сохранить ответ, нажмите «Ответить».' :
-      'Ответ сохранится при переходе или завершении.';
+    const help = !nav.separate ? 'Ответ сохранится при переходе или завершении.' :
+      state.answer ? 'Для новой отправки измените ответ и нажмите «Ответить».' :
+      'Чтобы сохранить ответ, нажмите «Ответить».';
     nodes.push(element('p', help, 'test-help'));
   }
   const picker = positions(state, nav, move);
@@ -248,7 +249,7 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
     }
   }
 
-  return function render(model) {
+  return function render(model, visible = true) {
     const { confirmed, busy, pending, needsState, input, problem, notice } = model;
     if (!confirmed?.state && !confirmed?.result) {
       if (current) {
@@ -259,6 +260,20 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
         current = view = lastNav = stopCountdown = restoreFocus = null;
       }
       return false;
+    }
+    // До подтверждения сессии убираем содержимое из DOM. Даже если за это
+    // время пришёл ответ сервера, открывать окно пока нельзя.
+    if (!visible) {
+      if (dialog.open) {
+        dismiss();
+        view.scrollTop = dialog.scrollTop;
+        if (dialog.contains(document.activeElement) && document.activeElement !== view.retry) {
+          restoreFocus = { target: document.activeElement, preventScroll: true };
+        }
+        dialog.close();
+        dialog.replaceChildren();
+      }
+      return true;
     }
     const { state } = confirmed;
     if (busy === 'state' && confirmation.open) dismiss();
@@ -284,13 +299,15 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
         view = playerView(model, session, leave, ask);
         const hint = view.editor?.querySelector('details');
         if (hint && hintOpen) hint.open = true;
-        dialog.replaceChildren(view.layout);
-        if (!dialog.open) dialog.showModal();
-        dialog.scrollTop = 0;
-        view.heading.focus({ preventScroll: true });
       }
       current = confirmed;
       stopCountdown = model.timing && (!state || state.display.show_timer) ? showTimers(view.timers, model.timing) : null;
+    }
+    if (!dialog.contains(view.layout)) {
+      dialog.replaceChildren(view.layout);
+      if (!dialog.open) dialog.showModal();
+      dialog.scrollTop = view.scrollTop ?? 0;
+      view.heading.focus({ preventScroll: true });
     }
 
     // Ввод обновляет доступность кнопок без замены поля, каретки и подсказки.
