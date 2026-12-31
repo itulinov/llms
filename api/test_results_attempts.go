@@ -33,13 +33,16 @@ func (s pgAssignmentStore) resultAttemptPage(ctx context.Context, id string, q r
 
 // Одним запросом читаем закреплённую публикацию, документ попытки и число
 // текущих ответов. Очистки и повторные отправки не увеличивают счётчик.
-const resultAttemptDetailSQL = `SELECT to_jsonb(summary), p.data, v.test_id::text, v.source_revision, v.data,
+const resultAttemptDetailSQL = `SELECT to_jsonb(summary), p.data, v.test_id::text, v.source_revision, v.data,` +
+	resultSectionCountsSQL + resultAttemptFrom
+
+const resultSectionCountsSQL = `
 	(SELECT jsonb_object_agg(section_id, to_jsonb(counts)) FROM (
 		SELECT section_id, count(*) AS issued, count(answer) AS answered
 		FROM test_assignment_answers WHERE assignment_id=a.id AND attempt_id=p.id
 		GROUP BY section_id
 	) counts)
-` + resultAttemptFrom
+`
 
 const resultAttemptFrom = `FROM test_assignments a
 JOIN test_assignment_attempts p ON p.assignment_id=a.id AND p.status='completed'
@@ -116,12 +119,22 @@ func (a resultAttempt) sections(published []snapshotSection, data attemptData, c
 	return sections, nil
 }
 
+// Восстанавливаем единицы движка без пересчёта процента и успешности.
+// Округлённый до порога процент не означает, что порог был достигнут.
+func savedResultScore(points, maximum, percent testNumber, passed *bool) (testScore, error) {
+	score, ok := testPassingPoints(points)
+	maxScore, maxOK := testPassingPoints(maximum)
+	units, percentOK := testPercent(percent)
+	if !ok || !maxOK || !percentOK || maxScore == 0 || score > maxScore {
+		return testScore{}, errResultData
+	}
+	return testScore{score: score, maxScore: maxScore, percent: units, passed: passed}, nil
+}
+
 func validResultSectionScore(result attemptSectionResult, src snapshotSection) bool {
-	score, valid := testPassingPoints(result.Score)
-	maxScore, validMax := testPassingPoints(result.MaxScore)
-	_, validPercent := testPercent(result.ScorePercent)
+	_, err := savedResultScore(result.Score, result.MaxScore, result.ScorePercent, result.IsPassed)
 	hasThreshold := src.PassingPercent != nil || src.passingPoints() != nil
-	return valid && validMax && maxScore > 0 && score <= maxScore && validPercent && (result.IsPassed != nil) == hasThreshold
+	return err == nil && (result.IsPassed != nil) == hasThreshold
 }
 
 // sections содержит только пройденную часть варианта, в порядке прохождения.

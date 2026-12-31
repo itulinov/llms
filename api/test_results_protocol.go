@@ -11,15 +11,16 @@ import (
 
 // Для проверки случайной выборки нужны все размещения в порядке выдачи.
 // Документы ответов и порядок вариантов читаем только для выбранной страницы.
-const resultProtocolSQL = `SELECT to_jsonb(summary), p.data, v.test_id::text, v.source_revision, v.data,
+const resultProtocolColumns = `SELECT to_jsonb(summary), p.data,
 	p.last_activity_at, p.current_position IS NULL,
 	(SELECT jsonb_agg(jsonb_build_array(section_id,item_id) ORDER BY position)
-	 FROM test_assignment_answers WHERE assignment_id=a.id AND attempt_id=p.id)
-` + resultAttemptFrom
+	 FROM test_assignment_answers WHERE assignment_id=a.id AND attempt_id=p.id)`
 
-const resultQuestionsSQL = `SELECT ` + attemptQuestionColumns + `,
+const resultClearedSQL = `,
 	answer IS NULL AND coalesce((SELECT event_type='cleared' FROM test_answer_attempts
-		WHERE assignment_answer_id=b.id ORDER BY sequence_number DESC LIMIT 1), false)
+		WHERE assignment_answer_id=b.id ORDER BY sequence_number DESC LIMIT 1), false)`
+
+const resultQuestionsFrom = `
 FROM test_assignment_answers b
 WHERE assignment_id=$1 AND attempt_id=$2 AND ($3='' OR section_id=nullif($3,'')::uuid)
 ORDER BY position LIMIT $4 OFFSET $5`
@@ -37,7 +38,9 @@ type resultProtocol struct {
 	items        map[attemptPlacement]protocolItem
 }
 
-func readResultProtocol(ctx context.Context, tx pgx.Tx, path resultPath) (*resultProtocol, error) {
+// В Portal публикация уже прочитана для проверки доступа. В Admin
+// получаем её вместе с документом выбранной попытки.
+func readResultProtocol(ctx context.Context, tx pgx.Tx, path resultPath, snapshot *testSnapshot) (*resultProtocol, error) {
 	var a resultAttempt
 	var data attemptData
 	var pub testPublication
@@ -45,13 +48,24 @@ func readResultProtocol(ctx context.Context, tx pgx.Tx, path resultPath) (*resul
 	var ids [][2]string
 	var noPosition bool
 	var p resultProtocol
-	err := tx.QueryRow(ctx, resultProtocolSQL, path.id, path.attemptID).Scan(
-		&a, &data, &pub.TestID, &pub.SourceRevision, &raw, &p.lastActivity, &noPosition, &ids)
+	query := resultProtocolColumns
+	fields := []any{&a, &data, &p.lastActivity, &noPosition, &ids}
+	if snapshot == nil {
+		query += ", v.test_id::text, v.source_revision, v.data"
+		fields = append(fields, &pub.TestID, &pub.SourceRevision, &raw)
+	}
+	err := tx.QueryRow(ctx, query+" "+resultAttemptFrom, path.id, path.attemptID).Scan(fields...)
 	if err != nil {
 		return nil, err
 	}
-	snapshot, problem := pub.readSnapshot(raw)
-	if problem != nil || a.IssuedCount != len(ids) {
+	if snapshot == nil {
+		var problem *testError
+		snapshot, problem = pub.readSnapshot(raw)
+		if problem != nil {
+			return nil, errResultData
+		}
+	}
+	if a.IssuedCount != len(ids) {
 		return nil, errResultData
 	}
 	p.attemptID, p.legacy = a.ID, data.Legacy
@@ -127,41 +141,58 @@ func legacyProtocolItems(s *testSnapshot, ids [][2]string) (map[attemptPlacement
 }
 
 func (s pgAssignmentStore) resultQuestionPage(ctx context.Context, path resultPath, q resultPageQuery) (testPage[resultQuestion], error) {
-	page := testPage[resultQuestion]{Items: []resultQuestion{}}
+	var page testPage[resultQuestion]
 	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	err := pgx.BeginTxFunc(ctx, s.pool, options, func(tx pgx.Tx) error {
-		p, err := readResultProtocol(ctx, tx, path)
+		p, err := readResultProtocol(ctx, tx, path, nil)
 		if err != nil {
 			return err
 		}
-		for key := range p.items {
-			if q.sectionID == "" || key.sectionID == q.sectionID {
-				page.Total++
-			}
-		}
-		if int64(q.offset) >= page.Total {
-			return nil
-		}
-		rows, err := tx.Query(ctx, resultQuestionsSQL, path.id, path.attemptID, q.sectionID, q.limit, q.offset)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var row attemptQuestionRecord
-			var cleared bool
-			if err := rows.Scan(append(row.scanFields(), &cleared)...); err != nil {
-				return err
-			}
-			item, err := p.question(&row, cleared)
-			if err != nil {
-				return err
-			}
-			page.Items = append(page.Items, item)
-		}
-		return rows.Err()
+		page, err = readResultQuestions(ctx, tx, path, q, p, true, p.question)
+		return err
 	})
 	return page, err
+}
+
+// Состав страницы в Admin и Portal одинаков. Только в Admin нужен
+// последний тип события для отличия очистки от пропуска.
+func readResultQuestions[T any](ctx context.Context, tx pgx.Tx, path resultPath, q resultPageQuery,
+	p *resultProtocol, withClears bool, render func(*attemptQuestionRecord, bool) (T, error)) (testPage[T], error) {
+	page := testPage[T]{Items: []T{}}
+	for key := range p.items {
+		if q.sectionID == "" || key.sectionID == q.sectionID {
+			page.Total++
+		}
+	}
+	if int64(q.offset) >= page.Total {
+		return page, nil
+	}
+	query := "SELECT " + attemptQuestionColumns
+	if withClears {
+		query += resultClearedSQL
+	}
+	rows, err := tx.Query(ctx, query+resultQuestionsFrom, path.id, path.attemptID, q.sectionID, q.limit, q.offset)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row attemptQuestionRecord
+		var cleared bool
+		fields := row.scanFields()
+		if withClears {
+			fields = append(fields, &cleared)
+		}
+		if err := rows.Scan(fields...); err != nil {
+			return page, err
+		}
+		item, err := render(&row, cleared)
+		if err != nil {
+			return page, err
+		}
+		page.Items = append(page.Items, item)
+	}
+	return page, rows.Err()
 }
 
 // Для протокола и истории одинаково проверяем фактическую выдачу,
@@ -189,12 +220,24 @@ func (p *resultProtocol) restoreQuestion(row *attemptQuestionRecord) (*variantIt
 	return item, grade, nil
 }
 
-func (p *resultProtocol) question(row *attemptQuestionRecord, cleared bool) (resultQuestion, error) {
+func (p *resultProtocol) review(row *attemptQuestionRecord, settings testResults) (playerReview, error) {
 	item, grade, err := p.restoreQuestion(row)
+	if err != nil {
+		return playerReview{}, err
+	}
+	review := reviewForPlayer(item, grade, settings)
+	// У перенесённого ответа может отсутствовать оценка. Это не пропуск.
+	if row.answer != nil && row.correct == nil {
+		review.Feedback = ""
+	}
+	return review, nil
+}
+
+func (p *resultProtocol) question(row *attemptQuestionRecord, cleared bool) (resultQuestion, error) {
+	review, err := p.review(row, testResults{ShowCorrectAnswers: true, ShowFeedback: true})
 	if err != nil {
 		return resultQuestion{}, err
 	}
-	review := reviewForPlayer(item, grade, testResults{ShowCorrectAnswers: true, ShowFeedback: true})
 	out := resultQuestion{
 		playerQuestion: review.playerQuestion, playerSolution: *review.playerSolution, Feedback: review.Feedback,
 		AttemptID: p.attemptID, SectionID: row.sectionID, Position: row.position, SectionPosition: row.sectionPosition,
@@ -206,9 +249,6 @@ func (p *resultProtocol) question(row *attemptQuestionRecord, cleared bool) (res
 	if row.score != nil {
 		score := pointsForPlayer(*row.score)
 		out.Score = &score
-	}
-	if row.answer != nil && row.correct == nil {
-		out.Feedback = ""
 	}
 	return out, nil
 }

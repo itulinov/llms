@@ -23,7 +23,7 @@ func (s pgAssignmentStore) resultEventPage(ctx context.Context, path resultPath,
 	page := testPage[resultEvent]{Items: []resultEvent{}}
 	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	err := pgx.BeginTxFunc(ctx, s.pool, options, func(tx pgx.Tx) error {
-		p, err := readResultProtocol(ctx, tx, path)
+		p, err := readResultProtocol(ctx, tx, path, nil)
 		if err != nil {
 			return err
 		}

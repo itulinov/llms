@@ -66,6 +66,12 @@ func (a *lockedAssignment) fillResults(ctx context.Context, tx pgx.Tx, out *assi
 		return nil
 	}
 	out.assignment = s.forPlayer(false, a.now)
+	// Подтверждение команды остаётся исходным, доступ к результату
+	// определяет текущее состояние заблокированного назначения.
+	if a.invalidated {
+		out.result = &playerResult{CompletionMessage: invalidatedResultMessage}
+		return nil
+	}
 	data := &a.snapshot.Test.Data
 	latest := resultSummaryForPlayer(data, s.latest.testScore)
 	out.result = &latest

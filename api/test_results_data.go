@@ -139,46 +139,6 @@ type resultInvalidateInput struct {
 	Reason   string `json:"reason"`
 }
 
-// Для скрытого или аннулированного результата в Portal остаётся только
-// сообщение. Разбор не входит ни в сводку, ни в историю попыток.
-type portalResult struct {
-	CompletionMessage string               `json:"completion_message"`
-	Summary           *portalResultSummary `json:"summary,omitempty"`
-}
-
-type portalResultSummary struct {
-	TestName              string                `json:"test_name"`
-	Version               int                   `json:"version"`
-	FinishedAt            time.Time             `json:"finished_at"`
-	CreditedAttemptNumber int                   `json:"credited_attempt_number"`
-	ValidUntil            *time.Time            `json:"valid_until"`
-	Validity              string                `json:"validity"`
-	Legacy                bool                  `json:"legacy"`
-	CanReview             bool                  `json:"can_review"`
-	Sections              []portalResultSection `json:"sections"`
-	playerTotals
-}
-
-type portalResultAttempt struct {
-	AttemptNumber int       `json:"attempt_number"`
-	IsCredited    bool      `json:"is_credited"`
-	StartedAt     time.Time `json:"started_at"`
-	FinishedAt    time.Time `json:"finished_at"`
-	playerTotals
-}
-
-type portalResultSection struct {
-	SectionID string `json:"section_id"`
-	Name      string `json:"name,omitempty"`
-	playerScore
-}
-
-type portalResultReview struct {
-	SectionID      string `json:"section_id"`
-	QuestionNumber int    `json:"question_number,omitempty"`
-	playerReview
-}
-
 var (
 	errResultMissing = &assignmentError{
 		Code: "test_result_not_found", Field: "id", Message: "Результат не найден или недоступен",

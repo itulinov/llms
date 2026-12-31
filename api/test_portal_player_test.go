@@ -123,7 +123,7 @@ func TestPortalPlayerHTTPErrors(t *testing.T) {
 
 // Проверяем границу HTTP и движка на одном вопросе с включённым разбором.
 func testPostgresPortalPlayerHTTP(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
-	questionAdmins(t, ctx, pool)
+	_, editor := questionAdmins(t, ctx, pool)
 	f := newPortalReader(t, ctx, pool)
 	s := singleQuestionAssignment(t)
 	v := f.publish(t, s, 1)
@@ -192,6 +192,24 @@ func testPostgresPortalPlayerHTTP(t *testing.T, ctx context.Context, pool *pgxpo
 		len(internal.creditedResult.Sections[0].Review) != 1 {
 		t.Fatalf("потерян внутренний разбор: %v", err)
 	}
+	t.Run("Invalidated", func(t *testing.T) {
+		editor.handler = resultHandler(pool, pgAuthStore{pool})
+		admin := resultReader{editor, ctx}
+		checkAssignmentChange(t, admin.invalidate(t, a.id, answerID3, done.Revision, "Причина для Admin"), a.id, done.Revision+1)
+		for _, body := range []string{playerStateBody, finish} {
+			got := success(body)
+			if got.Status != "completed" || got.Revision != done.Revision+1 || got.CreditedResult != nil ||
+				got.Result == nil || *got.Result != (portalPlayerResult{CompletionMessage: "Результат аннулирован"}) {
+				t.Fatal("проигрыватель раскрыл аннулированный результат")
+			}
+			if body == finish && (got.PortalPlayerConfirmation == nil || !got.Replayed ||
+				got.AcceptedRevision != done.Revision || got.AcceptedAttemptID != active.AttemptID) {
+				t.Fatal("после аннулирования потеряно исходное подтверждение завершения")
+			}
+		}
+		checkQuestionHTTPError(t, post(strings.Replace(finish, rightChoice, wrongChoice, 1)),
+			409, "test_assignment_request_conflict", "request_id")
+	})
 	s.GradingEngineVersion++
 	broken := f.assign(t, f.publish(t, s, 2), f.now)
 	w := f.client.request(ctx, "POST", portalPlayerPath+"/"+broken.id+"/play", []byte(start))

@@ -329,6 +329,12 @@ func TestPostgresSessions(t *testing.T) {
 		t.Run("Invalidate", func(t *testing.T) {
 			testPostgresResultInvalidate(t, ctx, newTestDatabase(t, ctx, raw))
 		})
+		t.Run("Portal", func(t *testing.T) {
+			testPostgresPortalResults(t, ctx, newTestDatabase(t, ctx, raw))
+			t.Run("Legacy", func(t *testing.T) {
+				testLegacyPortalResults(t, ctx, newEmptyTestDatabase(t, ctx, raw))
+			})
+		})
 	})
 }
 

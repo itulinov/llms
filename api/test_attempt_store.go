@@ -68,6 +68,7 @@ type lockedAssignment struct {
 	attemptsStarted                              int
 	creditedAttemptID                            string
 	creditedFinishedAt                           time.Time
+	invalidated                                  bool
 	series                                       attemptSeries
 	legacySummaryOnly                            bool
 	snapshot                                     *testSnapshot
@@ -184,13 +185,13 @@ func (a *lockedAssignment) check(c assignmentCommand, advanced bool) error {
 
 const selectAssignment = `SELECT id::text, status, test_version_id::text, test_id::text, revision,
 		available_from, due_at, effective_due_at, time_limit_seconds, last_activity_at,
-		next_attempt_at, attempts_started, coalesce(credited_attempt_id::text,''), started_at
+		next_attempt_at, attempts_started, coalesce(credited_attempt_id::text,''), started_at, invalidated_at IS NOT NULL
 		FROM test_assignments `
 
 func (a *lockedAssignment) scan(row pgx.Row) error {
 	return row.Scan(&a.id, &a.status, &a.versionID, &a.testID, &a.revision,
 		&a.availableFrom, &a.dueAt, &a.effectiveDueAt, &a.timeLimitSeconds, &a.lastActivityAt,
-		&a.nextAttemptAt, &a.attemptsStarted, &a.creditedAttemptID, &a.startedAt)
+		&a.nextAttemptAt, &a.attemptsStarted, &a.creditedAttemptID, &a.startedAt, &a.invalidated)
 }
 
 func lockAssignment(ctx context.Context, tx pgx.Tx, owner, id string) (*lockedAssignment, error) {

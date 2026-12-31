@@ -69,6 +69,11 @@ Corporate LMS — разрабатываемая корпоративная си
 и `accepted_revision`. Для аннулирования до 015 сведения из назначения
 и текущий логин автора доступны в `legacy_invalidation` отдельно от `items`
 и не входят в `total`.
+В Portal `GET /portal/test-assignments/{id}/result` возвращает разрешённый
+итог собственного завершённого назначения. Подмаршрут `/attempts` выдаёт
+сводки попыток, а `/review` — разбор засчитанной попытки с фильтром
+`section_id`. Оба поддерживают `limit` и `offset`. Если результат скрыт
+или аннулирован, доступно только сообщение, оба подмаршрута возвращают 404.
 Отдельные страницы результатов и импорт WebSoft HCM ещё не реализованы.
 
 ## Структура
@@ -148,18 +153,20 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_assignment_read.go`, `api/search.go` | Список и карточка назначения, фильтры, поиск, пакетное чтение настроек и расчёт доступности |
 | `api/test_assignment_read_test.go`, `api/test_assignment_integration_test.go` | Границы времени, проверка выдачи и сверка с движком в `TestPostgresSessions/TestAssignments/Read` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
-| `api/test_results_data.go`, `api/test_results_validation.go` | Отдельные контракты результатов Admin и Portal, ошибки, проверка UUID, фильтров и страниц. Для аннулирования `resultInvalidateInput` разбирается через `readAssignmentRequest` |
+| `api/test_results_data.go`, `api/test_results_validation.go` | Контракты результатов Admin, общие ошибки, проверка UUID, фильтров и страниц. Для аннулирования `resultInvalidateInput` разбирается через `readAssignmentRequest` |
 | `api/test_results_data_test.go`, `api/test_results_validation_test.go` | Проверки состава JSON, точности чисел, пропущенных значений, ошибок чтения и параметров запросов результатов |
 | `api/test_results.go`, `api/test_results_read.go`, `api/search.go` | Справочник и карточка результатов Admin по кадровому снимку, публикации и засчитанной попытке. Для `server_time` и проверки `valid_until` используется `statement_timestamp()` |
 | `api/test_results_read_test.go` | Доступ, поиск, фильтры, пагинация, границы срока действия и сохранность исторических показателей в `TestPostgresSessions/TestResults/Read` |
 | `api/test_results_attempts.go` | История попыток в порядке запуска, признак зачёта и собственный `effective_due_at`. Итоги разделов связаны с публикацией по UUID. При общем тайм-ауте у неоткрытых разделов нет отметок времени |
 | `api/test_results_attempts_test.go` | Группы `Attempts`, `Sections` и `Legacy` в `TestPostgresSessions/TestResults` проверяют зачёт, продление сроков, пороги, тайм-ауты и переход с 012. У завершённых до переноса попыток массив `sections` пуст |
-| `api/test_results_protocol.go` | В транзакции только для чтения `restoreIssuedVariant` проверяет состав всей выборки. Документы ответов и порядок вариантов читаются по страницам. Для показа используются сохранённые оценки и `reviewForPlayer` по закреплённой публикации |
+| `api/test_results_protocol.go` | Для Admin и Portal `restoreIssuedVariant` проверяет состав всей выборки. Документы ответов и порядок вариантов читаются по страницам. Для показа используются сохранённые оценки и `reviewForPlayer` по закреплённой публикации |
 | `api/test_results_protocol_test.go` | `TestPostgresSessions/TestResults/Protocol` сверяет протокол с выдачей Portal для снимков 1/1–3/3, проверяет выборку, очистки, таймеры и ошибки документов. Для `legacy` отсутствующий порядок вариантов не восстанавливается по публикации |
 | `api/test_results_events.go` | История `submitted`, `cleared` и `legacy` по `assignment_answer_id`. В одном снимке PostgreSQL проверяются принадлежность размещения и исторические варианты, читаются число событий и запрошенная страница |
 | `api/test_results_events_test.go` | `TestPostgresSessions/TestResults/Events` проверяет нумерацию, повтор команд, очистку, пропуски, разные выборки попыток, перенос с 012 и неизменность истории после чтения |
 | `api/test_results_invalidate.go` | В `pgAssignmentStore.transact` после проверки повтора блокируется строка назначения. Время аннулирования задаёт PostgreSQL, редакция для журнала берётся из `UPDATE RETURNING` |
 | `api/test_results_invalidate_test.go` | `TestPostgresSessions/TestResults/Invalidate` проверяет аннулирование действующих и просроченных результатов, конфликты ключей и редакций, сохранность попыток, ответов и команд |
+| `api/test_portal_results.go`, `api/test_portal_results_data.go` | Три GET и отдельные структуры Portal. В одном снимке PostgreSQL сначала блокируется назначение владельца через `FOR SHARE`, затем `lockPortalSession` проверяет сессию. Настройки берутся из закреплённой публикации |
+| `api/test_portal_results_test.go` | `TestPostgresSessions/TestResults/Portal` проверяет 64 сочетания флагов показа, доступ по сессии, зачёт, страницы, исторические попытки и аннулирование |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
 | `api/test_portal_player_read.go`, `api/test_portal_player_read_test.go` | Личный список назначений и инструкция, проверка доступности и неизменности прохождения в `TestPostgresSessions/PortalPlayer/Read` |
@@ -1443,9 +1450,12 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 `credited_result`. Отсутствие `is_passed` не означает неуспех.
 
 При `show_result: false` в `result` остаётся только `completion_message`,
-`credited_result` отсутствует. Отдельные страницы результатов, история попыток,
-итоги разделов, протоколы ответов, разбор решений и аннулирование относятся
-к этапу 19. Статистика, аналитические отчёты, диаграммы и экспорт относятся к этапу 20.
+`credited_result` отсутствует. После аннулирования эти же ограничения действуют
+для `state` и повторов команд. Сохраняй исходное подтверждение, в `result`
+возвращай только сообщение «Результат аннулирован». Подробный разбор доступен
+отдельным GET после окончательного завершения. При `show_feedback` без
+`show_correct_answers` исключай ответ, правильность, решения и объяснение.
+Статистика, аналитические отчёты, диаграммы и экспорт относятся к этапу 20.
 
 ## Проверки и обновление модулей тестирования
 
