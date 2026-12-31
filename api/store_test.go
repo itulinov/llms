@@ -275,6 +275,10 @@ func TestPostgresSessions(t *testing.T) {
 		t.Run("Read", func(t *testing.T) {
 			testPostgresPortalPlayerRead(t, ctx, newTestDatabase(t, ctx, raw))
 		})
+		testPostgresPortalPlayer(t, ctx, newTestDatabase(t, ctx, raw))
+		t.Run("Legacy", func(t *testing.T) {
+			testPortalLegacy(t, ctx, newEmptyTestDatabase(t, ctx, raw))
+		})
 	})
 }
 

@@ -14,10 +14,16 @@ import (
 )
 
 func portalPlayerHandler(store authStore, pool *pgxpool.Pool) http.Handler {
+	return portalPlayerRoutes(store, pgAttemptStore{pool: pool})
+}
+
+func portalPlayerRoutes(store authStore, attempts pgAttemptStore) http.Handler {
 	portal := &authService{portal: true, store: store, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
 	mux := http.NewServeMux()
-	registerPortalPlayerRead(mux, portal, newAssignmentStore(pool))
-	registerPortalPlayer(mux, portal, pgAttemptStore{pool: pool})
+	assignments := newAssignmentStore(attempts.pool)
+	registerSelfAssignments(mux, portal, assignments)
+	registerPortalPlayerRead(mux, portal, assignments)
+	registerPortalPlayer(mux, portal, attempts)
 	return portal.csrf(mux)
 }
 

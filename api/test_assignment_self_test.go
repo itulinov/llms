@@ -90,9 +90,14 @@ func selfPage(t *testing.T, ctx context.Context, client questionAdmin, query str
 
 func (f recipientFixture) portalEmployee(t *testing.T, login string) (questionAdmin, string) {
 	t.Helper()
-	portal := portalStore{f.pool}
 	id := f.insert(t, "INSERT INTO collaborators(lastname,login) VALUES ('Сотрудник',$1)", login)
 	f.exec(t, "INSERT INTO portal_credentials(collaborator_id,password_hash) VALUES ($1,'unused')", id)
+	return f.portalSession(t, id, login), id
+}
+
+func (f recipientFixture) portalSession(t *testing.T, id, login string) questionAdmin {
+	t.Helper()
+	portal := portalStore{f.pool}
 	token := make([]byte, 32)
 	if _, err := rand.Read(token); err != nil {
 		t.Fatal(err)
@@ -103,7 +108,7 @@ func (f recipientFixture) portalEmployee(t *testing.T, login string) (questionAd
 	}
 	return questionAdmin{selfHandler(portal, f.pool), login, &http.Cookie{
 		Name: "lms_portal_session", Value: base64.RawURLEncoding.EncodeToString(token),
-	}}, id
+	}}
 }
 
 func testPostgresAssignmentSelf(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
