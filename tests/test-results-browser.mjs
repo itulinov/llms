@@ -8,6 +8,7 @@ import {
     attempt,
     attemptsPath,
     base,
+    cancelledResult,
     confirmation,
     employee,
     end,
@@ -31,6 +32,7 @@ import {
     questionsPath,
     reason,
     reviewItems,
+    reviewQuestion,
     saved,
     second,
     section,
@@ -195,6 +197,22 @@ function text(scope, name) {
     return scope.getByText(name, { exact: true })
 }
 
+// Удерживаем ответ, пока пользователь не покинет текущий экран.
+// Проверяем отмену именно исходного запроса в Firefox.
+async function checkCancelledRead(page, path, json, open, leave) {
+    const gate = Promise.withResolvers()
+    const url = '**' + path + '?limit=50&offset=0'
+    await page.route(url, async route => {
+        await gate.promise
+        await route.fulfill({ json })
+    }, { times: 1 })
+    const [pending] = await Promise.all([page.waitForRequest(url), open()])
+    await Promise.all([
+        page.waitForEvent('requestfailed', request => request === pending),
+        leave().finally(gate.resolve)
+    ])
+}
+
 async function retry(card) {
     await card.getByRole('alert').waitFor()
     await text(card, 'Сервис временно недоступен.').waitFor()
@@ -347,7 +365,19 @@ async function checkProtocol(page, card) {
     assert.equal(await solution(textV1).textContent(), 'один\nдва')
     const numberV1 = await expand(card, 8)
     assert.equal(await solution(numberV1).textContent(), '0\n999999999,999999')
+    await checkStorage(page)
     await checkProtocolPages(card)
+    const delayed = protocolQuestions[3]
+    const path = questionsPath + '/' + delayed.item_id + '/events'
+    await checkCancelledRead(page, path, results(...protocolEvents(delayed)), async () => {
+        const row = await expand(card, 4)
+        await text(row, 'Загрузка истории ответов…').waitFor()
+    }, async () => {
+        const row = await expand(card, 10)
+        await text(row, 'Событий ответа нет.').waitFor()
+    })
+    assert.equal(await card.getByRole('article', { name: /Событие №/ }).count(), 0)
+    assert.equal(await answer(questionRow(card, 10)).textContent(), 'Пропущено')
 }
 
 async function checkProtocolPages(card) {
@@ -832,6 +862,7 @@ async function checkInvalidation(browser) {
     }
     await text(card, 'Подтверждение не получено').waitFor()
     await text(card, reason).waitFor()
+    await checkStorage(page)
     assert.equal(state.writes.length, 1)
     const [sent] = state.writes
     assert.deepEqual(JSON.parse(sent.body), { revision: saved.revision, reason })
@@ -999,19 +1030,110 @@ async function checkHistory(browser) {
     await old.page.close()
 }
 
-async function checkPortal(browser) {
+const portalPath = '/api/portal/test-assignments'
+const mePath = '/api/portal/auth/me'
+const owner = { id: employee, login: 'anna' }
+const completed = {
+    status: 'completed', availability: 'completed', can_start: false,
+    attempts_started: 1, attempts_remaining: 0, can_finalize: false, can_start_next_attempt: false
+}
+
+async function portalPage(browser) {
     const page = await browser.newPage({
         viewport: { width: 320, height: 620 }, hasTouch: true, timezoneId: 'Europe/Moscow'
     })
     page.setDefaultTimeout(6000)
     page.on('pageerror', error => errors.push(error.message))
-    const path = '/api/portal/test-assignments'
-    const done = {
-        status: 'completed', availability: 'completed', can_start: false,
-        attempts_started: 1, attempts_remaining: 0, can_finalize: false, can_start_next_attempt: false
+    return page
+}
+
+async function checkStorage(page) {
+    const storage = await page.evaluate(async () => ({
+        local: localStorage.length, session: sessionStorage.length,
+        databases: await indexedDB.databases(), caches: await caches.keys()
+    }))
+    assert.deepEqual(storage, { local: 0, session: 0, databases: [], caches: [] })
+}
+
+async function checkMessageOnly(page, message) {
+    const content = page.locator('#result-content')
+    await text(content, message).waitFor()
+    assert.equal(await content.textContent(), message)
+    assert.equal(await content.locator('article, nav, button, select, dl').count(), 0)
+    assert.doesNotMatch(await page.locator('body').textContent(),
+        /Баллы|Засчитана попытка|Результаты разделов|История попыток|Разбор вопросов|Ваш ответ|Правильный ответ|7,4999/)
+    await checkStorage(page)
+}
+
+async function checkPortalReview(page, panel) {
+    const cards = panel.getByRole('article')
+    assert.equal(await cards.count(), 50)
+    const facts = index => cards.nth(index).locator('dd').allTextContents()
+    assert.deepEqual(await facts(0), ['А', 'Неверно', markup])
+    assert.deepEqual(await facts(1), ['А\nБ', 'Неверно', 'А\n' + markup])
+    assert.deepEqual(await cards.nth(1).locator('li strong').allTextContents(), [
+        'Лишний выбор', 'Выбрано верно', 'Пропущен правильный вариант'
+    ])
+    assert.deepEqual(await facts(2), [
+        longAnswer, 'Неверно', 'Равно « Условие\n1 »\nСодержит «<текст>»',
+        'Отзыв\n' + markup, 'Разбор\n' + markup
+    ])
+    const numeric = await facts(3)
+    assert.equal(numeric[0], '0')
+    assert.match(numeric[2], /От -10 до -0,000002 включительно\n1 ± 0$/)
+    assert.deepEqual(await facts(4), ['Б → ДА\nА →  Да ', 'Верно', 'Б →  Да \nА → ДА'])
+    assert.deepEqual(await facts(5), [markup + ' → Б → А', 'Неверно', 'А → Б → ' + markup])
+    assert.deepEqual(await facts(6), ['Ответ', 'Неверно', 'один\nдва'])
+    assert.deepEqual(await facts(7), ['-0,000001', 'Неверно', '0\n999999999,999999'])
+    assert.equal(await panel.locator('img, b').count(), 0)
+    await checkStorage(page)
+}
+
+// Читаем ответы назначений, включая ошибки и фоновую загрузку.
+// При получении фокуса Firefox может дополнительно запустить проверку сессии.
+function observePortal(page) {
+    const replies = []
+    page.on('response', response => {
+        const { pathname, search } = new URL(response.url())
+        if (pathname.startsWith(portalPath)) replies.push({ path: pathname + search, response })
+    })
+    return async (...paths) => {
+        assert.deepEqual(replies.map(row => row.path), paths)
+        return Promise.all(replies.splice(0).map(row => row.response.json()))
     }
+}
+
+const solutions = ['answer', 'is_correct', 'correct_answers', 'correct_conditions', 'explanation']
+
+function checkAbsentFields(value, forbidden) {
+    if (!value || typeof value !== 'object') return
+    for (const [key, child] of Object.entries(value)) {
+        assert.ok(!forbidden.includes(key), 'Запрещённое поле в ответе Portal — ' + key)
+        checkAbsentFields(child, forbidden)
+    }
+}
+
+async function checkPendingSession(page) {
+    const checking = Promise.withResolvers()
+    await page.route('**' + mePath, async route => {
+        await checking.promise
+        await route.fulfill({ json: owner })
+    }, { times: 1 })
+    try {
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+        await page.locator('#profile').waitFor({ state: 'hidden' })
+        assert.equal(await page.locator('#result-content').innerHTML(), '')
+        await checkStorage(page)
+    } finally {
+        checking.resolve()
+    }
+}
+
+async function checkPortal(browser) {
+    const page = await portalPage(browser)
+    const path = portalPath
     const row = assignmentRow(11, {
-        ...done, id, test_name: portalSummary.test_name, version: portalSummary.version,
+        ...completed, id, test_name: portalSummary.test_name, version: portalSummary.version,
         attempts_started: 51, attempts_limit: 51
     })
     const waiting = assignmentRow(12, {
@@ -1039,7 +1161,7 @@ async function checkPortal(browser) {
             total: items.length, items: items.slice(offset, offset + Number(query.get('limit')))
         })
         if (request.method() === 'GET') {
-            if (pathname === '/api/portal/auth/me') return send({ id: employee, login: 'anna' })
+            if (pathname === mePath) return send(owner)
             if (pathname === path) {
                 listOffsets.push(offset)
                 return slice(rows)
@@ -1059,7 +1181,7 @@ async function checkPortal(browser) {
             }
         } else if (pathname === path + '/' + waiting.id + '/play') {
             commands.push(request.postDataJSON())
-            Object.assign(waiting, done)
+            Object.assign(waiting, completed)
             return send({
                 assignment_id: waiting.id, revision: 2, status: 'completed', server_time: waiting.server_time,
                 assignment: {
@@ -1108,13 +1230,13 @@ async function checkPortal(browser) {
     await button(panel, 'Разобрать вопросы раздела').first().tap()
     await text(panel, 'Число с условиями').waitFor()
     assert.equal(await panel.getByLabel('Раздел теста').inputValue(), section)
-    assert.equal(await panel.locator('img, b').count(), 0)
+    await checkPortalReview(page, panel)
     await fits()
     await next.press('Enter')
     await text(panel, 'Страница 2 из 2').waitFor()
     const lastRead = url + '/review?limit=50&offset=50&section_id=' + section
     assert.equal(reads.at(-1), lastRead)
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await checkPendingSession(page)
     await text(panel, 'Страница 2 из 2').waitFor()
     assert.deepEqual(reads.slice(-2), [url + '?', lastRead])
     const filter = panel.getByLabel('Раздел теста')
@@ -1132,18 +1254,171 @@ async function checkPortal(browser) {
     assert.deepEqual(commands, [])
 
     // Пока была открыта инструкция, окно повторного запуска закончилось.
+    const received = observePortal(page)
+    const target = path + '/' + waiting.id
     await button(list, 'Открыть инструкцию').tap()
     await button(list, 'Открыть итоги попытки').tap()
     const dialog = page.getByRole('dialog')
     await text(dialog, 'Назначение завершено').waitFor()
+    const [, state] = await received(target, target + '/play')
+    assert.deepEqual(state.result, { completion_message: 'Тест завершён.' })
+    checkAbsentFields(state, [...solutions, 'feedback', 'credited_result', 'score', 'is_passed', 'grade'])
+    assert.equal(await dialog.locator('dl, article').count(), 0)
     await button(dialog, 'Посмотреть результат').press('Enter')
-    await text(panel, 'Тест завершён.').waitFor()
+    await checkMessageOnly(page, 'Тест завершён.')
+    assert.deepEqual(await received(target + '/result'), [state.result])
     assert.equal(await dialog.count(), 0)
-    assert.equal(await panel.getByRole('navigation').count(), 0)
     await back.tap()
     await focused(page.locator('#open-result-' + waiting.id))
     assert.deepEqual(listOffsets, [0, 10, 10, 10])
     assert.deepEqual(commands, [{ action: 'state' }])
+    await page.close()
+}
+
+async function portalAccessFixtures(page) {
+    const list = portalPath + '?limit=10&offset=0'
+    const review = '/review?limit=50&offset=0'
+    const attempts = '/attempts?limit=50&offset=0'
+    const rows = []
+    const api = new Map([[mePath, owner]])
+    function publication(name, summary) {
+        const row = assignmentRow(rows.length + 1, {
+            ...completed, test_name: name, version: summary.version, server_time: now
+        })
+        rows.push(row)
+        const url = portalPath + '/' + row.id + '/result'
+        api.set(url, { ...portalResult, summary: { ...summary, test_name: name } })
+        return { url, open: page.locator('#open-result-' + row.id) }
+    }
+    const feedback = publication('Только отзыв', {
+        ...portalSummary, score: undefined, max_score: undefined, score_percent: undefined,
+        sections: [{ section_id: section, is_passed: false }]
+    })
+    const summary = publication('Без разбора', { ...portalSummary, can_review: false })
+    const partial = publication('Старый тест', { ...portalSummary, legacy: true, sections: [] })
+    const { item_id, section_id, type, content, options } = reviewItems[0]
+    api.set(list, results(...rows))
+    api.set(feedback.url + review, results({
+        item_id, section_id, type, content, options, feedback: 'Повторите материал'
+    }))
+    api.set(summary.url + attempts, results(portalAttempt))
+    api.set(partial.url + review, results(reviewQuestion(imported)))
+    await page.route('**/api/**', route => {
+        const request = route.request()
+        const { pathname, search } = new URL(request.url())
+        const path = pathname + search
+        if (request.method() !== 'GET' || !api.has(path)) {
+            errors.push(request.method() + ' ' + path)
+            return route.abort()
+        }
+        const reply = api.get(path)
+        if (reply === 404) {
+            return route.fulfill({ status: 404, json: {
+                error: 'test_result_not_found', field: 'id', message: 'Результат не найден или недоступен'
+            } })
+        }
+        return route.fulfill({ json: reply })
+    })
+    return { api, list, attempts, review, feedback, summary, partial }
+}
+
+async function checkExpiredPortal(page, received, path, list) {
+    const unauthorized = route => route.fulfill({ status: 401, json: { error: 'Unauthorized' } })
+    const login = '/api/portal/auth/login'
+    await page.route('**' + path, unauthorized, { times: 1 })
+    await page.route('**' + mePath, unauthorized, { times: 1 })
+    await page.route('**' + login, route => route.fulfill({ json: owner }), { times: 1 })
+    await button(page.locator('#test-result'), 'Обновить').click()
+    await button(page, 'Войти').waitFor()
+    assert.equal(await page.locator('#result-content').innerHTML(), '')
+    assert.doesNotMatch(await page.locator('body').textContent(), /7,4999|Засчитана|Без разбора/)
+    assert.deepEqual(await received(path), [{ error: 'Unauthorized' }])
+    await checkStorage(page)
+    await signIn(page, owner.login)
+    await text(page, 'Всего тестов — 3').waitFor()
+    assert.ok(await page.locator('#test-result').isHidden())
+    await received(list)
+}
+
+async function checkPortalAccess(browser) {
+    const page = await portalPage(browser)
+    const received = observePortal(page)
+    const { api, list, attempts, review, feedback, summary, partial } = await portalAccessFixtures(page)
+    const panel = page.locator('#test-result')
+    const history = button(panel, 'История попыток')
+    const questions = button(panel, 'Разбор вопросов')
+    const back = button(panel, 'Вернуться к списку')
+    await page.goto('http://127.0.0.1:' + server.address().port + '/portal/')
+    await feedback.open.click()
+    await text(panel, 'Раздел 1').waitFor()
+    assert.doesNotMatch(await panel.textContent(), /Баллы|Выполнение|Оценка/)
+    await questions.click()
+    await text(panel, 'Повторите материал').waitFor()
+    const card = panel.getByRole('article')
+    assert.deepEqual(await card.locator('dt').allTextContents(), ['Обратная связь'])
+    assert.deepEqual(await card.locator('li').allTextContents(), ['Б', 'А', markup])
+    assert.doesNotMatch(await page.locator('body').textContent(),
+        /Вопрос 1|Ваш ответ|Правильный|Объяснение|Допустимые условия|Неверно|Выбрано верно/)
+    const replies = await received(list, feedback.url, feedback.url + review)
+    checkAbsentFields(replies, [...solutions, 'score', 'max_score', 'score_percent', 'grade', 'question_number'])
+    await checkStorage(page)
+
+    // Между открытием разбора и переходом к истории Admin аннулировал результат.
+    api.set(feedback.url + attempts, 404)
+    api.set(feedback.url, cancelledResult)
+    await history.click()
+    await checkMessageOnly(page, 'Результат аннулирован')
+    assert.deepEqual(await received(feedback.url + attempts, feedback.url), [
+        { error: 'test_result_not_found', field: 'id', message: 'Результат не найден или недоступен' },
+        { completion_message: 'Результат аннулирован' }
+    ])
+    await back.click()
+    await feedback.open.press('Enter')
+    await checkMessageOnly(page, 'Результат аннулирован')
+    assert.doesNotMatch(await page.locator('body').textContent(), /Повторите материал|Выберите один вариант/)
+    assert.deepEqual((await received(list, feedback.url))[1], cancelledResult)
+
+    await back.click()
+    await summary.open.click()
+    await text(panel, 'Итог тестирования').waitFor()
+    assert.doesNotMatch(await panel.textContent(), /Разбор вопросов|Разобрать вопросы раздела/)
+    await history.click()
+    await text(panel, 'Попытка 1 · Засчитана').waitFor()
+    await text(panel, '7,4999 из 10').waitFor()
+    const totals = await received(list, summary.url, summary.url + attempts)
+    checkAbsentFields(totals, [...solutions, 'feedback'])
+    await checkExpiredPortal(page, received, summary.url, list)
+
+    await partial.open.click()
+    await panel.getByText(/Доступны только сохранённые сведения/).waitFor()
+    await questions.click()
+    await text(panel, 'Порядок вариантов не сохранился.').waitFor()
+    assert.deepEqual(await card.locator('dt').allTextContents(), ['Ваш ответ', 'Правильный ответ'])
+    assert.deepEqual(await card.locator('dd').allTextContents(), [imported.answer.option_id, other])
+    assert.equal(await panel.locator('select, ol').count(), 0)
+    const legacy = await received(partial.url, partial.url + review)
+    checkAbsentFields(legacy, ['feedback', 'explanation'])
+    await checkStorage(page)
+
+    // Повторное чтение разбора ещё в пути, а вкладку уже открыл другой сотрудник.
+    await checkCancelledRead(page, partial.url + '/review', api.get(partial.url + review), async () => {
+        await questions.click()
+        await text(panel, 'Загружаем результат…').waitFor()
+    }, async () => {
+        api.set(mePath, { id: crypto.randomUUID(), login: 'petr', fullname: 'Пётр Сидоров' })
+        api.set(list, results())
+        await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+        await text(page, 'Пётр Сидоров').waitFor()
+        await text(page, 'У вас пока нет назначенных тестов.').waitFor()
+    })
+    await received(list)
+    assert.ok(await panel.isHidden())
+    assert.equal(await page.locator('#result-content').innerHTML(), '')
+    const body = await page.locator('body').innerHTML()
+    for (const value of ['Старый тест', imported.content, imported.answer.option_id, other, '7,4999']) {
+        assert.ok(!body.includes(value), 'В DOM остались сведения прежнего сотрудника')
+    }
+    await checkStorage(page)
     await page.close()
 }
 
@@ -1153,6 +1428,8 @@ try {
     browser = await firefox.launch()
     await checkPortal(browser)
     console.log('PASS Firefox Portal — итог, попытки, разбор, возврат к списку, фокус и касания')
+    await checkPortalAccess(browser)
+    console.log('PASS Firefox Portal — ограничения выдачи, аннулирование, смена сотрудника и очистка данных')
     const page = await browser.newPage({ timezoneId: 'Europe/Moscow' })
     page.setDefaultTimeout(6000)
     page.on('pageerror', error => errors.push(error.message))
