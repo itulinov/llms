@@ -99,3 +99,40 @@ BEGIN
     END LOOP;
 END;
 $$;
+
+-- Вызываем и в пробном переходе psql, и после COMMIT в Go.
+CREATE FUNCTION pg_temp.check_migrated_015() RETURNS void LANGUAGE plpgsql SET plpgsql.check_asserts = on AS $$
+BEGIN
+    PERFORM pg_temp.check_upgrade_015();
+    ASSERT EXISTS (SELECT FROM test_assignments WHERE assignment_key = 'invalidated' AND invalidated_at IS NOT NULL)
+        AND NOT EXISTS (SELECT FROM test_assignment_operations WHERE action = 'invalidate'),
+        'У исторического аннулирования не должно появиться подтверждение';
+END;
+$$;
+
+-- Проверяем новую операцию на перенесённом результате с истёкшим сроком.
+-- Тот же сценарий перед искусственной ошибкой должен откатиться целиком.
+CREATE FUNCTION pg_temp.invalidate_015() RETURNS void LANGUAGE plpgsql SET plpgsql.check_asserts = on AS $$
+DECLARE
+    original before_015_test_assignments;
+BEGIN
+    SELECT * INTO STRICT original FROM before_015_test_assignments WHERE assignment_key = 'outdated';
+    UPDATE test_assignments SET invalidated_at = clock_timestamp(), invalidated_by = original.assigned_by,
+        invalidation_reason = 'Ошибочная выдача' WHERE id = original.id;
+    INSERT INTO test_assignment_operations(action, actor_account_id, actor_login, idempotency_key,
+        request_hash, assignment_id, accepted_revision, created_count, data)
+    SELECT 'invalidate', u.id, u.login, gen_random_uuid(), sha256('invalidate outdated'), a.id, a.revision, 0,
+        jsonb_build_object('schema_version', 1, 'reason', a.invalidation_reason)
+    FROM test_assignments a JOIN accounts u ON u.id = a.invalidated_by WHERE a.id = original.id;
+    ASSERT (SELECT a.revision = original.revision + 1 AND a.revision = o.accepted_revision
+        AND a.invalidated_at = o.created_at AND a.invalidated_by = o.actor_account_id
+        AND a.invalidation_reason = o.data->>'reason' AND o.actor_login = 'examiner'
+        AND a.credited_attempt_id = original.credited_attempt_id AND a.valid_until = original.valid_until
+        AND a.score = original.score AND a.grade = original.grade AND a.is_passed = original.is_passed
+        FROM test_assignments a JOIN test_assignment_operations o ON o.assignment_id = a.id
+        WHERE a.id = original.id AND o.action = 'invalidate'), 'Не сохранилось аннулирование или изменился итог';
+    ASSERT NOT EXISTS (SELECT FROM v_test_results WHERE id = original.id)
+        AND EXISTS (SELECT FROM v_test_results WHERE assignment_key = 'current'),
+        'Неверная видимость результатов после аннулирования';
+END;
+$$;

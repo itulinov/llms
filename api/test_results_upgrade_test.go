@@ -88,8 +88,42 @@ func testResultsUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 
-	// До появления SQL миграции проверяем откат DDL на пробном индексе.
-	checkResultsRollback(t, ctx, conn, "CREATE INDEX rollback_015 ON test_assignment_operations(action)")
+	migration, err := os.ReadFile("../postgres/migrations/015_test_result_invalidation.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "INSERT INTO schema_migrations(version) VALUES ('015_test_result_invalidation');\n"+string(migration))
+		return err
+	}
+	checkResultsRollback(t, ctx, conn, apply)
+	if err := pgx.BeginFunc(ctx, conn, apply); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "SELECT pg_temp.check_migrated_015()"); err != nil {
+		t.Fatal(err)
+	}
+
+	// На новой схеме незаписанное подтверждение должно прервать сам COMMIT.
+	_, err = conn.Exec(ctx, `UPDATE test_assignments SET invalidated_at=clock_timestamp(),
+		invalidated_by=assigned_by, invalidation_reason='Ошибка' WHERE assignment_key='outdated'`)
+	var cause *pgconn.PgError
+	if !errors.As(err, &cause) || cause.Code != "23514" || cause.ConstraintName != "check_invalidation" {
+		t.Fatalf("ожидался отказ в аннулировании без подтверждения: %v", err)
+	}
+	if _, err := conn.Exec(ctx, "SELECT pg_temp.check_migrated_015()"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "SELECT pg_temp.invalidate_015()"); err != nil {
+		t.Fatal(err)
+	}
+	var committed bool
+	err = conn.QueryRow(ctx, `SELECT EXISTS (SELECT FROM schema_migrations WHERE version='015_test_result_invalidation')
+		AND (SELECT count(*)=1 FROM test_assignment_operations WHERE action='invalidate')
+		AND EXISTS (SELECT FROM v_test_assignments WHERE assignment_key='outdated' AND is_invalidated)`).Scan(&committed)
+	if err != nil || !committed {
+		t.Fatalf("не зафиксированы миграция 015 и операция аннулирования: %v", err)
+	}
 }
 
 // Сверяем определения объектов независимо от снимка строк. В том числе
@@ -116,28 +150,20 @@ func resultsUpgradeSchema(t *testing.T, ctx context.Context, conn *pgxpool.Conn)
 	return schema
 }
 
-func checkResultsRollback(t *testing.T, ctx context.Context, conn *pgxpool.Conn, migration string) {
+func checkResultsRollback(t *testing.T, ctx context.Context, conn *pgxpool.Conn, apply func(pgx.Tx) error) {
 	t.Helper()
 	before := resultsUpgradeSchema(t, ctx, conn)
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations(version) VALUES ('015_test_result_invalidation');\n"+migration); err != nil {
+		if err := apply(tx); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "SELECT pg_temp.check_upgrade_015()"); err != nil {
+		if _, err := tx.Exec(ctx, "SELECT pg_temp.check_migrated_015()"); err != nil {
 			t.Fatalf("данные изменились до искусственной ошибки: %v", err)
 		}
 		// Изменяем назначение и записываем подтверждение в конце транзакции.
 		// Сверка обязана обнаружить лишнюю операцию, даже если DDL прошёл.
-		_, err := tx.Exec(ctx, `
-			WITH changed AS (
-				UPDATE test_assignments SET time_limit_seconds=90 WHERE assignment_key='manual_unknown'
-				RETURNING id, revision
-			)
-			INSERT INTO test_assignment_operations(action, actor_account_id, actor_login, idempotency_key,
-				request_hash, assignment_id, accepted_revision, created_count, data)
-			SELECT 'update', u.id, u.login, gen_random_uuid(), sha256('rollback_015'), a.id, a.revision, 0,
-				'{"schema_version":1,"before":{},"after":{"time_limit_seconds":90}}'
-			FROM changed a CROSS JOIN accounts u WHERE u.login='examiner';
+		_, err := tx.Exec(ctx, `SELECT pg_temp.invalidate_015();
+			SET CONSTRAINTS check_invalidation IMMEDIATE;
 			SELECT pg_temp.check_upgrade_015()`)
 		return err
 	})

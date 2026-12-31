@@ -13,6 +13,7 @@ trap cleanup EXIT
 migration_012=postgres/migrations/012_extend_test_builder.sql
 migration_013=postgres/migrations/013_create_test_attempts.sql
 migration_014=postgres/migrations/014_manage_test_assignments.sql
+migration_015=postgres/migrations/015_test_result_invalidation.sql
 
 dump_upgrade() {
     # Новые версии pg_dump добавляют случайный ключ для psql.
@@ -78,10 +79,10 @@ SQL
     echo 'Сохранность данных, диагностика и полный откат миграции 013 проверены'
 }
 
-check_upgrade_014() {
+check_upgrade_014_015() {
     # На копии 012 получаем реальные строки legacy. Без подтверждения
     # движком активную попытку не фиксируем. Отдельно проверяем COMMIT
-    # и откат на заполненной БД в TestPostgresSessions/TestAssignments/Upgrade014.
+    # и откат в TestPostgresSessions/TestAssignments/Upgrade014 и TestResults/Upgrade015.
     # Перед ALTER TABLE выполняем отложенные проверки добавленных назначений,
     # не затрагивая отложенный FK active_013, который проверяет команда Go.
     {
@@ -90,9 +91,13 @@ check_upgrade_014() {
         cat "$migration_014"
         echo 'SELECT pg_temp.check_migrated_014();'
         cat postgres/tests/testing_upgrade_015.sql
-    } | psql_db -d "$check_db" -c BEGIN -f - -c 'SELECT pg_temp.check_upgrade_015()' -c ROLLBACK
+        cat "$migration_015"
+        echo 'SELECT pg_temp.check_migrated_015();'
+        echo 'SELECT pg_temp.invalidate_015();'
+        echo 'SET CONSTRAINTS check_invalidation IMMEDIATE;'
+    } | psql_db -d "$check_db" -c BEGIN -f - -c ROLLBACK
     echo 'Перенос сроков и сохранность данных при миграции 014 проверены'
-    echo 'Исходные данные схемы 014 для перехода на 015 проверены'
+    echo 'Сохранность данных и аннулирование результата после миграции 015 проверены'
 }
 
 for file in postgres/migrations/*.sql; do
@@ -103,7 +108,7 @@ for file in postgres/migrations/*.sql; do
         echo 'Сохранность данных при миграции 012 проверена'
     elif [[ $file == "$migration_013" ]]; then
         check_upgrade_013
-        check_upgrade_014
+        check_upgrade_014_015
     fi
     psql_db -d "$check_db" --single-transaction -f - < "$file"
 done
