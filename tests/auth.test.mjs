@@ -35,3 +35,43 @@ test('фокус не стирает ошибку входа и не скрыв�
  assert.equal(states.length,before);assert.equal(states.at(-1).error,'Неверный логин или пароль.');
  globalThis.fetch=async()=>response(200,{login:'ivanov'});window.dispatchEvent(new Event('focus'));await new Promise(r=>setTimeout(r,0));assert.equal(states.at(-1).user.login,'ivanov');a.dispose();
 });
+
+test('повторный возврат игнорирует запоздалый me даже после новой проверки', async t => {
+ const states = []
+ const auth = createAuth(state => states.push(state))
+ t.after(() => auth.dispose())
+ const first = Promise.withResolvers()
+ const current = Promise.withResolvers()
+ const requests = [first, current]
+ t.mock.method(globalThis, 'fetch', () => requests.shift().promise)
+
+ const initial = auth.check()
+ window.dispatchEvent(new Event('focus'))
+ assert.equal(requests.length, 0)
+ current.resolve(response(401, {}))
+ await new Promise(setImmediate)
+ assert.equal(states.at(-1).busy, false, 'Первичная проверка должна открыть форму входа')
+ assert.equal(states.at(-1).user, null)
+
+ first.resolve(response(200, { login: 'anna' }))
+ await initial
+ assert.ok(states.every(state => !state.user))
+})
+
+test('возврат на вкладку не прерывает вход и выход', async t => {
+ const auth = createAuth(() => {})
+ t.after(() => auth.dispose())
+ const paths = []
+ const changes = [response(200, { login: 'anna' }), response(204)]
+ t.mock.method(globalThis, 'fetch', async path => {
+  paths.push(path)
+  return changes.shift()
+ })
+ for (const start of [() => auth.login('anna', 'password'), auth.logout]) {
+  const pending = start()
+  document.dispatchEvent(new Event('visibilitychange'))
+  window.dispatchEvent(new Event('focus'))
+  await pending
+ }
+ assert.deepEqual(paths, ['/api/auth/login', '/api/auth/logout'])
+})

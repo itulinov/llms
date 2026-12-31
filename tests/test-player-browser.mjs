@@ -720,6 +720,35 @@ async function changeEmployee(ctx) {
     assert.equal(api.bodies.length, 2)
 }
 
+async function repeatedReturn(ctx) {
+    const { api, view, page } = ctx
+    await begin(ctx)
+    await editor(view).fill(text.text)
+    api.expect(write('move', 2, 1, text, { position: 2 }), 'lost')
+    await button(view, 'Далее').click()
+    await focused(button(view, 'Повторить запрос'))
+
+    // Первый ответ уже подготовлен для прежнего сотрудника, но ещё не доставлен.
+    const delayed = Promise.withResolvers()
+    await page.route('**/api/portal/auth/me', async route => {
+        await delayed.promise
+        await route.fulfill({ json: employee })
+    }, { times: 1 })
+    const first = page.waitForRequest('**/api/portal/auth/me')
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await first
+    assert.ok(await view.isHidden())
+    api.user = { id: crypto.randomUUID(), login: 'petr', fullname: 'Пётр Сидоров' }
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    delayed.resolve()
+
+    await page.locator('#profile').waitFor()
+    assert.equal(await page.locator('#fullname').textContent(), api.user.fullname)
+    await page.getByText('У вас пока нет назначенных тестов.').waitFor()
+    await cleared(page)
+    assert.equal(api.bodies.length, 2)
+}
+
 async function checkSession(ctx) {
     const { api, view, page, confirm } = ctx
     await page.setViewportSize({ width: 420, height: 380 })
@@ -789,5 +818,6 @@ await runPortalBrowser(async (browser, base) => {
         await run(browser, base, 'очистка проигрывателя после HTTP ' + status, ctx => access(ctx, status), { clock: true })
     }
     await run(browser, base, 'смена сотрудника во время записи', changeEmployee, { clock: true })
+    await run(browser, base, 'повторный возврат на вкладку при смене сотрудника', repeatedReturn)
     await run(browser, base, 'проверка сессии, HTTP 503, восстановление ввода и смена сотрудника', checkSession)
 })

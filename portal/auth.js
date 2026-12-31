@@ -17,10 +17,12 @@ export function createAuth(onChange, prefix = 'auth/') {
   if (error.status === 429) return `Слишком много попыток. Повторите через ${error.retry} сек.`;
   return 'Сервис временно недоступен. Повторите запрос.';
  }
- let busy = false;
+ let pending
  async function run(action, body, background = false) {
   const anonymousBackground = background && !user;
-  const mine = ++generation; controller?.abort(); busy = true;
+  const mine = ++generation
+  controller?.abort()
+  pending = { action, background }
   if (action === 'logout') user = null;
   if (!anonymousBackground) onChange({user, busy:true, error:'', action});
   try {
@@ -35,9 +37,21 @@ export function createAuth(onChange, prefix = 'auth/') {
    const retry = error.status === 429 ? error.retry : 0;
    onChange({user, busy:false, error:message(error,action), action, retry,
     unavailable: error.status !== 401, logoutPending: action === 'logout'});
-  } finally { if (mine === generation) busy = false; }
+  } finally {
+    if (mine === generation) {
+      pending = null
+    }
+  }
  }
- function refresh() { if (!busy && document.visibilityState === 'visible') run('check', undefined, true); }
+ function refresh() {
+    const changingSession = pending && pending.action !== 'check'
+    if (document.visibilityState !== 'visible' || changingSession) {
+        return
+    }
+    // При новом возврате владелец сессии мог смениться. Сохраняем режим
+    // исходной проверки, чтобы при первом 401 показать форму входа.
+    run('check', undefined, pending?.background ?? true)
+ }
  window.addEventListener('focus',refresh); document.addEventListener('visibilitychange',refresh);
  return {check:()=>run('check'), login:(login,password)=>run('login',{login,password}), logout:()=>run('logout'),
  dispose(){++generation;controller?.abort();window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh);}};
