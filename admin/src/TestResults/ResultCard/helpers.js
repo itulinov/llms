@@ -14,7 +14,7 @@ export function getCardSections() {
 export function getRequestByPage(model) {
     const { page, attempts, selected, questions } = model
     const pages = getResultPages()
-    if (!model.saved || model.busy || model.error) {
+    if (!model.saved || !model.confirming && (model.busy || model.error)) {
         return {
             error: model.error, retry: model.reload,
             status: 'Загрузка результата…'

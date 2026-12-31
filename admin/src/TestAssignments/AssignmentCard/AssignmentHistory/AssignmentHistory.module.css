@@ -6,3 +6,19 @@
     color: #354661;
     font-size: 13px;
 }
+
+.history dd {
+    white-space: pre-wrap;
+}
+
+.legacy {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+    border: 1px solid #d5deef;
+}
+
+.legacy h3 {
+    margin: 0;
+    font-size: 13px;
+}

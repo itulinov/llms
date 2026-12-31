@@ -52,6 +52,11 @@ import {
 import { useTestResult } from '../admin/src/TestResults/useTestResult.js'
 
 import {
+    getClosePrompt,
+    getInvalidationPrompt,
+    getRecoveryByState
+} from '../admin/src/TestResults/ResultCard/Invalidation/helpers.js'
+import {
     getAttemptFields
 } from '../admin/src/TestResults/ResultCard/Attempts/helpers.js'
 import {
@@ -700,6 +705,47 @@ test('Причина обязательна, учитываются байты J
     }
 })
 
+test('Пустая причина и отмена подтверждения не приводят к POST', async t => {
+    const { card, call, calls, log } = await openResult(t)
+    const origin = {}
+    const prompt = () => getInvalidationPrompt(card(), origin)
+    assert.equal(prompt(), null)
+    await call('setReason', '  ')
+    assert.equal(prompt().origin, origin)
+    assert.match(prompt().message, /Петров.*\n.*Проверка.*версия 3/)
+    assert.match(prompt().message, /необратимо/)
+    await act(async () => {
+        assert.equal(await prompt().answer(true), false)
+    })
+    assert.match(card().error, /причину/)
+    assert.equal(card().interrupted, false)
+    assert.equal(getRequestByPage(card()).data.id, id)
+    await call('setReason', reason)
+    assert.equal(card().error, undefined)
+    await act(() => prompt().answer(false))
+    assert.equal(prompt(), null)
+    assert.equal(card().dirty, false)
+    assert.equal(card().command, null)
+    assert.equal(log.saved, 0)
+    assert.equal(calls.length, 1)
+})
+
+test('После нового входа черновик не отправляется без подтверждения', async t => {
+    const view = await openResult(t)
+    const { card, call, calls } = view
+    await call('setReason', reason)
+    await view.expire()
+    await view.show(null)
+    await view.login(admin)
+    assert.equal(card().command.reason, reason)
+    assert.ok(card().confirming)
+    assert.equal(calls.length, 1)
+    await view.logout()
+    await view.login(admin)
+    assert.equal(card().command, undefined)
+    assert.equal(card().dirty, false)
+})
+
 test('Обрыв POST, двойное нажатие, повторный вход и точный повтор', async t => {
     const revision = parseTestJSON('9007199254740993')
     const next = parseTestJSON('9007199254740994')
@@ -731,6 +777,21 @@ test('Обрыв POST, двойное нажатие, повторный вхо�
     assert.equal(sent.body, body)
     assert.match(card().error, /связаться/)
     assert.ok(card().dirty)
+    assert.ok(card().interrupted)
+    assert.equal(getInvalidationPrompt(card()), null)
+    const recovery = getRecoveryByState(card())
+    assert.equal(recovery.resume, card().retry)
+    assert.match(recovery.warning, /Сервер мог аннулировать/)
+    const decisions = []
+    const close = {
+        confirming: true, finish: () => decisions.push('finish'),
+        cancel: () => decisions.push('cancel')
+    }
+    assert.equal(getClosePrompt(null), null)
+    const closePrompt = getClosePrompt(close, recovery.warning)
+    closePrompt.answer(false)
+    closePrompt.answer(true)
+    assert.deepEqual(decisions, ['cancel', 'finish'])
     assert.equal(card().pending.key, sent.headers['Idempotency-Key'])
     assert.equal(await call('reload'), false)
     await call('setReason', 'изменить')
@@ -769,6 +830,10 @@ test('Ошибочное подтверждение требует POST, пос�
         assert.equal(card().pending.confirmation, undefined)
         replies.push(Response.json(confirmation), new Error('GET оборван'))
         assert.equal(await call('retry'), false)
+        assert.equal(log.saved, 1)
+        const recovery = getRecoveryByState(card())
+        assert.equal(recovery.title, 'Результат аннулирован')
+        assert.equal(recovery.resume, card().retry)
         assert.deepEqual(card().pending.confirmation, confirmation)
         assert.equal(card().error, 'GET оборван')
         assert.deepEqual(calls[1].headers, calls[2].headers)
@@ -803,6 +868,8 @@ test('Конфликт редакции сохраняет причину до �
     assert.equal(await call('invalidate'), false)
     assert.equal(card().pending, null)
     assert.equal(card().conflict, 'test_assignment_revision_conflict')
+    assert.ok(card().interrupted)
+    assert.equal(getRecoveryByState(card()).resume, card().reload)
     assert.equal(card().error, 'Редакция изменилась')
     await call('setReason', 'другая')
     assert.equal(card().command.reason, reason)

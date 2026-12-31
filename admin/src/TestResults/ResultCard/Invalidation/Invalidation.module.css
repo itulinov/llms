@@ -1,0 +1,14 @@
+.fields {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0 16px 16px;
+}
+
+.fields label {
+    width: 100%;
+}
+
+.fields [role='alert'] {
+    overflow-wrap: anywhere;
+}

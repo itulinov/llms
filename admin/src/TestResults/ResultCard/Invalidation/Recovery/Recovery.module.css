@@ -1,0 +1,21 @@
+.root {
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+.content {
+    padding: 16px;
+}
+
+.content h2 {
+    margin: 0 0 16px;
+    font-size: 15px;
+}
+
+.content dd {
+    white-space: pre-wrap;
+}
+
+.content button {
+    margin: 0;
+}

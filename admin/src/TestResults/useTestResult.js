@@ -16,7 +16,7 @@ import { readResult, writeInvalidation } from './resultApi.js'
 import { useResultDetails } from './useResultDetails.js'
 
 function findReason(form, field) {
-    return field === 'reason' ? form.querySelector('[name="reason"]') : null
+    return field === 'reason' ? form.querySelector('[data-field="reason"]') : null
 }
 
 function initialState(initialId, restored) {
@@ -34,12 +34,18 @@ export function useTestResult(props) {
     const pages = getResultPages()
     const [state, setView] = useState(() => initialState(initialId, restored))
     const [page, setPage] = useState(restored?.page ?? pages.general)
-    const [busy, setBusy] = useState(false)
+    const [running, setRunning] = useState(null)
+    const busy = Boolean(running)
     const latest = useRef(state)
     const lifetime = useRef(null)
     const { saved, command, conflict, pending } = state
     const dirty = Boolean(command || pending)
-    const details = useResultDetails(saved, page, onUnauthorized)
+    // Во время первого POST диалог остаётся открытым до ответа сервера.
+    const editing = Boolean(command && !pending && !conflict)
+    const confirming = running?.confirming ?? editing
+    const interrupted = dirty && !confirming
+    const activePage = interrupted ? null : page
+    const details = useResultDetails(saved, activePage, onUnauthorized)
     const validation = useCardError(setPage, onUnauthorized, findReason)
     const { form, error, errorId, clearError, reportError } = validation
     useCardSnapshot({ entity, saved, page, command, conflict, pending })
@@ -47,6 +53,20 @@ export function useTestResult(props) {
     useEffect(() => {
         onDirty?.(dirty)
     }, [dirty, onDirty])
+
+    const trigger = useRef(null)
+    const previousDirty = useRef(dirty)
+    useLayoutEffect(() => {
+        const finished = previousDirty.current && !dirty
+        previousDirty.current = dirty
+        if (finished && form.current) {
+            // После аннулирования исходной кнопки больше нет.
+            const dialog = form.current.closest('dialog')
+            const tab = dialog?.querySelector('nav [aria-current="page"]')
+            const target = trigger.current ?? tab
+            target?.focus({ preventScroll: true })
+        }
+    }, [dirty, form])
 
     // Между нажатием и следующим рендером уже нельзя выдать второй ключ.
     function update(next) {
@@ -66,7 +86,7 @@ export function useTestResult(props) {
         }
         current.running = true
         current.notify = notify
-        setBusy(true)
+        setRunning({ confirming })
         if (notify) {
             onBusy?.(true)
         }
@@ -77,13 +97,10 @@ export function useTestResult(props) {
                 return false
             }
             update({ saved: record })
-            if (notify) {
-                onSaved?.()
-            }
             return true
         } catch (problem) {
             if (!signal.aborted) {
-                if (problem.status === 409) {
+                if (problem.status === 409 && !latest.current.pending) {
                     update({ ...latest.current, conflict: problem.code ?? true })
                 }
                 reportError(problem)
@@ -92,9 +109,17 @@ export function useTestResult(props) {
         } finally {
             current.running = false
             if (!signal.aborted) {
-                setBusy(false)
+                setRunning(null)
                 if (notify) {
                     onBusy?.(false)
+                    // Подтверждённая запись уже меняет оба справочника,
+                    // даже если чтение обновлённой карточки оборвалось.
+                    const next = latest.current
+                    const accepted = next.pending?.confirmation
+                    const changed = accepted || next.saved !== saved
+                    if (!pending?.confirmation && changed) {
+                        onSaved?.()
+                    }
                 }
             }
         }
@@ -111,7 +136,7 @@ export function useTestResult(props) {
             update({})
             setPage(pages.general)
             clearError()
-            setBusy(false)
+            setRunning(null)
         }
         if (initialId && (changed || !saved)) {
             const load = signal => readResult(initialId, signal)
@@ -149,7 +174,7 @@ export function useTestResult(props) {
     }
 
     function invalidate() {
-        if (!saved || pending || conflict) {
+        if (!saved || saved.invalidated_at || pending || conflict) {
             return false
         }
         return run(signal => {
@@ -168,6 +193,7 @@ export function useTestResult(props) {
 
     return {
         saved, page, setPage, busy, dirty, form, error, errorId, reload,
-        command, setReason, conflict, pending, invalidate, retry, ...details
+        command, setReason, conflict, pending, invalidate, retry,
+        confirming, interrupted, trigger, ...details
     }
 }

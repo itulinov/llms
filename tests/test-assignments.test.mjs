@@ -71,7 +71,7 @@ import {
 } from '../admin/src/AdminWorkspace/RecordTable/RecordRow/helpers.js'
 import {
     getCommandByAction, getGeneralFields, getHistoryFields, getProgressFields,
-    getScheduleFields, parseHistory
+    getHistoryInfo, getScheduleFields, parseHistory
 } from '../admin/src/TestAssignments/AssignmentCard/helpers.js'
 import {
     getPublicationColumns, getTestColumns, parseTestOptions, publicationText
@@ -958,6 +958,60 @@ test('У каждой строки истории собственный клю�
     assert.equal(getHistoryFields(bulk).at(-2)[1], other)
     assert.equal(getHistoryFields(bulk).at(-1)[3], id)
     assert.throws(() => parseHistory('{"items":[{}]}'), /операцию/)
+})
+
+test('В истории видны причина аннулирования и точная редакция', () => {
+    const revision = '9007199254740993'
+    const entry = {
+        operation_id: operation, action: 'invalidate', actor_login: 'old.admin',
+        created_at: now, reason: 'Ошибка\nв составе',
+        accepted_revision: JSON.rawJSON(revision)
+    }
+    const parse = row => parseHistory(JSON.stringify({ items: [row], total: 1 }))
+    const page = parse(entry)
+    assert.equal(getHistoryInfo(page), null)
+    const fields = Object.fromEntries(getHistoryFields(page.items[0]))
+    assert.equal(fields['Действие'], 'Аннулирование результата')
+    assert.equal(fields['Принятая редакция'], revision)
+    assert.equal(fields['Автор'], 'old.admin')
+    assert.equal(fields['Причина аннулирования'], entry.reason)
+    assert.ok(!('Причина отмены' in fields))
+    for (const change of [
+        { reason: ' \u0085' }, { created_at: null }, { actor_login: 42 },
+        { accepted_revision: 0 }, { accepted_revision: revision },
+        { accepted_revision: JSON.rawJSON('9223372036854775808') }
+    ]) {
+        assert.throws(() => parse({ ...entry, ...change }), /аннулирован/)
+    }
+})
+
+test('Аннулирование до 015 не добавляет строку и не сдвигает страницы', () => {
+    const legacy = {
+        invalidated_at: now, invalidated_by: admin, invalidated_by_login: 'admin',
+        revision: JSON.rawJSON('9223372036854775807'),
+        invalidation_reason: 'Дублирующее назначение'
+    }
+    const parse = (legacy_invalidation, items = []) => {
+        const page = { items, total: items.length, legacy_invalidation }
+        return parseHistory(JSON.stringify(page))
+    }
+    const page = parse(legacy)
+    assert.deepEqual(page.items, [])
+    assert.equal(page.total, 0)
+    const fields = Object.fromEntries(getHistoryInfo(page))
+    assert.equal(fields['Причина аннулирования'], legacy.invalidation_reason)
+    assert.equal(fields['Редакция назначения'], '9223372036854775807')
+    assert.equal(fields['Автор аннулирования'], 'admin')
+    assert.ok(!('Принятая редакция' in fields))
+    const create = { operation_id: operation, action: 'create' }
+    const data = parse(legacy, [create])
+    assert.equal(data.total, 1)
+    assert.deepEqual(data.items, [{ ...create, id: operation }])
+    assert.throws(() => parse({ ...legacy, invalidated_by: null }), /автора/)
+    assert.throws(() => parse(legacy, [{
+        ...create, action: 'invalidate', actor_login: 'admin',
+        reason: 'Причина', accepted_revision: 3, created_at: now
+    }]), /история/)
 })
 
 test('Варианты тестов используют UUID теста и название из публикации', () => {

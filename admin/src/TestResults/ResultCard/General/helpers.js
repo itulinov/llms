@@ -1,5 +1,6 @@
 import {
     displayTime,
+    getInvalidationFields,
     getSourceLabels
 } from '../../../TestAssignments/AssignmentCard/helpers.js'
 import { getResultPolicies } from '../../../Tests/helpers.js'
@@ -44,13 +45,8 @@ export function getOutcomeFields(saved) {
         ['Состояние результата', validity]
     ]
     if (saved.invalidated_at) {
-        const date = displayTime(saved.invalidated_at)
-        const actor = saved.invalidated_by_login || saved.invalidated_by
-        fields.push(
-            ['Дата аннулирования', date],
-            ['Автор аннулирования', actor],
-            ['Причина аннулирования', saved.invalidation_reason]
-        )
+        const invalidation = getInvalidationFields(saved)
+        fields.push(...invalidation)
     }
     return fields
 }

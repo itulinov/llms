@@ -7,6 +7,7 @@ import {
     attempt,
     attemptsPath,
     base,
+    confirmation,
     employee,
     end,
     first,
@@ -203,6 +204,7 @@ async function checkGeneral(page, card) {
         'Протокол ответов', 'История изменений'
     ])
     assert.equal(await card.getByRole('button', { name: /Сохранить/ }).count(), 0)
+    assert.equal(await button(card, 'Аннулировать результат').count(), 0)
     for (const value of [
         'Диспетчер', 'Отдел перевозок', 'Филиал №1', 'АТ-3', 'Петров',
         'Лучшая попытка', '7,4999 из 10', '75,00 %', 'Не пройден',
@@ -227,6 +229,17 @@ async function checkGeneral(page, card) {
     await button(card, 'История изменений').click()
     await text(card, 'Аннулирование результата').waitFor()
     await text(card, 'Причина аннулирования').waitFor()
+    await text(card, 'Принятая редакция').waitFor()
+    await text(card, '8').waitFor()
+    await button(card, 'Открыть назначение').click()
+    const name = 'Проверка — Назначение теста'
+    const related = page.getByRole('dialog', { name })
+    await button(related, 'История изменений').click()
+    await text(related, 'Причина аннулирования').waitFor()
+    await text(related, reason).waitFor()
+    await text(related, 'Принятая редакция').waitFor()
+    await page.keyboard.press('Escape')
+    await related.waitFor({ state: 'detached' })
 }
 
 function questionRow(card, number) {
@@ -455,6 +468,316 @@ async function checkDiagnostic(page) {
     await card.waitFor({ state: 'detached' })
 }
 
+const invalidate = 'Аннулировать результат'
+const assignments = '/api/admin/test-assignments'
+
+async function serveInvalidation(route, state) {
+    const request = route.request()
+    const { pathname, searchParams } = new URL(request.url())
+    const json = data => route.fulfill({ json: data })
+    if (pathname === '/api/auth/me' && state.expired) {
+        return route.fulfill({ status: 401 })
+    }
+    if (pathname === '/api/auth/login') {
+        state.expired = false
+        const { login } = request.postDataJSON()
+        const account = login === 'admin' ? admin : other
+        return json({ id: account, login, role: 'admin' })
+    }
+    if (pathname === base + '/invalidate' && request.method() === 'POST') {
+        state.writes.push({
+            body: request.postData(),
+            key: request.headers()['idempotency-key']
+        })
+        const respond = state.replies.shift()
+        if (respond) {
+            return respond(route)
+        }
+    }
+    if (request.method() !== 'GET') {
+        return route.fallback()
+    }
+    if (pathname === base) {
+        state.reads++
+        if (state.failRead) {
+            state.failRead = false
+            return route.fulfill({ status: 503 })
+        }
+        return json(state.result)
+    }
+    if (pathname === list) {
+        const filter = searchParams.get('validity')
+        state.filters.push(filter)
+        const hidden = filter && filter !== state.result.validity
+        return json(hidden ? results() : results(state.result))
+    }
+    if (pathname === assignments) {
+        state.assignments++
+        return json(results(assignment))
+    }
+    if (pathname === assignmentPath + '/history') {
+        return json(state.history)
+    }
+    return route.fallback()
+}
+
+async function openInvalidation(browser, initial = saved, filtered = false) {
+    const state = {
+        result: initial, reads: 0, writes: [], replies: [], filters: [],
+        assignments: 0, history: results()
+    }
+    const page = await browser.newPage({ timezoneId: 'Europe/Moscow' })
+    page.setDefaultTimeout(6000)
+    page.on('pageerror', error => errors.push(error.message))
+    await page.route('**/api/**', serve)
+    await page.route('**/api/**', route => serveInvalidation(route, state))
+    await page.goto('http://127.0.0.1:' + server.address().port)
+    await button(page, 'Тестирование').click()
+    const row = page.getByRole('row', { name: 'Петров', exact: true })
+    if (filtered) {
+        await button(page, 'Назначения').click()
+        await row.waitFor()
+    }
+    await button(page, 'Результаты').click()
+    await row.waitFor()
+    if (filtered) {
+        await button(page, 'Фильтры').click()
+        await page.getByLabel('Состояние результата').selectOption('current')
+        await button(page, 'Применить').click()
+    }
+    await row.click()
+    await row.press('Enter')
+    const card = page.getByRole('dialog', { name: 'Проверка — Петров' })
+    const dialog = page.getByRole('dialog', { name: 'Аннулирование результата' })
+    const field = dialog.getByLabel('Причина аннулирования', { exact: true })
+    const confirm = button(dialog, invalidate)
+    const trigger = button(card, invalidate)
+    const retry = button(card, 'Повторить запрос')
+    await card.waitFor()
+    return { state, page, card, dialog, field, confirm, trigger, retry }
+}
+
+function accept(state) {
+    return route => {
+        state.result = invalidated
+        state.history = results(history)
+        return route.fulfill({ json: confirmation })
+    }
+}
+
+async function checkInvalidation(browser) {
+    const view = await openInvalidation(browser, saved, true)
+    const { state, page, card, dialog, field, confirm, trigger, retry } = view
+    await trigger.press('Enter')
+    await dialog.getByText(/Сотрудник — Петров.*Проверка.*версия 3.*необратимо/s)
+        .waitFor()
+    const active = el => el === document.activeElement
+    assert.ok(await field.evaluate(el => el.required))
+    assert.ok(await field.evaluate(active))
+    await field.fill(reason)
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'detached' })
+    assert.ok(await trigger.evaluate(active))
+    await trigger.click()
+    assert.equal(await field.inputValue(), '')
+    await field.fill('   ')
+    await confirm.click()
+    await text(dialog, 'Укажите причину аннулирования.').waitFor()
+    assert.ok(await field.evaluate(active))
+    assert.equal(await field.getAttribute('aria-invalid'), 'true')
+    await button(dialog, 'Отмена').click()
+    assert.ok(await trigger.evaluate(active))
+    assert.equal(state.writes.length, 0)
+
+    const waiting = Promise.withResolvers()
+    state.replies.push(async route => {
+        await waiting.promise
+        await route.abort()
+    })
+    await trigger.click()
+    await field.fill(' ' + reason + ' ')
+    try {
+        await confirm.evaluate(el => {
+            el.click()
+            el.click()
+        })
+        await text(dialog, 'Выполняется аннулирование…').waitFor()
+        assert.ok(await confirm.isDisabled())
+        assert.ok(await button(dialog, 'Отмена').isDisabled())
+        await page.keyboard.press('Escape')
+        assert.ok(await dialog.isVisible())
+    } finally {
+        waiting.resolve()
+    }
+    await text(card, 'Подтверждение не получено').waitFor()
+    await text(card, reason).waitFor()
+    assert.equal(state.writes.length, 1)
+    const [sent] = state.writes
+    assert.deepEqual(JSON.parse(sent.body), { revision: saved.revision, reason })
+    assert.match(sent.key, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/)
+    await page.keyboard.press('Escape')
+    const name = 'Закрыть карточку результата?'
+    const close = page.getByRole('dialog', { name })
+    await close.getByText(/Сервер мог аннулировать результат/).waitFor()
+    await button(close, 'Отмена').click()
+    assert.ok(await retry.evaluate(active))
+
+    state.failRead = true
+    state.replies.push(accept(state))
+    await retry.click()
+    await text(card, 'Результат аннулирован').waitFor()
+    await text(card, 'Сервис временно недоступен.').waitFor()
+    assert.deepEqual(state.writes, [sent, sent])
+    assert.equal(state.reads, 2)
+    const selected = page.locator('[data-record-id="' + id + '"]')
+    await selected.waitFor({ state: 'detached' })
+    assert.deepEqual(state.filters, [null, 'current', 'current'])
+    await retry.press('Enter')
+    await text(card, 'Аннулирован').waitFor()
+    assert.equal(state.writes.length, 2)
+    assert.equal(state.reads, 3)
+    assert.equal(await trigger.count(), 0)
+    await card.locator('nav [aria-current="page"]:focus').waitFor()
+    await text(card, reason).waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('input[aria-label="Поиск"]:focus').waitFor()
+    const filter = page.getByLabel('Состояние результата')
+    assert.equal(await filter.inputValue(), 'current')
+    const refreshed = page.waitForRequest(req => req.url().includes(assignments))
+    await button(page, 'Назначения').click()
+    await refreshed
+    await selected.waitFor()
+    assert.equal(state.assignments, 2)
+    await page.close()
+}
+
+async function checkConflict(browser) {
+    const view = await openInvalidation(browser)
+    const { state, page, card, field, confirm, trigger } = view
+    const message = 'Редакция результата изменилась'
+    state.replies.push(route => {
+        state.result = { ...invalidated, invalidation_reason: 'Другая причина' }
+        return route.fulfill({
+            status: 409,
+            json: { error: 'test_assignment_revision_conflict', message }
+        })
+    })
+    await trigger.click()
+    await field.fill(reason)
+    await confirm.click()
+    await text(card, message).waitFor()
+    await text(card, reason).waitFor()
+    assert.equal(state.reads, 1)
+    assert.equal(await button(card, 'Повторить запрос').count(), 0)
+    assert.equal(await trigger.count(), 0)
+    const reload = button(card, 'Загрузить актуальную карточку')
+    state.failRead = true
+    await reload.click()
+    await text(card, 'Сервис временно недоступен.').waitFor()
+    await text(card, reason).waitFor()
+    await reload.click()
+    await text(card, 'Другая причина').waitFor()
+    assert.equal(await text(card, reason).count(), 0)
+    assert.equal(state.writes.length, 1)
+    assert.equal(state.reads, 3)
+    await page.close()
+}
+
+async function signIn(page, login) {
+    await page.getByLabel('Логин', { exact: true }).fill(login)
+    await page.getByLabel('Пароль', { exact: true }).fill('test-password')
+    await button(page, 'Войти').click()
+}
+
+async function checkSession(browser, login) {
+    const view = await openInvalidation(browser)
+    const { state, page, card, field, confirm, trigger, retry } = view
+    state.replies.push(route => {
+        state.expired = true
+        return route.fulfill({ status: 401 })
+    })
+    await trigger.click()
+    await field.fill(reason)
+    await confirm.click()
+    await signIn(page, login)
+    if (login !== 'admin') {
+        await button(page, 'Тестирование').waitFor()
+        assert.equal(await page.locator('dialog[open]').count(), 0)
+        assert.equal(await text(page, reason).count(), 0)
+        await button(page, 'Тестирование').click()
+        await button(page, 'Результаты').click()
+        await page.getByRole('row', { name: 'Петров' }).press('Enter')
+        await trigger.click()
+        assert.equal(await field.inputValue(), '')
+        assert.equal(state.writes.length, 1)
+        await page.keyboard.press('Escape')
+        await page.close()
+        return
+    }
+    await text(card, 'Подтверждение не получено').waitFor()
+    await text(card, reason).waitFor()
+    assert.equal(state.writes.length, 1)
+    assert.equal(state.reads, 1)
+    state.replies.push(accept(state))
+    await retry.click()
+    await text(card, 'Аннулирован').waitFor()
+    assert.equal(state.writes.length, 2)
+    assert.deepEqual(state.writes[1], state.writes[0])
+    await page.close()
+}
+
+async function checkHistory(browser) {
+    const expired = { ...saved, validity: 'expired', valid_until: end }
+    const view = await openInvalidation(browser, expired)
+    const { page, state, card, trigger, dialog, field, confirm } = view
+    await page.setViewportSize({ width: 360, height: 720 })
+    const create = {
+        action: 'create', operation_id: other, created_at: start,
+        actor_login: 'автор назначения'
+    }
+    state.history = results(create)
+    await button(card, 'История изменений').click()
+    await text(card, 'автор назначения').waitFor()
+    state.replies.push(route => {
+        state.result = { ...invalidated, valid_until: end }
+        state.history = results(history, create)
+        return route.fulfill({ json: confirmation })
+    })
+    await trigger.click()
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth))
+    await field.fill(reason)
+    await confirm.press('Enter')
+    await text(card, 'Аннулирование результата').waitFor()
+    await text(card, 'автор назначения').waitFor()
+    await text(card, '31.12.2026, 17:02:00').waitFor()
+    await text(card, 'admin').waitFor()
+    await text(card, reason).waitFor()
+    await text(card, 'Принятая редакция').waitFor()
+    await text(card, '8').waitFor()
+    assert.equal(await card.getByRole('article').count(), 2)
+    assert.equal(await trigger.count(), 0)
+    assert.equal(state.writes.length, 1)
+    await page.close()
+
+    const old = await openInvalidation(browser, invalidated)
+    old.state.history = {
+        ...results(), legacy_invalidation: {
+            invalidated_at: now, invalidated_by: admin,
+            invalidated_by_login: 'admin', invalidation_reason: reason,
+            revision: 8
+        }
+    }
+    await button(old.card, 'История изменений').click()
+    await text(old.card, 'Аннулирование по данным назначения').waitFor()
+    await text(old.card, '31.12.2026, 17:02:00').waitFor()
+    await text(old.card, 'admin').waitFor()
+    await text(old.card, reason).waitFor()
+    assert.equal(await text(old.card, 'Принятая редакция').count(), 0)
+    const empty = text(old.card, 'Записей об операциях нет.')
+    assert.equal(await empty.isVisible(), false)
+    await old.page.close()
+}
+
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 let browser
 try {
@@ -477,9 +800,15 @@ try {
     await checkProtocol(page, card)
     await checkAttempts(page, card)
     await checkDiagnostic(page)
+    await checkInvalidation(browser)
+    await checkConflict(browser)
+    await checkSession(browser, 'admin')
+    await checkSession(browser, 'other')
+    await checkHistory(browser)
     assert.deepEqual(errors, [])
     console.log('PASS Firefox — карточка результата, связи, попытки, ' +
-        'разделы, шесть типов вопросов, история, диагностика, legacy и ошибки')
+        'разделы, шесть типов вопросов, история, диагностика, legacy, ' +
+        'аннулирование, конфликт, повтор, восстановление сессии и фокуса')
 } catch (error) {
     console.error(errors, requests.slice(-5))
     throw error

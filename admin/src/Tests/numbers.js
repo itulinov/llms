@@ -25,6 +25,20 @@ export function getTestNumberText(value) {
     return JSON.isRawJSON(value) ? value.rawJSON : String(value ?? '')
 }
 
+// parseTestJSON сохраняет непредставимый литерал в JSON.rawJSON.
+// В запросе оставляем сам литерал, BigInt нужен только для сравнения.
+export function positiveInt64(value) {
+    if (!Number.isInteger(value) && !JSON.isRawJSON(value)) {
+        return null
+    }
+    const text = getTestNumberText(value)
+    if (!/^[1-9]\d{0,18}$/.test(text)) {
+        return null
+    }
+    const integer = BigInt(text)
+    return integer <= 9223372036854775807n ? integer : null
+}
+
 function invalid(field, message) {
     const error = new RangeError(message)
     error.field = field

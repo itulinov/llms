@@ -1,4 +1,11 @@
+import { hasQuestionText } from '../../Questions/conditions.js'
+import {
+    getTestNumberText,
+    parseTestJSON,
+    positiveInt64
+} from '../../Tests/numbers.js'
 import { isTestUUID } from '../../Tests/testResponse.js'
+import { isAssignmentTime } from '../dates.js'
 import { getAssignmentActions } from '../helpers.js'
 
 const localTime = new Intl.DateTimeFormat('ru-RU', {
@@ -115,8 +122,9 @@ export function getHistoryFields(row) {
         cancel: 'Отмена', self_assign: 'Самостоятельное назначение',
         bulk_create: 'Массовое назначение', invalidate: 'Аннулирование результата'
     }
+    const created = displayTime(row.created_at)
     const fields = [
-        ['Дата и время', displayTime(row.created_at)],
+        ['Дата и время', created],
         ['Действие', actions[row.action] ?? row.action],
         ['Автор', row.actor_login]
     ]
@@ -133,18 +141,64 @@ export function getHistoryFields(row) {
             : 'Причина отмены'
         fields.push([label, row.reason])
     }
+    if (row.action === 'invalidate') {
+        const revision = getTestNumberText(row.accepted_revision)
+        fields.push(['Принятая редакция', revision])
+    }
     return fields
 }
 
+export function getInvalidationFields(record) {
+    const date = displayTime(record.invalidated_at)
+    const author = record.invalidated_by_login || record.invalidated_by
+    return [
+        ['Дата аннулирования', date],
+        ['Автор аннулирования', author],
+        ['Причина аннулирования', record.invalidation_reason]
+    ]
+}
+
+function checkInvalidation(date, reason, revision) {
+    if (!isAssignmentTime(date) || !hasQuestionText(reason) ||
+        !positiveInt64(revision)) {
+        throw new Error('Не удалось прочитать аннулирование результата.')
+    }
+}
+
 export function parseHistory(text) {
-    const page = JSON.parse(text)
+    const page = parseTestJSON(text)
+    const legacy = page.legacy_invalidation
+    if (legacy) {
+        const { invalidated_at, invalidation_reason, revision } = legacy
+        checkInvalidation(invalidated_at, invalidation_reason, revision)
+        if (!isTestUUID(legacy.invalidated_by) ||
+            typeof legacy.invalidated_by_login !== 'string') {
+            throw new Error('Не удалось прочитать автора аннулирования.')
+        }
+    }
     const items = page.items.map(row => {
         if (!isTestUUID(row.operation_id)) {
             throw new Error('Не удалось прочитать операцию назначения.')
         }
+        if (row.action === 'invalidate') {
+            checkInvalidation(row.created_at, row.reason, row.accepted_revision)
+            if (legacy || typeof row.actor_login !== 'string') {
+                throw new Error('Некорректная история аннулирования.')
+            }
+        }
         return { ...row, id: row.operation_id }
     })
-    return { items, total: page.total }
+    return { items, total: page.total, legacy }
+}
+
+// Аннулирование до 015 не входит в число операций и смещение страниц.
+export function getHistoryInfo(page) {
+    if (!page.legacy) {
+        return null
+    }
+    const fields = getInvalidationFields(page.legacy)
+    const revision = getTestNumberText(page.legacy.revision)
+    return [...fields, ['Редакция назначения', revision]]
 }
 
 export function getCommandByAction(action, record, dirty, conflict) {
