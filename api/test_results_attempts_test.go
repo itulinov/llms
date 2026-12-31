@@ -323,29 +323,39 @@ func testPostgresResultSections(t *testing.T, ctx context.Context, pool *pgxpool
 			}
 		})
 	}
-	t.Run("InvalidSectionScore", func(t *testing.T) {
-		// Итог попытки сохранился, но баллы раздела превышают его максимум.
-		// Ни карточка Portal, ни протокол не должны показывать частичные данные.
-		s := singleQuestionAssignment(t)
-		s.Test.Data.Attempts.Limit = 1
-		p := db.assign(t, s, assignmentPeriod{})
-		start := p.send(t, attemptCommand{action: startAttempt})
-		p.exec(t, `CREATE FUNCTION damage_score() RETURNS trigger LANGUAGE plpgsql AS $$
-			BEGIN NEW.data := jsonb_set(NEW.data, '{results,0,max_score}', '0'); RETURN NEW; END; $$;
-			CREATE TRIGGER damage_score BEFORE UPDATE ON test_assignment_attempts
+	// Противоречия в документе разделов не должны менять сводку попытки
+	// или приводить к выдаче частичных подробностей в Admin и Portal.
+	for name, damaged := range map[string]string{
+		"InvalidSectionScore":  `jsonb_set(NEW.data, '{results,0,max_score}', '0')`,
+		"WrongScoreTotal":      `jsonb_set(NEW.data, '{results,0,score}', '0')`,
+		"WrongMaxTotal":        `jsonb_set(NEW.data, '{results,0,max_score}', to_jsonb(NEW.max_score + 0.0001))`,
+		"MissingLegacyResults": `(NEW.data - 'results') || '{"legacy":true}'::jsonb`,
+		"MissingLegacyData":    `'{"schema_version":1,"legacy":true}'::jsonb`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := singleQuestionAssignment(t)
+			s.Test.Data.Attempts.Limit = 1
+			p := db.assign(t, s, assignmentPeriod{})
+			start := p.send(t, attemptCommand{action: startAttempt})
+			p.exec(t, `CREATE FUNCTION damage_score() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN NEW.data := `+damaged+`; RETURN NEW; END; $$;
+			CREATE TRIGGER z_damage_score BEFORE UPDATE ON test_assignment_attempts
 			FOR EACH ROW WHEN (NEW.status='completed') EXECUTE FUNCTION damage_score()`)
-		defer p.exec(t, "DROP TRIGGER damage_score ON test_assignment_attempts; DROP FUNCTION damage_score()")
-		p.send(t, finishStep(rightChoice))
-		before := p.history(t)
-		path := testResultsPath + "/" + protocolPath(p.id, start.AttemptID)
-		checkPlayError(t, c.request(ctx, "GET", path, nil), 500, errResultData)
-		checkPlayError(t, p.getResult(""), 500, errResultData)
-		checkPlayError(t, p.getResult("/review"), 500, errResultData)
-		history := questionResult[testPage[portalResultAttempt]](t, p.getResult("/attempts"), 200)
-		if len(history.Items) != 1 || !history.Items[0].IsCredited || p.history(t) != before {
-			t.Fatal("повреждённый раздел изменил историю попыток")
-		}
-	})
+			defer p.exec(t, "DROP TRIGGER z_damage_score ON test_assignment_attempts; DROP FUNCTION damage_score()")
+			p.send(t, finishStep(rightChoice))
+			before := p.history(t)
+			detail := testResultsPath + "/" + p.id + "/attempts/" + start.AttemptID
+			checkPlayError(t, c.request(ctx, "GET", detail, nil), 500, errResultData)
+			path := testResultsPath + "/" + protocolPath(p.id, start.AttemptID)
+			checkPlayError(t, c.request(ctx, "GET", path, nil), 500, errResultData)
+			checkPlayError(t, p.getResult(""), 500, errResultData)
+			checkPlayError(t, p.getResult("/review"), 500, errResultData)
+			history := questionResult[testPage[portalResultAttempt]](t, p.getResult("/attempts"), 200)
+			if len(history.Items) != 1 || !history.Items[0].IsCredited || p.history(t) != before {
+				t.Fatal("повреждённый раздел изменил историю попыток")
+			}
+		})
+	}
 	t.Run("MissingResults", func(t *testing.T) {
 		// Имитируем потерю массива при записи одной попытки. Сводки обеих
 		// попыток и подробности соседнего запуска должны остаться доступны.
@@ -377,8 +387,9 @@ func TestResultSectionMapping(t *testing.T) {
 	first, second := s.Sections[0].ID, s.Sections[1].ID
 	start := attemptStartTime
 	middle, end := start.Add(time.Second), start.Add(2*time.Second)
-	a := resultAttempt{IssuedCount: 6, StartedAt: start, FinishedAt: end, resultTotals: resultTotals{FinishReason: attemptSubmitted}}
-	counts := map[string]resultSectionCounts{first: {3, 1}, second: {3, 0}}
+	a := resultAttempt{IssuedCount: 6, StartedAt: start, FinishedAt: end,
+		resultTotals: resultTotals{FinishReason: attemptSubmitted, Score: "99999999.9999", MaxScore: "100000049.3824", ScorePercent: "100.00"}}
+	counts := map[string]resultSectionCounts{first: {3, 1, 1000000197529}, second: {3, 0, 296295}}
 	passed := true
 	saved := func() attemptData {
 		return attemptData{
@@ -392,15 +403,19 @@ func TestResultSectionMapping(t *testing.T) {
 			},
 		}
 	}
-	got, err := a.sections(s.Sections, saved(), counts)
+	got, err := a.sections(s.Sections, saved(), counts, false)
 	if err != nil || len(got) != 2 || !strings.EqualFold(got[0].SectionID, first) || got[0].Score != "99999999.9999" ||
 		got[1].SectionID != second || got[1].Score != "0.0000" || got[1].AnsweredCount != 0 {
 		t.Fatalf("итоги не сопоставлены по UUID: %+v, %v", got, err)
 	}
 	for name, change := range map[string]func(*attemptData){
-		"Duplicate":      func(d *attemptData) { d.Results[0].SectionID = first },
-		"Unknown":        func(d *attemptData) { d.Results[1].SectionID = answerID3 },
-		"BadScore":       func(d *attemptData) { d.Results[0].Score = "30" },
+		"Duplicate": func(d *attemptData) { d.Results[0].SectionID = first },
+		"Unknown":   func(d *attemptData) { d.Results[1].SectionID = answerID3 },
+		"BadScore":  func(d *attemptData) { d.Results[0].Score = "30" },
+		"WrongMaxima": func(d *attemptData) {
+			// Общий максимум тот же, но по разделам он не совпадает с выдачей.
+			d.Results[0].MaxScore, d.Results[1].MaxScore = "29.6296", "100000019.7528"
+		},
 		"BadPercent":     func(d *attemptData) { d.Results[0].ScorePercent = "100.001" },
 		"MissingOutcome": func(d *attemptData) { d.Results[1].IsPassed = nil },
 		"EmptyTimes":     func(d *attemptData) { d.Sections = nil },
@@ -412,7 +427,7 @@ func TestResultSectionMapping(t *testing.T) {
 	} {
 		data := saved()
 		change(&data)
-		if _, err := a.sections(s.Sections, data, counts); err != errResultData {
+		if _, err := a.sections(s.Sections, data, counts, false); err != errResultData {
 			t.Errorf("%s: не обнаружена ошибка в данных разделов", name)
 		}
 	}

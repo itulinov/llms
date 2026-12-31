@@ -479,6 +479,20 @@ test('Список проверяет состав страницы, UUID, ср�
     }
 })
 
+test('Публикация без названия не скрывает остальные результаты страницы', () => {
+    const entity = 'test-results'
+    for (const test_name of ['', '   ']) {
+        const broken = { ...saved, id: other, test_name }
+        const mixed = page(broken, saved)
+        assert.equal(getResultPageInfo(mixed, entity, 0, 50), 2)
+        const label = 'Название теста недоступно'
+        assert.equal(getCellValue(entity, 'test_name', broken), label)
+        assert.ok(getRowStateByEntity(entity, broken).description.startsWith(label))
+        assert.equal(getCellValue(entity, 'test_name', saved), saved.test_name)
+        assert.throws(() => checkResultResponse(broken, other), /карточку/)
+    }
+})
+
 test('Итог и состояние действия независимы от округлённого процента', () => {
     const entity = 'test-results'
     const value = (field, row = saved) => getCellValue(entity, field, row)
@@ -748,6 +762,20 @@ test('Протокол проверяет размещения, оценки и 
         const invalid = page({ ...question, ...change })
         assert.throws(() => checkResultQuestions(invalid, protocol))
     }
+})
+
+test('После переноса номер отправки может отличаться от номера события', () => {
+    const migrated = {
+        ...event, event_type: 'legacy', sequence_number: 1,
+        attempt_number: null, answer: { value: 3 }
+    }
+    const query = {
+        ...history, attempt: { ...attempt, legacy: true },
+        question: { ...question, attempts_used: 3, max_attempts: 3 }
+    }
+    const latest = { ...event, attempt_number: 3 }
+    checkResultEvents(page(migrated, latest), query)
+    assert.throws(() => checkResultEvents(page(migrated, event), query), /Событие/)
 })
 
 test('События проверяются по последовательности и последнему ответу', () => {
@@ -1394,6 +1422,21 @@ test('История событий сохраняет порядок, номе�
             assert.equal(rows.at(-1).answer, '')
             assert.equal(rows.at(-1).grade, '')
         }
+    }
+})
+
+test('Выбор без исторической оценки отмечается нейтрально, решение доступно отдельно', () => {
+    const marks = [
+        ['', 'Выбор сотрудника', ''],
+        ['Выбор сотрудника', 'Выбор сотрудника', '']
+    ]
+    for (const [i, source] of protocolQuestions.slice(0, 2).entries()) {
+        const row = { ...source, is_correct: null, score: null }
+        const { items } = getOptionsByType(row)
+        assert.deepEqual(items.map(item => item.mark), marks[i])
+        assert.ok(items.every(item => item.expected === undefined))
+        assert.equal(getQuestionSummary(row, {}).state, 'Без оценки')
+        assert.equal(getQuestionReview(row).correct, getQuestionReview(source).correct)
     }
 })
 

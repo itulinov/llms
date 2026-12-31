@@ -69,34 +69,29 @@ func readResultProtocol(ctx context.Context, tx pgx.Tx, path resultPath, snapsho
 		return nil, errResultData
 	}
 	p.attemptID, p.legacy = a.ID, data.Legacy
-	// У закрытых до миграции 013 попыток может не быть ни одной строки
-	// выдачи. У продолженных после миграции уже есть обычные итоги разделов.
 	if noPosition {
-		if !data.Legacy || len(data.Results) != 0 || len(data.Sections) != 0 {
+		if !data.closedBefore013() {
 			return nil, errResultData
 		}
 		p.items, err = legacyProtocolItems(snapshot, ids)
-		if err != nil {
-			return nil, err
-		}
-		return &p, nil
+		return &p, err
 	}
-	if p.lastActivity == nil || p.lastActivity.Before(a.StartedAt) || p.lastActivity.After(a.FinishedAt) || len(data.Results) == 0 {
+	if p.lastActivity == nil || p.lastActivity.Before(a.StartedAt) || p.lastActivity.After(a.FinishedAt) {
 		return nil, errResultData
 	}
 	placements := make([]attemptPlacement, len(ids))
-	counts := make(map[string]resultSectionCounts)
 	for i, pair := range ids {
 		placements[i] = attemptPlacement{pair[0], pair[1]}
-		n := counts[pair[0]]
-		n.Issued++
-		counts[pair[0]] = n
 	}
 	v, err := restoreIssuedVariant(snapshot, placements)
 	if err != nil {
 		return nil, errResultData
 	}
-	sections, err := a.sections(snapshot.Sections, data, counts)
+	counts := make(map[string]resultSectionCounts, len(v.sections))
+	for _, part := range v.sections {
+		counts[strings.ToLower(part.source.ID)] = resultSectionCounts{Issued: len(part.items), MaxPoints: part.maxPoints}
+	}
+	sections, err := a.sections(snapshot.Sections, data, counts, false)
 	if err != nil {
 		return nil, err
 	}

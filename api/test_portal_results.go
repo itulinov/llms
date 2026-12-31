@@ -130,14 +130,15 @@ func readPortalResult(ctx context.Context, tx pgx.Tx, owner, id string, view por
 }
 
 func readPortalSummary(ctx context.Context, tx pgx.Tx, path resultPath, snapshot *testSnapshot, summary portalResultSummary) (portalResult, error) {
-	const query = `SELECT to_jsonb(summary), p.data,` + resultSectionCountsSQL + resultAttemptFrom
+	const query = `SELECT to_jsonb(summary), p.data,` + resultSectionDataSQL + resultAttemptFrom
 	var a resultAttempt
 	var data attemptData
 	var counts map[string]resultSectionCounts
-	if err := tx.QueryRow(ctx, query, path.id, path.attemptID).Scan(&a, &data, &counts); err != nil {
+	var noPosition bool
+	if err := tx.QueryRow(ctx, query, path.id, path.attemptID).Scan(&a, &data, &noPosition, &counts); err != nil {
 		return portalResult{}, err
 	}
-	sections, err := a.sections(snapshot.Sections, data, counts)
+	sections, err := a.sections(snapshot.Sections, data, counts, noPosition)
 	if err != nil {
 		return portalResult{}, err
 	}

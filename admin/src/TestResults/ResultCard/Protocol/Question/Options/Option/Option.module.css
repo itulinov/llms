@@ -6,6 +6,9 @@
 .option strong:not(:empty) {
     display: inline-block;
     margin-left: 10px;
+}
+
+.option[data-expected="true"] strong {
     color: #14603f;
 }
 

@@ -118,6 +118,22 @@ export function parsePassingPointUnits(input, field = 'passing_points') {
     return BigInt(significant || '0')
 }
 
+// Для чисел из ответа API нужны точные единицы или признак неверного поля.
+export function pointUnits(value) {
+    if (!Number.isFinite(value) && !JSON.isRawJSON(value)) {
+        return null
+    }
+    const text = getTestNumberText(value)
+    try {
+        return parsePassingPointUnits(text)
+    } catch (error) {
+        if (!(error instanceof RangeError)) {
+            throw error
+        }
+        return null
+    }
+}
+
 export function parsePassingPoints(input, field) {
     const units = parsePassingPointUnits(input, field)
     if (units === null) {

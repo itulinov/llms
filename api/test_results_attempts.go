@@ -34,11 +34,12 @@ func (s pgAssignmentStore) resultAttemptPage(ctx context.Context, id string, q r
 // Одним запросом читаем закреплённую публикацию, документ попытки и число
 // текущих ответов. Очистки и повторные отправки не увеличивают счётчик.
 const resultAttemptDetailSQL = `SELECT to_jsonb(summary), p.data, v.test_id::text, v.source_revision, v.data,` +
-	resultSectionCountsSQL + resultAttemptFrom
+	resultSectionDataSQL + resultAttemptFrom
 
-const resultSectionCountsSQL = `
+const resultSectionDataSQL = `p.current_position IS NULL,
 	(SELECT jsonb_object_agg(section_id, to_jsonb(counts)) FROM (
-		SELECT section_id, count(*) AS issued, count(answer) AS answered
+		SELECT section_id, count(*) AS issued, count(answer) AS answered,
+			(sum(max_score) * 10000)::bigint AS max_points
 		FROM test_assignment_answers WHERE assignment_id=a.id AND attempt_id=p.id
 		GROUP BY section_id
 	) counts)
@@ -51,8 +52,9 @@ CROSS JOIN LATERAL (SELECT ` + resultAttemptColumns + `) summary
 WHERE a.id=$1 AND a.status='completed' AND p.id=$2`
 
 type resultSectionCounts struct {
-	Issued   int `json:"issued"`
-	Answered int `json:"answered"`
+	Issued    int   `json:"issued"`
+	Answered  int   `json:"answered"`
+	MaxPoints int64 `json:"max_points"`
 }
 
 func (s pgAssignmentStore) resultAttemptByID(ctx context.Context, id, attemptID string) (resultAttemptDetail, error) {
@@ -61,8 +63,9 @@ func (s pgAssignmentStore) resultAttemptByID(ctx context.Context, id, attemptID 
 	var pub testPublication
 	var raw json.RawMessage
 	var counts map[string]resultSectionCounts
+	var noPosition bool
 	err := s.pool.QueryRow(ctx, resultAttemptDetailSQL, id, attemptID).Scan(
-		&out.resultAttempt, &data, &pub.TestID, &pub.SourceRevision, &raw, &counts)
+		&out.resultAttempt, &data, &pub.TestID, &pub.SourceRevision, &raw, &noPosition, &counts)
 	if err != nil {
 		return resultAttemptDetail{}, err
 	}
@@ -71,7 +74,7 @@ func (s pgAssignmentStore) resultAttemptByID(ctx context.Context, id, attemptID 
 		return resultAttemptDetail{}, errResultData
 	}
 	out.RequireAllSections = snapshot.Test.Data.RequireAllSections
-	out.Sections, err = out.sections(snapshot.Sections, data, counts)
+	out.Sections, err = out.sections(snapshot.Sections, data, counts, noPosition)
 	if err != nil {
 		return resultAttemptDetail{}, err
 	}
@@ -80,11 +83,19 @@ func (s pgAssignmentStore) resultAttemptByID(ctx context.Context, id, attemptID 
 
 // У закрытых на схеме 012 попыток нет итогов разделов. Если после переноса
 // сотрудник продолжил попытку, её итоги сохранены в обычном формате.
-func (a resultAttempt) sections(published []snapshotSection, data attemptData, counts map[string]resultSectionCounts) ([]resultSection, error) {
-	if data.Legacy && len(data.Results) == 0 {
+func (d *attemptData) closedBefore013() bool {
+	return d.Legacy && len(d.Results) == 0 && len(d.Sections) == 0
+}
+
+func (a resultAttempt) sections(published []snapshotSection, data attemptData, counts map[string]resultSectionCounts, noPosition bool) ([]resultSection, error) {
+	if noPosition {
+		if !data.closedBefore013() {
+			return nil, errResultData
+		}
 		return []resultSection{}, nil
 	}
-	if len(data.Results) != len(published) || len(counts) != len(published) {
+	remaining, err := savedResultScore(a.Score, a.MaxScore, a.ScorePercent, a.IsPassed)
+	if err != nil || len(data.Results) != len(published) || len(counts) != len(published) {
 		return nil, errResultData
 	}
 	// Порядок и пороги определяет публикация, баллы и успешность берём
@@ -103,9 +114,19 @@ func (a resultAttempt) sections(published []snapshotSection, data attemptData, c
 		if src.SelectionCount != nil {
 			expected = *src.SelectionCount
 		}
-		if !ok || n.Issued != expected || !validResultSectionScore(result, src) {
+		if !ok || n.Issued != expected {
 			return nil, errResultData
 		}
+		part, err := savedResultScore(result.Score, result.MaxScore, result.ScorePercent, result.IsPassed)
+		hasThreshold := src.PassingPercent != nil || src.passingPoints() != nil
+		if err != nil || (result.IsPassed != nil) != hasThreshold || part.maxScore != n.MaxPoints ||
+			part.score > remaining.score || part.maxScore > remaining.maxScore {
+			return nil, errResultData
+		}
+		// Вычитаем в десятитысячных долях, чтобы даже повреждённые
+		// суммы разделов не могли вызвать переполнение при сложении.
+		remaining.score -= part.score
+		remaining.maxScore -= part.maxScore
 		issued += n.Issued
 		sections[i] = resultSection{
 			attemptSectionResult: result, SectionNumber: i + 1, Name: src.Name,
@@ -113,7 +134,8 @@ func (a resultAttempt) sections(published []snapshotSection, data attemptData, c
 			PassingPercent: src.PassingPercent, PassingPoints: src.passingPoints(),
 		}
 	}
-	if issued != a.IssuedCount || !a.applySectionTimes(sections, data.Sections) {
+	if remaining.score != 0 || remaining.maxScore != 0 || issued != a.IssuedCount ||
+		!a.applySectionTimes(sections, data.Sections) {
 		return nil, errResultData
 	}
 	return sections, nil
@@ -129,12 +151,6 @@ func savedResultScore(points, maximum, percent testNumber, passed *bool) (testSc
 		return testScore{}, errResultData
 	}
 	return testScore{score: score, maxScore: maxScore, percent: units, passed: passed}, nil
-}
-
-func validResultSectionScore(result attemptSectionResult, src snapshotSection) bool {
-	_, err := savedResultScore(result.Score, result.MaxScore, result.ScorePercent, result.IsPassed)
-	hasThreshold := src.PassingPercent != nil || src.passingPoints() != nil
-	return err == nil && (result.IsPassed != nil) == hasThreshold
 }
 
 // sections содержит только пройденную часть варианта, в порядке прохождения.

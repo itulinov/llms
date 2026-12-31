@@ -40,6 +40,10 @@ export function getOptionsByType(row) {
     const items = row.options?.map(option => {
         const key = option.id.toLowerCase()
         const chosen = selected.has(key)
+        if (row.answer && row.is_correct === null) {
+            const mark = chosen ? 'Выбор сотрудника' : ''
+            return { ...option, chosen, mark }
+        }
         const expected = correct.has(key)
         const mark = getMarkBySelection(chosen, expected, row.answer)
         return { ...option, chosen, expected, mark }

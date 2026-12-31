@@ -2,9 +2,9 @@ import { hasQuestionText } from '../Questions/conditions.js'
 import { getSourceLabels } from '../TestAssignments/AssignmentCard/helpers.js'
 import { isAssignmentTime, isEarlier } from '../TestAssignments/dates.js'
 import { getResultPolicies } from '../Tests/helpers.js'
-import { getTestNumberText, isTestInteger } from '../Tests/numbers.js'
+import { getTestNumberText, isTestInteger, pointUnits } from '../Tests/numbers.js'
 import { isPercent, isTestUUID } from '../Tests/testResponse.js'
-import { getValidityStates, pointUnits, positiveInt64 } from './helpers.js'
+import { getValidityStates, positiveInt64 } from './helpers.js'
 
 function isText(value) {
     return typeof value === 'string'
@@ -61,7 +61,7 @@ function hasValidity(row) {
 export function hasResultSummary(row) {
     return isTestUUID(row?.id) && isTestUUID(row.collaborator_id) &&
         isText(row.collaborator_fullname) && isTestUUID(row.test_id) &&
-        hasQuestionText(row.test_name) && isTestUUID(row.test_version_id) &&
+        isText(row.test_name) && isTestUUID(row.test_version_id) &&
         isTestInteger(row.version) && isAssignmentTime(row.finished_at) &&
         isTestUUID(row.credited_attempt_id) &&
         isTestInteger(row.credited_attempt_number) &&
@@ -87,7 +87,8 @@ function hasCardFields(row) {
     const names = ['position_name', 'subdivision_name', 'org_name', 'test_code']
     const { attempts_started, credited_attempt_number, result_policy } = row
     const last = result_policy === policies.last
-    return ids.every(key => row[key] === null || isTestUUID(row[key])) &&
+    return hasQuestionText(row.test_name) &&
+        ids.every(key => row[key] === null || isTestUUID(row[key])) &&
         names.every(key => row[key] === null || isText(row[key])) &&
         isText(row.source_type) && Object.hasOwn(sources, row.source_type) &&
         isAssignmentTime(row.assigned_at) && isTestInteger(attempts_started) &&

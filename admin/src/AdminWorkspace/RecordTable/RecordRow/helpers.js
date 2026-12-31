@@ -20,9 +20,10 @@ import {
 
 export function getRowStateByEntity(entity, row) {
     if (entity === 'test-results') {
+        const name = getResultValueByField('test_name', row)
         const outcome = getResultValueByField('is_passed', row)
         const validity = getResultValueByField('validity', row)
-        const description = row.test_name + ', версия ' + row.version +
+        const description = name + ', версия ' + row.version +
             ', ' + outcome + ', ' + validity
         return { description }
     }

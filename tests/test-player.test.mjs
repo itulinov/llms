@@ -1820,9 +1820,49 @@ test('Скрытые таймеры с общей границей запраш�
     assert.equal(session.state.timing, null)
     assert.equal(session.state.input, null)
     assert.deepEqual(session.state.confirmed, done)
-    await session.synchronize()
     await clock.tick(60000)
     assert.deepEqual(calls.slice(2).map(c => c.command), [read])
+})
+
+test('Повторная сверка скрывает итог до ответа и при ошибке, затем учитывает аннулирование', async t => {
+    const done = series(5)
+    const { calls, replies, dialog, session, click } = await openPlayer(t, done, betweenAttempts())
+    const pending = Promise.withResolvers()
+    const invalidated = {
+        ...done, revision: done.revision + 1, credited_result: undefined,
+        result: { completion_message: 'Результат аннулирован' }
+    }
+    assert.match(visibleText(dialog), /Баллы/)
+    replies.push(done, pending.promise, invalidated)
+    await session.synchronize()
+    assert.match(visibleText(dialog), /Баллы/)
+    const checking = session.synchronize()
+    assert.doesNotMatch(visibleText(dialog), /Баллы|Спасибо|Засчитана/)
+    pending.reject(new Error('нет сети'))
+    await checking
+    assert.doesNotMatch(visibleText(dialog), /Баллы|Спасибо|Засчитана/)
+    await click('Повторить запрос')
+    assert.match(visibleText(dialog), /Результат аннулирован/)
+    assert.doesNotMatch(visibleText(dialog), /Баллы|Спасибо|Засчитана/)
+    assert.deepEqual(calls.slice(2).map(c => c.command), [read, read, read])
+})
+
+test('Возврат до подтверждения завершения не раскрывает устаревшую сводку', async t => {
+    const { session, calls, replies, renders, dialog } = await openPlayer(t, series(4), betweenAttempts())
+    const delayed = Promise.withResolvers()
+    const done = series(5)
+    replies.push(delayed.promise, {
+        ...done, revision: done.revision + 1, credited_result: undefined,
+        result: { completion_message: 'Результат аннулирован' }
+    })
+    const sent = session.command('finalize')
+    await session.synchronize()
+    assert.doesNotMatch(visibleText(dialog), /Баллы|Спасибо|Засчитывается/)
+    delayed.resolve(Response.json(accepted(calls[2].command, done)))
+    await sent
+    assert.deepEqual(calls.slice(2).map(c => c.command.action), ['finalize', 'state'])
+    const final = renders.filter(m => m.confirmed?.assignment?.is_final && !m.needsState)
+    assert.deepEqual(final.map(m => m.confirmed.result), [{ completion_message: 'Результат аннулирован' }])
 })
 
 test('Задержанный move не продлевает срок предыдущего вопроса и не запускает параллельный state', async t => {
@@ -2158,6 +2198,8 @@ test('Последняя и засчитанная попытки различа
     assert.match(visibleText(prompt), /Подтверждение не получено/)
     click('Отмена', prompt)
     await clock.tick(61000)
+    await session.synchronize()
+    assert.doesNotMatch(visibleText(dialog), /Баллы|Спасибо|Засчитывается/)
     assert.equal(calls.length, 3)
     await click('Повторить запрос')
     assert.equal(calls[2].options.body, calls[3].options.body)

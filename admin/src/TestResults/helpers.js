@@ -1,11 +1,8 @@
 import { newAnswerId as newUUID } from '../Questions/answers.js'
+import { hasQuestionText } from '../Questions/conditions.js'
 import { displayTime } from '../TestAssignments/AssignmentCard/helpers.js'
 import { invalid } from '../TestAssignments/validation.js'
-import {
-    getTestNumberText,
-    parsePassingPointUnits,
-    positiveInt64
-} from '../Tests/numbers.js'
+import { getTestNumberText, positiveInt64 } from '../Tests/numbers.js'
 import { isTestUUID } from '../Tests/testResponse.js'
 
 export { positiveInt64 }
@@ -57,6 +54,10 @@ export function getResultColumns(collaboratorId) {
 }
 
 export function getResultValueByField(field, row) {
+    if (field === 'test_name' && !hasQuestionText(row.test_name)) {
+        return 'Название теста недоступно'
+    }
+
     if (field === 'finished_at') {
         return displayTime(row.finished_at)
     }
@@ -105,21 +106,6 @@ export function getResultPages() {
         sections: 'sections',
         protocol: 'protocol',
         history: 'history'
-    }
-}
-
-export function pointUnits(value) {
-    if (!Number.isFinite(value) && !JSON.isRawJSON(value)) {
-        return null
-    }
-    const text = getTestNumberText(value)
-    try {
-        return parsePassingPointUnits(text)
-    } catch (error) {
-        if (!(error instanceof RangeError)) {
-            throw error
-        }
-        return null
     }
 }
 

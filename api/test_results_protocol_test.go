@@ -305,8 +305,10 @@ func testProtocolCorrupt(t *testing.T, c resultReader, db portalPlayDB) {
 				BEGIN `+change+`; RETURN NEW; END; $$;
 				CREATE TRIGGER z_damage_protocol BEFORE UPDATE ON test_assignment_answers
 				FOR EACH ROW EXECUTE FUNCTION damage_protocol()`)
-			p.send(t, finishStep(wrongChoice))
-			p.exec(t, `DROP TRIGGER z_damage_protocol ON test_assignment_answers; DROP FUNCTION damage_protocol()`)
+			func() {
+				defer p.exec(t, `DROP TRIGGER z_damage_protocol ON test_assignment_answers; DROP FUNCTION damage_protocol()`)
+				p.send(t, finishStep(wrongChoice))
+			}()
 			good := p.send(t, attemptCommand{action: nextAttempt})
 			p.send(t, finishStep(rightChoice))
 			before := p.history(t)

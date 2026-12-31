@@ -27,8 +27,9 @@ function render(s) {
   if (visible || !s.user) setEmployee(s.user?.id);
   // Диалоги расположены вне профиля. Возвращаем их только после проверки
   // владельца, в том числе при повторной проверке после сетевой ошибки.
+  // Запущенная сверка сама отрисует диалог, скрыв прежнюю сводку.
+  if (visible && s.action === 'check' && tests.synchronize()) return;
   renderPlayer(tests.state, visible);
-  if (visible && s.action === 'check') tests.synchronize();
 }
 
 const client = createAuth(render, 'portal/auth/');
