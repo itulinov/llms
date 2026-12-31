@@ -35,6 +35,7 @@ func testPostgresPortalPlayer(t *testing.T, ctx context.Context, pool *pgxpool.P
 	t.Run("Concurrency", db.concurrency)
 	t.Run("Locks", db.locks)
 	t.Run("Rollback", db.rollback)
+	t.Run("README", db.readme)
 }
 
 // Вручную готовим только публикацию и сотрудника. Назначение создаёт API
@@ -206,6 +207,51 @@ func (p *portalPlaySession) reject(t *testing.T, step attemptCommand, status int
 	_, body := p.command(t, step)
 	checkQuestionHTTPError(t, p.post(body), status, code, field)
 	p.unchanged(t)
+}
+
+// Сверяем Portal с двумя прохождениями «Мер длины» из README. Из ответа
+// предпросмотра читаем только общие поля. Состав самого HTTP-ответа,
+// включая отсутствие разбора засчитанной попытки, проверяет p.response.
+func (db portalPlayDB) readme(t *testing.T) {
+	var steps []struct {
+		Request  json.RawMessage
+		Response portalPlayerReceipt
+	}
+	raw := readmeTestExamples(t, "test-preview", "sequence")["sequence"]
+	if err := json.Unmarshal(raw, &steps); err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 6 {
+		t.Fatalf("ожидалось шесть шагов в примере README, получено %d", len(steps))
+	}
+	p := &portalPlaySession{portalReadFixture: newPortalReader(t, db.ctx, db.pool)}
+	v := p.publish(t, readmeExtendedPublication(t).snapshot, 1)
+	p.open(t, p.assign(t, v, steps[0].Response.ServerTime).id)
+	for i, step := range steps {
+		in, problem := readPreviewRequest(publishRequest(previewPath, string(step.Request)))
+		if problem != nil {
+			t.Fatalf("шаг %d: %v", i+1, problem)
+		}
+		want := step.Response
+		want.AssignmentID, want.Revision, want.Status = p.id, p.out.Revision, "in_progress"
+		p.now = want.ServerTime
+		if in.action == "advance_wait" {
+			// В Portal интервал истекает по серверному времени.
+			p.read(t)
+		} else {
+			if in.itemID != "" && (p.out.State == nil || p.out.State.Question.ItemID != in.itemID) {
+				t.Fatalf("шаг %d: ожидался вопрос %s", i+1, in.itemID)
+			}
+			sent := p.send(t, attemptCommand{action: attemptAction(in.action), answer: in.answer})
+			want.Revision++
+			want.AttemptID = sent.AttemptID
+			if in.action == "finalize" {
+				want.Status = "completed"
+			}
+			p.unchanged(t)
+		}
+		checkBuilderJSON(t, p.out, string(builderJSON(t, want)))
+	}
 }
 
 func (db portalPlayDB) commands(t *testing.T) {
