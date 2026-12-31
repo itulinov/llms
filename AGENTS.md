@@ -49,6 +49,9 @@ Corporate LMS — разрабатываемая корпоративная си
 можно открыть справочник с фильтром по операции. На этапе 19 административные
 `GET /admin/test-results` и `GET /admin/test-results/{id}` выдают список
 и карточку завершённого назначения, включая аннулированные результаты.
+`GET /admin/test-results/{id}/attempts` возвращает историю запусков по страницам,
+а `GET /admin/test-results/{id}/attempts/{attempt_id}` — выбранную попытку
+и сохранённые результаты разделов.
 Отдельные страницы результатов и импорт WebSoft HCM ещё не реализованы.
 
 ## Структура
@@ -132,6 +135,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_results_data_test.go`, `api/test_results_validation_test.go` | Проверки состава JSON, точности чисел, пропущенных значений, ошибок чтения и параметров запросов результатов |
 | `api/test_results.go`, `api/test_results_read.go`, `api/search.go` | Справочник и карточка результатов Admin по кадровому снимку, публикации и засчитанной попытке. Для `server_time` и проверки `valid_until` используется `statement_timestamp()` |
 | `api/test_results_read_test.go` | Доступ, поиск, фильтры, пагинация, границы срока действия и сохранность исторических показателей в `TestPostgresSessions/TestResults/Read` |
+| `api/test_results_attempts.go` | История попыток в порядке запуска, признак зачёта и собственный `effective_due_at`. Итоги разделов связаны с публикацией по UUID. При общем тайм-ауте у неоткрытых разделов нет отметок времени |
+| `api/test_results_attempts_test.go` | Группы `Attempts`, `Sections` и `Legacy` в `TestPostgresSessions/TestResults` проверяют зачёт, продление сроков, пороги, тайм-ауты и переход с 012. У завершённых до переноса попыток массив `sections` пуст |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
 | `api/test_portal_player_read.go`, `api/test_portal_player_read_test.go` | Личный список назначений и инструкция, проверка доступности и неизменности прохождения в `TestPostgresSessions/PortalPlayer/Read` |

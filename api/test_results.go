@@ -8,6 +8,8 @@ func registerTestResults(mux *http.ServeMux, auth *authService, store pgAssignme
 	}
 	handle("GET "+testResultsPath, store.listResults)
 	handle("GET "+testResultsPath+"/{id}", store.readResult)
+	handle("GET "+testResultsPath+"/{id}/attempts", store.listResultAttempts)
+	handle("GET "+testResultsPath+"/{id}/attempts/{attempt_id}", store.readResultAttempt)
 }
 
 func (s pgAssignmentStore) listResults(w http.ResponseWriter, r *http.Request) {
@@ -40,4 +42,41 @@ func (s pgAssignmentStore) readResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, http.StatusOK, card)
+}
+
+func (s pgAssignmentStore) listResultAttempts(w http.ResponseWriter, r *http.Request) {
+	path, problem := resultPathParams(r)
+	if problem != nil {
+		writeResultError(w, problem)
+		return
+	}
+	query, problem := resultPageParams(r, false)
+	if problem != nil {
+		writeResultError(w, problem)
+		return
+	}
+	page, err := s.resultAttemptPage(r.Context(), path.id, query)
+	if err != nil {
+		writeResultError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, page)
+}
+
+func (s pgAssignmentStore) readResultAttempt(w http.ResponseWriter, r *http.Request) {
+	path, problem := resultPathParams(r)
+	if problem != nil {
+		writeResultError(w, problem)
+		return
+	}
+	if _, problem := resultQueryParams(r); problem != nil {
+		writeResultError(w, problem)
+		return
+	}
+	detail, err := s.resultAttemptByID(r.Context(), path.id, path.attemptID)
+	if err != nil {
+		writeResultError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, detail)
 }
