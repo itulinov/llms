@@ -1,4 +1,5 @@
 import { loginRequired, validatePassword } from '../RecordCard/PasswordActions'
+import { useResultLinks } from '../TestResults/RelatedResults/useResultLinks'
 import {
     useAssignmentLinks
 } from '../TestAssignments/RelatedAssignments/useAssignmentLinks'
@@ -74,7 +75,9 @@ export function useEmployees(props) {
         [version, setVersion] = useState(0)
     const [notice, setNotice] = useState('')
     const [loginError, setLoginError] = useState('')
-    const assignments = useAssignmentLinks(props, { collaborator_id: card?.id })
+    const scope = { collaborator_id: card?.id }
+    const assignments = useAssignmentLinks(props, scope)
+    const results = useResultLinks(props, scope)
     const dismissed = card?.is_dismiss || card?._originalDismiss
     const canAssign = Boolean(card?.id && !dismissed && props.onOpenRelated)
 
@@ -274,7 +277,7 @@ export function useEmployees(props) {
     }
     return {
         formId,
-        assignments, canAssign, assignTest,
+        assignments, canAssign, assignTest, results,
         version,
         canChangePassword: Boolean(card?.id && props.currentUserId && card.account?.id !== props.currentUserId),
         openPassword,

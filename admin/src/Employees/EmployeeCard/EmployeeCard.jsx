@@ -14,7 +14,8 @@ export default function EmployeeCard(props) {
         : 'Новый сотрудник'
     const sections = card.id ? {
         positions: 'Должности и история',
-        assignments: 'Назначенные тесты'
+        assignments: 'Назначенные тесты',
+        results: 'Результаты тестирования'
     } : undefined
     const path = 'collaborators/' + card.id
     const password = model.canChangePassword && (

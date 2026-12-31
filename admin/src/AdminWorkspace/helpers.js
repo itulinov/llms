@@ -49,11 +49,12 @@ export function getStatesAfterSave(states, entity) {
     return next
 }
 
-// После обновления списка исходная строка может исчезнуть. Не перехватываем
-// фокус, если до получения ответа пользователь уже перешёл на другое поле.
+// При исчезновении строки сенсорная кнопка открытия остаётся в DOM,
+// но становится недоступной. Не отбираем фокус у другого поля.
 export function focusAfterRemoval(origin, fallback) {
-    const lostFocus = document.activeElement === document.body
-    if (origin && !origin.isConnected && lostFocus) {
+    const active = document.activeElement
+    const unavailable = origin && (!origin.isConnected || origin.disabled)
+    if (unavailable && (active === document.body || active === origin)) {
         fallback?.focus({ preventScroll: true })
     }
 }

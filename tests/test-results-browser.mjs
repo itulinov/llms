@@ -565,6 +565,220 @@ function accept(state) {
     }
 }
 
+async function openRelatedTest(browser, options = {}) {
+    const state = {
+        result: saved, history: results(), reads: 0, replies: [], writes: [],
+        queries: [], updates: [], test: { ...currentTest, status: 'closed' },
+        person: { ...employeeCard }
+    }
+    const others = Array.from({ length: 50 }, (_, index) => ({
+        ...saved, id: crypto.randomUUID(), collaborator_id: crypto.randomUUID(),
+        collaborator_fullname: 'Петров ' + (index + 1)
+    }))
+    const page = await browser.newPage({ timezoneId: 'Europe/Moscow', ...options })
+    page.setDefaultTimeout(6000)
+    page.on('pageerror', error => errors.push(error.message))
+    await page.route('**/api/**', serve)
+    await page.route('**/api/**', route => serveInvalidation(route, state))
+    await page.route('**/api/admin/**', route => {
+        const request = route.request()
+        const { pathname, searchParams } = new URL(request.url())
+        const tests = '/api/admin/tests'
+        const testPath = tests + '/' + testId
+        const personPath = '/api/admin/collaborators/' + employee
+        if (request.method() === 'PUT' && [testPath, personPath].includes(pathname)) {
+            state.updates.push(request.postDataJSON())
+            const error = pathname === testPath
+                ? 'test_revision_conflict' : 'employee_changed'
+            return route.fulfill({ status: 409, json: { error } })
+        }
+        const json = data => route.fulfill({ json: data })
+        if (pathname === tests) {
+            return json(results(state.test))
+        }
+        if (pathname === testPath) {
+            return json(state.test)
+        }
+        if (pathname === personPath) {
+            return json(state.person)
+        }
+        if (pathname === assignmentPath) {
+            return json({ ...assignment, ...state.result })
+        }
+        if (pathname === list) {
+            const query = Object.fromEntries(searchParams)
+            state.queries.push(query)
+            const rows = [...others, state.result].filter(row =>
+                (!query.test_id || row.test_id === query.test_id) &&
+                (!query.collaborator_id || row.collaborator_id === query.collaborator_id) &&
+                (!query.validity || row.validity === query.validity) &&
+                (!query.q || row.collaborator_fullname.includes(query.q)))
+            const offset = Number(query.offset)
+            const items = rows.slice(offset, offset + Number(query.limit))
+            return json({ items, total: rows.length })
+        }
+        return route.fallback()
+    })
+    await page.goto('http://127.0.0.1:' + server.address().port)
+    await button(page, 'Тестирование').click()
+    await button(page, 'Тесты').click()
+    await page.getByRole('row', { name: currentTest.name }).dblclick()
+    return { page, state }
+}
+
+async function checkNestedInvalidation(page, state, dialogs) {
+    const result = dialogs.nth(3)
+    const open = button(result, 'Открыть назначение')
+    await open.press('Enter')
+    const parent = dialogs.nth(4)
+    await button(parent, 'История изменений').click()
+    await text(parent, 'Записей об операциях нет.').waitFor()
+    const link = button(parent, 'Открыть результат')
+    await link.press('Enter')
+    const nested = dialogs.nth(5)
+    await button(nested, invalidate).click()
+    const prompt = page.getByRole('dialog', { name: 'Аннулирование результата' })
+    await prompt.getByLabel('Причина аннулирования').fill(reason)
+    state.replies.push(accept(state))
+    await button(prompt, invalidate).click()
+    await text(nested, reason).waitFor()
+    assert.equal(state.writes.length, 1)
+    await page.keyboard.press('Escape')
+    await text(parent, reason).waitFor()
+    await link.and(page.locator(':focus')).waitFor()
+    // Сохранённая история по-прежнему доступна через завершённое назначение.
+    await link.click()
+    await text(nested, 'Аннулирован').waitFor()
+    assert.equal(await button(nested, invalidate).count(), 0)
+    await page.keyboard.press('Escape')
+    await nested.waitFor({ state: 'detached' })
+    await page.keyboard.press('Escape')
+    await text(result, reason).waitFor()
+    await open.and(page.locator(':focus')).waitFor()
+    assert.equal(await button(result, invalidate).count(), 0)
+}
+
+async function checkRelatedResults(browser) {
+    const { page, state } = await openRelatedTest(browser)
+    const dialogs = page.locator('dialog[open]')
+    const test = dialogs.nth(0)
+    const title = test.getByRole('textbox', { name: 'Название', exact: true })
+    const draft = 'Черновик закрытого теста'
+    const lastName = 'Кадровый черновик'
+    const row = test.getByRole('row', { name: 'Петров', exact: true })
+    const byTest = { test_id: testId, limit: '50', offset: '0' }
+    const byPerson = { collaborator_id: employee, limit: '50', offset: '0' }
+    try {
+        await title.fill(draft)
+        assert.deepEqual(state.queries, [])
+        await button(test, 'Результаты').click()
+        await text(test, 'Петров 1').waitFor()
+        const search = test.getByLabel('Поиск результатов')
+        await search.fill('Петров')
+        await search.press('Enter')
+        await text(test, 'Петров 1').waitFor()
+        const scroll = test.locator('[data-list-scroll]:visible')
+        await scroll.evaluate(el => { el.scrollTop = el.scrollHeight })
+        await row.click()
+        const position = await scroll.evaluate(el => el.scrollTop)
+        const filtered = { ...byTest, q: 'Петров' }
+        const range = [filtered, { ...filtered, offset: '50' }]
+        assert.deepEqual(state.queries, [byTest, ...range])
+        assert.deepEqual(state.updates, [])
+        await row.press('Enter')
+        const result = dialogs.nth(1)
+        const open = button(result, 'Открыть сотрудника')
+        await open.press('Enter')
+        const person = dialogs.nth(2)
+        const surname = person.getByLabel('Фамилия', { exact: true })
+        await surname.fill(lastName)
+        await button(person, 'Результаты тестирования').click()
+        const linked = person.getByRole('row', { name: 'Проверка' })
+        await linked.waitFor()
+        assert.deepEqual(state.queries.at(-1), byPerson)
+        const validity = person.getByLabel('Состояние результата')
+        await validity.selectOption('current')
+        await linked.dblclick()
+        const current = { ...byPerson, validity: 'current' }
+        assert.deepEqual(state.queries.at(-1), current)
+        // Серверные версии родителей успели измениться за время просмотра.
+        state.test.revision++
+        state.person.updated_at = '2026-12-31T14:15:00Z'
+        await checkNestedInvalidation(page, state, dialogs)
+        await page.keyboard.press('Escape')
+        await text(person, 'Результатов не найдено.').waitFor()
+        await person.locator('input[aria-label="Поиск результатов"]:focus').waitFor()
+        assert.equal(await validity.inputValue(), 'current')
+        assert.deepEqual(state.queries.slice(-2), [current, current])
+        await button(person, 'Общие сведения').click()
+        assert.equal(await surname.inputValue(), lastName)
+        await button(person, 'Сохранить').click()
+        await button(person, 'Загрузить актуальную карточку').waitFor()
+        assert.equal(state.updates[0].updated_at, employeeCard.updated_at)
+        assert.equal(state.updates[0].lastname, lastName)
+        await page.keyboard.press('Escape')
+        await button(page.getByRole('dialog', { name: 'Внимание' }), 'Нет').click()
+        await text(result, 'Аннулирован').waitFor()
+        await open.and(page.locator(':focus')).waitFor()
+        await page.keyboard.press('Escape')
+        await text(row, 'Аннулирован').waitFor()
+        assert.deepEqual(state.queries.slice(-2), range)
+        assert.equal(await search.inputValue(), 'Петров')
+        assert.equal(await row.getAttribute('aria-selected'), 'true')
+        assert.ok(await row.evaluate(el => el === document.activeElement))
+        assert.equal(await scroll.evaluate(el => el.scrollTop), position)
+        await button(test, 'Общие сведения').click()
+        assert.equal(await title.inputValue(), draft)
+        await button(test, 'Сохранить').click()
+        await button(page, 'Вернуться к редактированию').click()
+        assert.equal(state.updates.length, 2)
+        assert.equal(state.updates[1].revision, currentTest.revision)
+        assert.equal(state.updates[1].name, draft)
+    } catch (error) {
+        console.error(state.queries, await dialogs.last().innerText())
+        throw error
+    } finally {
+        await page.close()
+    }
+}
+
+async function checkRelatedTouch(browser) {
+    const viewport = { width: 375, height: 812 }
+    const { page, state } = await openRelatedTest(browser, { hasTouch: true, viewport })
+    const card = page.getByRole('dialog', { name: 'Новая редакция — Тест' })
+    const result = page.getByRole('dialog', { name: 'Проверка — Петров' })
+    const row = card.getByRole('row', { name: 'Петров', exact: true })
+    const search = card.getByLabel('Поиск результатов')
+    const open = button(card, 'Открыть выбранную запись')
+    try {
+        await button(card, 'Результаты').tap()
+        await card.getByLabel('Состояние результата').selectOption('current')
+        await text(card, 'Петров 1').waitFor()
+        const scroll = card.locator('[data-list-scroll]:visible')
+        await scroll.evaluate(el => { el.scrollTop = el.scrollHeight })
+        await row.locator('td').first().tap()
+        assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth))
+        const before = state.queries.length
+        await open.tap()
+        await button(result, 'Закрыть карточку').tap()
+        await open.and(page.locator(':focus')).waitFor()
+        assert.equal(state.queries.length, before)
+        await open.tap()
+        await button(result, invalidate).tap()
+        const prompt = page.getByRole('dialog', { name: 'Аннулирование результата' })
+        await prompt.getByLabel('Причина аннулирования').fill(reason)
+        state.replies.push(accept(state))
+        await button(prompt, invalidate).tap()
+        await text(result, reason).waitFor()
+        await button(result, 'Закрыть карточку').tap()
+        await row.waitFor({ state: 'detached' })
+        assert.ok(await open.isDisabled())
+        await search.and(page.locator(':focus')).waitFor()
+    } finally {
+        await page.close()
+    }
+}
+
 async function checkInvalidation(browser) {
     const view = await openInvalidation(browser, saved, true)
     const { state, page, card, dialog, field, confirm, trigger, retry } = view
@@ -805,7 +1019,10 @@ try {
     await checkSession(browser, 'admin')
     await checkSession(browser, 'other')
     await checkHistory(browser)
+    await checkRelatedResults(browser)
+    await checkRelatedTouch(browser)
     assert.deepEqual(errors, [])
+    console.log('PASS Firefox — связанные результаты, черновики, фокус и касания')
     console.log('PASS Firefox — карточка результата, связи, попытки, ' +
         'разделы, шесть типов вопросов, история, диагностика, legacy, ' +
         'аннулирование, конфликт, повтор, восстановление сессии и фокуса')

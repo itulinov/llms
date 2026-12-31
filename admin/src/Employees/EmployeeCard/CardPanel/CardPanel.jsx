@@ -1,15 +1,17 @@
 import React from "react"
-import { flushSync } from 'react-dom'
 import Button from '../../../Button'
 import Assignments from '../../../Assignments'
 import EmployeeForm from '../../EmployeeForm'
 import CardMessage from '../../../RecordCard/CardMessage'
 import RelatedAssignments from '../../../TestAssignments/RelatedAssignments'
+import RelatedResults from '../../../TestResults/RelatedResults'
+import { useEmployeeValidation } from './useEmployeeValidation'
 import styles from './CardPanel.module.css'
 
 export default function CardPanel({ page, model, onUnauthorized, onChange }) {
     const { card, error, busy, conflict, open, loginError } = model
     const hidden = page !== 'general'
+    const showInvalid = useEmployeeValidation(hidden, loginError, onChange)
     const status = busy ? 'Загрузка…' : model.notice
     const reload = () => open(card.id)
     const showPositions = () => onChange('positions')
@@ -24,7 +26,7 @@ export default function CardPanel({ page, model, onUnauthorized, onChange }) {
             onUnauthorized={onUnauthorized} />
     )
     const assignments = page === 'assignments' && card.id && (
-        <section className={styles.assignments}>
+        <section className={styles.testing}>
             <h2>Назначенные тесты</h2>
             <p hidden={model.canAssign}>
                 Уволенному сотруднику нельзя назначить новый тест.
@@ -33,17 +35,12 @@ export default function CardPanel({ page, model, onUnauthorized, onChange }) {
         </section>
     )
 
-    React.useEffect(() => {
-        if (loginError) {
-            onChange('general')
-        }
-    }, [loginError, onChange])
-
-    function showInvalid() {
-        if (hidden) {
-            flushSync(() => onChange('general'))
-        }
-    }
+    const results = page === 'results' && card.id && (
+        <section className={styles.testing}>
+            <h2>Результаты тестирования</h2>
+            <RelatedResults links={model.results} />
+        </section>
+    )
 
     return (
         <>
@@ -54,6 +51,7 @@ export default function CardPanel({ page, model, onUnauthorized, onChange }) {
             </div>
             {positions}
             {assignments}
+            {results}
         </>
     )
 }

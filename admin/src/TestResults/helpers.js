@@ -38,10 +38,12 @@ export function getOutcomeByStatus(passed) {
     return passed ? 'passed' : 'failed'
 }
 
-export function getResultColumns() {
+export function getResultColumns(collaboratorId) {
+    const employee = ['collaborator_fullname', 'Сотрудник']
+    const test = ['test_name', 'Тест']
+    const links = collaboratorId ? [test, employee] : [employee, test]
     return [
-        ['collaborator_fullname', 'Сотрудник'],
-        ['test_name', 'Тест'],
+        ...links,
         ['version', 'Версия'],
         ['finished_at', 'Дата завершения'],
         ['credited_attempt_number', 'Засчитанная попытка'],

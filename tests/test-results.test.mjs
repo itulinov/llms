@@ -8,8 +8,14 @@ import {
     getStatesAfterSave
 } from '../admin/src/AdminWorkspace/helpers.js'
 import {
-    getEditorCallbacks
+    getEditorCallbacks,
+    getRelatedCallbacks
 } from '../admin/src/AdminWorkspace/RecordDialog/helpers.js'
+import {
+    useRelatedResults,
+    useResultLinks
+} from '../admin/src/TestResults/RelatedResults/useResultLinks.js'
+import { getTestPages } from '../admin/src/Tests/TestCard/helpers.js'
 import {
     getCellValue,
     getIndicatorByField,
@@ -170,6 +176,120 @@ test('Вложенная запись результата обновляет р
     for (const name of ['tests', 'collaborators', 'test-assignments']) {
         assert.equal(getStatesAfterSave(lists, name)[entity], results)
     }
+})
+
+test('Вкладка результатов доступна только после сохранения теста', () => {
+    const draft = { sections: [] }
+    assert.equal(getTestPages(draft).results, undefined)
+    const pages = getTestPages(draft, testId)
+    assert.equal(pages.results.label, 'Результаты')
+    assert.deepEqual(Object.keys(pages).slice(-2), ['assignments', 'results'])
+})
+
+for (const [scope, firstColumn] of [
+    [{ test_id: testId }, 'collaborator_fullname'],
+    [{ collaborator_id: employee }, 'test_name']
+]) {
+    const [field] = Object.keys(scope)
+    test('Связанные результаты сохраняют отбор по ' + field, async t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] })
+        const opened = []
+        function useModel(props) {
+            const onOpenRelated = (...args) => opened.push(args)
+            const links = useResultLinks({ ...props, onOpenRelated }, scope)
+            const list = useRelatedResults(links)
+            const { result, setSelected } = list.table
+            return { ...list, ...links, setSelected, marker: result.marker }
+        }
+        const precise = {
+            ...saved, score: JSON.rawJSON('99999999999999.9998'),
+            max_score: JSON.rawJSON('99999999999999.9999')
+        }
+        const first = Response.json(page(precise))
+        const view = await openAdminCard(t, { admin, useModel, first })
+        const { card, call, calls, replies } = view
+        await call('changeFilters', { [field]: other, outcome: 'failed' })
+        await call('marker', {})
+        const settle = () => act(async () => t.mock.timers.tick(0))
+        await settle()
+        const entity = 'test-results'
+        const { columns, result } = card().table
+        assert.equal(columns[entity][0][0], firstColumn)
+        assert.equal(getTestNumberText(result.items[0].score), '99999999999999.9998')
+        assert.equal(calls.length, 1)
+        const query = new URL(calls[0].path, 'http://localhost')
+        assert.equal(query.pathname, '/api/admin/test-results')
+        assert.deepEqual(Object.fromEntries(query.searchParams), {
+            ...scope, outcome: 'failed', limit: '50', offset: '0'
+        })
+        await call('setSelected', id)
+        const origin = { isConnected: true }
+        await act(() => card().table.open(id, { currentTarget: origin }))
+        const [[name, target, trigger, refresh]] = opened
+        assert.deepEqual([name, target, trigger], [entity, id, origin])
+        assert.equal(card().revision, 0)
+        replies.push(Response.json(page(invalidated)))
+        await act(refresh)
+        await settle()
+        assert.equal(card().revision, 1)
+        assert.equal(card().table.selected, id)
+        assert.equal(card().table.result.items[0].validity, 'invalidated')
+        assert.equal(calls[1].path, calls[0].path)
+
+        // Пока список обновлялся, пользователь мог уже перейти к фильтрам.
+        await act(() => card().table.open(id, { currentTarget: origin }))
+        const refreshAgain = opened[1][3]
+        const focus = t.mock.fn()
+        card().search.current = { focus }
+        document.body = {}
+        document.activeElement = scope.test_id ? document.body : {}
+        origin.isConnected = false
+        replies.push(Response.json(page()))
+        await act(refreshAgain)
+        await settle()
+        assert.equal(card().table.selected, null)
+        assert.equal(card().canOpen, false)
+        assert.equal(focus.mock.callCount(), scope.test_id ? 1 : 0)
+        assert.equal(view.log.saved, 0)
+        assert.deepEqual(view.log.dirty, [])
+    })
+}
+
+test('Повторное открытие того же результата обновляет исходную карточку',
+async t => {
+    const opened = []
+    const onOpenRelated = (...args) => opened.push(args)
+    const useModel = props => useTestResult({ ...props, onOpenRelated })
+    const first = Response.json(saved)
+    const view = await openAdminCard(t, { admin, initialId: id, first, useModel })
+    const { card, call, calls, replies } = view
+    const entity = 'test-results'
+    const editor = { entity, id }
+    const events = []
+    const refreshLists = (...args) => events.push(args)
+    const changed = { current: false }
+    for (const target of [other, id]) {
+        await call('openRelated', 'test-assignments', id, {})
+        const [, , , refresh] = opened.at(-1)
+        const parent = getRelatedCallbacks({ editor, changed, refresh, refreshLists })
+        const child = getRelatedCallbacks({
+            editor: { entity: 'test-assignments', id },
+            changed: { current: false }, refreshLists: parent.refreshLists
+        })
+        child.refreshLists(entity, target)
+        child.refresh()
+        assert.equal(calls.length, 1)
+        if (target === id) {
+            replies.push(Response.json(invalidated))
+        }
+        await act(async () => { await parent.refresh() })
+    }
+    assert.deepEqual(events, [[entity, other], [entity, id]])
+    assert.equal(changed.current, true)
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].path, base)
+    assert.equal(card().saved.invalidation_reason, reason)
+    assert.equal(view.log.saved, 0)
 })
 
 test('Фильтры передают UUID и время в UTC отдельно от поиска', () => {

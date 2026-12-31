@@ -1,6 +1,6 @@
 import React from "react"
 import Button from '../../../Button'
-import { getAssignmentActions } from '../../helpers'
+import { getAssignmentActions, getAssignmentStatuses } from '../../helpers'
 import styles from './AssignmentActions.module.css'
 
 export default function AssignmentActions({ model, onOpen }) {
@@ -22,6 +22,16 @@ export default function AssignmentActions({ model, onOpen }) {
             </Button>
         )
     }
+    const statuses = getAssignmentStatuses()
+    const completed = model.saved.status === statuses.completed
+    const openResult = event => {
+        onOpen('test-results', model.saved.id, event.currentTarget)
+    }
+    const result = completed && (
+        <Button {...button} onClick={openResult} aria-haspopup="dialog">
+            Открыть результат
+        </Button>
+    )
     const actions = getAssignmentActions()
     const commands = [
         [actions.extend, 'Продлить'],
@@ -41,6 +51,7 @@ export default function AssignmentActions({ model, onOpen }) {
 
     return (
         <>
+            {result}
             {items}
             {link}
         </>

@@ -14,7 +14,7 @@ import { getCardSections, getRequestByPage, getResultStatus } from './helpers'
 import styles from './ResultCard.module.css'
 
 export default function ResultCard(props) {
-    const { onClose, onOpenRelated, onUnauthorized, closePrompt } = props
+    const { onClose, onUnauthorized, closePrompt } = props
     const model = useTestResult(props)
     const { saved, busy, page, setPage, form } = model
     const title = saved
@@ -41,7 +41,7 @@ export default function ResultCard(props) {
     const Panel = panels[page]
     const shared = { ...model, onUnauthorized }
     const ready = data || request.keepPanel
-    const content = ready && <Panel model={shared} onOpen={onOpenRelated} />
+    const content = ready && <Panel model={shared} onOpen={model.openRelated} />
 
     return (
         <RecordCard title={title} onClose={onClose} extraActions={actions}

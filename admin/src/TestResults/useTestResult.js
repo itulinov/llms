@@ -86,7 +86,8 @@ export function useTestResult(props) {
         }
         current.running = true
         current.notify = notify
-        setRunning({ confirming })
+        const refreshing = Boolean(saved && !notify)
+        setRunning({ confirming, refreshing })
         if (notify) {
             onBusy?.(true)
         }
@@ -162,6 +163,17 @@ export function useTestResult(props) {
         return run(signal => readResult(id, signal, minimum), notify)
     }
 
+    function openRelated(entity, id, origin) {
+        function refresh(parentChanged) {
+            if (!parentChanged || dirty) {
+                return
+            }
+            const minimum = positiveInt64(saved.revision)
+            return run(signal => readResult(saved.id, signal, minimum))
+        }
+        props.onOpenRelated(entity, id, origin, refresh)
+    }
+
     function setReason(reason) {
         if (!saved || saved.invalidated_at || pending || conflict ||
             lifetime.current.running ||
@@ -193,6 +205,7 @@ export function useTestResult(props) {
 
     return {
         saved, page, setPage, busy, dirty, form, error, errorId, reload,
+        openRelated, refreshing: running?.refreshing,
         command, setReason, conflict, pending, invalidate, retry,
         confirming, interrupted, trigger, ...details
     }

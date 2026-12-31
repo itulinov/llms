@@ -1,6 +1,6 @@
 import { getSectionName } from '../sections.js'
 
-export function getTestPages(card) {
+export function getTestPages(card, savedId) {
     const pages = {
         attempts: { label: 'Прохождение' },
         display: { label: 'Отображение' },
@@ -17,6 +17,7 @@ export function getTestPages(card) {
             description: 'Раздел теста'
         }
     }
+    const results = savedId ? { results: { label: 'Результаты' } } : {}
     return {
         ...pages,
         structure: { label: 'Структура теста' },
@@ -24,7 +25,8 @@ export function getTestPages(card) {
         feedback: { label: 'Обратная связь' },
         description: { label: 'Описание' },
         publications: { label: 'Публикации' },
-        assignments: { label: 'Назначения' }
+        assignments: { label: 'Назначения' },
+        ...results
     }
 }
 
