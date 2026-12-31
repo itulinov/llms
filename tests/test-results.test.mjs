@@ -65,6 +65,22 @@ import {
     getSectionTitle
 } from '../admin/src/TestResults/ResultCard/Sections/helpers.js'
 import {
+    getProtocolPage,
+    getSectionLabels,
+    protocolTime
+} from '../admin/src/TestResults/ResultCard/Protocol/helpers.js'
+import {
+    getQuestionFields,
+    getQuestionReview,
+    getQuestionSummary
+} from '../admin/src/TestResults/ResultCard/Protocol/Question/helpers.js'
+import {
+    getOptionsByType
+} from '../admin/src/TestResults/ResultCard/Protocol/Question/Options/helpers.js'
+import {
+    getAnswerHistory
+} from '../admin/src/TestResults/ResultCard/Protocol/AnswerHistory/helpers.js'
+import {
     getAttemptTitle,
     getRequestByPage,
     getResultStatus
@@ -100,7 +116,11 @@ import {
     part,
     attempt,
     question,
-    event
+    event,
+    markup,
+    longAnswer,
+    protocolQuestions,
+    protocolEvents
 } from './test-result-fixtures.mjs'
 
 const protocol = { saved, attempt, ...paging }
@@ -983,3 +1003,159 @@ async t => {
     assert.equal(card().attemptId, first)
     assert.equal(calls.filter(request => request.path === base).length, 1)
 })
+
+test('Порядок выдачи и пометки единственного и множественного выбора', () => {
+    const [single, multiple] = protocolQuestions
+    const one = getOptionsByType(single).items
+    assert.deepEqual(one.map(item => item.text), ['Б', 'А', markup])
+    assert.deepEqual(one.map(item => item.mark), [
+        '', 'Лишний выбор', 'Пропущен правильный вариант'
+    ])
+    assert.equal(one[1].chosen, true)
+    assert.equal(one[2].expected, true)
+    assert.equal(getQuestionReview(single).actual, 'А')
+    assert.equal(getQuestionReview(single).correct, markup)
+    const many = getOptionsByType(multiple).items
+    assert.deepEqual(many.map(item => item.mark), [
+        'Лишний выбор', 'Выбрано верно', 'Пропущен правильный вариант'
+    ])
+    assert.equal(getQuestionReview(multiple).actual, 'А, Б')
+    assert.equal(getQuestionReview(multiple).correct, 'А, ' + markup)
+    assert.deepEqual(getQuestionFields(multiple).at(-1), [
+        'Максимум вариантов', '2'
+    ])
+    const empty = getOptionsByType({ ...single, answer: null })
+    assert.equal(empty.items[2].mark, 'Правильный вариант')
+})
+
+test('Версии 1 и 2 сохраняют эталоны, операнды, пробелы и переносы', () => {
+    const [, , text, numeric, , , gapV1, numberV1] = protocolQuestions
+    assert.equal(getOptionsByType(text), null)
+    assert.equal(getOptionsByType(numeric), null)
+    assert.equal(getQuestionReview(text).actual, longAnswer)
+    assert.deepEqual(getQuestionReview(text).conditions, [
+        'Равно « Условие\n1 »', 'Содержит «<текст>»'
+    ])
+    const review = getQuestionReview(numeric)
+    assert.equal(review.actual, '0')
+    assert.deepEqual(review.conditions, [
+        'Равно -999999999,999999', 'Больше 0', 'Больше или равно 0,000001',
+        'Меньше -1', 'Меньше или равно -0,000002',
+        'От -10 до -0,000002 включительно', '1 ± 0'
+    ])
+    assert.equal(getQuestionReview(gapV1).correct, 'один\nдва')
+    assert.equal(getQuestionReview(numberV1).actual, '-0,000001')
+    assert.equal(getQuestionReview(numberV1).correct, '0\n999999999,999999')
+})
+
+test('Пары с равнозначными правыми частями и три порядка ранжирования', () => {
+    const match = protocolQuestions[4]
+    const group = getOptionsByType(match)
+    assert.deepEqual(group.items.map(item => item.text), ['Б', 'А'])
+    assert.deepEqual(group.right.map(item => item.text), [' Да ', 'ДА'])
+    assert.equal(getQuestionReview(match).actual, 'Б → ДА\nА →  Да ')
+    assert.equal(getQuestionReview(match).correct, 'Б →  Да \nА → ДА')
+    const summary = getQuestionSummary(match, getSectionLabels(attempt))
+    assert.equal(summary.state, 'Верно')
+    assert.equal(summary.points, 'Баллы — 7,4999 из 7,4999')
+    assert.equal(summary.location, 'Раздел 1. Раздел · Позиция 5')
+    const order = protocolQuestions[5]
+    assert.deepEqual(getOptionsByType(order).items, order.options)
+    const review = getQuestionReview(order)
+    assert.equal(review.actual, markup + ' → Б → А')
+    assert.equal(review.correct, 'А → Б → ' + markup)
+})
+
+test('Время, пропуск, очистка и отправки учитываются независимо', () => {
+    const labels = getSectionLabels(attempt)
+    const [cleared, skipped, unopened] = protocolQuestions.slice(8)
+    assert.equal(getQuestionSummary(unopened, labels).state,
+        'Вопрос не открывался')
+    assert.equal(getQuestionSummary(skipped, labels).state, 'Нет ответа')
+    assert.equal(getQuestionReview(skipped).actual, 'Пропущено')
+    assert.equal(getQuestionSummary(cleared, labels).state, 'Ответ очищен')
+    assert.equal(getQuestionReview(cleared).actual, 'Ответ очищен')
+    const fields = Object.fromEntries(getQuestionFields(question))
+    assert.equal(fields['Первое открытие'], displayTime(start))
+    assert.equal(fields['Индивидуальный срок ответа'],
+        displayTime(question.question_deadline))
+    assert.equal(fields['Последний принятый ответ'], displayTime(submitted))
+    assert.equal(fields['Использовано отправок'], '2 из 2')
+    assert.equal(getQuestionSummary(question, labels).state, 'Неверно')
+    assert.equal(getQuestionSummary(question, labels).points, 'Баллы — 0 из 10')
+    assert.equal(protocolTime(end), displayTime(end) + ',000001')
+    assert.equal(getQuestionFields(cleared).at(-1)[1], '0 из 1')
+})
+
+test('История событий сохраняет порядок, номера и исходные значения', () => {
+    assert.deepEqual(getAnswerHistory(question), [])
+    for (const row of protocolQuestions.slice(0, 11)) {
+        const events = protocolEvents(row)
+        const data = page(...events)
+        const query = { ...history, question: row, limit: 100 }
+        checkResultEvents(data, query)
+        const rows = getAnswerHistory(row, data)
+        assert.deepEqual(rows.map(item => item.sequence),
+            events.map(event => String(event.sequence_number)))
+        if (row.answer) {
+            assert.equal(rows.at(-1).answer, getQuestionReview(row).actual)
+        }
+        if (row.max_attempts === 2) {
+            assert.deepEqual(rows.map(item => item.action),
+                ['Отправка №1', 'Отправка №2'])
+            assert.equal(rows[0].answer, '-0,000001')
+            assert.equal(rows[1].points, 'Баллы — 0')
+        } else {
+            assert.ok(rows.every(item => !item.action.includes('Отправка')))
+        }
+        if (row.cleared) {
+            assert.equal(rows[0].action, 'Ответ принят')
+            assert.equal(rows.at(-1).action, 'Ответ очищен')
+            assert.equal(rows.at(-1).answer, '')
+            assert.equal(rows.at(-1).grade, '')
+        }
+    }
+})
+
+test('В legacy без порядка показаны только известные UUID, оценки и даты', () => {
+    for (const index of [0, 1, 4, 5]) {
+        const row = {
+            ...protocolQuestions[index], options: undefined, left: undefined,
+            right: undefined, answered_at: null, score: null, is_correct: null,
+            max_attempts: undefined
+        }
+        const review = getQuestionReview(row)
+        assert.equal(getOptionsByType(row).items, undefined)
+        assert.match(review.actual, /81000000-/)
+        assert.match(review.correct, /81000000-/)
+        const summary = getQuestionSummary(row, {})
+        assert.equal(summary.state, 'Без оценки')
+        assert.ok(summary.location.includes(row.section_id))
+        assert.match(summary.points, /^Максимум баллов — /)
+        const fields = Object.fromEntries(getQuestionFields(row))
+        assert.equal(fields['Использовано отправок'], 'Нет данных')
+        const imported = { ...protocolEvents(row)[0], event_type: 'legacy' }
+        assert.deepEqual(getAnswerHistory(row, page(imported)), [{
+            sequence: '1', action: 'Перенесённый ответ', time: '—',
+            grade: 'Без оценки', points: '', answer: review.actual
+        }])
+    }
+})
+
+test('Переходы и номера событий сохраняют целые PostgreSQL до границы int64',
+    () => {
+        assert.equal(getProtocolPage({}), null)
+        assert.deepEqual(getProtocolPage({ data: page(), offset: 0 }), {
+            total: '0', range: '', previous: null, next: null
+        })
+        const total = parseTestJSON('9223372036854775807')
+        const offset = 9223372036854775806n
+        const items = [{ ...event, sequence_number: total }]
+        const data = { total, items }
+        const end = getProtocolPage({ data, offset })
+        assert.equal(end.range, ' · 9223372036854775807–9223372036854775807')
+        assert.equal(end.next, null)
+        assert.equal(end.previous, offset - 50n)
+        assert.equal(getAnswerHistory(question, data)[0].sequence, end.total)
+        assert.equal(getProtocolPage({ data, offset: 0 }).next, 1n)
+    })

@@ -13,11 +13,16 @@ import {
     id,
     invalidated,
     last,
+    longAnswer,
+    markup,
     now,
     operation,
     other,
     part,
+    protocolEvents,
+    protocolQuestions,
     question,
+    questionsPath,
     reason,
     saved,
     second,
@@ -30,9 +35,13 @@ const record = {
     position_name: 'Диспетчер', subdivision_name: 'Отдел перевозок',
     org_name: 'Филиал №1', test_code: 'АТ-3', valid_until: end
 }
-const credited = { ...attempt, attempt_number: 51 }
+const issued_count = protocolQuestions.length
+const credited = {
+    ...attempt, attempt_number: 51, issued_count,
+    sections: [{ ...part, issued_count, answered_count: 8 }]
+}
 const unopened = {
-    ...part, section_id: other, section_number: 2, name: 'Практика',
+    ...part, section_id: other.toUpperCase(), section_number: 2, name: 'Практика',
     started_at: null, finished_at: null, duration_seconds: null,
     finish_reason: null, passing_percent: null, is_passed: null,
     score: 0, score_percent: 0, answered_count: 0
@@ -51,10 +60,19 @@ const legacy = {
     ...last, id: crypto.randomUUID(), attempt_number: 1, legacy: true,
     issued_count: 0, sections: [], require_all_sections: false
 }
-const previous = Array.from({ length: 49 }, (_, i) => ({
-    ...last, id: crypto.randomUUID(), attempt_number: i + 2
+const migrated = {
+    ...legacy, id: crypto.randomUUID(), attempt_number: 2, issued_count: 1
+}
+const imported = {
+    ...protocolQuestions[0], attempt_id: migrated.id, position: 7,
+    options: undefined, answered_at: null, is_correct: null, score: null,
+    max_attempts: undefined
+}
+const importedPath = attemptsPath + '/' + migrated.id + '/questions'
+const previous = Array.from({ length: 48 }, (_, i) => ({
+    ...last, id: crypto.randomUUID(), attempt_number: i + 3
 }))
-const attempts = [legacy, ...previous, credited, timed]
+const attempts = [legacy, migrated, ...previous, credited, timed]
 const diagnostic = {
     ...saved, id: crypto.randomUUID(), collaborator_fullname: 'Иванов',
     is_passed: null, validity: 'expired', valid_until: now, attempts_started: 1
@@ -93,6 +111,11 @@ const responses = new Map([
     [attemptsPath + '/' + second, timed],
     [attemptsPath + '/' + legacy.id, legacy],
     [attemptsPath + '/' + legacy.id + '/questions', results()],
+    [attemptsPath + '/' + migrated.id, migrated],
+    [importedPath, results(imported)],
+    [importedPath + '/' + imported.item_id + '/events', results({
+        ...protocolEvents(imported)[0], event_type: 'legacy'
+    })],
     [list + '/' + diagnostic.id + '/attempts/' + first, {
         ...attempt, assignment_id: diagnostic.id, is_passed: null,
         sections: [{ ...part, passing_percent: null, is_passed: null }]
@@ -102,6 +125,13 @@ const responses = new Map([
     [assignmentPath, assignment],
     [assignmentPath + '/history', results(history)]
 ])
+const pages = new Map([
+    [attemptsPath, attempts],
+    [questionsPath, protocolQuestions]
+])
+for (const row of protocolQuestions) {
+    pages.set(questionsPath + '/' + row.item_id + '/events', protocolEvents(row))
+}
 
 const blocked = Promise.withResolvers()
 const errors = []
@@ -122,11 +152,12 @@ async function serve(route) {
         }
         return route.fulfill({ status: 503, json: {} })
     }
-    if (pathname === attemptsPath) {
+    if (pages.has(pathname)) {
+        const rows = pages.get(pathname)
         const start = Number(searchParams.get('offset'))
         const size = Number(searchParams.get('limit'))
-        const items = attempts.slice(start, start + size)
-        return route.fulfill({ json: { items, total: attempts.length } })
+        const items = rows.slice(start, start + size)
+        return route.fulfill({ json: { items, total: rows.length } })
     }
     if (pathname === attemptsPath + '/' + second + '/questions') {
         const firstQuestion = { ...question, attempt_id: second }
@@ -198,6 +229,136 @@ async function checkGeneral(page, card) {
     await text(card, 'Причина аннулирования').waitFor()
 }
 
+function questionRow(card, number) {
+    return card.getByRole('article', { name: 'Вопрос №' + number, exact: true })
+}
+
+function answer(row) {
+    return row.locator('dl').filter({ hasText: 'Ответ сотрудника' })
+        .locator('dd').first()
+}
+
+function solution(row) {
+    return row.locator('dl').filter({ hasText: 'Ответ сотрудника' })
+        .locator('dd').nth(1)
+}
+
+async function expand(card, number) {
+    const row = questionRow(card, number)
+    await row.locator('button[aria-expanded="false"]').press('Enter')
+    await text(row, 'Ответ сотрудника').waitFor()
+    assert.equal(await card.locator('button[aria-expanded="true"]').count(), 1)
+    return row
+}
+
+async function checkProtocol(page, card) {
+    fail = questionsPath
+    await button(card, 'Протокол ответов').click()
+    await retry(card)
+    await text(card, 'Вопросов в протоколе — 51').waitFor()
+    assert.equal(await card.getByRole('article').count(), 50)
+    assert.ok(!requests.some(path => path.includes('/events?')))
+    fail = questionsPath + '/' + protocolQuestions[0].item_id + '/events'
+    const one = await expand(card, 1)
+    await one.getByRole('alert').waitFor()
+    await text(one, '0 из 1').waitFor()
+    await one.getByText(/не увеличивают счётчик отправок/).waitFor()
+    assert.equal(await answer(one).textContent(), 'А')
+    assert.equal(await solution(one).textContent(), markup)
+    const options = one.locator('ol li > span')
+    assert.deepEqual(await options.allTextContents(), ['Б', 'А', markup])
+    assert.equal(await one.locator('img, b').count(), 0)
+    fail = null
+    await button(one, 'Повторить загрузку истории').click()
+    await text(one, 'Событие №1').waitFor()
+    assert.equal(requests.at(-1), requests.at(-2))
+    await one.locator('button[aria-expanded="true"]').press('Space')
+    await answer(one).waitFor({ state: 'detached' })
+
+    const many = await expand(card, 2)
+    await text(many, 'Множественный выбор').waitFor()
+    assert.deepEqual(await many.locator('ol li strong').allTextContents(), [
+        'Лишний выбор', 'Выбрано верно', 'Пропущен правильный вариант'
+    ])
+    assert.equal(await answer(many).textContent(), 'А, Б')
+    assert.equal(await solution(many).textContent(), 'А, ' + markup)
+
+    await page.setViewportSize({ width: 360, height: 720 })
+    const gap = await expand(card, 3)
+    await text(gap, 'Событие №1').waitFor()
+    await text(gap, 'Содержит «<текст>»').waitFor()
+    assert.equal(await text(gap, markup).textContent(), markup)
+    assert.equal(await answer(gap).textContent(), longAnswer)
+    assert.equal(await gap.locator('article p').textContent(), longAnswer)
+    assert.equal(await text(gap, 'Отзыв\n' + markup).textContent(),
+        'Отзыв\n' + markup)
+    assert.equal(await text(gap, 'Разбор\n' + markup).textContent(),
+        'Разбор\n' + markup)
+    assert.equal(await gap.locator('img, b').count(), 0)
+    const whiteSpace = el => getComputedStyle(el).whiteSpace
+    assert.equal(await answer(gap).evaluate(whiteSpace), 'pre-wrap')
+    assert.ok(await gap.evaluate(el => el.scrollWidth <= el.clientWidth))
+    assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth))
+    await page.setViewportSize({ width: 1280, height: 800 })
+
+    const numeric = await expand(card, 4)
+    assert.equal(await answer(numeric).textContent(), '0')
+    await text(numeric, 'Время ответа истекло').waitFor()
+    await text(numeric, '2 из 2').waitFor()
+    await text(numeric, '31.12.2026, 15:00:10').waitFor()
+    await text(numeric, 'От -10 до -0,000002 включительно').waitFor()
+    await text(numeric, '1 ± 0').waitFor()
+    await text(numeric, 'Отправка №2').waitFor()
+    assert.deepEqual(await numeric.locator('article p').allTextContents(),
+        ['-0,000001', '0'])
+    const match = await expand(card, 5)
+    await text(match, 'Баллы — 7,4999 из 7,4999').waitFor()
+    await match.getByText(/взаимозаменяемы/).waitFor()
+    assert.deepEqual(await match.locator('ol li span').allTextContents(),
+        ['Б', 'А', ' Да ', 'ДА'])
+    assert.equal(await answer(match).textContent(), 'Б → ДА\nА →  Да ')
+    assert.equal(await solution(match).textContent(), 'Б →  Да \nА → ДА')
+    const order = await expand(card, 6)
+    assert.deepEqual(await order.locator('ol li span').allTextContents(),
+        ['Б', 'А', markup])
+    assert.equal(await answer(order).textContent(), markup + ' → Б → А')
+    assert.equal(await solution(order).textContent(), 'А → Б → ' + markup)
+    const textV1 = await expand(card, 7)
+    assert.equal(await solution(textV1).textContent(), 'один\nдва')
+    const numberV1 = await expand(card, 8)
+    assert.equal(await solution(numberV1).textContent(), '0\n999999999,999999')
+    await checkProtocolPages(card)
+}
+
+async function checkProtocolPages(card) {
+    const cleared = await expand(card, 9)
+    const log = cleared.getByRole('region', { name: 'История ответов' })
+    await text(log, 'Событие №50').waitFor()
+    assert.equal(await answer(cleared).textContent(), 'Ответ очищен')
+    assert.equal(await log.getByRole('article').count(), 50)
+    assert.equal(await log.getByText(/Отправка №/).count(), 0)
+    await button(log, 'Далее').click()
+    await text(log, 'Событие №51').waitFor()
+    await text(log, 'Ответ очищен').waitFor()
+    await text(log, '31.12.2026, 15:00:01,000001').waitFor()
+    assert.equal(await log.getByRole('article').count(), 1)
+    assert.ok(requests.at(-1).endsWith('/events?limit=50&offset=50'))
+    await button(log, 'Назад').click()
+    await text(log, 'Изменение 1').waitFor()
+    const skipped = await expand(card, 10)
+    await text(skipped, 'Нет ответа').waitFor()
+    await text(skipped, 'Событий ответа нет.').waitFor()
+    const pages = card.getByRole('group', { name: 'Вопросов в протоколе' })
+    await button(pages, 'Далее').click()
+    await questionRow(card, 51).waitFor()
+    assert.ok(requests.at(-1).endsWith('/questions?limit=50&offset=50'))
+    assert.equal(await card.getByRole('article').count(), 1)
+    assert.equal(await card.getByText('История ответов').count(), 0)
+    await button(pages, 'Назад').press('Enter')
+    await questionRow(card, 1).waitFor()
+    assert.equal(await card.locator('button[aria-expanded="true"]').count(), 0)
+}
+
 async function checkAttempts(page, card) {
     const go = name => button(card, name).click()
     const details = card.getByRole('article', { name: 'Сведения о попытке' })
@@ -229,7 +390,9 @@ async function checkAttempts(page, card) {
     assert.equal(await text(practice, 'Начало').count(), 0)
     await button(practice, 'К протоколу раздела').click()
     await text(card, 'Вопросов в протоколе — 1').waitFor()
-    await text(card, 'Раздел 2. Практика').waitFor()
+    const filter = card.getByRole('combobox', { name: 'Раздел' })
+    assert.equal(await filter.inputValue(), other)
+    await text(card, 'Раздел 2. Практика · Позиция 1').waitFor()
     const questions = attemptsPath + '/' + second + '/questions?limit=50&offset=0'
     assert.ok(requests.includes(questions + '&section_id=' + other))
     await go('К результатам разделов')
@@ -237,6 +400,12 @@ async function checkAttempts(page, card) {
     await go('К протоколу попытки')
     await text(card, 'Вопросов в протоколе — 2').waitFor()
     assert.ok(requests.includes(questions))
+    await filter.selectOption(other)
+    await text(card, 'Вопросов в протоколе — 1').waitFor()
+    await text(card, 'Вопрос не открывался').waitFor()
+    assert.equal(await card.getByRole('article').count(), 1)
+    await filter.selectOption('')
+    await text(card, 'Вопросов в протоколе — 2').waitFor()
     await go('Общие сведения')
     await text(card, '7,4999 из 10').waitFor()
     await go('Попытки прохождения')
@@ -255,6 +424,16 @@ async function checkAttempts(page, card) {
     assert.equal(await card.getByRole('article').count(), 0)
     await go('К протоколу попытки')
     await card.getByText(/вопросы не сохранились/).waitFor()
+    await go('Попытки прохождения')
+    await card.getByRole('button', { name: /Попытка №2\s/ }).click()
+    await go('К протоколу попытки')
+    const partial = await expand(card, 7)
+    await partial.getByText(/Порядок вариантов не сохранился/).waitFor()
+    await text(partial, 'Перенесённый ответ').waitFor()
+    assert.equal(await partial.locator('ol').count(), 0)
+    assert.equal(await answer(partial).textContent(), imported.answer.option_id)
+    assert.equal(await solution(partial).textContent(), other)
+    await text(partial, 'Максимум баллов — 0,0501').waitFor()
     await page.keyboard.press('Escape')
     await page.locator('tr[aria-selected="true"]:focus').waitFor()
 }
@@ -295,11 +474,12 @@ try {
     await retry(page.getByRole('dialog'))
     const card = page.getByRole('dialog', { name: 'Проверка — Петров' })
     await checkGeneral(page, card)
+    await checkProtocol(page, card)
     await checkAttempts(page, card)
     await checkDiagnostic(page)
     assert.deepEqual(errors, [])
     console.log('PASS Firefox — карточка результата, связи, попытки, ' +
-        'разделы, переход в протокол, диагностика, legacy и ошибки')
+        'разделы, шесть типов вопросов, история, диагностика, legacy и ошибки')
 } catch (error) {
     console.error(errors, requests.slice(-5))
     throw error

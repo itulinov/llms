@@ -1,0 +1,21 @@
+.event {
+    border-left: 3px solid #bac8db;
+    padding: 4px 10px;
+}
+
+.event div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    font-variant-numeric: tabular-nums;
+    color: #536884;
+}
+
+.event span:empty {
+    display: none;
+}
+
+.event p {
+    margin: 4px 0;
+    color: #202b3b;
+}

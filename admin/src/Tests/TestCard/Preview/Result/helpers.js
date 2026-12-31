@@ -72,16 +72,26 @@ function indexOptions(rows) {
     }
     const texts = new Map()
     for (const row of rows) {
-        texts.set(row.id, row.text)
+        const key = row.id.toLowerCase()
+        texts.set(key, row.text)
     }
     return texts
 }
 
-function indexQuestion(row) {
+export function indexQuestion(row) {
     const options = indexOptions(row.options)
     const left = indexOptions(row.left)
     const right = indexOptions(row.right)
     return { options, left, right }
+}
+
+// После переноса с 012 может сохраниться только UUID, без выданного текста.
+function optionText(options, id) {
+    if (!options) {
+        return id
+    }
+    const key = id.toLowerCase()
+    return options.get(key) ?? '—'
 }
 
 export function getAnswerTextByType(row, answer, index = indexQuestion(row)) {
@@ -90,13 +100,13 @@ export function getAnswerTextByType(row, answer, index = indexQuestion(row)) {
     }
 
     if (answer.option_id) {
-        return index.options.get(answer.option_id) ?? '—'
+        return optionText(index.options, answer.option_id)
     }
 
     if (answer.pairs) {
         const pairs = answer.pairs.map(pair => {
-            const left = index.left.get(pair.left_id) ?? '—'
-            const right = index.right.get(pair.right_id) ?? '—'
+            const left = optionText(index.left, pair.left_id)
+            const right = optionText(index.right, pair.right_id)
             return left + ' → ' + right
         })
         return pairs.join('\n')
@@ -104,7 +114,7 @@ export function getAnswerTextByType(row, answer, index = indexQuestion(row)) {
 
     if (answer.option_ids || answer.ordered_ids) {
         const ids = answer.option_ids ?? answer.ordered_ids
-        const options = ids.map(id => index.options.get(id) ?? '—')
+        const options = ids.map(id => optionText(index.options, id))
         const separator = answer.ordered_ids ? ' → ' : ', '
         return options.join(separator)
     }

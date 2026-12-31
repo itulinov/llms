@@ -82,3 +82,118 @@ export const event = {
     event_type: 'submitted', sequence_number: 2, attempt_number: 2,
     answered_at: submitted, answer: { value: 0 }, is_correct: false, score: 0
 }
+
+export const markup = '<img src="x"> & <b>«Ё»</b>\n\'вторая строка\''
+export const longAnswer = '  ' + markup + '\n' + 'слово'.repeat(1000) + '  '
+const options = [
+    { id: second, text: 'Б' }, { id: first, text: 'А' },
+    { id: other, text: markup }
+]
+const match = {
+    type: 'match_item', content: 'Сопоставьте значения',
+    left: options.slice(0, 2),
+    right: [{ id: section, text: ' Да ' }, { id: item, text: 'ДА' }],
+    answer: { pairs: [
+        { left_id: second, right_id: item },
+        { left_id: first, right_id: section }
+    ] },
+    correct_answers: [{ pairs: [
+        { left_id: second, right_id: section },
+        { left_id: first, right_id: item }
+    ] }],
+    is_correct: true, score: 7.4999, max_score: 7.4999
+}
+const choice = {
+    type: 'multiple_choice', content: 'Выберите один вариант', options,
+    answer: { option_id: first.toUpperCase() },
+    correct_answers: [{ option_id: other }]
+}
+const textConditions = [
+    { operator: 'eq', text: ' Условие\n1 ' },
+    { operator: 'contains', text: '<текст>' }
+]
+const numericConditions = [
+    { operator: 'eq', value: -999999999.999999 },
+    { operator: 'gt', value: 0 },
+    { operator: 'gte', value: 0.000001 },
+    { operator: 'lt', value: -1 },
+    { operator: 'lte', value: -0.000002 },
+    { operator: 'range', value: -10, upper_bound: -0.000002 },
+    { operator: 'tolerance', value: 1, tolerance: 0 }
+]
+const skipped = {
+    type: 'gap_fill', content: 'Пропущенный вопрос',
+    answer: null, is_correct: null, answered_at: null,
+    correct_answers: [{ text: 'Образец' }]
+}
+
+export const protocolQuestions = [
+    choice,
+    {
+        type: 'multiple_response', content: 'Несколько вариантов', options,
+        answer: { option_ids: [first, second] }, max_choices: 2,
+        correct_answers: [{ option_ids: [first, other] }]
+    },
+    {
+        type: 'gap_fill', content: markup, answer: { text: longAnswer },
+        correct_conditions: textConditions, feedback: 'Отзыв\n' + markup,
+        explanation: 'Разбор\n' + markup
+    },
+    {
+        type: question.type, content: 'Число с условиями', max_attempts: 2,
+        answer: question.answer, correct_conditions: numericConditions,
+        attempts_used: 2, time_expired: true,
+        question_deadline: question.question_deadline
+    },
+    match,
+    {
+        type: 'order', content: 'Задайте порядок', options,
+        answer: { ordered_ids: [other, second, first] },
+        correct_answers: [{ ordered_ids: [first, second, other] }]
+    },
+    {
+        type: 'gap_fill', content: 'Эталоны', answer: { text: 'Ответ' },
+        correct_answers: [{ text: 'один' }, { text: 'два' }]
+    },
+    {
+        type: question.type, content: 'Числовые эталоны',
+        answer: { value: -0.000001 },
+        correct_answers: [{ value: 0 }, { value: 999999999.999999 }]
+    },
+    { ...skipped, cleared: true, content: 'Очистка' },
+    skipped,
+    ...Array(41).fill({ ...skipped, started_at: null })
+].map((fields, i) => ({
+    attempt_id: first, section_id: section, question_id: crypto.randomUUID(),
+    question_revision: 1, item_id: crypto.randomUUID(),
+    position: i + 1, section_position: i + 1, started_at: start,
+    answered_at: submitted, max_attempts: 1, attempts_used: 0,
+    question_deadline: null, time_expired: false, cleared: false,
+    is_correct: false, score: 0, max_score: i ? 0.05 : 0.0501, ...fields
+}))
+
+export function protocolEvents(row) {
+    const { answer, answered_at, score, is_correct } = row
+    const accepted = {
+        ...event, sequence_number: 1, attempt_number: null,
+        answer, answered_at, score, is_correct
+    }
+    if (row.cleared) {
+        const changes = Array.from({ length: 50 }, (_, i) => ({
+            ...accepted, sequence_number: i + 1, is_correct: false,
+            answer: { text: 'Изменение ' + (i + 1) }, answered_at: submitted
+        }))
+        return [...changes, {
+            ...accepted, event_type: 'cleared', sequence_number: 51,
+            answered_at: '2026-12-31T12:00:01.000001Z'
+        }]
+    }
+    if (row.max_attempts === 2) {
+        return [
+            { ...event, sequence_number: 1, attempt_number: 1,
+                answer: { value: -0.000001 } },
+            event
+        ]
+    }
+    return row.answer ? [accepted] : []
+}

@@ -26,7 +26,7 @@ export function getRequestByPage(model) {
     }
 
     if (page === pages.protocol && selected.data) {
-        return { ...questions, status: 'Загрузка протокола…' }
+        return { ...questions, keepPanel: true, status: 'Загрузка протокола…' }
     }
 
     if (page === pages.sections || page === pages.protocol) {

@@ -1,0 +1,18 @@
+.option {
+    padding: 4px 8px;
+    white-space: pre-wrap;
+}
+
+.option strong:not(:empty) {
+    display: inline-block;
+    margin-left: 10px;
+    color: #14603f;
+}
+
+.option[data-chosen="true"] {
+    background: #edf3ff;
+}
+
+.option[data-chosen="true"][data-expected="false"] strong {
+    color: #a53d2b;
+}

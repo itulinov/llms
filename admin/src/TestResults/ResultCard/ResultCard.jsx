@@ -8,7 +8,7 @@ import {
 import { useTestResult } from '../useTestResult'
 import Attempts from './Attempts'
 import General from './General'
-import ProtocolSummary from './ProtocolSummary'
+import Protocol from './Protocol'
 import Sections from './Sections'
 import { getCardSections, getRequestByPage, getResultStatus } from './helpers'
 import styles from './ResultCard.module.css'
@@ -21,19 +21,21 @@ export default function ResultCard(props) {
         ? saved.test_name + ' — ' + saved.collaborator_fullname
         : 'Результат тестирования'
     const sections = getCardSections()
-    const { data, status, error, retry } = getRequestByPage(model)
+    const request = getRequestByPage(model)
+    const { data, status, error, retry } = request
     const message = data ? getResultStatus(saved) : status
     const actions = error && <Button onClick={retry}>Повторить</Button>
     const panels = {
         general: General,
         attempts: Attempts,
         sections: Sections,
-        protocol: ProtocolSummary,
+        protocol: Protocol,
         history: AssignmentHistory
     }
     const Panel = panels[page]
     const shared = { ...model, onUnauthorized }
-    const content = data && <Panel model={shared} onOpen={onOpenRelated} />
+    const ready = data || request.keepPanel
+    const content = ready && <Panel model={shared} onOpen={onOpenRelated} />
 
     return (
         <RecordCard title={title} onClose={onClose} extraActions={actions}

@@ -1,6 +1,6 @@
 import React from "react"
 import Button from '../../../Button'
-import { getAttemptPageSize } from '../../helpers'
+import { getResultPageSize } from '../../helpers'
 import AttemptDetails from './AttemptDetails'
 import AttemptRow from './AttemptRow'
 import styles from './Attempts.module.css'
@@ -9,7 +9,7 @@ export default function Attempts({ model }) {
     const { attempts, attemptId, showAttempts, selectAttempt } = model
     const { offset, data } = attempts
     const { items, total } = data
-    const size = getAttemptPageSize()
+    const size = getResultPageSize()
     const start = offset + 1
     const end = offset + items.length
     const first = !offset

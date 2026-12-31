@@ -1,6 +1,6 @@
 import { structureApi } from '../structure-api.js'
 import { parseTestJSON } from '../Tests/numbers.js'
-import { positiveInt64, resultUUID } from './helpers.js'
+import { getResultPageSize, positiveInt64, resultUUID } from './helpers.js'
 import { checkResultEvents, checkResultQuestions } from './protocolResponse.js'
 import {
     checkInvalidatedResult,
@@ -42,7 +42,7 @@ export async function readResult(id, signal, minimum = 1n) {
 }
 
 async function readPage(path, params, signal, check) {
-    const { limit = 50, offset = 0, sectionId } = params
+    const { limit = getResultPageSize(), offset = 0, sectionId } = params
     const large = typeof offset === 'bigint' && offset <= 9223372036854775807n
     const exact = large || Number.isSafeInteger(offset)
     if (!Number.isInteger(limit) || limit < 1 || limit > 100 ||

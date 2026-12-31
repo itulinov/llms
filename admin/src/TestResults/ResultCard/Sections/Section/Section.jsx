@@ -7,7 +7,7 @@ import styles from './Section.module.css'
 export default function Section({ row, sectionId, onOpen }) {
     const title = getSectionTitle(row)
     const fields = getSectionFields(row)
-    const current = row.section_id === sectionId
+    const current = row.section_id.toLowerCase() === sectionId
     const open = () => onOpen(row.section_id)
     const section = React.useRef(null)
 

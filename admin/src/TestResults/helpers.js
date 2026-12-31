@@ -82,7 +82,7 @@ export function getResultValueByField(field, row) {
     return row[field] ?? '—'
 }
 
-export function getAttemptPageSize() {
+export function getResultPageSize() {
     return 50
 }
 

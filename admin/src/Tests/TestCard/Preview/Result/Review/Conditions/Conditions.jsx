@@ -2,7 +2,8 @@ import React from "react"
 import Solution from './Solution'
 import styles from './Conditions.module.css'
 
-export default function Conditions({ actual, correct, conditions }) {
+export default function Conditions(props) {
+    const { actual, correct, conditions, answerLabel = 'Ваш ответ' } = props
     if (actual === undefined) {
         return null
     }
@@ -15,7 +16,7 @@ export default function Conditions({ actual, correct, conditions }) {
 
     return (
         <dl className={styles.answers}>
-            <dt>Ваш ответ</dt>
+            <dt>{answerLabel}</dt>
             <dd>{actual}</dd>
             <dt>{label}</dt>
             {solutions.map((text, index) => (

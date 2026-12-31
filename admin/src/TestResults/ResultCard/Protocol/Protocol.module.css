@@ -1,0 +1,38 @@
+.protocol {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    line-height: 1.45;
+}
+
+.protocol p,
+.protocol h3,
+.protocol h4 {
+    margin: 0;
+    font-size: inherit;
+}
+
+.protocol p {
+    white-space: pre-wrap;
+}
+
+.protocol p:empty {
+    display: none;
+}
+
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 12px;
+}
+
+.actions > div {
+    flex: 1 1 240px;
+    max-width: 480px;
+    min-width: 0;
+}
+
+.actions select {
+    height: 32px;
+}
