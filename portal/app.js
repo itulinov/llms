@@ -4,6 +4,8 @@ import { createPlayerSession } from './test-player/session.js';
 import { assignmentCard, assignmentPage, availabilityLabel } from './test-player/assignments.js';
 import { introduction } from './test-player/introduction.js';
 import { createPlayer } from './test-player/player.js';
+import { createResultSession } from './test-results/session.js';
+import { resultContent } from './test-results/result.js';
 
 const el = id => document.getElementById(id);
 let state, employee, lockedUntil = 0;
@@ -21,6 +23,7 @@ function render(s) {
   el('logout').hidden = Boolean(s.busy || (!s.user && !s.logoutPending));
   el('retry').hidden = Boolean(s.busy || !s.unavailable);
   el('login').querySelector('button').disabled = s.busy || Date.now() < lockedUntil;
+  results.onAuthChange(s);
   if (visible || !s.user) setEmployee(s.user?.id);
   // Диалоги расположены вне профиля. Возвращаем их только после проверки
   // владельца, в том числе при повторной проверке после сетевой ошибки.
@@ -45,13 +48,14 @@ setInterval(() => {
 }, 1000);
 
 const tests = createPlayerSession(renderTests, expired);
+const results = createResultSession(renderResult, expired);
 const title = el('tests-title');
 const content = el('tests-content');
 const renderPlayer = createPlayer(el('test-player'), el('player-confirm'), tests, () => {
   const { id, offset } = tests.state;
   tests.close();
-  return showPage(offset, id);
-});
+  return showPage(offset, 'open-test-' + id);
+}, openResult);
 
 // При focus и visibilitychange проверку сессии уже запускает createAuth.
 window.addEventListener('online', () => {
@@ -84,11 +88,47 @@ function openTest(id) {
   title.focus();
 }
 
+let resultOffset = 0;
+function openResult(id) {
+  resultOffset = tests.state.offset;
+  // Закрываем проигрыватель вместе с его таймерами и краткой сводкой.
+  tests.close();
+  return results.open(id);
+}
+
+function backFromResult() {
+  const { id } = results.state;
+  results.close();
+  return showPage(resultOffset, 'open-result-' + id);
+}
+
+function renderResult(model) {
+  const { id, busy, problem, result } = model;
+  el('test-result').hidden = !id;
+  el('my-tests').hidden = Boolean(id) || !el('self-panel').hidden;
+  el('result-status').textContent = busy ? 'Загружаем результат…' : '';
+  el('result-error').textContent = problem?.message || '';
+  el('result-retry').hidden = !problem;
+  el('result-refresh').disabled = busy;
+  const filtering = document.activeElement?.id === 'result-filter';
+  el('result-content').replaceChildren(...(result ? resultContent(model, results) : []));
+  if (problem) el('result-retry').focus();
+  else if (filtering && el('result-filter')) el('result-filter').focus();
+  else if (busy) el('result-title').focus();
+}
+
+el('result-back').onclick = backFromResult;
+el('result-refresh').onclick = results.refresh;
+el('result-retry').onclick = results.retry;
+el('test-result').onkeydown = event => {
+  if (event.key === 'Escape' && !event.defaultPrevented && event.target.tagName !== 'SELECT') backFromResult();
+};
+
 async function showPage(offset = 0, returnTo) {
   const owner = employee;
   await tests.list(offset);
-  if (owner !== employee || !tests.state.page || tests.state.offset !== offset) return;
-  const previous = returnTo && el('open-test-' + returnTo);
+  if (owner !== employee || tests.state.offset !== offset || tests.state.busy) return;
+  const previous = returnTo && el(returnTo);
   (previous || title).focus();
 }
 
@@ -96,7 +136,7 @@ function renderPage({ page, offset, size }) {
   if (offset && !page.items.length) return showPage();
   const { previous, next, message } = assignmentPage(page, offset, size);
   el('tests-status').textContent = message;
-  for (const item of page.items) content.append(assignmentCard(item, openTest));
+  for (const item of page.items) content.append(assignmentCard(item, openTest, openResult));
   el('tests-previous').hidden = previous == null;
   el('tests-next').hidden = next == null;
   el('tests-previous').onclick = () => showPage(previous);
@@ -141,7 +181,7 @@ function renderTests(s) {
 }
 
 el('tests-refresh').onclick = () => tests.state.id ? openTest(tests.state.id) : showPage(tests.state.offset);
-el('tests-back').onclick = () => showPage(tests.state.offset, tests.state.id);
+el('tests-back').onclick = () => showPage(tests.state.offset, 'open-test-' + tests.state.id);
 el('tests-retry').onclick = tests.retry;
 
 function publication(item) {

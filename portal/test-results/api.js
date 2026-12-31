@@ -2,6 +2,8 @@ import { requestAssignment } from '../test-player/api.js';
 import { isUUID } from '../test-player/response.js';
 import { checkResult, checkAttempts, checkReview } from './response.js';
 
+export const resultPageSize = 50;
+
 function failure(status, data) {
   const messages = {
     400: 'Проверьте параметры запроса результата.',
@@ -33,7 +35,7 @@ function pageQuery(limit, offset) {
   return new URLSearchParams({ limit, offset });
 }
 
-export async function readAttempts({ id, summary, limit = 50, offset = 0 }, signal) {
+export async function readAttempts({ id, summary, limit = resultPageSize, offset = 0 }, signal) {
   if (!summary) throw new RangeError('История попыток недоступна.');
   const query = pageQuery(limit, offset);
   const page = await requestAssignment(path(id) + '/attempts?' + query, signal, { failure });
@@ -41,7 +43,7 @@ export async function readAttempts({ id, summary, limit = 50, offset = 0 }, sign
   return page;
 }
 
-export async function readReview({ id, summary, limit = 50, offset = 0, sectionId = null }, signal) {
+export async function readReview({ id, summary, limit = resultPageSize, offset = 0, sectionId = null }, signal) {
   if (summary?.can_review !== true) throw new RangeError('Разбор недоступен.');
   const query = pageQuery(limit, offset);
   if (sectionId !== null) {

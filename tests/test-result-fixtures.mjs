@@ -197,3 +197,28 @@ export function protocolEvents(row) {
     }
     return row.answer ? [accepted] : []
 }
+
+export const hiddenResult = { completion_message: 'Готово' }
+export const cancelledResult = { completion_message: 'Результат аннулирован' }
+export const portalScore = { score: 7.4999, max_score: 10, score_percent: 75, is_passed: false }
+export const portalSection = { section_id: section, name: 'Раздел', ...portalScore }
+export const portalSummary = {
+    test_name: saved.test_name, version: saved.version, finished_at: saved.finished_at,
+    credited_attempt_number: 1, valid_until: null, validity: 'current', legacy: false,
+    can_review: true, sections: [portalSection], ...portalScore
+}
+export const portalResult = { ...hiddenResult, summary: portalSummary }
+export const portalAttempt = {
+    attempt_number: 1, is_credited: true, started_at: start, finished_at: end, ...portalScore
+}
+
+export function reviewQuestion(row) {
+    const visible = [
+        'item_id', 'section_id', 'type', 'content', 'options', 'left', 'right', 'max_choices',
+        'answer', 'is_correct', 'correct_answers', 'correct_conditions', 'feedback', 'explanation'
+    ]
+    const fields = Object.entries(row).filter(([key]) => visible.includes(key))
+    return { ...Object.fromEntries(fields), question_number: row.position }
+}
+
+export const reviewItems = protocolQuestions.map(reviewQuestion)

@@ -6,6 +6,8 @@ import {
 import {
     checkResult, checkAttempts, checkReview
 } from '../portal/test-results/response.js'
+import { resultContent } from '../portal/test-results/result.js'
+import { nodes, stubDocument, visibleText } from './portal-dom-helpers.mjs'
 import { createResultSession } from '../portal/test-results/session.js'
 import { act } from '../admin/node_modules/react/index.js'
 import { openAdminCard } from './admin-card-helpers.mjs'
@@ -138,7 +140,15 @@ import {
     markup,
     longAnswer,
     protocolQuestions,
-    protocolEvents
+    protocolEvents,
+    hiddenResult,
+    cancelledResult,
+    portalSection,
+    portalSummary,
+    portalResult,
+    portalAttempt,
+    reviewQuestion,
+    reviewItems
 } from './test-result-fixtures.mjs'
 
 const protocol = { saved, attempt, ...paging }
@@ -1355,32 +1365,15 @@ test('Переходы и номера событий сохраняют цел�
     })
 
 const portalPath = '/api/portal/test-assignments/' + id + '/result'
-const hiddenResult = { completion_message: 'Готово' }
-const cancelledResult = { completion_message: 'Результат аннулирован' }
-const portalScore = { score: 7.4999, max_score: 10, score_percent: 75, is_passed: false }
-const portalSection = { section_id: section, name: 'Раздел', ...portalScore }
-const portalSummary = {
-    test_name: saved.test_name, version: saved.version, finished_at: saved.finished_at,
-    credited_attempt_number: 1, valid_until: null, validity: 'current', legacy: false,
-    can_review: true, sections: [portalSection], ...portalScore
-}
-const portalResult = { ...hiddenResult, summary: portalSummary }
-const portalAttempt = {
-    attempt_number: 1, is_credited: true, started_at: start, finished_at: end, ...portalScore
-}
 const portalQuery = { ...paging, id, summary: portalSummary }
 
-function reviewQuestion(row) {
-    const visible = [
-        'item_id', 'section_id', 'type', 'content', 'options', 'left', 'right', 'max_choices',
-        'answer', 'is_correct', 'correct_answers', 'correct_conditions', 'feedback', 'explanation'
-    ]
-    const fields = Object.entries(row).filter(([key]) => visible.includes(key))
-    return { ...Object.fromEntries(fields), question_number: row.position }
-}
-
-const reviewItems = protocolQuestions.map(reviewQuestion)
 const portalQuestion = reviewQuestion(question)
+
+function resultView(model, session = {}) {
+    const root = document.createElement('section')
+    root.append(...resultContent({ id, view: 'result', offset: 0, sectionId: null, ...model }, session))
+    return root
+}
 
 function portalRequests(t) {
     const replies = [], calls = []
@@ -1397,6 +1390,7 @@ function portalRequests(t) {
 // Те же шесть флагов, что и в TestPostgresSessions/TestResults/Portal/Matrix.
 // Настройки публикации не передаются в Portal, ответ проверяем целиком.
 test('Portal принимает только разрешённую выдачу во всех 64 сочетаниях настроек', async t => {
+    stubDocument(t)
     const { replies, calls } = portalRequests(t)
     for (let mask = 0; mask < 64; mask++) {
         const before = calls.length
@@ -1416,6 +1410,15 @@ test('Portal принимает только разрешённую выдачу
         replies.push(expected)
         const result = await readPortalResult(id)
         assert.deepEqual(result, expected, String(mask))
+        const overview = visibleText(resultView({ result }))
+        if (!result.summary) assert.equal(overview, hiddenResult.completion_message)
+        else {
+            assert.equal(overview.includes('Баллы'), Boolean(mask & 2))
+            assert.equal(overview.includes('Выполнение'), Boolean(mask & 4))
+            assert.equal(overview.includes('Оценка'), Boolean(mask & 8))
+            assert.equal(overview.includes('Разбор вопросов'), summary.can_review)
+            assert.match(overview, /История попыток/)
+        }
         const query = { id, summary: result.summary }
         if (result.summary) {
             const attempts = page({
@@ -1434,7 +1437,16 @@ test('Portal принимает только разрешённую выдачу
             if (mask & 32) row.feedback = feedback
             if ((mask & 48) === 48) row.explanation = explanation
             replies.push(page(row))
-            assert.deepEqual(await readReview(query), page(row))
+            const review = await readReview(query)
+            assert.deepEqual(review, page(row))
+            const card = resultView({ result, view: 'review', page: review }).querySelector('article')
+            const rendered = visibleText(card)
+            assert.equal(rendered.includes('Вопрос 1'), !(mask & 2))
+            assert.equal(rendered.includes('Ваш ответ'), Boolean(mask & 16))
+            assert.equal(rendered.includes('Неверно'), Boolean(mask & 16))
+            assert.equal(rendered.includes('Допустимые условия'), Boolean(mask & 16))
+            assert.equal(rendered.includes(feedback), Boolean(mask & 32))
+            assert.equal(rendered.includes(explanation), (mask & 48) === 48)
         } else {
             await assert.rejects(readReview(query), RangeError)
         }
@@ -1513,6 +1525,7 @@ test('Portal различает скрытый, аннулированный, п
 })
 
 test('Portal сверяет зачёт с сохранёнными баллами до десятитысячной и не пересчитывает 75,00 %', async t => {
+    stubDocument(t)
     const { replies } = portalRequests(t)
     const precise = data => new Response(JSON.stringify(data)
         .replaceAll('"score":7.4999', '"score":99999999999999.9998')
@@ -1522,6 +1535,9 @@ test('Portal сверяет зачёт с сохранёнными баллам�
     assert.equal(JSON.stringify(summary.score), '99999999999999.9998')
     assert.equal(JSON.stringify(summary.sections[0].max_score), '99999999999999.9999')
     const history = await readAttempts({ id, summary })
+    const attempts = resultView({ result: { summary }, page: history, view: 'attempts' })
+    assert.match(visibleText(attempts), /Попытка 1 · Засчитана/)
+    assert.match(visibleText(attempts), /99999999999999,9998 из 99999999999999,9999/)
     assert.equal(JSON.stringify(history.items[0].score), '99999999999999.9998')
     assert.throws(() => checkAttempts(page({ ...history.items[0], score: summary.max_score }), { ...paging, summary }))
     replies.push(portalResult)
@@ -1529,6 +1545,10 @@ test('Portal сверяет зачёт с сохранёнными баллам�
     assert.equal(result.summary.score_percent, 75)
     assert.equal(result.summary.is_passed, false)
     assert.equal(result.summary.sections[0].is_passed, false)
+    const overview = visibleText(resultView({ result }))
+    assert.match(overview, /Тест не пройден/)
+    assert.match(overview, /Раздел не пройден/)
+    assert.match(overview, /75,00 %/)
 })
 
 test('История Portal сверяет номер, дату, видимость и показатели засчитанной попытки', () => {
@@ -1622,7 +1642,8 @@ test('Разбор отклоняет посторонние UUID, неполн�
     ]) assert.throws(() => checkReview(page(choice, second), portalQuery))
 })
 
-test('Только неполный legacy допускает отсутствие вариантов, оценки и пропуски в нумерации', () => {
+test('Только неполный legacy допускает отсутствие вариантов, оценки и пропуски в нумерации', t => {
+    stubDocument(t)
     const summary = { ...portalSummary, legacy: true, sections: [] }
     const rows = [0, 1, 4, 5].map(i => {
         const { options, left, right, ...row } = reviewItems[i]
@@ -1630,6 +1651,17 @@ test('Только неполный legacy допускает отсутстви
     })
     const query = { ...portalQuery, summary }
     checkReview(page(...rows), query)
+    const view = resultView({ result: { summary }, view: 'review', page: page(...rows) })
+    assert.equal(view.querySelector('select'), undefined)
+    const text = visibleText(view)
+    assert.match(text, /Доступны только сохранённые сведения/)
+    assert.match(text, /Порядок вариантов не сохранился/)
+    assert.doesNotMatch(text, /Неверно|\nПроверка\n|Исходный порядок|Результаты разделов/)
+    assert.ok(text.includes(first.toUpperCase()) && text.includes(other))
+    const ungraded = { ...reviewItems[0], is_correct: null }
+    const savedOptions = resultView({ result: { summary }, view: 'review', page: page(ungraded) })
+    assert.match(visibleText(savedOptions), /Ваш выбор/)
+    assert.doesNotMatch(visibleText(savedOptions), /Выбрано верно|Лишний выбор|Неверно/)
     for (const row of rows) {
         const normal = { ...row, question_number: 1, is_correct: true }
         assert.throws(() => checkReview(page(normal), portalQuery))
@@ -1755,4 +1787,92 @@ test('Выбор страницы, назначения и закрытие от
     await closing
     assert.equal(session.state.result, null)
     assert.equal(session.state.id, null)
+})
+
+test('Разбор Portal отображает исходные варианты, ответы, решения и условия без повторной проверки', t => {
+    stubDocument(t)
+    const view = resultView({ result: portalResult, view: 'review', page: page(...reviewItems.slice(0, 10)) })
+    const cards = nodes(view).filter(node => node.tag === 'article')
+    const [single, multi, gap, number, match, order, textV1, numV1, skipped] = cards.map(visibleText)
+    assert.ok(single.includes('Ваш ответ\nА\nПроверка\nНеверно\nПравильный ответ\n' + markup))
+    assert.match(multi, /Б\nЛишний выбор\nА\nВыбрано верно/)
+    assert.ok(multi.includes(markup + '\nПропущен правильный вариант'))
+    assert.ok(gap.includes(longAnswer))
+    assert.ok(gap.includes('Равно « Условие\n1 »\nСодержит «<текст>»'))
+    assert.ok(gap.includes('Обратная связь\nОтзыв\n' + markup + '\nОбъяснение\nРазбор\n' + markup))
+    assert.match(number, /Ваш ответ\n0\n/)
+    assert.ok(number.endsWith([
+        'Равно -999999999,999999', 'Больше 0', 'Больше или равно 0,000001',
+        'Меньше -1', 'Меньше или равно -0,000002', 'От -10 до -0,000002 включительно', '1 ± 0'
+    ].join('\n')))
+    assert.ok(match.includes('Б → ДА\nА →  Да \nПроверка\nВерно\nПравильный ответ\nБ →  Да \nА → ДА'))
+    assert.ok(order.includes('Исходный порядок\nБ\nА\n' + markup))
+    assert.ok(order.includes('Ваш ответ\n' + markup + ' → Б → А'))
+    assert.ok(order.endsWith('А → Б → ' + markup))
+    assert.ok(textV1.endsWith('один\nдва'))
+    assert.match(numV1, /-0,000001\nПроверка\nНеверно\nПравильный ответ\n0\n999999999,999999/)
+    assert.match(skipped, /Ваш ответ\nНет ответа\nПравильный ответ\nОбразец/)
+    assert.doesNotMatch(skipped, /Неверно/)
+})
+
+test('Диагностический результат, история и сообщение об аннулировании в Portal', t => {
+    stubDocument(t)
+    const summary = {
+        ...portalSummary, validity: 'expired', valid_until: now, is_passed: undefined,
+        sections: [{ ...portalSection, name: undefined, is_passed: undefined }], can_review: false
+    }
+    const result = { ...portalResult, summary }
+    const text = visibleText(resultView({ result }))
+    assert.match(text, /Диагностический тест/)
+    assert.match(text, /Срок истёк/)
+    assert.match(text, /Раздел 1/)
+    assert.doesNotMatch(text, /пройден|Разбор вопросов|Разобрать/)
+    const history = page({ ...portalAttempt, is_passed: undefined })
+    assert.doesNotMatch(visibleText(resultView({ result, view: 'attempts', page: history })), /пройден/)
+    assert.equal(visibleText(resultView({ result: cancelledResult })), 'Результат аннулирован')
+})
+
+test('В режиме обратной связи варианты показаны без отметок выбора и правильности', t => {
+    stubDocument(t)
+    const { item_id, section_id, content, type, options } = reviewItems[1]
+    const row = { item_id, section_id, content, type, options }
+    for (const feedback of ['Попробуйте ещё раз', undefined]) {
+        const data = page({ ...row, feedback })
+        checkReview(data, portalQuery)
+        const view = resultView({ result: portalResult, view: 'review', page: data })
+        const text = visibleText(view)
+        assert.ok(text.includes(feedback || 'Нет обратной связи.'))
+        assert.ok(text.includes(options[0].text))
+        assert.doesNotMatch(text, /Ваш ответ|Правильный|Лишний выбор|Выбрано верно|Объяснение/)
+    }
+})
+
+test('Навигация Portal сохраняет фильтр раздела на страницах и сбрасывает смещение при его смене', async t => {
+    stubDocument(t)
+    const { session, replies, calls } = portalSession(t)
+    const view = () => resultView(session.state, session)
+    const click = label => nodes(view()).find(node => node.tag === 'button' && node.textContent === label).onclick()
+    const firstPage = { total: reviewItems.length, items: reviewItems.slice(0, 50) }
+    const lastPage = { total: reviewItems.length, items: reviewItems.slice(50) }
+    replies.push(portalResult, firstPage, lastPage, firstPage, page(reviewItems[0]))
+    await session.open(id)
+    await click('Разобрать вопросы раздела')
+    assert.equal(view().querySelector('select').value, section)
+    await click('Следующая страница')
+    assert.match(visibleText(view()), /Страница 2 из 2/)
+    await click('Предыдущая страница')
+    assert.deepEqual(calls.slice(1).map(call => call.url), [0, 50, 0].map(offset =>
+        portalPath + '/review?limit=50&offset=' + offset + '&section_id=' + section))
+    const filter = view().querySelector('select')
+    filter.value = ''
+    await filter.onchange()
+    assert.equal(calls.at(-1).url, portalPath + '/review?limit=50&offset=0')
+    replies.push(page(), page(portalAttempt), portalResult)
+    await session.review(section)
+    assert.match(visibleText(view()), /Нет вопросов для показа/)
+    await click('История попыток')
+    assert.match(visibleText(view()), /Попытка 1 · Засчитана/)
+    await click('Итог')
+    assert.equal(calls.at(-1).url, portalPath)
+    assert.ok(calls.every(call => !call.options.body))
 })

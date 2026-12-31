@@ -141,7 +141,7 @@ function questionView(layout, confirmed, timers, input, onEdit) {
   return editor;
 }
 
-function playerView({ confirmed, detail, input, answerConflict }, session, leave, ask) {
+function playerView({ confirmed, detail, input, answerConflict }, session, leave, ask, onResult) {
   const { state } = confirmed;
   const layout = element('div', null, 'player-layout');
   const header = element('header');
@@ -180,7 +180,10 @@ function playerView({ confirmed, detail, input, answerConflict }, session, leave
       const run = warning ? () => ask({ label, message: warning }, send) : send;
       actions.append(button(label, run, false, action === 'next_attempt'));
     }
-    actions.hidden = !result.actions.length;
+    if (confirmed.assignment.is_final && onResult) {
+      actions.append(button('Посмотреть результат', () => onResult(detail.id), false, true));
+    }
+    actions.hidden = !actions.childElementCount;
   }
   layout.append(status, error, retry, actions);
   return { layout, heading, editor, status, error, retry, exit, actions, timers, conflict };
@@ -188,7 +191,7 @@ function playerView({ confirmed, detail, input, answerConflict }, session, leave
 
 // Оба диалога модальные. Esc и кнопка выхода проходят через одну проверку,
 // а отмена подтверждения возвращает фокус на вызвавший его элемент.
-export function createPlayer(dialog, confirmation, session, onLeave) {
+export function createPlayer(dialog, confirmation, session, onLeave, onResult) {
   let current, view, lastNav, stopCountdown, restoreFocus;
 
   function dismiss() {
@@ -299,7 +302,7 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
         const hintOpen = sameQuestion && view.editor.querySelector('details')?.open;
         dismiss();
         lastNav = restoreFocus = null;
-        view = playerView(model, session, leave, ask);
+        view = playerView(model, session, leave, ask, onResult);
         const hint = view.editor?.querySelector('details');
         if (hint && hintOpen) hint.open = true;
       }

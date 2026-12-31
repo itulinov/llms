@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { firefox } from '../admin/node_modules/playwright/index.mjs'
 import { server } from './admin-browser-server.mjs'
+import { assignmentDetail, assignmentRow } from './portal-browser-helpers.mjs'
 import { savedTest } from './test-publication-fixtures.mjs'
 import {
     admin,
@@ -20,13 +21,19 @@ import {
     operation,
     other,
     part,
+    portalAttempt,
+    portalResult,
+    portalSection,
+    portalSummary,
     protocolEvents,
     protocolQuestions,
     question,
     questionsPath,
     reason,
+    reviewItems,
     saved,
     second,
+    section,
     start,
     testId
 } from './test-result-fixtures.mjs'
@@ -992,10 +999,160 @@ async function checkHistory(browser) {
     await old.page.close()
 }
 
+async function checkPortal(browser) {
+    const page = await browser.newPage({
+        viewport: { width: 320, height: 620 }, hasTouch: true, timezoneId: 'Europe/Moscow'
+    })
+    page.setDefaultTimeout(6000)
+    page.on('pageerror', error => errors.push(error.message))
+    const path = '/api/portal/test-assignments'
+    const done = {
+        status: 'completed', availability: 'completed', can_start: false,
+        attempts_started: 1, attempts_remaining: 0, can_finalize: false, can_start_next_attempt: false
+    }
+    const row = assignmentRow(11, {
+        ...done, id, test_name: portalSummary.test_name, version: portalSummary.version,
+        attempts_started: 51, attempts_limit: 51
+    })
+    const waiting = assignmentRow(12, {
+        status: 'in_progress', availability: 'next_attempt_available', can_start: false,
+        attempts_started: 1, attempts_remaining: 1, can_finalize: true, can_start_next_attempt: true
+    })
+    const rows = [...Array.from({ length: 10 }, (_, i) => assignmentRow(i)), row, waiting]
+    for (const item of rows) item.server_time = now
+    const parts = [portalSection, { ...portalSection, section_id: other, name: 'Практика' + 'Я'.repeat(200) }]
+    const result = { ...portalResult, summary: { ...portalSummary, sections: parts } }
+    const history = Array.from({ length: 51 }, (_, i) => i ? {
+        ...portalAttempt, attempt_number: i + 1, is_credited: false,
+        started_at: new Date(Date.parse(start) + i * 60000).toISOString(),
+        finished_at: new Date(Date.parse(start) + i * 60000 + 12000).toISOString()
+    } : portalAttempt)
+    const listOffsets = [], reads = [], commands = []
+    const gate = Promise.withResolvers()
+    const url = path + '/' + id + '/result'
+    await page.route('**/api/**', async route => {
+        const request = route.request()
+        const { pathname, searchParams: query } = new URL(request.url())
+        const send = json => route.fulfill({ json })
+        const offset = Number(query.get('offset'))
+        const slice = items => send({
+            total: items.length, items: items.slice(offset, offset + Number(query.get('limit')))
+        })
+        if (request.method() === 'GET') {
+            if (pathname === '/api/portal/auth/me') return send({ id: employee, login: 'anna' })
+            if (pathname === path) {
+                listOffsets.push(offset)
+                return slice(rows)
+            }
+            if (pathname === path + '/' + waiting.id) return send(assignmentDetail(waiting))
+            if (pathname === path + '/' + waiting.id + '/result') return send({ completion_message: 'Тест завершён.' })
+            reads.push(pathname + '?' + query)
+            if (pathname === url && reads.length === 1) {
+                await gate.promise
+                return route.abort()
+            }
+            if (pathname === url) return send(result)
+            if (pathname === url + '/attempts') return slice(history)
+            if (pathname === url + '/review') {
+                const filter = query.get('section_id')
+                return slice(reviewItems.filter(item => !filter || item.section_id === filter))
+            }
+        } else if (pathname === path + '/' + waiting.id + '/play') {
+            commands.push(request.postDataJSON())
+            Object.assign(waiting, done)
+            return send({
+                assignment_id: waiting.id, revision: 2, status: 'completed', server_time: waiting.server_time,
+                assignment: {
+                    attempt_number: 1, attempt_limit: 2, attempts_remaining: 0, is_final: true, can_start_next: false
+                },
+                result: { completion_message: 'Тест завершён.' }
+            })
+        }
+        errors.push(request.method() + ' ' + pathname)
+        return route.abort()
+    })
+    async function focused(locator) {
+        await locator.waitFor()
+        assert.ok(await locator.evaluate(el => document.activeElement === el), 'Потерян фокус ' + locator)
+    }
+    const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    const panel = page.locator('#test-result')
+    const title = panel.locator('h3')
+    const list = page.locator('#my-tests')
+    const open = button(list, 'Посмотреть результат')
+    const back = button(panel, 'Вернуться к списку')
+    const next = button(panel, 'Следующая страница')
+    await page.goto('http://127.0.0.1:' + server.address().port + '/portal/')
+    await button(list, 'Следующая страница').press('Enter')
+    await text(list, 'Показаны тесты 11–12 из 12').waitFor()
+    assert.equal(await open.count(), 1)
+    await open.press('Enter')
+    await text(panel, 'Загружаем результат…').waitFor()
+    await focused(title)
+    gate.resolve()
+    const retry = button(panel, 'Повторить запрос')
+    await focused(retry)
+    await retry.press('Enter')
+    await text(panel, 'Тест не пройден').waitFor()
+    assert.deepEqual(reads, [url + '?', url + '?'])
+    await focused(title)
+    await page.keyboard.press('Tab')
+    await focused(back)
+    await fits()
+    await button(panel, 'История попыток').tap()
+    await text(panel, 'Попытка 1 · Засчитана').waitFor()
+    await next.press('Enter')
+    await text(panel, 'Попытка 51').waitFor()
+    await focused(title)
+    await button(panel, 'Итог').press('Enter')
+    await button(panel, 'Разобрать вопросы раздела').first().tap()
+    await text(panel, 'Число с условиями').waitFor()
+    assert.equal(await panel.getByLabel('Раздел теста').inputValue(), section)
+    assert.equal(await panel.locator('img, b').count(), 0)
+    await fits()
+    await next.press('Enter')
+    await text(panel, 'Страница 2 из 2').waitFor()
+    const lastRead = url + '/review?limit=50&offset=50&section_id=' + section
+    assert.equal(reads.at(-1), lastRead)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await text(panel, 'Страница 2 из 2').waitFor()
+    assert.deepEqual(reads.slice(-2), [url + '?', lastRead])
+    const filter = panel.getByLabel('Раздел теста')
+    await filter.focus()
+    await filter.selectOption(other)
+    await text(panel, 'Нет вопросов для показа.').waitFor()
+    await focused(filter)
+    await page.keyboard.press('Tab')
+    await focused(button(panel, 'К началу страницы'))
+    await page.keyboard.press('Enter')
+    await focused(title)
+    await page.keyboard.press('Escape')
+    await focused(open)
+    assert.deepEqual(listOffsets, [0, 10, 10])
+    assert.deepEqual(commands, [])
+
+    // Пока была открыта инструкция, окно повторного запуска закончилось.
+    await button(list, 'Открыть инструкцию').tap()
+    await button(list, 'Открыть итоги попытки').tap()
+    const dialog = page.getByRole('dialog')
+    await text(dialog, 'Назначение завершено').waitFor()
+    await button(dialog, 'Посмотреть результат').press('Enter')
+    await text(panel, 'Тест завершён.').waitFor()
+    assert.equal(await dialog.count(), 0)
+    assert.equal(await panel.getByRole('navigation').count(), 0)
+    await back.tap()
+    await focused(page.locator('#open-result-' + waiting.id))
+    assert.deepEqual(listOffsets, [0, 10, 10, 10])
+    assert.deepEqual(commands, [{ action: 'state' }])
+    await page.close()
+}
+
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 let browser
 try {
     browser = await firefox.launch()
+    await checkPortal(browser)
+    console.log('PASS Firefox Portal — итог, попытки, разбор, возврат к списку, фокус и касания')
     const page = await browser.newPage({ timezoneId: 'Europe/Moscow' })
     page.setDefaultTimeout(6000)
     page.on('pageerror', error => errors.push(error.message))

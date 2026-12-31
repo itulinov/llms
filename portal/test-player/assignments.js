@@ -63,7 +63,7 @@ export function factsList(entries) {
   return list;
 }
 
-export function assignmentCard(row, onOpen) {
+export function assignmentCard(row, onOpen, onResult) {
   const { name, version, status, facts, open } = assignmentInfo(row);
   const card = element('article', null, 'test-card');
   const heading = element('h4', name);
@@ -72,11 +72,12 @@ export function assignmentCard(row, onOpen) {
   const meta = element('div', null, 'test-meta');
   meta.append(element('span', version), element('strong', status));
   card.append(heading, meta, factsList(facts));
-  if (open && onOpen) {
-    const button = element('button', 'Открыть инструкцию', 'secondary');
-    button.id = 'open-test-' + row.id;
+  const action = open ? onOpen : row.status === 'completed' && onResult;
+  if (action) {
+    const button = element('button', open ? 'Открыть инструкцию' : 'Посмотреть результат', 'secondary');
+    button.id = (open ? 'open-test-' : 'open-result-') + row.id;
     button.setAttribute('aria-describedby', heading.id);
-    button.onclick = () => onOpen(row.id);
+    button.onclick = () => action(row.id);
     card.append(button);
   }
   return card;

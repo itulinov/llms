@@ -15,6 +15,7 @@ import { createPlayer } from '../portal/test-player/player.js'
 import { atDeadline, formatTime, playerTiming } from '../portal/test-player/timers.js'
 import { assignmentInfo, assignmentPage, localTime } from '../portal/test-player/assignments.js'
 import { instructionActions, instructionFacts, introduction } from '../portal/test-player/introduction.js'
+import { nodes, stubDocument, visibleText } from './portal-dom-helpers.mjs'
 import { readmeExamples } from './test-publication-fixtures.mjs'
 
 const { preview, player } = readmeExamples()
@@ -949,40 +950,6 @@ test('Перестановки сохраняют все UUID, сам перен
         assert.throws(() => serializeAnswer(orderQuestion, { ordered_ids }))
     }
 })
-
-// Для проверки обработчиков без браузера достаточно дерева созданных узлов.
-// События ввода вызываем явно, изменения читаем через тот же onEdit, что у сессии.
-function nodes(root) {
-    return [root, ...root.children.flatMap(nodes)]
-}
-
-function stubDocument(t) {
-    globalThis.document = {
-        createElement(tag) {
-            return {
-                tag, children: [],
-                get childElementCount() { return this.children.length },
-                get options() { return this.children },
-                append(...children) {
-                    for (const child of children) child.parentElement = this
-                    this.children.push(...children)
-                },
-                replaceChildren(...children) { this.children = children },
-                contains(node) { return nodes(this).includes(node) },
-                setAttribute(name, value) { this[name] = value },
-                focus() { document.activeElement = this },
-                showModal() { this.open = true },
-                close() { this.open = false },
-                querySelector(selector) {
-                    if (selector === '[aria-current="step"]') return nodes(this).find(n => n['aria-current'] === 'step')
-                    if (selector !== ':enabled') return nodes(this).find(n => n.tag === selector)
-                    return nodes(this).find(n => ['button', 'select', 'input', 'textarea'].includes(n.tag) && !n.disabled)
-                }
-            }
-        }
-    }
-    t.after(() => { delete globalThis.document })
-}
 
 test('После самостоятельного назначения Portal обновляет список и открывает инструкцию без запуска', async t => {
     stubDocument(t)
@@ -2076,10 +2043,6 @@ function betweenAttempts(waiting = false) {
         availability: waiting ? 'waiting_next_attempt' : 'next_attempt_available',
         next_attempt_at: waiting ? at(65000) : null, server_time: at(waiting ? 5000 : 65000)
     })
-}
-
-function visibleText(root) {
-    return nodes(root).filter(node => !node.hidden && node.textContent).map(node => node.textContent).join('\n')
 }
 
 test('Интервал и допуск сверяются без смены редакции, повтор по best запускается только по кнопке', async t => {
