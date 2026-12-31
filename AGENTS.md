@@ -167,6 +167,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_results_invalidate_test.go` | `TestPostgresSessions/TestResults/Invalidate` проверяет аннулирование действующих и просроченных результатов, конфликты ключей и редакций, сохранность попыток, ответов и команд |
 | `api/test_portal_results.go`, `api/test_portal_results_data.go` | Три GET и отдельные структуры Portal. В одном снимке PostgreSQL сначала блокируется назначение владельца через `FOR SHARE`, затем `lockPortalSession` проверяет сессию. Настройки берутся из закреплённой публикации |
 | `api/test_portal_results_test.go` | `TestPostgresSessions/TestResults/Portal` проверяет 64 сочетания флагов показа, доступ по сессии, зачёт, страницы, исторические попытки и аннулирование |
+| `api/test_results_integration_test.go` | Регистрация подгрупп `TestPostgresSessions/TestResults` с отдельными БД и `postgresTestContext`. В `Security` проверяются права, отзыв одной сессии, чтение карточки и истории в Admin до и после фиксации, сохранность данных и представлений |
+| `api/test_results_concurrency_test.go` | В `TestResults/Concurrency`, `Locks` и `Rollback` проверяются конкурирующие аннулирования, завершение, повторная выдача, чтение Portal, отзыв сессии, откат и потеря HTTP-подтверждения после `COMMIT` |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
 | `api/test_portal_player_read.go`, `api/test_portal_player_read_test.go` | Личный список назначений и инструкция, проверка доступности и неизменности прохождения в `TestPostgresSessions/PortalPlayer/Read` |
@@ -1489,6 +1491,8 @@ PASS для `TestPostgresSessions` и его подгрупп `Questions`, `Test
 go test -race -count=1 -v -run '^TestPostgresSessions$/^Attempts$' .
 go test -race -count=1 -v -run '^TestPostgresSessions$/^TestAssignments$' .
 go test -race -count=1 -v -run '^TestPostgresSessions$/^PortalPlayer$' .
+go test -race -count=1 -v -run '^TestPostgresSessions$/^TestResults$' .
+go test -race -count=10 -v -run '^TestPostgresSessions$/^TestResults$/^(Concurrency|Locks|Rollback)$' .
 go test -race -count=10 -v -run '^TestPostgresSessions$/^TestAssignments$/^(Concurrency|Locks|Rollback)$' .
 go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency|Locks|Timeouts)$|^TestPreview.*Concurrent$' .
 go test -race -count=10 -v -run '^TestPostgresSessions$/^PortalPlayer$/^(Concurrency|Locks|Rollback|Timeouts)$' .

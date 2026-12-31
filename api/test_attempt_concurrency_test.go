@@ -325,6 +325,7 @@ func testInvalidationRace(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	p := startAnswerSession(t, ctx, pool, singleQuestionAssignment(t))
 	p.out = p.finish(t, time.Second, p.request(finishStep(rightChoice)))
 	checkAttemptRows(t, ctx, pool, "SELECT count(*)=1 FROM v_test_results WHERE id=$1", p.id)
+	before := preservedOnInvalidate(t, ctx, pool, p.id)
 	invalidate := func(reason string) func(context.Context) error {
 		return func(ctx context.Context) error {
 			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -349,6 +350,9 @@ func testInvalidationRace(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	var dbErr *pgconn.PgError
 	if results[0] != nil || !errors.As(results[1], &dbErr) || dbErr.Code != "23514" {
 		t.Fatalf("ожидалось одно аннулирование: %v", results)
+	}
+	if preservedOnInvalidate(t, ctx, pool, p.id) != before {
+		t.Fatal("конкурентное аннулирование изменило итог или историю прохождения")
 	}
 	checkAttemptRows(t, ctx, pool, `SELECT a.revision=$2 AND a.invalidated_at IS NOT NULL AND a.score=b.max_score
 		AND NOT EXISTS (SELECT FROM v_test_results WHERE id=a.id)

@@ -45,8 +45,15 @@ func TestResultInvalidateRoute(t *testing.T) {
 
 func (c resultReader) invalidate(t *testing.T, id, key string, revision int64, reason string) *httptest.ResponseRecorder {
 	t.Helper()
+	return c.invalidateRequest(t, id, key, revision, reason)(c.ctx)
+}
+
+func (c resultReader) invalidateRequest(t *testing.T, id, key string, revision int64, reason string) resultRequest {
+	t.Helper()
 	body := builderJSON(t, resultInvalidateInput{Revision: revision, Reason: reason})
-	return c.requestWithKey(c.ctx, "POST", testResultsPath+"/"+id+"/invalidate", body, key)
+	return func(ctx context.Context) *httptest.ResponseRecorder {
+		return c.requestWithKey(ctx, "POST", testResultsPath+"/"+id+"/invalidate", body, key)
+	}
 }
 
 // Из сравнения исключены только поля, которые меняются при аннулировании.
@@ -56,6 +63,8 @@ func preservedOnInvalidate(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	var state string
 	err := pool.QueryRow(ctx, `SELECT jsonb_build_array(
 		to_jsonb(a) - ARRAY['invalidated_at','invalidated_by','invalidation_reason','revision','updated_at'],
+		(SELECT jsonb_agg(o ORDER BY id) FROM test_assignment_operations o WHERE o.assignment_id=a.id AND o.action<>'invalidate'),
+		(SELECT jsonb_agg(v ORDER BY id) FROM v_test_assignment_attempts v WHERE v.assignment_id=a.id),
 		(SELECT jsonb_agg(p ORDER BY id) FROM test_assignment_attempts p WHERE p.assignment_id=a.id),
 		(SELECT jsonb_agg(b ORDER BY id) FROM test_assignment_answers b WHERE b.assignment_id=a.id),
 		(SELECT jsonb_agg(e ORDER BY e.id) FROM test_answer_attempts e

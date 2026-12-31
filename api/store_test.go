@@ -300,42 +300,7 @@ func TestPostgresSessions(t *testing.T) {
 			testPortalLegacy(t, ctx, newEmptyTestDatabase(t, ctx, raw))
 		})
 	})
-	t.Run("TestResults", func(t *testing.T) {
-		ctx := postgresTestContext(t)
-		t.Run("Upgrade015", func(t *testing.T) {
-			testResultsUpgrade(t, ctx, newEmptyTestDatabase(t, ctx, raw))
-		})
-		t.Run("Read", func(t *testing.T) {
-			testPostgresResultsRead(t, ctx, newTestDatabase(t, ctx, raw))
-		})
-		t.Run("Attempts", func(t *testing.T) {
-			testPostgresResultAttempts(t, ctx, newTestDatabase(t, ctx, raw))
-		})
-		t.Run("Sections", func(t *testing.T) {
-			testPostgresResultSections(t, ctx, newTestDatabase(t, ctx, raw))
-		})
-		t.Run("Protocol", func(t *testing.T) {
-			testPostgresResultProtocol(t, ctx, newTestDatabase(t, ctx, raw))
-		})
-		t.Run("Events", func(t *testing.T) {
-			testPostgresResultEvents(t, ctx, newTestDatabase(t, ctx, raw))
-			t.Run("Legacy", func(t *testing.T) {
-				testResultLegacyEvents(t, ctx, newEmptyTestDatabase(t, ctx, raw))
-			})
-		})
-		t.Run("Legacy", func(t *testing.T) {
-			testPostgresResultLegacy(t, ctx, newEmptyTestDatabase(t, ctx, raw))
-		})
-		t.Run("Invalidate", func(t *testing.T) {
-			testPostgresResultInvalidate(t, ctx, newTestDatabase(t, ctx, raw))
-		})
-		t.Run("Portal", func(t *testing.T) {
-			testPostgresPortalResults(t, ctx, newTestDatabase(t, ctx, raw))
-			t.Run("Legacy", func(t *testing.T) {
-				testLegacyPortalResults(t, ctx, newEmptyTestDatabase(t, ctx, raw))
-			})
-		})
-	})
+	t.Run("TestResults", func(t *testing.T) { testPostgresResults(t, raw) })
 }
 
 // Выполняется только как дочерний процесс интеграционного теста.
