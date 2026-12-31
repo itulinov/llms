@@ -72,7 +72,7 @@ expect_failure check_go_coverage "${below_go/2 0/20001 0}" "79,999%"
 expect_failure check_js_coverage "${below_js/LH:8/LH:79999}" "79,999%"
 
 # Сверяем списки самих скриптов с исходниками. Каждая единица логики
-# пяти модулей входит в расчёт ровно один раз.
+# каждого модуля входит в расчёт ровно один раз.
 report_files() (
     source "scripts/check-$1-coverage.sh"
     printf 'api/%s.go\n' "${server[@]}"
@@ -96,8 +96,9 @@ builder=$(report_files test-builder)
 publication=$(report_files test-publication)
 attempt=$(report_files test-attempt)
 assignment=$(report_files test-assignment)
+player=$(report_files test-player)
 diff -u <(question_files | sort) <(sort <<<"$questions")
-diff -u <(source_files | sort) <(printf '%s\n' "$builder" "$publication" "$attempt" "$assignment" | sort)
+diff -u <(source_files | sort) <(printf '%s\n' "$builder" "$publication" "$attempt" "$assignment" "$player" | sort)
 grep -Fx 'api/test_threshold.go' <<<"$builder"
 grep -Fx 'api/test_attempt.go' <<<"$publication"
 grep -Fx 'api/test_attempt_time.go' <<<"$publication"
@@ -115,6 +116,7 @@ assignment_files() {
 }
 diff -u <(assignment_files | sort) <(sort <<<"$assignment")
 grep -Fx 'portal/self-assignment.js' <<<"$assignment"
+diff -u <(find api -maxdepth 1 -name 'test_portal_player*.go' ! -name '*_test.go' | sort) <(sort <<<"$player")
 
 # В каждом модуле даём всем основным файлам ровно 80%, общим — 100%.
 # Потеря одного блока или строки любого основного файла должна снизить итог.
@@ -159,7 +161,7 @@ check_client_profile() (
 check_profiles() (
     source "scripts/check-$1-coverage.sh"
     check_server_profile "$2"
-    if [[ $1 == test-attempt ]]; then
+    if [[ $1 == test-attempt || $1 == test-player ]]; then
         (( ${#client[@]} == 0 && ${#shared_client[@]} == 0 ))
     else
         check_client_profile "$2"
@@ -170,3 +172,4 @@ check_profiles test-builder "Конструктор"
 check_profiles test-publication "Публикации и предпросмотр"
 check_profiles test-attempt "Попытки"
 check_profiles test-assignment "Назначения тестов"
+check_profiles test-player "Проигрыватель Portal"

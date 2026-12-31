@@ -111,6 +111,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_assignment_read_test.go`, `api/test_assignment_integration_test.go` | Границы времени, проверка выдачи и сверка с движком в `TestPostgresSessions/TestAssignments/Read` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
+| `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
 | `api/go.mod`, `api/go.sum` | Go-модуль `corporate-lms/api`, зависимости pgx v5 |
 | `api/Dockerfile` | Сборка Go в `golang:1.24-alpine`, запуск бинарника непривилегированным пользователем в Alpine |
@@ -125,7 +126,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/check-test-publication-coverage.sh` | Контроль покрытия публикаций и предпросмотра для Go и JavaScript |
 | `scripts/check-test-attempt-coverage.sh` | Отдельная проверка покрытия Go для постоянных прохождений |
 | `scripts/check-test-assignment-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для управления назначениями тестов |
-| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из пяти модулей, тесты порога и состава отчётов |
+| `scripts/check-test-player-coverage.sh` | Отдельная проверка покрытия Go для контракта проигрывателя Portal |
+| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из шести модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра и назначений прямо из README |
 | `tests/test-assignments.test.mjs` | Контракты README в Admin и Portal, модель карточки, выбор получателей, обработка конфликтов и повторов |
 | `tests/test-assignments-browser.mjs` | Firefox проверяет справочник, массовую выдачу, четыре уровня вложенности с черновиками, клавиатуру, касания и повторный вход |
@@ -1330,7 +1332,8 @@ node --test --test-name-pattern=README tests/test-assignments.test.mjs
 для `auth`, `questions`, `test-builder`, `test-publication`, `test-preview` и `test-assignments`.
 Выполни `./tests/coverage.sh`, `./scripts/check-question-coverage.sh`,
 `./scripts/check-test-builder-coverage.sh`, `./scripts/check-test-publication-coverage.sh`,
-`./scripts/check-test-attempt-coverage.sh` и `./scripts/check-test-assignment-coverage.sh`.
+`./scripts/check-test-attempt-coverage.sh`, `./scripts/check-test-assignment-coverage.sh`
+и `./scripts/check-test-player-coverage.sh`.
 Порог каждого модуля — 80% Go.
 Для банка, конструктора, публикаций и назначений отдельно требуется 80% JavaScript.
 Запусти девять наборов `*-browser.mjs` и пять сценариев
