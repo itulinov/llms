@@ -113,7 +113,7 @@ export function getHistoryFields(row) {
         create: 'Назначение', reassign: 'Повторное назначение',
         update: 'Изменение доступности', extend: 'Продление',
         cancel: 'Отмена', self_assign: 'Самостоятельное назначение',
-        bulk_create: 'Массовое назначение'
+        bulk_create: 'Массовое назначение', invalidate: 'Аннулирование результата'
     }
     const fields = [
         ['Дата и время', displayTime(row.created_at)],
@@ -128,7 +128,10 @@ export function getHistoryFields(row) {
         fields.push(['Предыдущее назначение', id, 'test-assignments', id])
     }
     if (row.reason) {
-        fields.push(['Причина отмены', row.reason])
+        const label = row.action === 'invalidate'
+            ? 'Причина аннулирования'
+            : 'Причина отмены'
+        fields.push([label, row.reason])
     }
     return fields
 }

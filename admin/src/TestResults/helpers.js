@@ -82,12 +82,8 @@ export function getResultValueByField(field, row) {
     return row[field] ?? '—'
 }
 
-export function getResultSummaryFields(row) {
-    const columns = getResultColumns()
-    return columns.map(([field, label]) => {
-        const value = getResultValueByField(field, row)
-        return [label, value]
-    })
+export function getAttemptPageSize() {
+    return 50
 }
 
 export function getEventTypes() {

@@ -1,5 +1,5 @@
 import { useEffectEvent, useLayoutEffect, useMemo, useState } from 'react'
-import { getResultPages } from './helpers.js'
+import { getAttemptPageSize, getResultPages } from './helpers.js'
 import {
     readResultAttempt,
     readResultAttempts,
@@ -54,10 +54,13 @@ function useResultQuery(read, query, onUnauthorized) {
 }
 
 function initialSelection(saved) {
+    const index = (saved?.credited_attempt_number ?? 1) - 1
+    const size = getAttemptPageSize()
+    const attemptsOffset = index - index % size
     return {
         id: saved?.id, attemptId: saved?.credited_attempt_id,
         sectionId: null, itemId: null,
-        attemptsOffset: 0, questionsOffset: 0, eventsOffset: 0
+        attemptsOffset, questionsOffset: 0, eventsOffset: 0
     }
 }
 
@@ -75,7 +78,8 @@ export function useResultDetails(saved, page, onUnauthorized) {
     const details = protocol || page === pages.sections
 
     const history = useMemo(() => {
-        return saved && list ? { saved, offset: attemptsOffset } : null
+        const limit = getAttemptPageSize()
+        return saved && list ? { saved, offset: attemptsOffset, limit } : null
     }, [saved, list, attemptsOffset])
     const attempts = useResultQuery(readResultAttempts, history, onUnauthorized)
 

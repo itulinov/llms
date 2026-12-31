@@ -1,0 +1,25 @@
+.history {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+}
+
+.pages {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.pages h2 {
+    margin-right: auto;
+}
+
+.rows {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    max-height: max(120px, 30dvh);
+    overflow: auto;
+    border: 1px solid #d5deef;
+    border-radius: 3px;
+}

@@ -1,0 +1,22 @@
+.section {
+    display: grid;
+    scroll-margin-top: 90px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 14px;
+    border: 1px solid #d5deef;
+    border-radius: 3px;
+}
+
+.section[aria-current="true"] {
+    border-color: #315cff;
+}
+
+.section h3 {
+    font-size: 13px;
+    margin: 0;
+}
+
+.section button {
+    justify-self: start;
+}

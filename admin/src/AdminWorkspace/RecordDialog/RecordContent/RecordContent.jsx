@@ -7,7 +7,7 @@ import Structure from '../../../Structure'
 import TestCard from '../../../Tests'
 import BulkAssignment from '../../../TestAssignments/BulkAssignment'
 import AssignmentCard from '../../../TestAssignments/AssignmentCard'
-import ResultSummary from '../../../TestResults/ResultSummary'
+import ResultCard from '../../../TestResults/ResultCard'
 
 export default function RecordContent(props) {
     const { editor, service, currentUserId, ...callbacks } = props
@@ -48,7 +48,7 @@ export default function RecordContent(props) {
         return <AssignmentCard key={id} {...card} />
     }
     if (entity === 'test-results') {
-        return <ResultSummary key={id} {...card} />
+        return <ResultCard key={id} {...card} />
     }
     return <Structure embedded initialType={entity} {...card} />
 }

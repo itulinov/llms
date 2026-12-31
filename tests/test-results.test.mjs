@@ -29,7 +29,6 @@ import {
 import {
     getInvalidationRequest,
     getResultColumns,
-    getResultSummaryFields,
     positiveInt64
 } from '../admin/src/TestResults/helpers.js'
 import {
@@ -52,86 +51,58 @@ import {
 } from '../admin/src/TestResults/protocolResponse.js'
 import { useTestResult } from '../admin/src/TestResults/useTestResult.js'
 
-const id = '81000000-0000-4000-8000-000000000001'
-const employee = '81000000-0000-4000-8000-000000000002'
-const testId = '81000000-0000-4000-8000-000000000003'
-const version = '81000000-0000-4000-8000-000000000004'
-const admin = '81000000-0000-4000-8000-000000000005'
-const operation = '81000000-0000-4000-8000-000000000006'
-const first = '81000000-0000-4000-8000-00000000000a'
-const second = '81000000-0000-4000-8000-00000000000b'
-const section = '81000000-0000-4000-8000-00000000000c'
-const item = '81000000-0000-4000-8000-00000000000d'
-const questionId = '81000000-0000-4000-8000-00000000000e'
-const other = '81000000-0000-4000-8000-00000000000f'
-const start = '2026-12-31T12:00:00Z'
-const submitted = '2026-12-31T12:00:01Z'
-const end = '2026-12-31T12:00:12.000001Z'
-const finished = '2026-12-31T14:00:00Z'
-const now = '2026-12-31T14:02:00Z'
-const base = '/api/admin/test-results/' + id
-const attemptsPath = base + '/attempts'
-const questionsPath = attemptsPath + '/' + first + '/questions'
-const reason = 'Ошибочное назначение'
-const paging = { limit: 50, offset: 0 }
-const totals = {
-    score: 7.4999, max_score: 10, score_percent: 75, is_passed: false,
-    grade: null, finish_reason: 'submitted', duration_seconds: 12.000001
-}
-const saved = {
-    ...totals, id, revision: 7, collaborator_id: employee,
-    collaborator_fullname: 'Петров', test_id: testId, test_name: 'Проверка',
-    test_version_id: version, version: 3, finished_at: finished,
-    credited_attempt_id: first, credited_attempt_number: 1, valid_until: null,
-    validity: 'current', server_time: now, test_code: null, position_id: null,
-    position_name: null, org_id: null, org_name: null, subdivision_id: null,
-    subdivision_name: null, source_type: 'manual', assigned_at: start,
-    started_at: start, result_policy: 'best', attempts_started: 2,
-    credited_started_at: start, credited_finished_at: end,
-    invalidated_at: null, invalidated_by: null, invalidated_by_login: null,
-    invalidation_reason: null
-}
-const confirmation = { assignment_id: id, operation_id: operation, revision: 8 }
-const invalidated = {
-    ...saved, revision: 8, validity: 'invalidated',
-    invalidated_at: now, invalidated_by: admin, invalidated_by_login: 'admin',
-    invalidation_reason: reason
-}
-const credited = {
-    ...totals, assignment_id: id, id: first, attempt_number: 1,
-    is_credited: true, started_at: start, finished_at: end,
-    effective_due_at: null, issued_count: 1, legacy: false
-}
-const last = {
-    ...credited, id: second, attempt_number: 2, is_credited: false,
-    score: 0, score_percent: 0, started_at: end, finished_at: finished,
-    finish_reason: 'deadline', effective_due_at: finished,
-    duration_seconds: 7187.999999
-}
-const part = {
-    section_id: section, section_number: 1, name: 'Раздел',
-    started_at: start, finished_at: end, finish_reason: 'submitted',
-    duration_seconds: 12.000001, issued_count: 1, answered_count: 1,
-    score: 7.4999, max_score: 10, score_percent: 75, passing_percent: 75,
-    passing_points: null, is_passed: false
-}
-const attempt = { ...credited, sections: [part], require_all_sections: true }
-const question = {
-    attempt_id: first, section_id: section, question_id: questionId,
-    question_revision: 3, item_id: item, position: 1, section_position: 1,
-    type: 'numerical_fill_in_blank', content: 'Число', max_attempts: 2,
-    started_at: start, question_deadline: '2026-12-31T12:00:10Z',
-    answered_at: submitted, attempts_used: 2, cleared: false, time_expired: true,
-    answer: { value: 0 }, is_correct: false, score: 0, max_score: 10,
-    correct_conditions: [
-        { operator: 'range', value: -999999999.999999, upper_bound: -0.000001 }
-    ],
-    feedback: 'Ошибка', explanation: 'Нужно отрицательное число'
-}
-const event = {
-    event_type: 'submitted', sequence_number: 2, attempt_number: 2,
-    answered_at: submitted, answer: { value: 0 }, is_correct: false, score: 0
-}
+import {
+    getAttemptFields
+} from '../admin/src/TestResults/ResultCard/Attempts/helpers.js'
+import {
+    getAssignmentFields,
+    getOutcomeFields,
+    getRelatedFields
+} from '../admin/src/TestResults/ResultCard/General/helpers.js'
+import {
+    getSectionFields,
+    getSectionRule,
+    getSectionTitle
+} from '../admin/src/TestResults/ResultCard/Sections/helpers.js'
+import {
+    getAttemptTitle,
+    getRequestByPage,
+    getResultStatus
+} from '../admin/src/TestResults/ResultCard/helpers.js'
+import {
+    displayTime
+} from '../admin/src/TestAssignments/AssignmentCard/helpers.js'
+import {
+    id,
+    employee,
+    testId,
+    version,
+    admin,
+    first,
+    second,
+    section,
+    item,
+    other,
+    start,
+    submitted,
+    end,
+    now,
+    base,
+    attemptsPath,
+    questionsPath,
+    reason,
+    paging,
+    saved,
+    confirmation,
+    invalidated,
+    credited,
+    last,
+    part,
+    attempt,
+    question,
+    event
+} from './test-result-fixtures.mjs'
+
 const protocol = { saved, attempt, ...paging }
 const history = { ...protocol, question }
 const detail = { saved, attemptId: first }
@@ -281,10 +252,8 @@ test('Список проверяет состав страницы, UUID, ср�
 test('Итог и состояние действия независимы от округлённого процента', () => {
     const entity = 'test-results'
     const value = (field, row = saved) => getCellValue(entity, field, row)
-    const fields = getResultSummaryFields(saved)
     const columns = getResultColumns()
-    assert.equal(fields.length, 11)
-    assert.deepEqual(fields, columns.map(([key, label]) => [label, value(key)]))
+    assert.equal(columns.length, 11)
     assert.equal(value('score'), '7,4999 из 10')
     assert.equal(value('score_percent'), '75,00 %')
     assert.equal(value('grade'), '—')
@@ -892,4 +861,125 @@ test('Соседние sequence_number за пределами точности 
     const wrong = { ...submitted, sequence_number: 9007199254740992 }
     const bad = { items: [wrong], total }
     assert.throws(() => checkResultEvents(bad, query))
+})
+
+test('Общие сведения разделяют даты назначения и зачёта, снимок и связи', () => {
+    const fields = Object.fromEntries(getAssignmentFields(saved))
+    assert.equal(fields['Правило зачёта'], 'Лучшая попытка')
+    assert.equal(fields['Источник назначения'], 'Вручную')
+    assert.equal(fields['Номер публикации'], 3)
+    const finished = displayTime(saved.finished_at)
+    assert.equal(fields['Окончательное завершение'], finished)
+    const alternate = { ...saved, result_policy: 'last', source_type: 'self' }
+    const self = Object.fromEntries(getAssignmentFields(alternate))
+    assert.equal(self['Правило зачёта'], 'Последняя попытка')
+    assert.equal(self['Источник назначения'], 'Самостоятельно')
+    const summary = 'Версия 3 · Засчитана попытка №1 из 2 · Действует'
+    assert.equal(getResultStatus(saved), summary)
+    const result = Object.fromEntries(getOutcomeFields(saved))
+    assert.equal(result['Завершение'], displayTime(end))
+    assert.equal(result['Продолжительность'], '12,000001 с')
+    assert.equal(result['Результат прохождения'], 'Не пройден')
+    assert.equal(result['Срок действия'], 'Бессрочно')
+    assert.equal(result['Состояние результата'], 'Действует')
+    assert.ok(!('Дата аннулирования' in result))
+    const old = { ...invalidated, invalidated_by_login: null, valid_until: end }
+    const fieldsOld = Object.fromEntries(getOutcomeFields(old))
+    assert.equal(fieldsOld['Состояние результата'], 'Аннулирован')
+    assert.equal(fieldsOld['Срок действия'], displayTime(end))
+    assert.equal(fieldsOld['Автор аннулирования'], admin)
+    assert.equal(fieldsOld['Причина аннулирования'], reason)
+    assert.deepEqual(getRelatedFields(saved).map(row => row.slice(2)), [
+        ['collaborators', employee], ['tests', testId], ['test-assignments', id]
+    ])
+})
+
+test('Попытка сохраняет свой срок, нулевые баллы и признак диагностики', () => {
+    assert.equal(getAttemptTitle(credited), 'Попытка №1 · Засчитана')
+    assert.equal(getAttemptTitle(last), 'Попытка №2')
+    const fields = Object.fromEntries(getAttemptFields(last))
+    assert.equal(fields['Фактический срок'], displayTime(last.effective_due_at))
+    assert.equal(fields['Причина завершения'], 'Истёк срок назначения')
+    assert.equal(fields['Продолжительность'], '1 ч 59 мин 47,999999 с')
+    const duration_seconds = parseTestJSON('360000000000.000001')
+    const long = getAttemptFields({ ...last, duration_seconds })
+    assert.equal(Object.fromEntries(long)['Продолжительность'],
+        '100000000 ч 0,000001 с')
+    assert.equal(fields['UUID попытки'], second)
+    assert.equal(fields['Засчитана'], 'Нет')
+    assert.equal(fields['Баллы'], '0 из 10')
+    assert.equal(fields['Процент'], '0,00 %')
+    const row = { ...credited, is_passed: null, legacy: true, issued_count: 0 }
+    const legacy = Object.fromEntries(getAttemptFields(row))
+    assert.equal(legacy['Засчитана'], 'Да')
+    assert.equal(legacy['Результат прохождения'], 'Диагностический тест')
+    assert.equal(legacy['Выдано вопросов'], '0')
+    assert.equal(legacy['Фактический срок'], 'Не задан')
+    assert.match(getSectionRule({ ...row, sections: [] }), /не сохранены/)
+})
+
+test('Разделы используют сохранённую успешность и точные пороги', () => {
+    const fields = Object.fromEntries(getSectionFields(part))
+    assert.equal(fields['Процент'], '75,00 %')
+    assert.equal(fields['Проходной порог'], '75 %')
+    assert.equal(fields['Выполнение условия'], 'Порог не достигнут')
+    assert.match(getSectionRule(attempt), /нужно пройти все/)
+    const optional = { ...attempt, require_all_sections: false }
+    assert.match(getSectionRule(optional), /не требуется/)
+    const points = {
+        ...part, passing_points: parseTestJSON('99999999999999.9999'),
+        passing_percent: null, is_passed: true
+    }
+    const exact = Object.fromEntries(getSectionFields(points))
+    assert.equal(exact['Проходной порог'], '99999999999999,9999 балла')
+    assert.equal(exact['Выполнение условия'], 'Порог достигнут')
+    const noPoints = { ...points, passing_points: 0 }
+    const zero = Object.fromEntries(getSectionFields(noPoints))
+    assert.equal(zero['Проходной порог'], '0 баллов')
+    const skipped = {
+        ...part, started_at: null, finished_at: null, finish_reason: null,
+        duration_seconds: null, score: 0, score_percent: 0, answered_count: 0,
+        name: '', is_passed: null, passing_percent: null
+    }
+    const empty = Object.fromEntries(getSectionFields(skipped))
+    assert.equal(getSectionTitle(skipped), 'Раздел 1. Без названия')
+    assert.equal(empty['Прохождение'], 'Раздел не открыт')
+    assert.equal(empty['Вопросов с ответом'], '0')
+    assert.equal(empty['Выполнение условия'], 'Нет самостоятельного условия')
+    assert.equal(empty['Баллы'], '0 из 10')
+    for (const name of ['Начало', 'Завершение', 'Продолжительность']) {
+        assert.ok(!(name in empty))
+    }
+    assert.match(getSectionRule({ sections: [skipped] }), /не заданы/)
+})
+
+test('История открывается на странице зачёта и повторяет запрос без сброса',
+async t => {
+    const record = { ...saved, credited_attempt_number: 51, attempts_started: 51 }
+    const view = await openResult(t, Response.json(record))
+    const { card, call, calls, replies } = view
+    const state = () => getRequestByPage(card())
+    assert.equal(state().data.id, id)
+    const pending = Promise.withResolvers()
+    replies.push(pending.promise)
+    await call('setPage', 'attempts')
+    assert.equal(calls.at(-1).path, attemptsPath + '?limit=50&offset=50')
+    assert.equal(state().status, 'Загрузка истории попыток…')
+    assert.ok(state().busy)
+    await act(async () => pending.reject(new TypeError('offline')))
+    assert.match(state().error, /связаться/)
+    const selected = { ...credited, attempt_number: 51 }
+    replies.push(Response.json({ total: 51, items: [selected] }))
+    await act(state().retry)
+    assert.equal(calls.at(-1).path, calls.at(-2).path)
+    assert.equal(state().data.items[0].id, card().attemptId)
+    replies.push(Response.json({ ...selected, sections: [], legacy: false }))
+    await call('setPage', 'sections')
+    assert.match(state().error, /результаты разделов/)
+    const legacy = { ...attempt, ...selected, sections: [], legacy: true }
+    replies.push(Response.json(legacy))
+    await act(state().retry)
+    assert.deepEqual(state().data, legacy)
+    assert.equal(card().attemptId, first)
+    assert.equal(calls.filter(request => request.path === base).length, 1)
 })
