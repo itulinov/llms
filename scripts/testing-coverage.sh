@@ -51,8 +51,14 @@ check_go_coverage() {
         {
             split($1, path, ":")
             if (!(path[1] in tracked)) next
-            if (NF != 3 || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) {
-                print "Некорректные счётчики Go для " path[1] > "/dev/stderr"
+            if (NF != 3 || $1 !~ /:[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$/ ||
+                $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) {
+                print "Некорректный блок Go для " path[1] > "/dev/stderr"
+                invalid = 1
+                next
+            }
+            if (seen[$1]++) {
+                print "Повтор блока Go: " $1 > "/dev/stderr"
                 invalid = 1
                 next
             }
@@ -77,25 +83,52 @@ check_js_coverage() {
     awk -F: -v title="$1" -v files="${client[*]}" -v shared="${shared_client[*]}" '
         BEGIN {
             n = split(files " " shared, names, " ")
-            for (i = 1; i <= n; i++) required[names[i]] = 1
+            for (i = 1; i <= n; i++) {
+                file = names[i]
+                if (file in tracked) {
+                    print "Повтор файла в составе покрытия JavaScript: " file > "/dev/stderr"
+                    invalid = 1
+                }
+                tracked[file] = required[file] = 1
+            }
             n = split(files, names, " ")
             for (i = 1; i <= n; i++) stage[names[i]] = 1
+            file = ""
         }
-        # Node пишет LH перед LF. Проверяем оба счётчика в конце записи.
-        $1 == "SF" { file = $2; lines = hits = -1 }
-        $1 == "LF" && $2 ~ /^[0-9]+$/ { lines = $2 + 0 }
-        $1 == "LH" && $2 ~ /^[0-9]+$/ { hits = $2 + 0 }
-        $1 == "end_of_record" && (file in required) {
+        $1 == "SF" {
+            if (file in tracked) {
+                print "Незаконченная запись LCOV для " file > "/dev/stderr"
+                invalid = 1
+            }
+            file = $2
+            if ((file in tracked) && (NF != 2 || !(file in required))) {
+                print "Некорректная или повторная запись LCOV для " file > "/dev/stderr"
+                invalid = 1
+            }
+            lines = hits = -1
+            next
+        }
+        !(file in tracked) { next }
+        # Node пишет LH перед LF. Оба порядка допустимы, повторы нет.
+        $1 == "LF" || $1 == "LH" {
+            if (NF != 2 || $2 !~ /^[0-9]+$/ ||
+                ($1 == "LF" ? lines : hits) >= 0) {
+                print "Некорректный или повторный счётчик " $1 " для " file > "/dev/stderr"
+                invalid = 1
+            }
+            if ($1 == "LF") lines = $2 + 0
+            else hits = $2 + 0
+        }
+        $1 == "end_of_record" {
             delete required[file]
-            if (lines <= 0 || hits < 0 || hits > lines) {
+            if (NF != 1 || lines <= 0 || hits < 0 || hits > lines) {
                 print "Некорректные счётчики LCOV для " file > "/dev/stderr"
                 invalid = 1
-                next
-            }
-            if (file in stage) {
+            } else if (file in stage) {
                 total += lines
                 covered += hits
             }
+            file = ""
         }
         END {
             for (file in required) print "В профиле отсутствует " file > "/dev/stderr"

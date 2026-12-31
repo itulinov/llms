@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Из корня проекта с изолированной БД PostgreSQL 17 из инструкции README.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-source scripts/testing-coverage.sh
 
 server=(question_data question_conditions question_validation questions question_usage)
 shared_server=(search)
@@ -14,4 +12,8 @@ client=(
 )
 shared_client=(admin/src/structure-api.js)
 
-check_module_coverage "Банк вопросов" tests/questions.test.mjs
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    cd "$(dirname "$0")/.."
+    source scripts/testing-coverage.sh
+    check_module_coverage "Банк вопросов" tests/questions.test.mjs
+fi

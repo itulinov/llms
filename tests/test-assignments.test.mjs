@@ -1140,16 +1140,58 @@ test('Выбор по UUID и представление оснований, п�
     })
     assert.equal(excluded.reason, 'Есть незавершённое назначение')
     assert.equal(excluded.warning, '')
-
-    function Picker() {
-        const group = getRecipientGroups()[0]
-        const picker = useRecipientPicker({ group, selected: both })
-        assert.deepEqual([...picker.checked], [employee, other])
-        assert.equal(picker.q, '')
-        return null
-    }
-    renderToStaticMarkup(createElement(Picker))
 })
+
+test('Поиск сохраняет выбор получателей, отмена возвращает фокус и состав',
+    async t => {
+        const [group] = getRecipientGroups()
+        const extra = { id: other, label: 'Иванов' }
+        const selected = [recipient]
+        const events = []
+        const applied = []
+        const props = {
+            group, selected,
+            origin: { focus: options => events.push(options) },
+            choose: items => applied.push(items),
+            close: () => events.push('cancel')
+        }
+        const dialog = {
+            showModal: () => events.push('open'),
+            close: () => events.push('close')
+        }
+        const search = { focus: () => events.push('search') }
+        function usePicker() {
+            const picker = useRecipientPicker(props)
+            picker.dialog.current = dialog
+            picker.search.current = search
+            return picker
+        }
+        const view = await openCard(t, null, null, usePicker)
+        const { card, call } = view
+        assert.deepEqual(events, ['open', 'search'])
+        await call('toggle', extra)
+        await call('change', { target: { value: 'Иван' } })
+        const filtered = card()
+        assert.equal(filtered.q, 'Иван')
+        assert.deepEqual([...filtered.checked], [employee, other])
+        const cancel = new Event('cancel', { cancelable: true })
+        await call('cancel', cancel)
+        assert.equal(cancel.defaultPrevented, true)
+        assert.equal(cancel.cancelBubble, true)
+        assert.deepEqual(applied, [])
+        await view.expire()
+        assert.deepEqual(events, [
+            'open', 'search', 'cancel', 'close', { preventScroll: true }
+        ])
+        await view.login(admin)
+        const reopened = card()
+        assert.equal(reopened.q, '')
+        assert.deepEqual([...reopened.checked], [employee])
+        await call('toggle', extra)
+        await call('apply')
+        assert.deepEqual(applied, [[recipient, extra]])
+        assert.deepEqual(selected, [recipient])
+    })
 
 test('Фильтры сохраняют расчёт, изменение состава и сроков снимает подтверждение',
     async t => {

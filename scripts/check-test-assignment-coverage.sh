@@ -8,8 +8,9 @@ server=(
     test_assignment_cancel test_assignment_history test_assignment_read test_assignment_self
 )
 shared_server=(
-    auth portal questions tests search test_versions test_snapshot test_attempt_data
-    test_attempt_store test_attempt_start test_attempt_assignment test_attempt_time
+    main auth portal questions tests search test_versions test_snapshot
+    test_attempt test_attempt_data test_attempt_store test_attempt_start
+    test_attempt_state test_attempt_assignment test_attempt_time
 )
 client=(
     portal/self-assignment.js
@@ -26,7 +27,8 @@ shared_client=(
     admin/src/useInfiniteList.js
     admin/src/EntityLookup/useEntityLookup.js
     admin/src/{structure-api,App/useCardSession,RecordCard/useCardError}.js
-    admin/src/{Questions/answers,Tests/numbers,Tests/testResponse}.js
+    admin/src/Questions/answers.js
+    admin/src/Tests/{numbers,testResponse,useTest,TestCard/helpers}.js
 )
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

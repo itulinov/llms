@@ -52,10 +52,18 @@ expect_failure check_go_coverage "${go_profile/2 0/2 -1}" "отрицатель�
 expect_failure check_go_coverage "${go_profile/8 3/8.5 3}" "дробное число операторов"
 expect_failure check_go_coverage "${go_profile/8 3/8 3 1}" "лишний столбец"
 expect_failure check_go_coverage "$go_profile"$'\ncorporate-lms/api/search.go:2.1,3.1 1 bad' "повреждён следующий блок"
+expect_failure check_go_coverage "${go_profile/1.1,2.1/broken}" "повреждён диапазон блока"
+expect_failure check_go_coverage "$go_profile"$'\ncorporate-lms/api/questions.go:1.1,2.1 8 1' "повтор блока"
 expect_failure check_js_coverage "${js_profile/LF:100/LF:0}" "пустой общий файл"
 expect_failure check_js_coverage "${js_profile/LH:0/}" "нет числа выполненных строк"
 expect_failure check_js_coverage "${js_profile/LH:8/LH:9}" "выполнено больше строк, чем есть"
 expect_failure check_js_coverage "${js_profile/end_of_record/}" "незаконченная запись LCOV"
+expect_failure check_js_coverage "$js_profile"$'\nSF:answers.js\nLF:8\nLH:0\nend_of_record' "повтор файла"
+expect_failure check_js_coverage "$js_profile"$'\nSF:structure-api.js' "оборванная повторная запись"
+expect_failure check_js_coverage "${js_profile/LH:8/$'LH:0\nLH:8'}" "повтор LH"
+expect_failure check_js_coverage "${js_profile/LF:100/$'LF:bad\nLF:100'}" "повреждённый LF общего файла"
+expect_failure check_js_coverage "${js_profile/LH:8/LH:8:0}" "лишний столбец LH"
+expect_failure check_js_coverage "${js_profile/end_of_record/end_of_record:broken}" "повреждён конец записи"
 
 # 79,999% округляется до 80,00% только при выводе.
 below_go=${go_profile/8 3/79999 3}
@@ -64,9 +72,9 @@ expect_failure check_go_coverage "${below_go/2 0/20001 0}" "79,999%"
 expect_failure check_js_coverage "${below_js/LH:8/LH:79999}" "79,999%"
 
 # Сверяем списки самих скриптов с исходниками. Каждая единица логики
-# конструктора, публикаций, прохождений и назначений входит в расчёт ровно один раз.
+# пяти модулей входит в расчёт ровно один раз.
 report_files() (
-    source "scripts/check-test-$1-coverage.sh"
+    source "scripts/check-$1-coverage.sh"
     printf 'api/%s.go\n' "${server[@]}"
     if (( ${#client[@]} )); then
         printf '%s\n' "${client[@]}"
@@ -79,10 +87,16 @@ source_files() {
     find portal -name 'self-assignment*.js'
 }
 
-builder=$(report_files builder)
-publication=$(report_files publication)
-attempt=$(report_files attempt)
-assignment=$(report_files assignment)
+question_files() {
+    find api -maxdepth 1 -name 'question*.go' ! -name '*_test.go'
+    find admin/src/Questions -name '*.js' ! -name index.js
+}
+questions=$(report_files question)
+builder=$(report_files test-builder)
+publication=$(report_files test-publication)
+attempt=$(report_files test-attempt)
+assignment=$(report_files test-assignment)
+diff -u <(question_files | sort) <(sort <<<"$questions")
 diff -u <(source_files | sort) <(printf '%s\n' "$builder" "$publication" "$attempt" "$assignment" | sort)
 grep -Fx 'api/test_threshold.go' <<<"$builder"
 grep -Fx 'api/test_attempt.go' <<<"$publication"
@@ -102,19 +116,17 @@ assignment_files() {
 diff -u <(assignment_files | sort) <(sort <<<"$assignment")
 grep -Fx 'portal/self-assignment.js' <<<"$assignment"
 
-# Общие файлы обязательны, но не могут поднять покрытие отдельного модуля.
+# В каждом модуле даём всем основным файлам ровно 80%, общим — 100%.
+# Потеря одного блока или строки любого основного файла должна снизить итог.
 check_server_profile() (
-    source "scripts/check-test-$1-coverage.sh"
-    if [[ $1 == attempt ]]; then
-        (( ${#client[@]} == 0 && ${#shared_client[@]} == 0 ))
-    fi
+    local profile file block
     profile=$(
         echo 'mode: atomic'
         printf 'corporate-lms/api/%s.go:1.1,2.1 8 1\n' "${server[@]}"
         printf 'corporate-lms/api/%s.go:2.1,3.1 2 0\n' "${server[@]}"
         printf 'corporate-lms/api/%s.go:1.1,2.1 100 1\n' "${shared_server[@]}"
     )
-    check_go_coverage "$2" - <<<"$profile" | grep -F '80.00%'
+    check_go_coverage "$1" - <<<"$profile" | grep -F '80.00%'
     for file in "${server[@]}"; do
         block="corporate-lms/api/$file.go:1.1,2.1 8 1"
         expect_failure check_go_coverage "${profile/"$block"/"${block%1}0"}" "ниже 80% после пропуска блока $file"
@@ -125,16 +137,36 @@ check_server_profile() (
     shared_server+=("${server[0]}")
     expect_failure check_go_coverage "$profile" "файл одновременно в основном и общем составе"
 )
-check_server_profile attempt "Попытки"
-check_server_profile assignment "Назначения тестов"
 
-source scripts/check-test-assignment-coverage.sh
-profile=$(
-    printf 'SF:%s\nLF:10\nLH:8\nend_of_record\n' "${client[@]}"
-    printf 'SF:%s\nLF:100\nLH:100\nend_of_record\n' "${shared_client[@]}"
+check_client_profile() (
+    local profile file record
+    profile=$(
+        printf 'SF:%s\nLH:8\nLF:10\nend_of_record\n' "${client[@]}"
+        printf 'SF:%s\nLH:100\nLF:100\nend_of_record\n' "${shared_client[@]}"
+    )
+    check_js_coverage "$1" - <<<"$profile" | grep -F '80.00%'
+    for file in "${client[@]}"; do
+        record="SF:$file"$'\nLH:8'
+        expect_failure check_js_coverage "${profile/"$record"/"${record%8}7"}" "ниже 80% после пропуска строки $file"
+    done
+    for file in "${client[@]}" "${shared_client[@]}"; do
+        expect_failure check_js_coverage "${profile/"$file"/missing.js}" "нет $file"
+    done
+    shared_client+=("${client[0]}")
+    expect_failure check_js_coverage "$profile" "файл одновременно в основном и общем составе"
 )
-check_js_coverage "Назначения тестов" - <<<"$profile" | grep -F '80.00%'
-expect_failure check_js_coverage "${profile/LH:8/LH:7}" "ниже 80% в назначениях"
-for file in "${client[@]}" "${shared_client[@]}"; do
-    expect_failure check_js_coverage "${profile/"$file"/missing.js}" "нет $file"
-done
+
+check_profiles() (
+    source "scripts/check-$1-coverage.sh"
+    check_server_profile "$2"
+    if [[ $1 == test-attempt ]]; then
+        (( ${#client[@]} == 0 && ${#shared_client[@]} == 0 ))
+    else
+        check_client_profile "$2"
+    fi
+)
+check_profiles question "Банк вопросов"
+check_profiles test-builder "Конструктор"
+check_profiles test-publication "Публикации и предпросмотр"
+check_profiles test-attempt "Попытки"
+check_profiles test-assignment "Назначения тестов"
