@@ -60,6 +60,15 @@ Corporate LMS — разрабатываемая корпоративная си
 возвращает историю ответов на выданный вопрос в порядке `sequence_number`.
 Поддерживает `limit` и `offset`. Номер расходуемой отправки `attempt_number`
 равен `null` при лимите 1, очистке и переносе со схемы 012.
+`POST /admin/test-results/{id}/invalidate` однократно аннулирует результат
+завершённого назначения, в том числе после истечения `valid_until`.
+Передавай UUID операции в заголовке `Idempotency-Key`, а в теле запроса
+указывай `revision` и непустую причину `reason`.
+При потере подтверждения повтори запрос с тем же ключом и исходной редакцией.
+`GET /admin/test-assignments/{id}/history` возвращает для `invalidate` причину
+и `accepted_revision`. Для аннулирования до 015 сведения из назначения
+и текущий логин автора доступны в `legacy_invalidation` отдельно от `items`
+и не входят в `total`.
 Отдельные страницы результатов и импорт WebSoft HCM ещё не реализованы.
 
 ## Структура
@@ -135,7 +144,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_assignment_bulk_test.go`, `api/test_assignment_bulk_integration_test.go` | Проверки страниц, счётчиков, конфликтов, повтора и отката в `TestPostgresSessions/TestAssignments/Bulk` |
 | `api/test_assignment_schedule.go`, `api/test_assignment_schedule_test.go` | Изменение доступности и продление, проверки таймеров в `TestAssignments/Schedule` и перенесённых попыток в `TestAssignments/Upgrade014/LegacySchedule` |
 | `api/test_assignment_cancel.go`, `api/test_assignment_cancel_test.go` | Отмена назначения и активной попытки, проверка сохранности истории и результатов в `TestAssignments/Cancel` |
-| `api/test_assignment_history.go`, `api/test_assignment_history_test.go` | Постраничное чтение журнала, проверка состава данных и связей массовой выдачи в `TestAssignments/History` |
+| `api/test_assignment_history.go`, `api/test_assignment_history_test.go` | Постраничное чтение журнала, проверка авторства, связей массовой выдачи и аннулирований до и после 015 в `TestAssignments/History` |
 | `api/test_assignment_read.go`, `api/search.go` | Список и карточка назначения, фильтры, поиск, пакетное чтение настроек и расчёт доступности |
 | `api/test_assignment_read_test.go`, `api/test_assignment_integration_test.go` | Границы времени, проверка выдачи и сверка с движком в `TestPostgresSessions/TestAssignments/Read` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
@@ -149,6 +158,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_results_protocol_test.go` | `TestPostgresSessions/TestResults/Protocol` сверяет протокол с выдачей Portal для снимков 1/1–3/3, проверяет выборку, очистки, таймеры и ошибки документов. Для `legacy` отсутствующий порядок вариантов не восстанавливается по публикации |
 | `api/test_results_events.go` | История `submitted`, `cleared` и `legacy` по `assignment_answer_id`. В одном снимке PostgreSQL проверяются принадлежность размещения и исторические варианты, читаются число событий и запрошенная страница |
 | `api/test_results_events_test.go` | `TestPostgresSessions/TestResults/Events` проверяет нумерацию, повтор команд, очистку, пропуски, разные выборки попыток, перенос с 012 и неизменность истории после чтения |
+| `api/test_results_invalidate.go` | В `pgAssignmentStore.transact` после проверки повтора блокируется строка назначения. Время аннулирования задаёт PostgreSQL, редакция для журнала берётся из `UPDATE RETURNING` |
+| `api/test_results_invalidate_test.go` | `TestPostgresSessions/TestResults/Invalidate` проверяет аннулирование действующих и просроченных результатов, конфликты ключей и редакций, сохранность попыток, ответов и команд |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
 | `api/test_portal_player_read.go`, `api/test_portal_player_read_test.go` | Личный список назначений и инструкция, проверка доступности и неизменности прохождения в `TestPostgresSessions/PortalPlayer/Read` |

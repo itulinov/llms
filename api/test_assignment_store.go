@@ -70,8 +70,10 @@ func (op assignmentOperation) creates() bool {
 }
 
 func (op assignmentOperation) record(ctx context.Context, tx pgx.Tx, c assignmentChange) (*assignmentOperationResult, error) {
-	audit := assignmentAudit{SchemaVersion: 1, Before: c.before, After: c.after, Reason: op.reason}
+	audit := assignmentAudit{SchemaVersion: 1, Before: c.before, After: c.after}
 	switch {
+	case op.action == "cancel" || op.action == "invalidate":
+		audit.Reason = op.reason
 	case op.action == "bulk_create":
 		if c.createdCount != op.expectedCount || c.excludedCount < 0 {
 			return nil, errAssignmentPreviewChanged

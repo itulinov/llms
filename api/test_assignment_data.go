@@ -189,10 +189,25 @@ type assignmentHistoryItem struct {
 	Action               string            `json:"action"`
 	CreatedAt            time.Time         `json:"created_at"`
 	ActorLogin           string            `json:"actor_login"`
+	AcceptedRevision     *int64            `json:"accepted_revision,omitempty"`
 	Before               *assignmentPeriod `json:"before"`
 	After                *assignmentPeriod `json:"after"`
 	Reason               *string           `json:"reason"`
 	PreviousAssignmentID *string           `json:"previous_assignment_id"`
+}
+
+type assignmentHistoryPage struct {
+	testPage[assignmentHistoryItem]
+	LegacyInvalidation *assignmentLegacyInvalidation `json:"legacy_invalidation,omitempty"`
+}
+
+// До миграции 015 у аннулирования нет UUID операции и снимка логина.
+type assignmentLegacyInvalidation struct {
+	InvalidatedAt      time.Time `json:"invalidated_at"`
+	InvalidatedBy      string    `json:"invalidated_by"`
+	InvalidatedByLogin string    `json:"invalidated_by_login"`
+	InvalidationReason string    `json:"invalidation_reason"`
+	Revision           int64     `json:"revision"`
 }
 
 type assignmentError struct {

@@ -34,6 +34,8 @@ func newAssignmentOperation(actor user, key, targetID string, in assignmentInput
 		op.action = "extend"
 	case *assignmentCancelInput:
 		op.action, op.reason = "cancel", v.Reason
+	case *resultInvalidateInput:
+		op.action, op.reason = "invalidate", v.Reason
 	default:
 		return op, errors.New("запрос не является операцией назначения")
 	}
@@ -80,7 +82,7 @@ func (op assignmentOperation) assignmentKey(collaboratorID string) string {
 }
 
 // Подтверждение восстанавливается из колонок журнала и числа исключений.
-// Снимки параметров и причина отмены нужны только для истории.
+// Снимки параметров и причина отмены или аннулирования нужны только для истории.
 type assignmentAudit struct {
 	SchemaVersion int               `json:"schema_version"`
 	Before        *assignmentPeriod `json:"before,omitempty"`
