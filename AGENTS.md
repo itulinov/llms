@@ -126,6 +126,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_assignment_read.go`, `api/search.go` | Список и карточка назначения, фильтры, поиск, пакетное чтение настроек и расчёт доступности |
 | `api/test_assignment_read_test.go`, `api/test_assignment_integration_test.go` | Границы времени, проверка выдачи и сверка с движком в `TestPostgresSessions/TestAssignments/Read` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
+| `api/test_results_data.go`, `api/test_results_validation.go` | Отдельные контракты результатов Admin и Portal, ошибки, проверка UUID, фильтров и страниц. Для аннулирования `resultInvalidateInput` разбирается через `readAssignmentRequest` |
+| `api/test_results_data_test.go`, `api/test_results_validation_test.go` | Проверки состава JSON, точности чисел, пропущенных значений, ошибок чтения и параметров запросов результатов |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
 | `api/test_portal_player_read.go`, `api/test_portal_player_read_test.go` | Личный список назначений и инструкция, проверка доступности и неизменности прохождения в `TestPostgresSessions/PortalPlayer/Read` |
