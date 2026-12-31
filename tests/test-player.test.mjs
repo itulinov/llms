@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { listAssignments, playerCommand, readAssignment } from '../portal/test-player/api.js'
 import {
@@ -11,7 +12,7 @@ import { exitPrompt, navigation, positionLabel, transition } from '../portal/tes
 import { createPlayer } from '../portal/test-player/player.js'
 import { atDeadline, formatTime, playerTiming } from '../portal/test-player/timers.js'
 import { assignmentInfo, assignmentPage, localTime } from '../portal/test-player/assignments.js'
-import { instructionActions, instructionFacts } from '../portal/test-player/introduction.js'
+import { instructionActions, instructionFacts, introduction } from '../portal/test-player/introduction.js'
 import { readmeExamples } from './test-publication-fixtures.mjs'
 
 const { preview } = readmeExamples()
@@ -165,14 +166,8 @@ function accepted(command, data, changes = {}) {
     return { ...result, ...changes }
 }
 
-function setup(t, render) {
-    const replies = [], calls = [], renders = []
-    const expired = t.mock.fn()
-    const session = createPlayerSession(model => {
-        renders.push(model)
-        render?.(model)
-    }, expired)
-    t.after(session.close)
+function mockRequests(t) {
+    const replies = [], calls = []
     t.mock.method(globalThis, 'fetch', async (url, options) => {
         const command = options.body && JSON.parse(options.body)
         calls.push({ url, options, command })
@@ -181,6 +176,18 @@ function setup(t, render) {
         if (reply instanceof Promise || reply instanceof Response) return reply
         return Response.json(typeof reply === 'function' ? reply(command) : reply)
     })
+    return { replies, calls }
+}
+
+function setup(t, render) {
+    const { replies, calls } = mockRequests(t)
+    const renders = []
+    const expired = t.mock.fn()
+    const session = createPlayerSession(model => {
+        renders.push(model)
+        render?.(model)
+    }, expired)
+    t.after(session.close)
     session.setEmployee(employee)
     return { replies, calls, renders, expired, session }
 }
@@ -845,6 +852,7 @@ function stubDocument(t) {
         createElement(tag) {
             return {
                 tag, children: [],
+                get childElementCount() { return this.children.length },
                 get options() { return this.children },
                 append(...children) {
                     for (const child of children) child.parentElement = this
@@ -866,6 +874,83 @@ function stubDocument(t) {
     }
     t.after(() => { delete globalThis.document })
 }
+
+test('После самостоятельного назначения Portal обновляет список и открывает инструкцию без запуска', async t => {
+    stubDocument(t)
+    globalThis.window = new EventTarget()
+    t.after(() => { delete globalThis.window })
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    // Узлы оболочки берём из разметки Portal, карточки создаёт само приложение.
+    const html = await readFile(new URL('../portal/index.html', import.meta.url), 'utf8')
+    const elements = new Map()
+    for (const [, tag, key] of html.matchAll(/<(\w+)\b[^>]*\sid="([^"]+)"/g)) {
+        elements.set(key, document.createElement(tag))
+    }
+    const content = elements.get('tests-content')
+    const el = key => elements.get(key) ?? nodes(content).find(node => node.id === key)
+    document.getElementById = el
+    document.addEventListener = t.mock.fn()
+    el('login').addEventListener = t.mock.fn()
+    el('login').append(document.createElement('button'))
+    el('self-status').classList = { toggle: t.mock.fn() }
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    const { replies, calls } = mockRequests(t)
+    replies.push({ id: employee, login: 'reader' }, { total: 0, items: [] })
+    await import('../portal/app.js')
+    await flush()
+    assert.match(el('tests-status').textContent, /пока нет/)
+
+    const option = { test_id: first, name: item().test_name, published_version: 4, published_at: now }
+    const page = { total: 1, items: [item()] }
+    replies.push({ total: 1, items: [option] },
+        Response.json({ operation_id: other, assignment_id: id, revision: 1 }, { status: 201 }), page)
+    await el('assign').onclick()
+    el('self-options').children[0].onclick()
+    await el('self-confirm').onclick()
+    await flush()
+    assert.equal(document.activeElement, el('self-open'))
+    assert.ok(el('open-test-' + id))
+
+    const row = detail()
+    row.instruction.instructions = '<b>Условия</b>\nВторая строка'
+    replies.push(row, page, row)
+    el('self-open').onclick()
+    await flush()
+    assert.ok(visibleText(content).includes(row.instruction.instructions))
+    assert.match(visibleText(content), /Время начнёт отсчитываться после запуска/)
+    await el('tests-back').onclick()
+    const open = el('open-test-' + id)
+    assert.equal(document.activeElement, open)
+    assert.equal(open['aria-describedby'], 'test-' + id)
+    open.onclick()
+    await flush()
+    assert.match(visibleText(content), /Начать тест/)
+    assert.deepEqual(calls.filter(c => c.options.method === 'POST').map(c => c.url),
+        ['/api/portal/tests/' + first + '/self-assign'])
+    assert.deepEqual(calls.slice(-3).map(c => c.url), [path + '/' + id, path + '?limit=10&offset=0', path + '/' + id])
+})
+
+test('В инструкции повтор при last и отказ от попыток требуют согласия, просмотр итогов доступен сразу', t => {
+    stubDocument(t)
+    let agree = false
+    globalThis.window = { confirm: t.mock.fn(() => agree) }
+    t.after(() => { delete globalThis.window })
+    const row = betweenAttempts()
+    row.instruction.attempts.result_policy = 'last'
+    const actions = []
+    const card = introduction(row, action => actions.push(action))
+    const click = text => nodes(card).find(node => node.textContent === text).onclick()
+    for (const label of ['Повторить попытку', 'Завершить назначение']) click(label)
+    assert.deepEqual(actions, [])
+    assert.match(window.confirm.mock.calls[0].arguments[0], /ухудшиться/)
+    assert.match(window.confirm.mock.calls[1].arguments[0], /отказаться/)
+    click('Открыть итоги попытки')
+    assert.equal(window.confirm.mock.callCount(), 2)
+    agree = true
+    click('Повторить попытку')
+    click('Завершить назначение')
+    assert.deepEqual(actions, ['state', 'next_attempt', 'finalize'])
+})
 
 function editors(t) {
     stubDocument(t)

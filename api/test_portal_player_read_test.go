@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -139,6 +141,7 @@ func testPostgresPortalPlayerRead(t *testing.T, ctx context.Context, pool *pgxpo
 	t.Run("Periods", func(t *testing.T) { newPortalReader(t, ctx, pool).periods(t) })
 	t.Run("Progress", func(t *testing.T) { testPortalReadProgress(t, ctx, pool) })
 	t.Run("Damaged", func(t *testing.T) { newPortalReader(t, ctx, pool).damaged(t) })
+	t.Run("ReadFailure", func(t *testing.T) { newPortalReader(t, ctx, pool).readFailure(t) })
 	t.Run("Personal", func(t *testing.T) {
 		f := newPortalReader(t, ctx, pool)
 		f.page(t, "", 0, 0)
@@ -345,6 +348,42 @@ func testPortalReadProgress(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 				t.Fatalf("неверный срок ожидания: %v", got.NextAttemptAt)
 			}
 		})
+	}
+}
+
+func (f portalReadFixture) readFailure(t *testing.T) {
+	v := f.publish(t, singleQuestionAssignment(t), 1)
+	a := f.assign(t, v, f.now)
+	history := publishedHistory(t, f.ctx, f.pool, v)
+
+	// Авторизация работает через основной пул. В отдельном пуле прерываем
+	// чтение страницы или второй запрос карточки за снимком публикации.
+	cfg := f.pool.Config()
+	var failAt int
+	cfg.PrepareConn = func(context.Context, *pgx.Conn) (bool, error) {
+		failAt--
+		if failAt == 0 {
+			return true, errors.New("ошибка соединения с PostgreSQL при чтении test_versions")
+		}
+		return true, nil
+	}
+	reader, err := pgxpool.NewWithConfig(f.ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	f.client.handler = portalPlayerHandler(portalStore{f.pool}, reader)
+	for _, tc := range []struct {
+		suffix string
+		query  int
+	}{{"", 1}, {"/" + a.id, 1}, {"/" + a.id, 2}} {
+		failAt = tc.query
+		w := f.client.request(f.ctx, "GET", portalPlayerPath+tc.suffix, nil)
+		checkQuestionResponse(t, w, 500, `{"error":"Internal Server Error"}`)
+	}
+	got := f.detail(t, f.page(t, "", 1, 1)[0])
+	if got.Instruction == nil || !got.CanStart || history != publishedHistory(t, f.ctx, f.pool, v) {
+		t.Fatal("после ошибки чтения потеряна инструкция или изменено назначение")
 	}
 }
 
