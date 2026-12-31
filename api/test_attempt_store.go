@@ -286,11 +286,20 @@ func (a *lockedAssignment) readAttempt(ctx context.Context, tx pgx.Tx, review bo
 	return &r, a.readAnswers(ctx, tx, id, &r)
 }
 
-func (a *lockedAssignment) readAnswers(ctx context.Context, tx pgx.Tx, id string, r *attemptRecord) error {
-	query := `SELECT id::text, revision, section_id::text, item_id::text, position, section_position,
+const attemptQuestionColumns = `section_id::text, item_id::text, position, section_position,
 		question_id::text, question_revision, (max_score*10000)::bigint, coalesce(max_answer_attempts,0), data,
 		started_at, answered_at, question_deadline, attempts_used, answer_locked, time_expired,
-		answer, is_correct, (score*10000)::bigint FROM test_assignment_answers
+		answer, is_correct, (score*10000)::bigint`
+
+func (q *attemptQuestionRecord) scanFields() []any {
+	return []any{&q.sectionID, &q.itemID, &q.position, &q.sectionPosition,
+		&q.questionID, &q.questionRevision, &q.maxScore, &q.maxAttempts, &q.data,
+		&q.startedAt, &q.answeredAt, &q.deadline, &q.attemptsUsed, &q.locked, &q.expired,
+		&q.answer, &q.correct, &q.score}
+}
+
+func (a *lockedAssignment) readAnswers(ctx context.Context, tx pgx.Tx, id string, r *attemptRecord) error {
+	query := `SELECT ` + attemptQuestionColumns + `, id::text, revision FROM test_assignment_answers
 		WHERE assignment_id=$1 AND attempt_id=$2 ORDER BY position`
 	if r.status == "in_progress" {
 		query += " FOR UPDATE"
@@ -303,10 +312,7 @@ func (a *lockedAssignment) readAnswers(ctx context.Context, tx pgx.Tx, id string
 	for rows.Next() {
 		var key lockedAnswer
 		var q attemptQuestionRecord
-		if err := rows.Scan(&key.id, &key.revision, &q.sectionID, &q.itemID, &q.position, &q.sectionPosition,
-			&q.questionID, &q.questionRevision, &q.maxScore, &q.maxAttempts, &q.data,
-			&q.startedAt, &q.answeredAt, &q.deadline, &q.attemptsUsed, &q.locked, &q.expired,
-			&q.answer, &q.correct, &q.score); err != nil {
+		if err := rows.Scan(append(q.scanFields(), &key.id, &key.revision)...); err != nil {
 			return err
 		}
 		// У пропуска в старых данных может быть SQL NULL, хотя движок

@@ -39,7 +39,9 @@ const resultAttemptDetailSQL = `SELECT to_jsonb(summary), p.data, v.test_id::tex
 		FROM test_assignment_answers WHERE assignment_id=a.id AND attempt_id=p.id
 		GROUP BY section_id
 	) counts)
-FROM test_assignments a
+` + resultAttemptFrom
+
+const resultAttemptFrom = `FROM test_assignments a
 JOIN test_assignment_attempts p ON p.assignment_id=a.id AND p.status='completed'
 JOIN test_versions v ON v.id=a.test_version_id AND v.test_id=a.test_id
 CROSS JOIN LATERAL (SELECT ` + resultAttemptColumns + `) summary

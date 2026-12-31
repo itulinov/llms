@@ -394,37 +394,13 @@ func (r *attemptQuestionRecord) restoreQuestion(a *testAttempt, j int, end *time
 	}
 	part := a.currentSection()
 	item := &a.variant.sections[a.section].items[j]
-	start := r.startedAt.UTC()
-	if start.Before(part.startedAt) || start.After(lastActivity) || end != nil && !start.Before(*end) ||
-		!part.finishedAt.IsZero() && start.After(part.finishedAt) {
+	q, ok := r.restoreQuestionTime(item, part, end, lastActivity)
+	if !ok {
 		return false
-	}
-	q := attemptQuestion{startedAt: start, deadline: item.questionDeadline(start), expired: r.expired}
-	if !sameAttemptTime(q.deadline, r.deadline) || r.expired && q.deadline == nil {
-		return false
-	}
-	if q.deadline != nil {
-		// При совпадении таймеров раздел или тест закрываются раньше вопроса.
-		beforeEnd := q.expiresBefore(end)
-		if !part.finishedAt.IsZero() {
-			if r.expired != (beforeEnd && !q.deadline.After(part.finishedAt)) {
-				return false
-			}
-		} else if r.expired && !beforeEnd || !r.expired && !q.deadline.After(lastActivity) {
-			return false
-		}
 	}
 	grade, ok := r.restoreAnswer(item)
 	if !ok {
 		return false
-	}
-	if r.answeredAt != nil {
-		q.answeredAt = r.answeredAt.UTC()
-		if q.answeredAt.Before(start) || q.answeredAt.After(lastActivity) ||
-			q.deadline != nil && !q.answeredAt.Before(*q.deadline) || end != nil && !q.answeredAt.Before(*end) ||
-			!part.finishedAt.IsZero() && q.answeredAt.After(part.finishedAt) {
-			return false
-		}
 	}
 	if r.score != nil || grade.answerLocked {
 		a.answers[item.source.ID] = grade
@@ -437,13 +413,65 @@ func (r *attemptQuestionRecord) restoreQuestion(a *testAttempt, j int, end *time
 	return true
 }
 
+// Сверка времени открытого вопроса не запускает таймеры и не меняет попытку.
+func (r *attemptQuestionRecord) restoreQuestionTime(item *variantItem, part *attemptSection, end *time.Time, lastActivity time.Time) (attemptQuestion, bool) {
+	start := r.startedAt.UTC()
+	if start.Before(part.startedAt) || start.After(lastActivity) || end != nil && !start.Before(*end) ||
+		!part.finishedAt.IsZero() && start.After(part.finishedAt) {
+		return attemptQuestion{}, false
+	}
+	q := attemptQuestion{startedAt: start, deadline: item.questionDeadline(start), expired: r.expired}
+	if !sameAttemptTime(q.deadline, r.deadline) || r.expired && q.deadline == nil {
+		return attemptQuestion{}, false
+	}
+	if q.deadline != nil {
+		// При совпадении таймеров раздел или тест закрываются раньше вопроса.
+		beforeEnd := q.expiresBefore(end)
+		if !part.finishedAt.IsZero() {
+			if r.expired != (beforeEnd && !q.deadline.After(part.finishedAt)) {
+				return attemptQuestion{}, false
+			}
+		} else if r.expired && !beforeEnd || !r.expired && !q.deadline.After(lastActivity) {
+			return attemptQuestion{}, false
+		}
+	}
+	if r.answeredAt != nil {
+		q.answeredAt = r.answeredAt.UTC()
+		if q.answeredAt.Before(start) || q.answeredAt.After(lastActivity) ||
+			q.deadline != nil && !q.answeredAt.Before(*q.deadline) || end != nil && !q.answeredAt.Before(*end) ||
+			!part.finishedAt.IsZero() && q.answeredAt.After(part.finishedAt) {
+			return attemptQuestion{}, false
+		}
+	}
+	return q, true
+}
+
 func (r *attemptQuestionRecord) restoreAnswer(item *variantItem) (gradedAnswer, bool) {
 	if r.answer == nil {
 		return gradedAnswer{answerLocked: r.expired}, r.answeredAt == nil && r.correct == nil &&
 			(r.score == nil || *r.score == 0) && r.attemptsUsed == 0 && r.locked == r.expired
 	}
-	o, _, problem := readTestDocument(r.answer, "answer", 1)
-	if problem != nil || r.answeredAt == nil || r.correct == nil || r.score == nil {
+	if r.answeredAt == nil || r.correct == nil || r.score == nil {
+		return gradedAnswer{}, false
+	}
+	grade, ok := readStoredAnswer(item, r.answer)
+	if !ok || *grade.correct != *r.correct || grade.score != *r.score {
+		return gradedAnswer{}, false
+	}
+	used, limit := r.attemptsUsed, item.maxAttempts()
+	locked := r.expired || limit > 1 && (*grade.correct || used == limit)
+	if locked != r.locked || limit == 1 && used != 0 || limit > 1 && (used < 1 || used > limit) {
+		return gradedAnswer{}, false
+	}
+	grade.attemptsUsed, grade.answerLocked = used, locked
+	return grade, true
+}
+
+// Проверяем формат и принадлежность ответа выданным вариантам. Расчёт
+// нужен для сверки, а в протокол попадает только сохранённая оценка.
+func readStoredAnswer(item *variantItem, raw json.RawMessage) (gradedAnswer, bool) {
+	o, _, problem := readTestDocument(raw, "answer", 1)
+	if problem != nil {
 		return gradedAnswer{}, false
 	}
 	answer, problem := readTestAnswer(item.source.Question.Type, o)
@@ -457,15 +485,10 @@ func (r *attemptQuestionRecord) restoreAnswer(item *variantItem) (gradedAnswer, 
 	check.OrderedIDs = slices.Clone(answer.OrderedIDs)
 	check.Pairs = slices.Clone(answer.Pairs)
 	grade, problem := item.gradeAnswer(&check)
-	if problem != nil || *grade.correct != *r.correct || grade.score != *r.score {
+	if problem != nil {
 		return gradedAnswer{}, false
 	}
-	used, limit := r.attemptsUsed, item.maxAttempts()
-	locked := r.expired || limit > 1 && (*grade.correct || used == limit)
-	if locked != r.locked || limit == 1 && used != 0 || limit > 1 && (used < 1 || used > limit) {
-		return gradedAnswer{}, false
-	}
-	grade.answer, grade.attemptsUsed, grade.answerLocked = answer, used, locked
+	grade.answer = answer
 	return *grade, true
 }
 

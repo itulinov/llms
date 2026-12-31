@@ -26,6 +26,7 @@ func TestResultReadRoutes(t *testing.T) {
 	for _, path := range []string{
 		testResultsPath, testResultsPath + "/" + answerID1,
 		testResultsPath + attempts, testResultsPath + attempts + "/" + answerID2,
+		testResultsPath + attempts + "/" + answerID2 + "/questions",
 	} {
 		for _, tc := range []struct {
 			cookie, role string
@@ -53,6 +54,9 @@ func TestResultReadRoutes(t *testing.T) {
 		{"/bad/attempts", "id"}, {attempts + "?limit=101", "pagination"},
 		{attempts + "?section_id=" + answerID2, "section_id"},
 		{attempts + "/bad", "attempt_id"}, {attempts + "/" + answerID2 + "?offset=0", "offset"},
+		{attempts + "/bad/questions", "attempt_id"},
+		{attempts + "/" + answerID2 + "/questions?section_id=bad", "section_id"},
+		{attempts + "/" + answerID2 + "/questions?offset=-1", "pagination"},
 	} {
 		w := questionRequest(handler, "GET", testResultsPath+tc.suffix, "")
 		checkQuestionHTTPError(t, w, 400, "test_assignment_validation_failed", tc.field)

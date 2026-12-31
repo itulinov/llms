@@ -10,6 +10,7 @@ func registerTestResults(mux *http.ServeMux, auth *authService, store pgAssignme
 	handle("GET "+testResultsPath+"/{id}", store.readResult)
 	handle("GET "+testResultsPath+"/{id}/attempts", store.listResultAttempts)
 	handle("GET "+testResultsPath+"/{id}/attempts/{attempt_id}", store.readResultAttempt)
+	handle("GET "+testResultsPath+"/{id}/attempts/{attempt_id}/questions", store.listResultQuestions)
 }
 
 func (s pgAssignmentStore) listResults(w http.ResponseWriter, r *http.Request) {
@@ -79,4 +80,23 @@ func (s pgAssignmentStore) readResultAttempt(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	reply(w, http.StatusOK, detail)
+}
+
+func (s pgAssignmentStore) listResultQuestions(w http.ResponseWriter, r *http.Request) {
+	path, problem := resultPathParams(r)
+	if problem != nil {
+		writeResultError(w, problem)
+		return
+	}
+	query, problem := resultPageParams(r, true)
+	if problem != nil {
+		writeResultError(w, problem)
+		return
+	}
+	page, err := s.resultQuestionPage(r.Context(), path, query)
+	if err != nil {
+		writeResultError(w, err)
+		return
+	}
+	reply(w, http.StatusOK, page)
 }

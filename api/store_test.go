@@ -311,6 +311,9 @@ func TestPostgresSessions(t *testing.T) {
 		t.Run("Sections", func(t *testing.T) {
 			testPostgresResultSections(t, ctx, newTestDatabase(t, ctx, raw))
 		})
+		t.Run("Protocol", func(t *testing.T) {
+			testPostgresResultProtocol(t, ctx, newTestDatabase(t, ctx, raw))
+		})
 		t.Run("Legacy", func(t *testing.T) {
 			testPostgresResultLegacy(t, ctx, newEmptyTestDatabase(t, ctx, raw))
 		})

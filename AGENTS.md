@@ -52,6 +52,10 @@ Corporate LMS — разрабатываемая корпоративная си
 `GET /admin/test-results/{id}/attempts` возвращает историю запусков по страницам,
 а `GET /admin/test-results/{id}/attempts/{attempt_id}` — выбранную попытку
 и сохранённые результаты разделов.
+`GET /admin/test-results/{id}/attempts/{attempt_id}/questions` возвращает
+протокол вопросов по фактической выдаче с решениями и обратной связью.
+Поддерживает `section_id`, `limit` и `offset`. Доступен и для незасчитанной
+попытки после окончательного завершения назначения.
 Отдельные страницы результатов и импорт WebSoft HCM ещё не реализованы.
 
 ## Структура
@@ -137,6 +141,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_results_read_test.go` | Доступ, поиск, фильтры, пагинация, границы срока действия и сохранность исторических показателей в `TestPostgresSessions/TestResults/Read` |
 | `api/test_results_attempts.go` | История попыток в порядке запуска, признак зачёта и собственный `effective_due_at`. Итоги разделов связаны с публикацией по UUID. При общем тайм-ауте у неоткрытых разделов нет отметок времени |
 | `api/test_results_attempts_test.go` | Группы `Attempts`, `Sections` и `Legacy` в `TestPostgresSessions/TestResults` проверяют зачёт, продление сроков, пороги, тайм-ауты и переход с 012. У завершённых до переноса попыток массив `sections` пуст |
+| `api/test_results_protocol.go` | В транзакции только для чтения `restoreIssuedVariant` проверяет состав всей выборки. Документы ответов и порядок вариантов читаются по страницам. Для показа используются сохранённые оценки и `reviewForPlayer` по закреплённой публикации |
+| `api/test_results_protocol_test.go` | `TestPostgresSessions/TestResults/Protocol` сверяет протокол с выдачей Portal для снимков 1/1–3/3, проверяет выборку, очистки, таймеры и ошибки документов. Для `legacy` отсутствующий порядок вариантов не восстанавливается по публикации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
 | `api/test_portal_player_read.go`, `api/test_portal_player_read_test.go` | Личный список назначений и инструкция, проверка доступности и неизменности прохождения в `TestPostgresSessions/PortalPlayer/Read` |

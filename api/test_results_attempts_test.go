@@ -142,6 +142,8 @@ func testPostgresResultAttempts(t *testing.T, ctx context.Context, pool *pgxpool
 		b.send(t, finishStep(wrongChoice))
 		c.missing(t, a.id+"/attempts/"+second)
 		c.missing(t, b.id+"/attempts/"+first)
+		c.missing(t, protocolPath(a.id, second))
+		c.missing(t, protocolPath(b.id, first))
 	})
 }
 
@@ -178,6 +180,14 @@ func testPostgresResultLegacy(t *testing.T, ctx context.Context, pool *pgxpool.P
 			row.MaxScore != "5.0000" || row.IssuedCount != 3 || len(detail.Sections) != 0 {
 			t.Fatalf("изменена сводка или добавлены отсутствующие итоги 012: %s", builderJSON(t, detail))
 		}
+		questions := c.questions(t, id, row.ID, "", 3, 3)
+		first := questions[0]
+		if first.Content != "Сколько будет 1 + 1?" || len(first.Options) != 2 || first.Options[0].Text != "1" ||
+			first.Options[1].Text != "2" || first.Answer == nil || first.IsCorrect == nil ||
+			*first.IsCorrect != (tc.key != "outdated") || first.AnsweredAt == nil ||
+			(questions[2].StartedAt != nil) != (tc.key == "current") || questions[2].Answer != nil {
+			t.Fatalf("изменена историческая выдача 012: %s", builderJSON(t, questions))
+		}
 	}
 
 	// Перенесённая активная попытка закрывается по таймеру уже на новой схеме.
@@ -197,6 +207,11 @@ func testPostgresResultLegacy(t *testing.T, ctx context.Context, pool *pgxpool.P
 		detail.Sections[0].AnsweredCount != 1 || detail.Sections[0].Score != detail.Score ||
 		!sameAttemptTime(detail.Sections[0].FinishedAt, &end) {
 		t.Fatalf("потеряны сохранённые после переноса итоги: %s", builderJSON(t, detail))
+	}
+	questions := c.questions(t, id, detail.ID, "", 3, 3)
+	if questions[0].Answer == nil || questions[0].Answer.OptionID != strings.ToUpper(questions[0].Options[1].ID) ||
+		questions[1].StartedAt == nil || questions[2].StartedAt != nil {
+		t.Fatal("изменён ответ или время открытия вопроса при продолжении после переноса")
 	}
 }
 
@@ -320,6 +335,8 @@ func testPostgresResultSections(t *testing.T, ctx context.Context, pool *pgxpool
 		p.send(t, finishStep(rightChoice))
 		rows := c.attempts(t, p.id, "", 2, 2)
 		w := c.request(ctx, "GET", testResultsPath+"/"+p.id+"/attempts/"+rows[0].ID, nil)
+		checkPlayError(t, w, 500, errResultData)
+		w = c.request(ctx, "GET", testResultsPath+"/"+protocolPath(p.id, rows[0].ID), nil)
 		checkPlayError(t, w, 500, errResultData)
 		c.attempt(t, rows[1])
 	})
