@@ -12,6 +12,7 @@ shared_server=(
     test_attempt_store test_attempt_start test_attempt_assignment test_attempt_time
 )
 client=(
+    portal/self-assignment.js
     admin/src/TestAssignments/{helpers,dates,assignmentApi,assignmentResponse,useTestAssignment}.js
     admin/src/TestAssignments/AssignmentCard/{helpers,publications}.js
     admin/src/TestAssignments/AssignmentFilters/helpers.js

@@ -76,6 +76,7 @@ report_files() (
 source_files() {
     find api -maxdepth 1 -name 'test*.go' ! -name '*_test.go'
     find admin/src/Tests admin/src/TestAssignments -name '*.js' ! -name index.js
+    find portal -name 'self-assignment*.js'
 }
 
 builder=$(report_files builder)
@@ -96,8 +97,10 @@ diff -u <(printf 'api/test_attempt_%s.go\n' "${attempt_files[@]}" | sort) <(sort
 assignment_files() {
     find api -maxdepth 1 -name 'test_assignment*.go' ! -name '*_test.go'
     find admin/src/TestAssignments -name '*.js' ! -name index.js
+    find portal -name 'self-assignment*.js'
 }
 diff -u <(assignment_files | sort) <(sort <<<"$assignment")
+grep -Fx 'portal/self-assignment.js' <<<"$assignment"
 
 # Общие файлы обязательны, но не могут поднять покрытие отдельного модуля.
 check_server_profile() (

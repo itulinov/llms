@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createSelfAssignment } from '../portal/self-assignment.js'
 import {
     useAssignmentLinks
 } from '../admin/src/TestAssignments/RelatedAssignments/useAssignmentLinks.js'
@@ -1371,4 +1372,148 @@ test('Вложенная карточка обновляет только сво
     assert.equal(opened[1][4], context)
     assert.equal(view.log.saved, 0)
     assert.equal(guarded(), false)
+})
+
+const openTest = {
+    test_id: testId, name: 'Охрана труда', published_version: 4, published_at: now
+}
+const openPage = () => Response.json({ items: [openTest], total: 1 })
+
+function portalAssignment(t) {
+    const calls = [], replies = []
+    t.mock.method(globalThis, 'fetch', async (path, options) => {
+        calls.push({ path, ...options })
+        const reply = replies.shift()
+        if (reply instanceof Error) throw reply
+        return reply
+    })
+    let state, expired = 0
+    const self = createSelfAssignment(next => { state = next }, () => expired++)
+    self.setEmployee(employee)
+    return { self, calls, replies, view: () => state, expired: () => expired }
+}
+
+test('Portal ищет по названию и игнорирует устаревшие ответы поиска', async t => {
+    const { self, calls, replies, view, expired } = portalAssignment(t)
+    const late = Promise.withResolvers()
+    replies.push(late.promise, openPage())
+    const previous = self.open()
+    await self.search('  %_ & Труд  ')
+    assert.equal(calls[0].signal.aborted, true)
+    const url = new URL(calls[1].path, 'http://localhost')
+    assert.equal(url.pathname, '/api/portal/tests/self-options')
+    assert.deepEqual(Object.fromEntries(url.searchParams), {
+        q: '%_ & Труд', limit: '5', offset: '0'
+    })
+    assert.equal(calls[1].credentials, 'same-origin')
+    assert.equal(calls[1].cache, 'no-store')
+    late.resolve(new Response(null, { status: 401 }))
+    await previous
+    assert.equal(expired(), 0)
+    assert.deepEqual(view().items, [openTest])
+    self.choose(openTest)
+    self.confirm()
+    assert.equal(calls.length, 2, 'Можно выбрать только строку текущей выдачи')
+    for (const item of [{ test_id: '../x' }, { published_version: 0 },
+        { published_at: null }, { name: '' }]) {
+        replies.push(Response.json({ items: [{ ...openTest, ...item }], total: 1 }))
+        await self.search()
+        assert.match(view().error, /Повторите поиск/)
+        assert.equal(view().items, undefined)
+    }
+})
+
+test('Portal повторяет исходный POST после обрыва и неполного подтверждения', async t => {
+    const { self, calls, replies, view } = portalAssignment(t)
+    replies.push(openPage(), new TypeError('offline'), new Response('{', { status: 201 }),
+        Response.json(confirmation(0), { status: 201 }), new Response(null, { status: 503 }),
+        Response.json(confirmation(1), { status: 201 }))
+    await self.open()
+    self.choose(view().items[0])
+    assert.equal(view().step, 'confirm')
+    const first = self.confirm()
+    self.confirm()
+    self.close()
+    assert.equal(view().step, 'saving')
+    await first
+    self.close()
+    self.setEmployee(employee)
+    self.open()
+    for (let i = 0; i < 4; i++) {
+        assert.equal(view().step, 'retry')
+        self.search('Другой тест')
+        await self.confirm()
+    }
+    assert.equal(view().step, 'done')
+    assert.equal(calls.length, 6)
+    for (const request of calls.slice(1)) {
+        const key = verifyWrite(request, 'POST', '/api/portal/tests/' + testId + '/self-assign',
+            { expected_published_version: 4 })
+        assert.equal(key, calls[1].headers['Idempotency-Key'])
+    }
+})
+
+test('Portal возвращается к первой странице, если последняя стала пустой', async t => {
+    const { self, calls, replies, view } = portalAssignment(t)
+    replies.push(Response.json({ items: [], total: 1 }), openPage())
+    await self.search('Труд', 5)
+    assert.deepEqual(calls.map(({ path }) => path.split('offset=')[1]), ['5', '0'])
+    assert.equal(view().query, 'Труд')
+    assert.deepEqual(view().items, [openTest])
+    assert.equal(view().next, null)
+    assert.equal(view().previous, null)
+})
+
+test('Portal требует новый выбор после отказа, а после 401 сбрасывает запрос', async t => {
+    const { self, calls, replies, view, expired } = portalAssignment(t)
+    const keys = new Set()
+    for (const [status, error, message] of [
+        [409, 'test_assignment_version_conflict', /Публикация изменилась/],
+        [409, 'test_assignment_self_unavailable', /уже назначен/],
+        [409, 'test_assignment_request_conflict', /другого назначения/],
+        [403, '', /Нет доступа/], [404, '', /Обновите список/]
+    ]) {
+        replies.push(openPage(), Response.json({ error }, { status }))
+        await self.search('Охрана')
+        self.choose(view().items[0])
+        await self.confirm()
+        assert.equal(view().query, 'Охрана')
+        assert.match(view().error, message)
+        self.confirm()
+        keys.add(calls.at(-1).headers['Idempotency-Key'])
+    }
+    assert.equal(keys.size, 5)
+    replies.push(openPage(), new Response(null, { status: 401 }))
+    await self.search()
+    self.choose(view().items[0])
+    await self.confirm()
+    assert.equal(expired(), 1)
+    assert.deepEqual(view(), { step: 'closed' })
+    self.open()
+    assert.equal(calls.length, 12)
+    self.setEmployee(employee)
+    replies.push(openPage())
+    await self.open()
+    assert.equal(view().step, 'search')
+})
+
+test('Portal сбрасывает отложенный поиск, повтор и запоздалую запись при смене сотрудника', async t => {
+    const { self, calls, replies, view } = portalAssignment(t)
+    const late = Promise.withResolvers()
+    replies.push(openPage(), new TypeError('offline'), late.promise, openPage())
+    self.search('Труд', 0, true)
+    self.close()
+    await self.open()
+    self.choose(view().items[0])
+    await self.confirm()
+    const retry = self.confirm()
+    self.setEmployee(other)
+    assert.equal(calls[2].signal.aborted, true)
+    assert.deepEqual(view(), { step: 'closed' })
+    await self.open()
+    late.resolve(Response.json(confirmation(1), { status: 201 }))
+    await retry
+    assert.equal(view().step, 'search')
+    assert.equal(calls.length, 4)
+    assert.equal(view().query, '')
 })
