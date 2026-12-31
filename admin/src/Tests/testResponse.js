@@ -56,7 +56,7 @@ function isDecimal(value, scale) {
     return Number(fixed) === value
 }
 
-function isPercent(value) {
+export function isPercent(value) {
     return isDecimal(value, 2) && value >= 0 && value <= 100
 }
 
@@ -627,11 +627,11 @@ export function checkPreviewStart(response, record, questions) {
     }
 }
 
-function isOperand(value) {
+export function isOperand(value) {
     return isDecimal(value, 6) && Math.abs(value) <= 999999999.999999
 }
 
-function getValidConditionByType(type, condition) {
+export function getValidConditionByType(type, condition) {
     if (!isText(condition?.operator)) {
         return false
     }

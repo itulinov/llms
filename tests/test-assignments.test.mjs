@@ -27,15 +27,11 @@ import {
 } from '../admin/src/TestAssignments/RecipientPreview/helpers.js'
 import {
     act,
-    createElement,
-    useState
+    createElement
 } from '../admin/node_modules/react/index.js'
-import { createRoot } from '../admin/node_modules/react-dom/client.js'
+import { openAdminCard } from './admin-card-helpers.mjs'
 import { renderToStaticMarkup } from '../admin/node_modules/react-dom/server.js'
-import {
-    CardSession,
-    useCardSession
-} from '../admin/src/App/useCardSession.js'
+import { CardSession } from '../admin/src/App/useCardSession.js'
 import {
     changeAssignment,
     getAssignmentPeriod,
@@ -513,83 +509,8 @@ test('Чтение отклоняет неверный UUID и отменённ�
     assert.equal(fetch.mock.callCount(), 0)
 })
 
-// Подменяем только транспорт. Хуки карточки и сессии монтируются вместе,
-// чтобы проверить регистрацию снимка, эффекты, размонтирование и новый вход.
-async function openCard(t, initialId, first, useModel = useTestAssignment) {
-    const doc = new EventTarget()
-    globalThis.document = doc
-    globalThis.window = Object.assign(new EventTarget(), {
-        document: doc, HTMLIFrameElement: class {}
-    })
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    const root = createRoot({
-        nodeType: 1, nodeName: 'DIV', tagName: 'DIV', ownerDocument: doc,
-        addEventListener() {}
-    })
-    t.after(async () => {
-        await act(() => root.unmount())
-        delete globalThis.IS_REACT_ACT_ENVIRONMENT
-        delete globalThis.window
-        delete globalThis.document
-    })
-    const calls = []
-    const replies = first ? [first] : []
-    t.mock.method(globalThis, 'fetch', async (path, options) => {
-        const { method, headers, body, signal } = options
-        calls.push({ path, method, headers, body, signal })
-        const reply = replies.shift()
-        if (!reply) {
-            throw new Error('Лишний запрос ' + method + ' ' + path)
-        }
-        if (reply instanceof Error) {
-            throw reply
-        }
-        return reply
-    })
-    const log = { busy: [], dirty: [], saved: 0, unauthorized: 0 }
-    const props = {
-        onBusy: value => log.busy.push(value),
-        onDirty: value => log.dirty.push(value),
-        onSaved: () => log.saved++,
-        onUnauthorized: () => log.unauthorized++
-    }
-    let model, auth
-    function Screen({ target }) {
-        model = useModel({ ...props, initialId: target })
-        return null
-    }
-    function Shell({ target }) {
-        const [user, setUser] = useState({ id: admin })
-        const session = useCardSession(user)
-        auth = (action, next) => {
-            session.onAuthChange({ action, user: next })
-            setUser(next)
-        }
-        if (!user) {
-            return null
-        }
-        const value = session.cardSession
-        const child = createElement(Screen, { key: user.id, target })
-        return createElement(CardSession.Provider, { value }, child)
-    }
-    function show(target) {
-        const shell = createElement(Shell, { target })
-        return act(() => root.render(shell))
-    }
-    await show(initialId)
-    const login = account => act(() => auth('login', { id: account }))
-    const expire = () => act(() => auth('check', null))
-    const logout = () => act(() => auth('logout', null))
-    const call = async (method, ...args) => {
-        let result
-        await act(async () => {
-            result = await model[method](...args)
-        })
-        return result
-    }
-    return {
-        card: () => model, call, calls, replies, show, expire, login, logout, log
-    }
+function openCard(t, initialId, first, useModel = useTestAssignment) {
+    return openAdminCard(t, { initialId, first, useModel, admin })
 }
 
 function verifyWrite(request, method, path, body) {

@@ -1,0 +1,698 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { act } from '../admin/node_modules/react/index.js'
+import { openAdminCard } from './admin-card-helpers.mjs'
+import {
+    getTestNumberText,
+    parseTestJSON
+} from '../admin/src/Tests/numbers.js'
+import {
+    getInvalidationRequest,
+    positiveInt64
+} from '../admin/src/TestResults/helpers.js'
+import {
+    readResult,
+    readResultAttempt,
+    readResultAttempts,
+    readResultEvents,
+    readResultQuestions
+} from '../admin/src/TestResults/resultApi.js'
+import {
+    checkInvalidationConfirmation,
+    checkResultAttempt,
+    checkResultAttempts,
+    checkResultResponse
+} from '../admin/src/TestResults/resultResponse.js'
+import {
+    checkResultEvents,
+    checkResultQuestions
+} from '../admin/src/TestResults/protocolResponse.js'
+import { useTestResult } from '../admin/src/TestResults/useTestResult.js'
+
+const id = '81000000-0000-4000-8000-000000000001'
+const employee = '81000000-0000-4000-8000-000000000002'
+const testId = '81000000-0000-4000-8000-000000000003'
+const version = '81000000-0000-4000-8000-000000000004'
+const admin = '81000000-0000-4000-8000-000000000005'
+const operation = '81000000-0000-4000-8000-000000000006'
+const first = '81000000-0000-4000-8000-00000000000a'
+const second = '81000000-0000-4000-8000-00000000000b'
+const section = '81000000-0000-4000-8000-00000000000c'
+const item = '81000000-0000-4000-8000-00000000000d'
+const questionId = '81000000-0000-4000-8000-00000000000e'
+const other = '81000000-0000-4000-8000-00000000000f'
+const start = '2026-12-31T12:00:00Z'
+const submitted = '2026-12-31T12:00:01Z'
+const end = '2026-12-31T12:00:12.000001Z'
+const finished = '2026-12-31T14:00:00Z'
+const now = '2026-12-31T14:02:00Z'
+const base = '/api/admin/test-results/' + id
+const attemptsPath = base + '/attempts'
+const questionsPath = attemptsPath + '/' + first + '/questions'
+const reason = 'Ошибочное назначение'
+const paging = { limit: 50, offset: 0 }
+const totals = {
+    score: 7.4999, max_score: 10, score_percent: 75, is_passed: false,
+    grade: null, finish_reason: 'submitted', duration_seconds: 12.000001
+}
+const saved = {
+    ...totals, id, revision: 7, collaborator_id: employee,
+    collaborator_fullname: 'Петров', test_id: testId, test_name: 'Проверка',
+    test_version_id: version, version: 3, finished_at: finished,
+    credited_attempt_id: first, credited_attempt_number: 1, valid_until: null,
+    validity: 'current', server_time: now, test_code: null, position_id: null,
+    position_name: null, org_id: null, org_name: null, subdivision_id: null,
+    subdivision_name: null, source_type: 'manual', assigned_at: start,
+    started_at: start, result_policy: 'best', attempts_started: 2,
+    credited_started_at: start, credited_finished_at: end,
+    invalidated_at: null, invalidated_by: null, invalidated_by_login: null,
+    invalidation_reason: null
+}
+const confirmation = { assignment_id: id, operation_id: operation, revision: 8 }
+const invalidated = {
+    ...saved, revision: 8, validity: 'invalidated',
+    invalidated_at: now, invalidated_by: admin, invalidated_by_login: 'admin',
+    invalidation_reason: reason
+}
+const credited = {
+    ...totals, assignment_id: id, id: first, attempt_number: 1,
+    is_credited: true, started_at: start, finished_at: end,
+    effective_due_at: null, issued_count: 1, legacy: false
+}
+const last = {
+    ...credited, id: second, attempt_number: 2, is_credited: false,
+    score: 0, score_percent: 0, started_at: end, finished_at: finished,
+    finish_reason: 'deadline', effective_due_at: finished,
+    duration_seconds: 7187.999999
+}
+const part = {
+    section_id: section, section_number: 1, name: 'Раздел',
+    started_at: start, finished_at: end, finish_reason: 'submitted',
+    duration_seconds: 12.000001, issued_count: 1, answered_count: 1,
+    score: 7.4999, max_score: 10, score_percent: 75, passing_percent: 75,
+    passing_points: null, is_passed: false
+}
+const attempt = { ...credited, sections: [part], require_all_sections: true }
+const question = {
+    attempt_id: first, section_id: section, question_id: questionId,
+    question_revision: 3, item_id: item, position: 1, section_position: 1,
+    type: 'numerical_fill_in_blank', content: 'Число', max_attempts: 2,
+    started_at: start, question_deadline: '2026-12-31T12:00:10Z',
+    answered_at: submitted, attempts_used: 2, cleared: false, time_expired: true,
+    answer: { value: 0 }, is_correct: false, score: 0, max_score: 10,
+    correct_conditions: [
+        { operator: 'range', value: -999999999.999999, upper_bound: -0.000001 }
+    ],
+    feedback: 'Ошибка', explanation: 'Нужно отрицательное число'
+}
+const event = {
+    event_type: 'submitted', sequence_number: 2, attempt_number: 2,
+    answered_at: submitted, answer: { value: 0 }, is_correct: false, score: 0
+}
+const protocol = { saved, attempt, ...paging }
+const history = { ...protocol, question }
+const detail = { saved, attemptId: first }
+const page = (...items) => ({ items, total: items.length })
+
+function openResult(t, response = Response.json(saved)) {
+    const useModel = useTestResult
+    const params = { initialId: id, first: response, useModel, admin }
+    return openAdminCard(t, params)
+}
+
+test('Маршруты Admin, точные баллы, микросекунды и зачёт', async t => {
+    const replies = [
+        saved, page(credited, last), attempt, page(question),
+        { items: [event], total: 2 }
+    ]
+    const fetch = t.mock.method(globalThis, 'fetch', () => {
+        const data = replies.shift()
+        return Response.json(data)
+    })
+    const { signal } = new AbortController()
+    const record = await readResult(id, signal)
+    assert.deepEqual(record, saved)
+    assert.equal(record.is_passed, false)
+    assert.equal(record.score_percent, 75)
+    const attempts = await readResultAttempts({ saved }, signal)
+    assert.deepEqual(attempts.items, [credited, last])
+    assert.deepEqual(await readResultAttempt(detail, signal), attempt)
+    const sectionId = section.toUpperCase()
+    const result = await readResultQuestions({ ...protocol, sectionId }, signal)
+    assert.deepEqual(result.items, [question])
+    const query = { ...history, offset: 1, limit: 1 }
+    const events = await readResultEvents(query, signal)
+    assert.deepEqual(events.items, [event])
+    const paths = fetch.mock.calls.map(call => call.arguments[0])
+    assert.deepEqual(paths, [
+        base, attemptsPath + '?limit=50&offset=0', attemptsPath + '/' + first,
+        questionsPath + '?limit=50&offset=0&section_id=' + section,
+        questionsPath + '/' + item + '/events?limit=1&offset=1'
+    ])
+    assert.ok(fetch.mock.calls.every(call => call.arguments[1].method === 'GET'))
+})
+
+test('Граница срока, диагностика и целые PostgreSQL без округления', () => {
+    const maximum = parseTestJSON('99999999999999.9999')
+    const score = parseTestJSON('99999999999999.9998')
+    const revision = parseTestJSON('9223372036854775807')
+    const big = { ...saved, revision, score, max_score: maximum, is_passed: null }
+    checkResultResponse(big, id)
+    assert.equal(positiveInt64(big.revision), 9223372036854775807n)
+    assert.equal(getTestNumberText(big.score), '99999999999999.9998')
+    const excess = { ...big, max_score: score, score: maximum }
+    assert.throws(() => checkResultResponse(excess, id))
+    checkResultResponse({ ...saved, valid_until: now, validity: 'expired' }, id)
+    const future = '2026-12-31T14:02:00.000001Z'
+    checkResultResponse({ ...saved, valid_until: future }, id)
+    checkResultResponse({ ...invalidated, valid_until: start }, id)
+    assert.throws(() => checkResultResponse(saved, id, 8n), /устаревшая/)
+    for (const change of [
+        { revision: parseTestJSON('9223372036854775808') }, { revision: 1.5 },
+        { revision: '7' }, { id: other }, { org_id: 1 }, { source_type: 'foo' },
+        { score: '0' }, { score: -1 }, { score: 0.00001 }, { max_score: 0 },
+        { score_percent: 75.001 }, { score_percent: 101 }, { grade: {} },
+        { version: null }, { result_policy: 'last' }, { attempts_started: 0 },
+        { duration_seconds: 0.0000001 }, { duration_seconds: '0' },
+        { finish_reason: 'cancelled' }, { is_passed: 1 }, { test_name: '' },
+        { credited_finished_at: '2026-12-31T11:59:59.999999Z' },
+        { valid_until: now }, { validity: 'invalidated' },
+        { invalidated_by: admin },
+        { validity: 'expired' }, { valid_until: '2026-02-29T15:00:00Z' },
+        { test_version_id: null }, { credited_attempt_id: 1 }
+    ]) {
+        assert.throws(() => checkResultResponse({ ...saved, ...change }, id),
+            /карточку/)
+    }
+})
+
+test('Ошибки HTTP и JSON, отмена и параметры запроса до отправки', async t => {
+    const replies = [
+        Response.json({ error: 'test_result_not_found' }, { status: 404 }),
+        new Response('{'), new Response(null, { status: 204 })
+    ]
+    const fetch = t.mock.method(globalThis, 'fetch', () => replies.shift())
+    const controller = new AbortController()
+    const { signal } = controller
+    await assert.rejects(readResult(id, signal), {
+        status: 404, code: 'test_result_not_found'
+    })
+    await assert.rejects(readResult(id, signal), /ответ сервера/)
+    await assert.rejects(readResult(id, signal), /карточку/)
+    await assert.rejects(readResult('../x', signal), /идентификатор/)
+    const wrong = { ...attempt, assignment_id: other }
+    await assert.rejects(readResultQuestions({ saved, attempt: wrong }, signal))
+    await assert.rejects(readResultAttempt({ saved, attemptId: '!' }, signal))
+    const wrongPart = { ...protocol, sectionId: other }
+    await assert.rejects(readResultQuestions(wrongPart, signal))
+    const foreign = { ...question, attempt_id: second }
+    const invalid = { ...question, item_id: '../' }
+    for (const question of [foreign, invalid]) {
+        const query = { ...history, question }
+        await assert.rejects(readResultEvents(query, signal))
+    }
+    const queries = [
+        { limit: 101 }, { limit: 0 }, { offset: -1 }, { offset: '0' },
+        { offset: 9223372036854775808n }
+    ]
+    for (const query of queries) {
+        await assert.rejects(readResultAttempts({ saved, ...query }, signal))
+    }
+    controller.abort()
+    await assert.rejects(readResult(id, signal), { name: 'AbortError' })
+    assert.equal(fetch.mock.callCount(), 3)
+})
+
+test('Принадлежность попыток, зачёт, порядок и целостность разделов', () => {
+    const query = { ...paging, saved }
+    checkResultAttempts({ items: [], total: 2 }, { ...query, offset: 3 })
+    for (const bad of [
+        null, {}, page(credited), page(last, credited), page(credited, credited),
+        page(credited, { ...last, assignment_id: other }),
+        page({ ...credited, score: 7.5 }, last),
+        page({ ...credited, is_credited: false }, last),
+        page(credited, { ...last, is_credited: true }),
+        page(credited, { ...last, effective_due_at: 'сегодня' }),
+        { total: 2, items: [credited] }
+    ]) {
+        assert.throws(() => checkResultAttempts(bad, query))
+    }
+    const unopened = {
+        ...part, section_id: other, section_number: 2, started_at: null,
+        finished_at: null, duration_seconds: null, finish_reason: null,
+        passing_percent: null, passing_points: 0.0001, answered_count: 0,
+        score: 0, score_percent: 0
+    }
+    const sections = [part, unopened]
+    const timed = { ...attempt, ...last, issued_count: 2, sections }
+    checkResultAttempt(timed, { saved, attemptId: second })
+    const legacy = { ...attempt, legacy: true, sections: [], issued_count: 0 }
+    checkResultAttempt(legacy, detail)
+    const diagnostic = { ...part, passing_percent: null, is_passed: null }
+    checkResultAttempt({ ...attempt, sections: [diagnostic] }, detail)
+    for (const change of [
+        { id: other }, { sections: null }, { sections: [] }, { issued_count: 2 },
+        { sections: [part, { ...part, section_number: 2 }], issued_count: 2 },
+        { sections: [{ ...part, passing_points: 1 }] },
+        { sections: [{ ...part, answered_count: 2 }] },
+        { sections: [{ ...part, section_number: 0 }] },
+        { sections: [{ ...part, passing_percent: null }] },
+        { sections: [{ ...part, started_at: null }] }
+    ]) {
+        assert.throws(() => checkResultAttempt({ ...attempt, ...change }, detail))
+    }
+})
+
+const options = [{ id: first, text: 'А' }, { id: second, text: 'Б' }]
+const pairs = [
+    { left_id: first, right_id: item },
+    { left_id: second, right_id: section }
+]
+const right = [{ id: item, text: 'А' }, { id: section, text: 'А' }]
+
+function withAnswer(type, answer, fields = {}) {
+    const row = { ...question, type, answer, ...fields }
+    delete row.correct_conditions
+    return { ...row, correct_answers: [answer] }
+}
+
+test('Выданные варианты, решения шести типов, условия и текст ответов', () => {
+    const choice = { option_id: first }
+    const single = withAnswer('multiple_choice', choice, { options })
+    const multiple = withAnswer('multiple_response', {
+        option_ids: [first, second]
+    }, { options, max_choices: 2 })
+    const ranking = { ordered_ids: [second, first] }
+    const order = withAnswer('order', ranking, { options })
+    const match = withAnswer('match_item', { pairs }, { left: options, right })
+    const text = withAnswer('gap_fill', { text: '<a>\nтекст' })
+    const number = withAnswer('numerical_fill_in_blank', { value: -0.000001 })
+    const condition = { operator: 'contains', text: 'текст' }
+    const gap = { ...question, type: text.type, answer: text.answer,
+        correct_conditions: [condition] }
+    for (const row of [single, multiple, order, match, text, number, gap]) {
+        checkResultQuestions(page(row), protocol)
+    }
+    for (const row of [
+        { ...single, options: undefined },
+        { ...single, options: [options[0], options[0]] },
+        { ...single, answer: { option_id: other } },
+        { ...single, correct_answers: [{ option_id: 'чужой' }] },
+        { ...multiple, answer: { option_ids: [first, first.toUpperCase()] } },
+        { ...multiple, max_choices: 1 },
+        { ...order, answer: { ordered_ids: [first] } },
+        { ...match, answer: { pairs: [pairs[0], pairs[0]] } },
+        { ...match, answer: { pairs: null } }, { ...match, right: [] },
+        { ...number, answer: { value: 1, text: '1' } },
+        { ...text, answer: { text: ' ' } }, { ...gap, correct_answers: [] },
+        { ...gap, correct_conditions: [{ operator: 'eq', text: '' }] }
+    ]) {
+        assert.throws(() => checkResultQuestions(page(row), protocol), /вопрос/)
+    }
+})
+
+test('Протокол проверяет размещения, оценки и лимиты с учётом legacy', () => {
+    const missing = { ...question, attempts_used: 0, started_at: null,
+        question_deadline: null, time_expired: false, answer: null,
+        is_correct: null, answered_at: null }
+    checkResultQuestions(page(missing), protocol)
+    const legacy = { ...attempt, legacy: true, sections: [] }
+    const query = { ...protocol, attempt: legacy }
+    const row = withAnswer('multiple_choice', { option_id: first }, {
+        position: 7, section_position: 2, is_correct: null, score: null,
+        attempts_used: 0, answered_at: null, max_attempts: undefined,
+        question_deadline: null, time_expired: false
+    })
+    checkResultQuestions(page(row), query)
+    const migrated = { event_type: 'legacy', sequence_number: 1,
+        attempt_number: null, answered_at: null, score: null,
+        answer: row.answer, is_correct: null }
+    checkResultEvents(page(migrated), { ...query, question: row })
+    const events = page(migrated)
+    assert.throws(() => checkResultEvents(events, { ...history, question: row }))
+    assert.throws(() => checkResultQuestions(page(row), protocol))
+    assert.throws(() => checkResultQuestions(page(missing, question), protocol))
+    for (const change of [
+        { attempt_id: second }, { section_id: other }, { item_id: '!' },
+        { position: 2 }, { section_position: 2 }, { question_revision: 0 },
+        { question_id: null }, { type: 'unknown' }, { max_attempts: 1 },
+        { attempts_used: 0 }, { attempts_used: 3 }, { attempts_used: -1 },
+        { is_correct: null }, { cleared: true }, { answer: null },
+        { question_deadline: start }, { question_deadline: null },
+        { started_at: end }, { answered_at: null }, { time_expired: 1 },
+        { score: 10.0001 }, { score: null }, { max_score: 100000000 },
+        { score: 0.00001 }, { answer: { value: 0.0000001 } },
+        { explanation: 42 }, { feedback: 42 }, { correct_conditions: [] },
+        { correct_conditions: [{ operator: 'range', value: 1, upper_bound: 0 }] },
+        { correct_conditions: [
+            { operator: 'tolerance', value: 1, tolerance: -1 }
+        ] }
+    ]) {
+        const invalid = page({ ...question, ...change })
+        assert.throws(() => checkResultQuestions(invalid, protocol))
+    }
+})
+
+test('События проверяются по последовательности и последнему ответу', () => {
+    const original = {
+        ...event, sequence_number: 1, attempt_number: 1, answer: { value: 3 }
+    }
+    checkResultEvents(page(original, event), history)
+    for (const change of [
+        { sequence_number: 1 }, { attempt_number: 1 },
+        { attempt_number: null }, { attempt_number: 3 },
+        { answer: { value: 2 } }, { answer: { text: 'нет' } }, { score: 1 },
+        { is_correct: true }, { answered_at: null }, { event_type: 'other' }
+    ]) {
+        const events = page(original, { ...event, ...change })
+        assert.throws(() => checkResultEvents(events, history))
+    }
+    const cleared = {
+        ...question, max_attempts: 1, attempts_used: 0, cleared: true,
+        answer: null, is_correct: null, answered_at: null
+    }
+    const query = { ...history, question: cleared }
+    const submitted = { ...original, attempt_number: null }
+    const erased = {
+        ...event, event_type: 'cleared', attempt_number: null,
+        answer: null, is_correct: null, answered_at: end
+    }
+    const events = page(submitted, erased)
+    checkResultQuestions(page(cleared), protocol)
+    checkResultEvents(events, query)
+    assert.throws(() => checkResultEvents(page(), query))
+    assert.throws(() => checkResultEvents(page(submitted), query))
+    assert.throws(() => checkResultEvents(page(original, erased), query))
+    const skipped = { ...cleared, cleared: false }
+    checkResultEvents(page(), { ...query, question: skipped })
+    const empty = { ...query, question: skipped }
+    assert.throws(() => checkResultEvents(events, empty))
+})
+
+test('Смена результата скрывает запоздалые ответы и ошибки', async t => {
+    const pending = Promise.withResolvers()
+    const view = await openResult(t, pending.promise)
+    const { calls, replies, card, log } = view
+    assert.ok(card().busy)
+    replies.push(Response.json({ ...saved, id: other }))
+    await view.show(other)
+    assert.ok(calls[0].signal.aborted)
+    assert.equal(card().saved.id, other)
+    await act(async () => pending.resolve(Response.json({}, { status: 401 })))
+    assert.equal(log.unauthorized, 0)
+    assert.equal(card().saved.id, other)
+    assert.equal(card().error, undefined)
+    replies.push(Response.json({}, { status: 403 }))
+    await view.show(id)
+    assert.equal(log.unauthorized, 1)
+    assert.equal(card().saved, undefined)
+    assert.match(card().error, /запрещён/)
+    replies.push(Response.json(saved))
+    assert.ok(await view.call('reload'))
+    assert.equal(card().attemptId, first)
+    assert.equal(card().error, undefined)
+})
+
+test('Хук сбрасывает зависимые данные и отменяет старые запросы', async t => {
+    const { card, calls, replies, call, log } = await openResult(t)
+    assert.equal(card().attemptId, first)
+    assert.equal(calls.length, 1)
+    replies.push(Response.json(page(credited, last)))
+    await call('setPage', 'attempts')
+    assert.deepEqual(card().attempts.data.items, [credited, last])
+    replies.push(Response.json({ items: [], total: 2 }))
+    await call('showAttempts', 50)
+    assert.equal(card().attempts.offset, 50)
+    assert.deepEqual(card().attempts.data.items, [])
+    const pending = Promise.withResolvers()
+    replies.push(pending.promise)
+    await call('setPage', 'sections')
+    const loading = calls.at(-1)
+    assert.ok(card().selected.busy)
+    const otherPart = { ...part, section_id: other }
+    replies.push(Response.json({ ...attempt, ...last, sections: [otherPart] }))
+    await call('selectAttempt', second)
+    assert.ok(loading.signal.aborted)
+    assert.equal(card().selected.data.id, second)
+    await act(async () => pending.resolve(Response.json(attempt)))
+    assert.equal(card().selected.data.id, second)
+    await call('selectSection', other)
+    const oldQuestions = Promise.withResolvers()
+    replies.push(oldQuestions.promise)
+    await call('setPage', 'protocol')
+    const filtering = calls.at(-1)
+    assert.ok(filtering.path.endsWith('section_id=' + other))
+    replies.push(Response.json(attempt), Response.json(page(question)))
+    await call('selectAttempt', first)
+    assert.ok(filtering.signal.aborted)
+    assert.equal(card().sectionId, null)
+    assert.equal(card().questions.data.items[0].attempt_id, first)
+    await act(async () => oldQuestions.reject(new Error('старый запрос')))
+    assert.equal(card().questions.error, undefined)
+    const oldEvents = Promise.withResolvers()
+    replies.push(oldEvents.promise)
+    await call('selectQuestion', item)
+    assert.deepEqual(card().question, question)
+    const eventRequest = calls.at(-1)
+    assert.ok(eventRequest.path.includes('/' + item + '/events?'))
+    replies.push(Response.json(page(question)))
+    await call('selectSection', section)
+    assert.ok(eventRequest.signal.aborted)
+    assert.equal(card().question, undefined)
+    assert.equal(card().events.data, undefined)
+    await act(async () => oldEvents.resolve(Response.json({}, { status: 403 })))
+    assert.equal(log.unauthorized, 0)
+    assert.equal(card().sectionId, section)
+    assert.equal(card().events.error, undefined)
+    assert.equal(card().questions.data.items[0].item_id, item)
+})
+
+test('Повтор страницы сохраняет выбор и не перезагружает карточку', async t => {
+    const { card, call, calls, replies, log } = await openResult(t)
+    replies.push(Response.json(attempt), new TypeError('offline'))
+    await call('setPage', 'protocol')
+    assert.match(card().questions.error, /связаться/)
+    replies.push(Response.json(page(question)))
+    await act(card().questions.retry)
+    assert.equal(calls.at(-1).path, calls.at(-2).path)
+    assert.equal(card().questions.error, undefined)
+    replies.push(Response.json({}, { status: 401 }))
+    await call('selectQuestion', item)
+    assert.equal(log.unauthorized, 1)
+    assert.match(card().events.error, /Сессия/)
+    replies.push(Response.json({ total: 2, items: [event] }))
+    await call('showEvents', 1)
+    assert.deepEqual(card().events.data.items, [event])
+    assert.equal(card().itemId, item)
+    replies.push(Response.json({ total: 1, items: [] }))
+    await call('showQuestions', 50)
+    assert.equal(card().itemId, null)
+    assert.equal(card().events.data, undefined)
+    assert.deepEqual(card().questions.data.items, [])
+    assert.equal(calls.filter(call => call.path === base).length, 1)
+})
+
+test('Причина обязательна, учитываются байты JSON и пределы редакции', () => {
+    const invalid = ['', null, ' \n\u0085', 'a\0b', '\ud800', 'я'.repeat(4096)]
+    for (const input of invalid) {
+        const build = () => getInvalidationRequest(saved, input)
+        assert.throws(build, { field: 'reason' })
+    }
+    assert.throws(() => getInvalidationRequest(invalidated, reason))
+    const request = getInvalidationRequest(saved, ' \n' + reason + '\u0085')
+    assert.deepEqual(request.body, { revision: 7, reason })
+    assert.equal(request.id, id)
+    assert.match(request.key, /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/)
+    checkInvalidationConfirmation(confirmation, request)
+    for (const reply of [
+        null, { ...confirmation, assignment_id: other },
+        { ...confirmation, revision: 7 }, { ...confirmation, revision: 9 },
+        { ...confirmation, operation_id: 'bad' }
+    ]) {
+        assert.throws(() => checkInvalidationConfirmation(reply, request),
+            /подтвердить/)
+    }
+})
+
+test('Обрыв POST, двойное нажатие, повторный вход и точный повтор', async t => {
+    const revision = parseTestJSON('9007199254740993')
+    const next = parseTestJSON('9007199254740994')
+    const max_score = parseTestJSON('99999999999999.9999')
+    const score = parseTestJSON('99999999999999.9998')
+    const record = { ...saved, score, max_score, revision,
+        valid_until: end, validity: 'expired' }
+    const view = await openResult(t, Response.json(record))
+    const { card, call, calls, log, replies } = view
+    assert.equal(await call('retry'), false)
+    assert.equal(await call('invalidate'), false)
+    assert.match(card().error, /причину/)
+    await call('setReason', ' ' + reason + ' ')
+    const wait = Promise.withResolvers()
+    replies.push(wait.promise)
+    const submit = card().invalidate
+    await act(async () => {
+        const pending = submit()
+        assert.equal(await submit(), false)
+        wait.reject(new TypeError('обрыв'))
+        assert.equal(await pending, false)
+    })
+    assert.equal(calls.length, 2)
+    const sent = calls[1]
+    assert.equal(sent.method, 'POST')
+    assert.equal(sent.path, base + '/invalidate')
+    assert.equal(sent.headers['Content-Type'], 'application/json')
+    const body = '{"revision":9007199254740993,"reason":"' + reason + '"}'
+    assert.equal(sent.body, body)
+    assert.match(card().error, /связаться/)
+    assert.ok(card().dirty)
+    assert.equal(card().pending.key, sent.headers['Idempotency-Key'])
+    assert.equal(await call('reload'), false)
+    await call('setReason', 'изменить')
+    assert.equal(await call('invalidate'), false)
+    await view.expire()
+    await view.show(null)
+    await view.login(admin)
+    assert.equal(calls.length, 2)
+    assert.equal(card().pending.key, sent.headers['Idempotency-Key'])
+    assert.equal(card().command.reason, ' ' + reason + ' ')
+    const updated = { ...invalidated, score, max_score, revision: next,
+        valid_until: end }
+    replies.push(Response.json({ ...confirmation, revision: next }))
+    replies.push(Response.json(updated))
+    assert.equal(await call('retry'), true)
+    assert.equal(calls[2].method, 'POST')
+    assert.equal(calls[2].body, sent.body)
+    assert.deepEqual(calls[2].headers, sent.headers)
+    assert.equal(calls[3].method, 'GET')
+    assert.deepEqual(card().saved, updated)
+    assert.equal(card().pending, undefined)
+    assert.equal(card().dirty, false)
+    assert.equal(log.saved, 1)
+    assert.equal(await call('invalidate'), false)
+    assert.equal(calls.length, 4)
+})
+
+test('Ошибочное подтверждение требует POST, после принятия нужен только GET',
+    async t => {
+        const view = await openResult(t)
+        const { call, calls, card, replies, log } = view
+        await call('setReason', reason)
+        replies.push(Response.json({ ...confirmation, assignment_id: other }))
+        assert.equal(await call('invalidate'), false)
+        assert.match(card().error, /подтвердить/)
+        assert.equal(card().pending.confirmation, undefined)
+        replies.push(Response.json(confirmation), new Error('GET оборван'))
+        assert.equal(await call('retry'), false)
+        assert.deepEqual(card().pending.confirmation, confirmation)
+        assert.equal(card().error, 'GET оборван')
+        assert.deepEqual(calls[1].headers, calls[2].headers)
+        await view.expire()
+        await view.show(null)
+        await view.login(admin)
+        for (const record of [
+            saved, { ...invalidated, revision: 9 },
+            { ...invalidated, invalidation_reason: 'другая' },
+            { ...invalidated, test_version_id: other },
+            { ...invalidated, score: 8 }
+        ]) {
+            replies.push(Response.json(record))
+            assert.equal(await call('retry'), false)
+            assert.deepEqual(card().pending.confirmation, confirmation)
+            assert.equal(card().saved.validity, 'current')
+        }
+        replies.push(Response.json(invalidated))
+        assert.ok(await call('retry'))
+        assert.equal(log.saved, 1)
+        assert.equal(card().saved.validity, 'invalidated')
+        assert.ok(calls.slice(3).every(row => row.method === 'GET'))
+    })
+
+test('Конфликт редакции сохраняет причину до явного обновления', async t => {
+    const { call, calls, card, replies } = await openResult(t)
+    await call('setReason', reason)
+    replies.push(Response.json({
+        error: 'test_assignment_revision_conflict',
+        field: 'revision', message: 'Редакция изменилась'
+    }, { status: 409 }))
+    assert.equal(await call('invalidate'), false)
+    assert.equal(card().pending, null)
+    assert.equal(card().conflict, 'test_assignment_revision_conflict')
+    assert.equal(card().error, 'Редакция изменилась')
+    await call('setReason', 'другая')
+    assert.equal(card().command.reason, reason)
+    assert.equal(await call('retry'), false)
+    assert.equal(await call('invalidate'), false)
+    assert.equal(calls.length, 2)
+    replies.push(Response.json(saved))
+    assert.equal(await call('reload'), false)
+    assert.match(card().error, /устаревшая/)
+    assert.equal(card().command.reason, reason)
+    replies.push(Response.json(invalidated))
+    assert.ok(await call('reload'))
+    assert.equal(card().command, undefined)
+    assert.equal(card().conflict, undefined)
+    assert.equal(card().dirty, false)
+})
+
+test('Другая сессия не получает незавершённую операцию', async t => {
+    const view = await openResult(t)
+    const { call, card, replies, log } = view
+    await call('setReason', reason)
+    replies.push(Response.json({}, { status: 401 }))
+    assert.equal(await call('invalidate'), false)
+    assert.equal(log.unauthorized, 1)
+    assert.ok(card().pending)
+    await view.expire()
+    await view.show(null)
+    await view.login(other)
+    assert.equal(card().saved, undefined)
+    assert.equal(card().pending, undefined)
+    assert.equal(card().command, undefined)
+    assert.equal(await call('retry'), false)
+})
+
+test('Смена карточки отменяет аннулирование и запоздалое чтение', async t => {
+    const view = await openResult(t)
+    const { call, card, calls, replies, log } = view
+    await call('setReason', reason)
+    const pending = Promise.withResolvers()
+    replies.push(Response.json(confirmation), pending.promise)
+    let sending
+    await act(() => {
+        sending = card().invalidate()
+    })
+    assert.deepEqual(card().pending.confirmation, confirmation)
+    replies.push(Response.json({ ...saved, id: other }))
+    await view.show(other)
+    assert.ok(calls[2].signal.aborted)
+    await act(async () => {
+        pending.resolve(Response.json(invalidated))
+        assert.equal(await sending, false)
+    })
+    assert.equal(card().saved.id, other)
+    assert.equal(card().pending, undefined)
+    assert.equal(card().dirty, false)
+    assert.equal(card().busy, false)
+    assert.equal(log.saved, 0)
+    assert.deepEqual(log.busy, [true, false])
+})
+
+test('Соседние sequence_number за пределами точности Number', async t => {
+    const total = parseTestJSON('9007199254740993')
+    const submitted = { ...event, attempt_number: null, sequence_number: total }
+    const single = { ...question, max_attempts: 1, attempts_used: 0 }
+    const offset = 9007199254740992n
+    const query = { ...history, question: single, offset, limit: 1 }
+    const fetch = t.mock.method(globalThis, 'fetch', () => {
+        return Response.json({ items: [submitted], total })
+    })
+    const { signal } = new AbortController()
+    const data = await readResultEvents(query, signal)
+    const sequence = getTestNumberText(data.items[0].sequence_number)
+    assert.equal(sequence, '9007199254740993')
+    const [url] = fetch.mock.calls[0].arguments
+    assert.ok(url.endsWith('limit=1&offset=9007199254740992'))
+    const wrong = { ...submitted, sequence_number: 9007199254740992 }
+    const bad = { items: [wrong], total }
+    assert.throws(() => checkResultEvents(bad, query))
+})

@@ -107,7 +107,10 @@ Corporate LMS — разрабатываемая корпоративная си
 | `admin/src/TestAssignments/AssignmentTest/` | Выбор опубликованного теста в индивидуальном и массовом назначении |
 | `admin/src/TestAssignments/BulkAssignment/` | Параметры массовой выдачи, проверка расчёта, подтверждение, повтор запроса и открытие назначений по UUID операции |
 | `admin/src/TestAssignments/RecipientPicker/`, `RecipientPreview/` | Множественный выбор по пяти справочникам, страницы расчёта одной редакции, счётчики, фильтры и исключения |
-| `admin/src/App/useCardSession.js` | Снимки черновиков вопросов, тестов и назначений при истечении сессии |
+| `admin/src/TestResults/helpers.js`, `resultApi.js` | Чтение результатов через `parseTestJSON`, подготовка аннулирования, повтор POST с исходным ключом до подтверждения и только GET после него |
+| `admin/src/TestResults/resultResponse.js`, `protocolResponse.js` | Проверка редакций, точных баллов, связей попыток, разделов, выданных вопросов и событий, в том числе неполных данных `legacy` |
+| `admin/src/TestResults/useTestResult.js`, `useResultDetails.js` | Модель карточки результата, выбор засчитанной попытки, загрузка страниц по разделам карточки и отмена устаревших запросов |
+| `admin/src/App/useCardSession.js` | Снимки черновиков вопросов, тестов, назначений и незавершённых аннулирований при истечении сессии |
 | `admin/src/main.jsx` | Точка входа React, StrictMode, подключение CSS |
 | `admin/src/**/*.module.css` | Стили и адаптивность компонентов админки |
 | `admin/vite.config.js` | Vite с React-плагином и proxy /api/ в localhost:8083 |
@@ -194,6 +197,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из шести модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра, назначений и проигрывателя Portal прямо из README |
 | `tests/test-assignments.test.mjs` | Контракты README в Admin и Portal, модель карточки, выбор получателей, обработка конфликтов и повторов |
+| `tests/admin-card-helpers.mjs`, `tests/test-results.test.mjs` | Общий стенд React для хуков назначений и результатов. Проверки модели результатов Admin, смены выбора, точности, повторов и восстановления сессии через `node --test tests/test-results.test.mjs` |
 | `tests/test-player.test.mjs` | Контракт клиентского API, повторы команд, восстановление состояния, смена сотрудника, редакторы, навигация, подтверждения, таймеры с управляемыми часами, повторные попытки и итоговые сводки |
 | `tests/admin-browser-server.mjs`, `tests/portal-browser-helpers.mjs` | Раздача Admin и Portal для Firefox, общий запуск браузера и примеры назначений для проверок авторизации и проигрывателя |
 | `tests/test-player-browser.mjs` | Firefox с управляемыми ответами API и часами проверяет шесть редакторов, навигацию, таймеры, повторы, ошибки, смену сотрудника, фокус и касания |
