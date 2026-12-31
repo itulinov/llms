@@ -62,7 +62,7 @@ func testAssignmentUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	checkAssignmentMigration(t, ctx, pool)
 	p.checkState(t)
 	t.Run("LegacyRead", func(t *testing.T) {
-		cards, total, err := (pgAssignmentStore{pool}).readAssignments(ctx, assignmentListQuery{sourceType: "course", limit: 50})
+		cards, total, err := newAssignmentStore(pool).readAssignments(ctx, assignmentListQuery{sourceType: "course", limit: 50})
 		if err != nil || total != 8 || len(cards) != 8 {
 			t.Fatalf("не найдены назначения из схемы 012: %d, %v", total, err)
 		}

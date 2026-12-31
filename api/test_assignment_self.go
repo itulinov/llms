@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -21,14 +20,8 @@ const assignmentSelfOptionsSQL = assignmentLatestSQL + `
 	AND ($1='' OR p.data #>> '{test,name}' ILIKE $1)
 	AND NOT EXISTS (
 		SELECT FROM test_assignments a WHERE a.collaborator_id=$2 AND a.test_id=t.id
-			AND (a.status IN ('assigned','in_progress') OR a.test_version_id=p.id::uuid)
+			AND (a.status IN ('assigned','in_progress') OR a.test_version_id=p.id)
 	)` + assignmentOptionsOrder
-
-func (v testPublication) selfOption(snapshot *testSnapshot) assignmentSelfOption {
-	return assignmentSelfOption{
-		TestID: v.TestID, Name: snapshot.Test.Name, PublishedVersion: v.Version, PublishedAt: v.PublishedAt,
-	}
-}
 
 func (s pgAssignmentStore) selfOptions(w http.ResponseWriter, r *http.Request) {
 	q, limit, offset, problem := questionListParams(r)
@@ -38,21 +31,16 @@ func (s pgAssignmentStore) selfOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	actor := ctx.Value(userKey{}).(user)
-	rows, err := s.pool.Query(ctx, assignmentSelfOptionsSQL, questionSearchPattern(q), actor.ID)
+	page, err := s.testOptions(ctx, q, limit, offset, &actor.ID)
 	if err != nil {
 		writeAssignmentError(w, err)
 		return
 	}
-	// Сотрудник наследует сроки публикации и не может переопределить
-	// лимит времени, чтобы уложиться в окно запуска.
-	page, err := readAssignmentOptions(rows, limit, offset, func(v testPublication, snapshot *testSnapshot, now time.Time) (assignmentSelfOption, bool) {
-		return v.selfOption(snapshot), (assignmentPeriod{}).validate(snapshot, now) == nil
-	})
-	if err != nil {
-		writeAssignmentError(w, err)
-		return
+	items := make([]assignmentSelfOption, len(page.Items))
+	for i, item := range page.Items {
+		items[i] = item.assignmentSelfOption
 	}
-	reply(w, http.StatusOK, page)
+	reply(w, http.StatusOK, testPage[assignmentSelfOption]{Items: items, Total: page.Total})
 }
 
 var errSelfSession = errors.New("портальная сессия недействительна")

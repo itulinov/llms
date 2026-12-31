@@ -10,7 +10,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type pgAssignmentStore struct{ pool *pgxpool.Pool }
+type pgAssignmentStore struct {
+	pool    *pgxpool.Pool
+	options *assignmentOptionCache
+}
+
+func newAssignmentStore(pool *pgxpool.Pool) pgAssignmentStore {
+	return pgAssignmentStore{pool: pool, options: &assignmentOptionCache{loading: make(chan struct{}, 1)}}
+}
 
 const assignmentOperationColumns = `id::text, action, request_hash, coalesce(assignment_id::text,''),
 	coalesce(accepted_revision,0), created_count, (data->>'excluded_count')::integer`

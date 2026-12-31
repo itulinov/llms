@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +21,7 @@ const selfOptionsPath = "/portal/tests/self-options"
 func selfHandler(store authStore, pool *pgxpool.Pool) http.Handler {
 	portal := &authService{portal: true, store: store, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
 	mux := http.NewServeMux()
-	registerSelfAssignments(mux, portal, pgAssignmentStore{pool})
+	registerSelfAssignments(mux, portal, newAssignmentStore(pool))
 	return portal.csrf(mux)
 }
 
@@ -155,6 +157,66 @@ func testPostgresAssignmentSelf(t *testing.T, ctx context.Context, pool *pgxpool
 		checkAttemptRows(t, ctx, pool, `SELECT NOT EXISTS (SELECT FROM test_assignments a
 			JOIN test_versions v ON v.id=a.test_version_id WHERE a.collaborator_id=$1
 			AND v.data #>> '{test,name}' LIKE 'Public %')`, person)
+	})
+
+	t.Run("OptionCache", func(t *testing.T) {
+		a := publish(t, "Catalog A", "open")
+		b := publish(t, "Catalog B", "open")
+		s := newAssignmentStore(pool)
+		var calls atomic.Int32
+		errs := concurrentPreviewCalls(8, func() error {
+			var employee *string
+			if calls.Add(1)%2 == 0 {
+				employee = &person
+			}
+			page, err := s.testOptions(ctx, "Catalog", 1, 0, employee)
+			if err != nil {
+				return err
+			}
+			if page.Total != 2 || len(page.Items) != 1 || page.Items[0].TestVersionID != a.ID {
+				return fmt.Errorf("неверная первая страница: %+v", page)
+			}
+			return nil
+		})
+		for _, err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		cached := func(v testPublication) *checkedAssignmentOption {
+			t.Helper()
+			value, ok := s.options.latest.Load(v.TestID)
+			if !ok {
+				t.Fatal("публикация не проверена", v.ID)
+			}
+			return value.(*checkedAssignmentOption)
+		}
+		first, second := cached(a), cached(b)
+		if first.timers.Sections[0].Items != nil || second.timers.Sections[0].Items != nil {
+			t.Fatal("в кэше остались вопросы публикации")
+		}
+		page, err := s.testOptions(ctx, "Catalog", 1, 1, &person)
+		if err != nil || page.Total != 2 || len(page.Items) != 1 || page.Items[0].TestVersionID != b.ID ||
+			cached(a) != first || cached(b) != second {
+			t.Fatalf("повторная загрузка при смене страницы: %+v, %v", page, err)
+		}
+
+		// Метаданные совпадают, повреждение заметно только при проверке вопроса.
+		broken := f.insert(t, `INSERT INTO test_versions(test_id,version,source_revision,published_by,published_by_login,data)
+			SELECT test_id,2,source_revision,published_by,published_by_login,
+				data #- '{sections,0,items,0,question,data}' FROM test_versions WHERE id=$1`, a.ID)
+		page, err = s.testOptions(ctx, "Catalog", 1, 0, nil)
+		if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].TestVersionID != b.ID ||
+			cached(a).item.TestVersionID != broken || cached(a).timers != nil || cached(b) != second {
+			t.Fatalf("повреждённая версия изменила пагинацию: %+v, %v", page, err)
+		}
+		latest := f.insert(t, `INSERT INTO test_versions(test_id,version,source_revision,published_by,published_by_login,data)
+			SELECT test_id,3,source_revision,published_by,published_by_login,data FROM test_versions WHERE id=$1`, a.ID)
+		f.exec(t, "UPDATE tests SET access_mode='assigned' WHERE id=$1", b.TestID)
+		page, err = s.testOptions(ctx, "Catalog", 1, 0, &person)
+		if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].TestVersionID != latest {
+			t.Fatalf("не учтено изменение доступа или публикации: %+v, %v", page, err)
+		}
 	})
 
 	t.Run("InheritedPeriod", func(t *testing.T) {

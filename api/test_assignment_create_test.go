@@ -17,7 +17,7 @@ const assignmentOptionsPath = testAssignmentsPath + "/test-options"
 func assignmentHandler(pool *pgxpool.Pool, auth authStore) http.Handler {
 	a := &authService{store: auth, config: authConfig{origins: map[string]bool{questionOrigin: true}}}
 	mux := http.NewServeMux()
-	registerTestAssignments(mux, a, pgAssignmentStore{pool})
+	registerTestAssignments(mux, a, newAssignmentStore(pool))
 	return a.csrf(mux)
 }
 

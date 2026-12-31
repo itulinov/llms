@@ -1,13 +1,8 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 func registerTestAssignments(mux *http.ServeMux, auth *authService, store pgAssignmentStore) {
@@ -22,7 +17,7 @@ func registerTestAssignments(mux *http.ServeMux, auth *authService, store pgAssi
 			writeAssignmentError(w, invalidAssignmentField(problem.Field, problem.Message))
 			return
 		}
-		page, err := store.testOptions(r.Context(), q, limit, offset)
+		page, err := store.testOptions(r.Context(), q, limit, offset, nil)
 		if err != nil {
 			writeAssignmentError(w, err)
 			return
@@ -189,63 +184,4 @@ func (s pgAssignmentStore) createBulkAssignments(w http.ResponseWriter, r *http.
 		return
 	}
 	reply(w, http.StatusCreated, result)
-}
-
-// Сначала выбираем последнюю публикацию и только затем применяем поиск.
-// Правки конструктора не меняют название и код выпущенной версии.
-const assignmentLatestSQL = `SELECT p.*, statement_timestamp() FROM tests t
-	CROSS JOIN LATERAL (
-		SELECT ` + publicationColumns + `, data FROM test_versions
-		WHERE test_id=t.id ORDER BY version DESC LIMIT 1
-	) p
-	WHERE t.status='active'`
-
-const assignmentOptionsOrder = ` ORDER BY lower(p.data #>> '{test,name}'), t.id`
-
-const assignmentTestOptionsSQL = assignmentLatestSQL + `
-	AND ($1='' OR t.name ILIKE $1 OR t.code ILIKE $1
-		OR p.data #>> '{test,name}' ILIKE $1 OR p.data #>> '{test,code}' ILIKE $1)` + assignmentOptionsOrder
-
-func (s pgAssignmentStore) testOptions(ctx context.Context, q string, limit, offset int) (testPage[assignmentTestOption], error) {
-	rows, err := s.pool.Query(ctx, assignmentTestOptionsSQL, questionSearchPattern(q))
-	if err != nil {
-		return testPage[assignmentTestOption]{}, err
-	}
-	return readAssignmentOptions(rows, limit, offset, func(v testPublication, snapshot *testSnapshot, _ time.Time) (assignmentTestOption, bool) {
-		return assignmentTestOption{
-			assignmentSelfOption: v.selfOption(snapshot),
-			Code:                 snapshot.Test.Code,
-			TestVersionID:        v.ID,
-			PublishedByLogin:     v.PublishedByLogin,
-		}, true
-	})
-}
-
-func readAssignmentOptions[T any](rows pgx.Rows, limit, offset int, option func(testPublication, *testSnapshot, time.Time) (T, bool)) (testPage[T], error) {
-	defer rows.Close()
-	page := testPage[T]{Items: make([]T, 0, limit)}
-	// Проверка снимка выполняется в Go. Считаем total и границы страницы
-	// только по пригодным публикациям, не накапливая их документы в памяти.
-	for rows.Next() {
-		var v testPublication
-		var raw json.RawMessage
-		var now time.Time
-		if err := rows.Scan(append(v.targets(), &raw, &now)...); err != nil {
-			return page, err
-		}
-		snapshot, problem := v.readSnapshot(raw)
-		if problem != nil || !supportedAttemptSnapshot(snapshot) {
-			continue
-		}
-		item, available := option(v, snapshot, now)
-		if !available {
-			continue
-		}
-		page.Total++
-		if page.Total <= int64(offset) || len(page.Items) == limit {
-			continue
-		}
-		page.Items = append(page.Items, item)
-	}
-	return page, rows.Err()
 }

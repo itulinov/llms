@@ -3,7 +3,7 @@
 set -euo pipefail
 
 server=(
-    test_assignments test_assignment_create test_assignment_data test_assignment_validation
+    test_assignments test_assignment_options test_assignment_create test_assignment_data test_assignment_validation
     test_assignment_operation test_assignment_store test_assignment_recipients test_assignment_bulk test_assignment_schedule
     test_assignment_cancel test_assignment_history test_assignment_read test_assignment_self
 )

@@ -28,7 +28,7 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 	portal := &authService{portal: true, store: portalStore{pool}, config: admin.config, limiter: newLimiter(), dummy: hash}
 	admin.register(mux)
 	portal.register(mux)
-	registerSelfAssignments(mux, portal, pgAssignmentStore{pool})
+	registerSelfAssignments(mux, portal, newAssignmentStore(pool))
 	registerEmployees(mux, admin, pool)
 	type obj = map[string]any
 	request := func(method, path string, body obj, cookies ...*http.Cookie) *httptest.ResponseRecorder {

@@ -128,7 +128,7 @@ func testPostgresAssignmentOperations(t *testing.T, ctx context.Context, pool *p
 		{"Locks", testOperationBulkReplay, races.locks},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := operationFixture{pgAssignmentStore: pgAssignmentStore{pool}, key: creationID("key", t.Name(), "1").String()}
+			f := operationFixture{pgAssignmentStore: newAssignmentStore(pool), key: creationID("key", t.Name(), "1").String()}
 			f.in.CollaboratorID, f.in.ExpectedPublishedVersion = answerID2, 1
 			err := pool.QueryRow(ctx, `WITH test AS (INSERT INTO tests(name) VALUES ($1) RETURNING id)
 				INSERT INTO test_versions(test_id,version,source_revision,published_by,published_by_login,data)
