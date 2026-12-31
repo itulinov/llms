@@ -1,10 +1,11 @@
 import { listAssignments, play, playerCommand, readAssignment } from './api.js';
 import { serializeAnswer } from './answers.js';
+import { atDeadline, playerTiming } from './timers.js';
 
 function emptySession() {
   return {
     busy: null, problem: null, page: null, offset: 0, size: 10,
-    id: null, detail: null, confirmed: null,
+    id: null, detail: null, confirmed: null, timing: null,
     input: null, dirty: false, pending: null, needsState: false, notice: ''
   };
 }
@@ -27,7 +28,7 @@ function changed(input, saved) {
 
 // Ввод может быть незавершённым, например строкой с десятичной запятой.
 // Не подменяем им серверный ответ и не переносим в следующую попытку.
-function accept(model, confirmed, action) {
+function accept(model, confirmed, action, sentAt) {
   const { state, attempt_id } = confirmed;
   const previous = model.confirmed;
   const keep = action === 'state' && model.dirty && state && !state.answer_locked && !state.time_expired &&
@@ -39,13 +40,15 @@ function accept(model, confirmed, action) {
     notice = 'Ответ сохранён.';
   }
   return {
+    timing: playerTiming(model.timing, confirmed, sentAt, performance.now()),
     confirmed, pending: null, needsState: false, notice, dirty: Boolean(keep && changed(model.input, state.answer)),
     input: keep ? model.input : structuredClone(state?.answer ?? null)
   };
 }
 
 export function createPlayerSession(render, onExpired) {
-  let employee, controller;
+  let employee, controller, stopDeadline;
+  let checkAfterWrite = false;
   let model = emptySession();
 
   function update(change) {
@@ -53,8 +56,15 @@ export function createPlayerSession(render, onExpired) {
     render(model);
   }
 
-  function close() {
+  function stop() {
+    stopDeadline?.();
+    stopDeadline = null;
+    checkAfterWrite = false;
     controller?.abort();
+  }
+
+  function close() {
+    stop();
     model = emptySession();
     render(model);
   }
@@ -68,7 +78,7 @@ export function createPlayerSession(render, onExpired) {
   // Новый экран отменяет чтение предыдущего. Проверка signal нужна также
   // после разбора JSON, когда fetch уже мог завершиться до отмены.
   async function run(busy, patch, load) {
-    controller?.abort();
+    stop();
     controller = new AbortController();
     const { signal } = controller;
     update({ ...patch, busy, problem: null, notice: '' });
@@ -92,7 +102,14 @@ export function createPlayerSession(render, onExpired) {
         change = { problem };
       }
     }
-    if (!signal.aborted) update({ ...change, busy: null });
+    if (signal.aborted) return;
+    update({ ...change, busy: null });
+    // После задержанного ответа срок уже мог наступить. При обрыве
+    // записи оставляем только явный повтор исходной команды.
+    if (!model.pending && !model.needsState && !model.busy) {
+      if (checkAfterWrite && !model.problem) return synchronize();
+      stopDeadline = atDeadline(model.timing, synchronize);
+    }
   }
 
   function list(offset = 0, size = 10) {
@@ -111,13 +128,14 @@ export function createPlayerSession(render, onExpired) {
 
   function edit(input) {
     const state = model.confirmed?.state;
-    if (!state || state.answer_locked || state.time_expired || model.pending || model.needsState) return;
+    if (!state || state.answer_locked || state.time_expired || model.busy || model.pending || model.needsState) return;
     update({ input: structuredClone(input), dirty: changed(input, state.answer), problem: null, notice: '' });
   }
 
   async function restore(signal, conflict = null) {
     const { detail, confirmed } = model;
     const body = playerCommand(detail, confirmed, 'state');
+    const sentAt = performance.now();
     const current = await play(detail, confirmed, body, signal);
     if (current.status === 'assigned' && (conflict || current.revision !== detail.revision)) {
       // До первого запуска state не содержит изменённых сроков и can_start.
@@ -125,15 +143,16 @@ export function createPlayerSession(render, onExpired) {
       if (fresh.revision < current.revision) throw new Error('Получена устаревшая инструкция.');
       return { detail: fresh, confirmed: null, needsState: false, problem: conflict };
     }
-    return { ...accept(model, current, 'state'), problem: conflict };
+    return { ...accept(model, current, 'state', sentAt), problem: conflict };
   }
 
   function send(pending) {
     const { detail, confirmed } = model;
     return run(pending.action, { pending }, async signal => {
       try {
+        const sentAt = performance.now();
         const current = await play(detail, confirmed, pending.body, signal);
-        return accept(model, current, pending.action);
+        return accept(model, current, pending.action, sentAt);
       } catch (problem) {
         if (signal.aborted || problem.status !== 409) throw problem;
         // Ни конфликт редакции, ни занятый ключ не разрешают переотправку.
@@ -144,10 +163,19 @@ export function createPlayerSession(render, onExpired) {
     });
   }
 
+  function synchronize() {
+    // Во время сна ответ мог остаться в пути, а часы — остановиться.
+    // Несколько событий возврата требуют одной сверки после записи.
+    if (model.busy && model.pending) checkAfterWrite = true;
+    else if (model.timing) return command('state');
+  }
+
   function command(action, params = {}) {
     if (!employee || !model.detail || model.busy || model.pending) return;
-    if (action === 'state') return run(action, {}, restore);
+    if (action === 'state') return run(action, { needsState: model.needsState || Boolean(model.timing) }, restore);
     if (model.needsState) return;
+    // Событие от кнопки может опередить задержанный браузером таймер.
+    if (model.timing && performance.now() >= model.timing.next) return synchronize();
     let pending;
     try {
       const state = model.confirmed?.state;
@@ -174,5 +202,5 @@ export function createPlayerSession(render, onExpired) {
     if (model.needsState) return command('state');
   }
 
-  return { setEmployee, list, open, edit, command, retry, close, get state() { return model; } };
+  return { setEmployee, list, open, edit, command, synchronize, retry, close, get state() { return model; } };
 }

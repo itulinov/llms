@@ -45,7 +45,7 @@ function pointUnits(value) {
 
 // Date.parse нормализует несуществующие дни и отбрасывает доли миллисекунды.
 // Для сравнения с server_time сохраняем точность исходной метки Go.
-function instant(value) {
+export function instant(value) {
   const match = text(value) && /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
   check(match && !value.startsWith('0000') && Number.isFinite(Date.parse(value)));
   check(new Date(match[1] + 'Z').toISOString().startsWith(match[1]));

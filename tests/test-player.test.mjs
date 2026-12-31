@@ -9,6 +9,7 @@ import { changePair, moveOrder, serializeAnswer } from '../portal/test-player/an
 import { questionEditor } from '../portal/test-player/question.js'
 import { exitPrompt, navigation, positionLabel, transition } from '../portal/test-player/navigation.js'
 import { createPlayer } from '../portal/test-player/player.js'
+import { atDeadline, formatTime, playerTiming } from '../portal/test-player/timers.js'
 import { assignmentInfo, assignmentPage } from '../portal/test-player/assignments.js'
 import { instructionActions, instructionFacts } from '../portal/test-player/introduction.js'
 import { readmeExamples } from './test-publication-fixtures.mjs'
@@ -171,6 +172,7 @@ function setup(t, render) {
         renders.push(model)
         render?.(model)
     }, expired)
+    t.after(session.close)
     t.mock.method(globalThis, 'fetch', async (url, options) => {
         const command = options.body && JSON.parse(options.body)
         calls.push({ url, options, command })
@@ -849,6 +851,7 @@ function stubDocument(t) {
                     this.children.push(...children)
                 },
                 replaceChildren(...children) { this.children = children },
+                contains(node) { return nodes(this).includes(node) },
                 setAttribute(name, value) { this[name] = value },
                 focus() { document.activeElement = this },
                 showModal() { this.open = true },
@@ -1462,4 +1465,316 @@ test('Возврат к принятому набору флажков, пара
         session.edit(restored)
         assert.equal(session.state.dirty, false)
     }
+})
+
+const at = ms => new Date(Date.parse('2026-12-30T10:00:00Z') + ms).toISOString()
+
+// Двигаем монотонные часы и очередь браузера независимо. Так можно
+// задержать обработчик или вернуть вкладку после сна с остановкой часов.
+function playerClock(t) {
+    let time = 0
+    t.mock.method(performance, 'now', () => time)
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    return {
+        advance(ms) { time += ms },
+        async tick(ms = 0) {
+            time += ms
+            t.mock.timers.tick(ms)
+            await new Promise(resolve => setImmediate(resolve))
+        }
+    }
+}
+
+function expiredQuestion(data) {
+    const expired = structuredClone(data)
+    expired.revision++
+    expired.server_time = expired.question_deadline
+    expired.state.answer_locked = expired.state.time_expired = true
+    expired.state.section_expired[expired.state.position - 1] = true
+    return expired
+}
+
+test('Таймеры учитывают доставку, подготовку попытки и доли миллисекунды на границах Go', () => {
+    const start = series()
+    start.server_time = '2026-12-30T13:00:00.999999+03:00'
+    start.question_deadline = '2026-12-30T10:00:01.000001Z'
+    const first = playerTiming(null, start, 0, 100)
+    assert.equal(first.next, 0.002)
+    assert.equal(first.test, 119000.001)
+    const active = series()
+    const delayed = playerTiming(null, active, 1000, 32000)
+    assert.equal(delayed.next, 31000)
+    const early = playerTiming(delayed, { ...active, server_time: at(500) }, 32000, 32100)
+    assert.equal(early.question, 61500)
+    const late = playerTiming(early, { ...active, server_time: at(3000) }, 34000, 63000)
+    assert.equal(late.question, 61500)
+    const resumed = playerTiming(early, { ...active, server_time: at(20000) }, 34000, 34100)
+    assert.equal(resumed.question, 44100)
+    assert.equal(formatTime(0), '00:00')
+    assert.equal(formatTime(81), '01:21')
+    assert.equal(formatTime(3661), '1:01:01')
+})
+
+test('Три таймера обновляются независимо от редактора, подсказки и подтверждения', async t => {
+    const clock = playerClock(t)
+    const start = series()
+    start.section_deadline = at(15500)
+    start.question_deadline = at(3250)
+    const { session, calls, replies, find, enter, click, prompt } = await openPlayer(t, start)
+    const group = () => find('div').find(n => n.role === 'timer')
+    const labels = () => group().children.map(n => n.textContent)
+    assert.equal(group()['aria-label'], 'Осталось времени')
+    assert.equal(group()['aria-live'], undefined)
+    assert.deepEqual(labels(), ['Тест 02:00', 'Раздел 00:16', 'Вопрос 00:04'])
+    const field = find('textarea')[0]
+    field.focus()
+    enter(' локальный\nввод')
+    find('details')[0].open = true
+    await clock.tick(250)
+    assert.deepEqual(labels(), ['Тест 02:00', 'Раздел 00:16', 'Вопрос 00:03'])
+    replies.push({ ...start, server_time: at(250) })
+    await session.synchronize()
+    assert.equal(find('textarea')[0], field)
+    assert.equal(document.activeElement, field)
+    assert.equal(field.value, ' локальный\nввод')
+    assert.ok(find('details')[0].open)
+    click('Завершить попытку')
+    await clock.tick(2750)
+    assert.ok(prompt.open)
+    assert.deepEqual(labels(), ['Тест 01:57', 'Раздел 00:13', 'Вопрос 00:01'])
+    const response = Promise.withResolvers()
+    replies.push(response.promise)
+    await clock.tick(250)
+    assert.ok(!prompt.open && find('fieldset')[0].disabled)
+    assert.equal(session.state.busy, 'state')
+    assert.deepEqual(labels(), ['Тест 01:57', 'Раздел 00:13', 'Вопрос 00:00'])
+    await session.synchronize()
+    await session.command('finish')
+    await clock.tick(1000)
+    assert.deepEqual(labels(), ['Тест 01:56', 'Раздел 00:12', 'Вопрос 00:00'])
+    const expired = expiredQuestion(start)
+    Object.assign(expired.state, { answer: { text: 'принято' }, answered_count: 1, section_answered: [true] })
+    response.resolve(Response.json(expired))
+    await clock.tick()
+    assert.equal(session.state.problem, null)
+    assert.ok(find('fieldset')[0].disabled)
+    assert.equal(find('textarea')[0].value, 'принято')
+    assert.equal(session.state.dirty, false)
+    assert.equal(session.state.timing.next, 15500)
+    await clock.tick(500)
+    assert.deepEqual(calls.slice(2).map(c => c.command), [read, read])
+})
+
+test('Скрытые таймеры с общей границей запрашивают один state без отправки черновика', async t => {
+    const clock = playerClock(t)
+    const start = series()
+    start.state.display.show_timer = false
+    start.test_deadline = start.section_deadline = start.question_deadline = at(1500)
+    const { calls, replies, find, enter, dialog, session } = await openPlayer(t, start)
+    assert.ok(!find('div').some(node => node.role === 'timer'))
+    enter('не отправлять')
+    const done = series(1)
+    done.status = 'completed'
+    done.server_time = at(1500)
+    done.assignment = { ...series(5).assignment, attempt_number: 1 }
+    replies.push(done)
+    await clock.tick(1499)
+    assert.equal(calls.length, 2)
+    await clock.tick(1)
+    assert.ok(!dialog.open)
+    assert.equal(session.state.timing, null)
+    assert.equal(session.state.input, null)
+    assert.deepEqual(session.state.confirmed, done)
+    await session.synchronize()
+    await clock.tick(60000)
+    assert.deepEqual(calls.slice(2).map(c => c.command), [read])
+})
+
+test('Задержанный move не продлевает срок предыдущего вопроса и не запускает параллельный state', async t => {
+    const clock = playerClock(t)
+    const start = series()
+    start.question_deadline = at(2000)
+    Object.assign(start.state, { questions_count: 2, section_answered: [false, false], section_expired: [false, false] })
+    const { calls, replies, session, enter, click, find } = await openPlayer(t, start)
+    const move = Promise.withResolvers()
+    replies.push(move.promise)
+    enter('текст')
+    await clock.tick(500)
+    const sent = click('Далее')
+    await clock.tick(2000)
+    assert.equal(calls.length, 3)
+    const next = structuredClone(start)
+    next.revision++
+    next.server_time = at(600)
+    next.question_deadline = at(10600)
+    Object.assign(next.state, { position: 2, question_number: 2, section_answered: [true, false], answered_count: 1 })
+    next.state.question.item_id = other
+    move.resolve(Response.json(accepted(calls[2].command, next)))
+    await sent
+    assert.equal(session.state.problem, null)
+    assert.equal(session.state.timing.next, 2000)
+    const updated = structuredClone(next)
+    updated.revision++
+    updated.server_time = at(2500)
+    updated.state.section_expired[0] = true
+    replies.push(updated)
+    await clock.tick()
+    assert.equal(session.state.timing.next, 10600)
+    assert.ok(find('button').some(node => node['data-expired'] && node['data-answered']))
+    assert.ok(!find('fieldset')[0].disabled)
+    assert.deepEqual(calls.slice(2).map(c => c.command.action), ['move', 'state'])
+})
+
+test('Сроки нескольких позиций переживают возврат только внутри своего раздела и попытки', () => {
+    const start = series()
+    const timing = playerTiming(null, start, 0, 50)
+    const moved = series()
+    moved.question_deadline = at(5000)
+    moved.state.position = 2
+    const second = playerTiming(timing, moved, 0, 100)
+    const third = series()
+    third.state.position = 3
+    delete third.question_deadline
+    const unlimited = playerTiming(second, third, 0, 150)
+    assert.equal(unlimited.question, Infinity)
+    assert.equal(unlimited.next, 5000)
+    const back = playerTiming(unlimited, start, 0, 200)
+    assert.equal(back.questions.size, 2)
+    assert.equal(back.next, 5000)
+    const expired = playerTiming(back, expiredQuestion(moved), 5000, 5100)
+    assert.equal(expired.next, 30000)
+    third.state.section_number++
+    assert.equal(playerTiming(back, third, 0, 200).next, 120000)
+    const restarted = playerTiming(back, series(3), 250, 350)
+    assert.equal(restarted.next, 30250)
+    assert.equal(restarted.questions.size, 1)
+})
+
+test('Ранняя сверка и продление сохраняют незаконченный ввод до отмены назначения', async t => {
+    const clock = playerClock(t)
+    const start = series()
+    start.test_deadline = at(3000)
+    Object.assign(start.state.question, numeric)
+    const { session, calls, replies, enter, find, dialog } = await openPlayer(t, start)
+    enter('-0,')
+    replies.push({ ...start, server_time: at(2800) },
+        { ...start, revision: 3, server_time: at(3000), test_deadline: at(6000) },
+        { assignment_id: id, revision: 4, server_time: at(6000), status: 'cancelled' })
+    await clock.tick(3000)
+    assert.equal(session.state.timing.next, 3200)
+    assert.equal(find('input')[0].value, '-0,')
+    await clock.tick(200)
+    assert.equal(session.state.timing.next, 6200)
+    assert.equal(find('input')[0].value, '-0,')
+    assert.ok(session.state.dirty && !find('fieldset')[0].disabled)
+    await clock.tick(3000)
+    assert.equal(session.state.confirmed.status, 'cancelled')
+    assert.equal(session.state.input, null)
+    assert.ok(!dialog.open)
+    await clock.tick(30000)
+    assert.deepEqual(calls.slice(2).map(c => c.command), [read, read, read])
+})
+
+test('После долгого отсутствия один state открывает выданный сервером раздел и забывает прежние сроки', async t => {
+    const clock = playerClock(t)
+    const start = series()
+    start.section_deadline = at(5000)
+    Object.assign(start.state, { sections_count: 3, questions_count: 3 })
+    const { session, calls, replies, enter, find } = await openPlayer(t, start)
+    enter('первый раздел')
+    const last = structuredClone(start)
+    Object.assign(last, { server_time: at(80000), revision: 6, section_deadline: at(100000), question_deadline: at(90000) })
+    Object.assign(last.state, { section_number: 3, question_number: 3, section_name: 'Последний раздел' })
+    last.state.question.item_id = other
+    replies.push(last)
+    // Часы устройства стояли. События focus и visibilitychange пришли вместе.
+    await Promise.all([session.synchronize(), session.synchronize()])
+    assert.equal(find('h2')[0].textContent, 'Последний раздел')
+    assert.equal(session.state.input, null)
+    assert.equal(session.state.timing.next, 10000)
+    await clock.tick(9999)
+    assert.equal(calls.length, 3)
+    replies.push(expiredQuestion(last))
+    await clock.tick(1)
+    assert.equal(session.state.timing.next, 20000)
+    assert.deepEqual(calls.slice(2).map(c => c.command), [read, read])
+    session.setEmployee(other)
+    await clock.tick(30000)
+    assert.equal(calls.length, 4)
+})
+
+test('Возврат во время запуска откладывает одну сверку до получения подтверждения', async t => {
+    const clock = playerClock(t)
+    const { session, calls, replies } = setup(t)
+    const delayed = Promise.withResolvers()
+    const start = series()
+    replies.push(detail(), delayed.promise, expiredQuestion(start))
+    await session.open(id)
+    const sent = session.command('start')
+    await session.synchronize()
+    await session.synchronize()
+    assert.equal(calls.length, 2)
+    delayed.resolve(Response.json(accepted(calls[1].command, start)))
+    await sent
+    assert.equal(session.state.problem, null)
+    assert.ok(session.state.confirmed.state.time_expired)
+    assert.equal(session.state.timing.next, 90000)
+    await clock.tick(30000)
+    assert.deepEqual(calls.slice(2).map(c => c.command), [read])
+})
+
+test('Восстановление связи повторяет state после обрыва, но не отправляет неподтверждённую запись', async t => {
+    const clock = playerClock(t)
+    const { session, calls, replies, enter, find } = await openPlayer(t)
+    enter('черновик')
+    const delayed = Promise.withResolvers()
+    replies.push(new Error('нет сети'), series(), delayed.promise)
+    await clock.tick(30000)
+    assert.ok(session.state.needsState && find('fieldset')[0].disabled)
+    await clock.tick(5000)
+    assert.equal(calls.length, 3)
+    await session.synchronize()
+    assert.equal(session.state.input.text, 'черновик')
+    assert.ok(!session.state.needsState && !find('fieldset')[0].disabled)
+    const sent = session.command('finish')
+    await session.synchronize()
+    delayed.reject(new Error('нет подтверждения'))
+    await sent
+    const body = session.state.pending.body
+    await session.synchronize()
+    await clock.tick(60000)
+    assert.equal(session.state.pending.body, body)
+    assert.deepEqual(calls.slice(2).map(c => c.command.action), ['state', 'state', 'finish'])
+})
+
+test('При задержке обработчика таймера команда после срока сначала сверяет состояние', async t => {
+    const clock = playerClock(t)
+    const { session, replies, calls } = await started(t)
+    session.edit({ text: 'исходный' })
+    clock.advance(30001)
+    replies.push(expiredQuestion(series()))
+    await session.command('finish')
+    assert.equal(session.state.input, null)
+    assert.ok(session.state.confirmed.state.time_expired)
+    assert.deepEqual(calls.slice(2).map(c => c.command), [read])
+})
+
+test('Дальняя граница не переполняет setTimeout, отсутствие срока не планирует сверок', async t => {
+    const clock = playerClock(t)
+    const refresh = t.mock.fn()
+    const limit = 2147483647
+    const active = series()
+    delete active.test_deadline
+    delete active.question_deadline
+    const timing = playerTiming(null, active, 0, 0)
+    assert.equal(atDeadline(timing, refresh), undefined)
+    const ready = series(2)
+    ready.server_time = at(0)
+    ready.assignment.start_before = at(limit + 20)
+    const before = playerTiming(null, ready, 0, 10)
+    atDeadline(before, refresh)
+    await clock.tick(limit)
+    assert.equal(refresh.mock.callCount(), 0)
+    await clock.tick(20)
+    assert.equal(refresh.mock.callCount(), 1)
 })

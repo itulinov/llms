@@ -1,6 +1,7 @@
 import { element } from './assignments.js';
 import { exitPrompt, navigation, positionLabel, transition } from './navigation.js';
 import { questionEditor } from './question.js';
+import { countdown } from './timers.js';
 
 function button(label, click, disabled = false, primary = false) {
   const node = element('button', label, primary ? '' : 'secondary');
@@ -19,7 +20,7 @@ function message(role) {
   return node;
 }
 
-function summary({ state, assignment }, exit) {
+function summary({ state, assignment }, exit, timers) {
   const header = element('header');
   const title = element('h1', state.name, 'test-text');
   title.id = 'player-title';
@@ -34,7 +35,18 @@ function summary({ state, assignment }, exit) {
     label.append(progress);
     info.append(label);
   }
+  if (state.display.show_timer) info.append(timers);
   return [header, info];
+}
+
+function showTimers(container, timing) {
+  const clocks = [];
+  for (const [label, end] of [['Тест', timing.test], ['Раздел', timing.section], ['Вопрос', timing.question]]) {
+    if (Number.isFinite(end)) clocks.push({ label, end, node: element('span') });
+  }
+  container.hidden = !clocks.length;
+  container.replaceChildren(...clocks.map(clock => clock.node));
+  if (clocks.length) return countdown(clocks);
 }
 
 function positions(state, nav, move) {
@@ -116,7 +128,10 @@ function questionView(confirmed, input, session, leave) {
   const { display } = state;
   const exit = button('Выйти из теста', leave);
   const layout = element('div', null, 'player-layout');
-  layout.append(...summary(confirmed, exit));
+  const timers = element('div', null, 'player-timers');
+  timers.setAttribute('role', 'timer');
+  timers.setAttribute('aria-label', 'Осталось времени');
+  layout.append(...summary(confirmed, exit, timers));
   if (display.show_section_name) {
     layout.append(element('h2', state.section_name, 'test-text'));
   }
@@ -129,13 +144,13 @@ function questionView(confirmed, input, session, leave) {
   actions.setAttribute('aria-label', 'Навигация по тесту');
   const retry = button('Повторить запрос', session.retry, false, true);
   layout.append(editor, status, error, retry, actions);
-  return { layout, editor, status, error, retry, exit, actions };
+  return { layout, editor, status, error, retry, exit, actions, timers };
 }
 
 // Оба диалога модальные. Esc и кнопка выхода проходят через одну проверку,
 // а отмена подтверждения возвращает фокус на вызвавший его элемент.
 export function createPlayer(dialog, confirmation, session, onLeave) {
-  let current, view, lastNav;
+  let current, view, lastNav, stopCountdown, restoreFocus;
 
   function dismiss() {
     confirmation.oncancel = null;
@@ -195,29 +210,37 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
     const { confirmed, busy, pending, needsState, input, problem, notice } = model;
     if (!confirmed?.state) {
       if (current) {
+        stopCountdown?.();
         dismiss();
         dialog.close();
         dialog.replaceChildren();
-        current = view = lastNav = null;
+        current = view = lastNav = stopCountdown = restoreFocus = null;
       }
       return false;
     }
     const { state } = confirmed;
-    const changed = current !== confirmed;
-    if (changed) {
+    if (busy === 'state' && confirmation.open) dismiss();
+    if (busy === 'state' && view?.editor.contains(document.activeElement)) restoreFocus = document.activeElement;
+    if (current !== confirmed) {
+      stopCountdown?.();
       const sameQuestion = current?.attempt_id === confirmed.attempt_id &&
         current.state.question.item_id === state.question.item_id;
-      const hintOpen = sameQuestion && view.editor.querySelector('details')?.open;
-      dismiss();
+      // При ранней сверке той же редакции оставляем поле, каретку и
+      // прокрутку на месте. Оценку времени уточняем при каждом ответе.
+      if (!sameQuestion || current.revision !== confirmed.revision) {
+        const hintOpen = sameQuestion && view.editor.querySelector('details')?.open;
+        dismiss();
+        lastNav = restoreFocus = null;
+        view = questionView(confirmed, input, session, leave);
+        const hint = view.editor.querySelector('details');
+        if (hint && hintOpen) hint.open = true;
+        dialog.replaceChildren(view.layout);
+        if (!dialog.open) dialog.showModal();
+        dialog.scrollTop = 0;
+        view.editor.querySelector('h3').focus({ preventScroll: true });
+      }
       current = confirmed;
-      lastNav = null;
-      view = questionView(confirmed, input, session, leave);
-      const hint = view.editor.querySelector('details');
-      if (hint && hintOpen) hint.open = true;
-      dialog.replaceChildren(view.layout);
-      if (!dialog.open) dialog.showModal();
-      dialog.scrollTop = 0;
-      view.editor.querySelector('h3').focus({ preventScroll: true });
+      stopCountdown = state.display.show_timer ? showTimers(view.timers, model.timing) : null;
     }
 
     // Ввод обновляет доступность кнопок без замены поля, каретки и подсказки.
@@ -237,11 +260,14 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
     view.actions.inert = retry || Boolean(busy);
     view.retry.hidden = !retry || Boolean(busy);
     view.error.textContent = problem?.message || '';
-    view.status.textContent = busy ? 'Получаем подтверждение…' :
+    view.status.textContent = busy === 'state' ? 'Сверяем состояние теста…' :
+      busy ? 'Получаем подтверждение…' :
       pending ? 'Подтверждение не получено. Повторите запрос.' :
       needsState ? 'Нужно сверить состояние теста.' : notice;
     if (!view.retry.hidden) view.retry.focus();
     else if (problem) view.error.focus();
+    else if (!busy) restoreFocus?.focus({ preventScroll: true });
+    if (!busy) restoreFocus = null;
     return true;
   };
 }

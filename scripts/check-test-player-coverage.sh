@@ -8,7 +8,7 @@ shared_server=(
     test_assignment_self test_attempt_store test_attempt_state test_attempt_command
     test_grading test_player_data test_data question_data
 )
-client=(portal/test-player/{api,response,session,assignments,introduction,answers,question,navigation,player}.js)
+client=(portal/test-player/{api,response,session,assignments,introduction,answers,question,navigation,player,timers}.js)
 shared_client=(portal/self-assignment.js)
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

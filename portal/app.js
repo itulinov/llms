@@ -49,6 +49,13 @@ const renderPlayer = createPlayer(el('test-player'), el('player-confirm'), tests
   return showPage(listOffset, id);
 });
 
+// Во время сна устройства монотонные часы могли остановиться.
+window.addEventListener('focus', tests.synchronize);
+window.addEventListener('online', tests.synchronize);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) tests.synchronize();
+});
+
 window.addEventListener('beforeunload', event => {
   if (tests.state.dirty || tests.state.pending) {
     event.preventDefault();

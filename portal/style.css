@@ -192,6 +192,15 @@ dialog { border: 0; color: inherit; overflow-wrap: anywhere; }
 .player-summary { color: #485b77; border-bottom: 1px solid #ccd8e9; padding-bottom: 14px; }
 .player-summary label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; }
 .player-summary progress { width: 150px; max-width: 100%; accent-color: #295cb5; }
+.player-timers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: #214992;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.player-timers span { white-space: nowrap; }
 .player-number { margin: 12px 0 8px; color: #485b77; font-weight: 600; }
 .player-layout .test-question { padding: 24px; background: white; }
 .player-layout > [role="status"] { color: #126341; }
