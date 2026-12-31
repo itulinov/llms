@@ -425,6 +425,9 @@ Admin использует `admin/src/auth.js`, Portal — идентичный 
 Portal использует `app.js` и `style.css`; `nginx/portal.conf` подключён через Compose
 вне публичной статики. Оба Nginx удаляют /api/; Vite делает то же самое.
 Admin проверяет /api/admin/health. Сессия обновляется при focus/visibilitychange.
+После ошибки выхода сохраняй `logoutPending` в `createAuth` и пропускай
+проверки `me` до успешного выхода или нового входа. В обоих интерфейсах
+«Повторить проверку» в этом состоянии повторяет `logout`.
 Тесты: `node --test tests/auth.test.mjs`; браузерные проверки Firefox:
 `node tests/auth-browser.mjs` после сборки Admin и установки Playwright Firefox.
 Серверная приёмка и отложенные CLI-тесты выполняются отдельно после git pull.

@@ -30,17 +30,26 @@ export function createAuth(onChange, prefix = 'auth/') {
   return 'Сервис временно недоступен. Повторите запрос.';
  }
  let pending
+ let logoutPending = false
  async function run(action, body, background = false) {
+    // До подтверждения выхода сервер ещё может вернуть прежнюю сессию.
+    if (logoutPending && action === 'check') {
+        return
+    }
   const anonymousBackground = background && !user;
   const mine = ++generation
   controller?.abort()
   pending = { action, background }
-  if (action === 'logout') user = null;
+    if (action === 'logout') {
+        logoutPending = true
+        user = null
+    }
   if (!anonymousBackground) onChange({user, busy:true, error:'', action});
   try {
    const data = await request(prefix + (action === 'check' ? 'me' : action), body, action === 'check' ? 'GET' : 'POST');
    if (mine !== generation) return;
-   user = action === 'logout' ? null : data;
+    logoutPending = false
+    user = data
    onChange({user, busy:false, error:'', action});
   } catch (error) {
    if (mine !== generation) return;
@@ -48,7 +57,7 @@ export function createAuth(onChange, prefix = 'auth/') {
    if (error.status === 401) user = null;
    const retry = error.status === 429 ? error.retry : 0;
    onChange({user, busy:false, error:message(error,action), action, retry,
-    unavailable: error.status !== 401, logoutPending: action === 'logout'});
+    unavailable: error.status !== 401, logoutPending})
   } finally {
     if (mine === generation) {
       pending = null

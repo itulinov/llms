@@ -112,3 +112,59 @@ test('возврат на вкладку не прерывает вход и в�
  }
  assert.deepEqual(paths, ['/api/auth/login', '/api/auth/logout'])
 })
+
+test('после обрыва выхода проверка не возвращает прежнего владельца', async t => {
+ let state
+ const auth = createAuth(next => { state = next }, 'portal/auth/')
+ t.after(() => auth.dispose())
+ let offline = false
+ const paths = []
+ t.mock.method(globalThis, 'fetch', async path => {
+  paths.push(path)
+  if (offline) throw new TypeError('network')
+  if (path.endsWith('/logout')) return response(204)
+  return response(200, { id: 'first', login: 'anna' })
+ })
+ await auth.check()
+ offline = true
+ await auth.logout()
+ const failed = state
+ assert.equal(failed.logoutPending, true)
+ assert.equal(failed.user, null)
+ document.dispatchEvent(new Event('visibilitychange'))
+ await new Promise(setImmediate)
+ assert.equal(state, failed)
+ offline = false
+ window.dispatchEvent(new Event('focus'))
+ await auth.check()
+ await new Promise(setImmediate)
+ assert.equal(state, failed)
+ assert.deepEqual(paths, ['/api/portal/auth/me', '/api/portal/auth/logout'])
+
+ await auth.logout()
+ assert.equal(state.error, '')
+ assert.equal(state.user, null)
+ window.dispatchEvent(new Event('focus'))
+ await new Promise(setImmediate)
+ assert.deepEqual(paths.slice(2), ['/api/portal/auth/logout', '/api/portal/auth/me'])
+})
+
+test('новый вход после ошибки выхода разрешает проверку новой сессии', async t => {
+ let state
+ const auth = createAuth(next => { state = next })
+ t.after(() => auth.dispose())
+ const replies = [
+  response(200, { id: 'first' }), response(503, {}), response(200, { id: 'second' }),
+  response(401, {})
+ ]
+ t.mock.method(globalThis, 'fetch', async () => replies.shift())
+ await auth.check()
+ await auth.logout()
+ assert.equal(state.logoutPending, true)
+ await auth.login('second', 'password')
+ assert.equal(state.user.id, 'second')
+ window.dispatchEvent(new Event('focus'))
+ await new Promise(setImmediate)
+ assert.equal(state.action, 'check')
+ assert.equal(state.user, null)
+})

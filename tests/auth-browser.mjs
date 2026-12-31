@@ -9,6 +9,12 @@ await runPortalBrowser(async (browser, base) => {
  {
  const context=await browser.newContext();const page=await context.newPage();
  let calls=0;const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ // Начальный focus Firefox может заменить уже начатую проверку сессии.
+ // Здесь проверяем тайм-аут одного запроса после получения фокуса.
+ await page.route('**/portal/app.js', async route => {
+  await page.waitForFunction(() => document.hasFocus());
+  await route.continue();
+ });
  await page.route('**/api/**',route=>{calls++; /* Не отвечаем: имитируем зависший API. */});
  await page.goto(base + '/portal/');
  await page.getByText('Сервис временно недоступен. Повторите запрос.',{exact:true}).waitFor({timeout:13000});
@@ -19,9 +25,11 @@ await runPortalBrowser(async (browser, base) => {
  for (const path of ['/','/portal/']) {
  const context=await browser.newContext();const page=await context.newPage();page.setDefaultTimeout(10000);let user=null;let mode=200;
  const admin={id:'a',login:'admin',role:'admin',fullname:null,collaborator_id:null};
+ let offline = false;
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url());
   if(url.pathname.includes('/auth/'))assert.ok(url.pathname.startsWith(path==='/'?'/api/auth/':'/api/portal/auth/'))
+  if (offline && url.pathname.includes('/auth/')) return route.abort();
   let status=200,data;
   if(url.pathname.endsWith('/login')){if(mode!==200){status=mode;data={error:'error'};}else{user={...admin};data=user;}}
   else if(url.pathname.endsWith('/logout')){user=null;status=204;}
@@ -41,7 +49,22 @@ await runPortalBrowser(async (browser, base) => {
  user={...admin,role:'employee',fullname:'Иванов Иван'};await page.reload();
  if(path==='/')await page.getByText('Нет доступа к администрированию.',{exact:true}).waitFor();
  else await page.getByRole('heading',{name:'Иванов Иван'}).waitFor();
- await page.getByRole('button',{name:'Выйти',exact:true}).click();await page.getByRole('button',{name:'Войти',exact:true}).waitFor({state:'visible'});
+ offline = true;
+ await page.getByRole('button',{name:'Выйти',exact:true}).click();
+ const retry = page.getByRole('button', { name: 'Повторить проверку' });
+ await retry.waitFor();
+ for (const disconnected of [true, false]) {
+  offline = disconnected;
+  const request = page.waitForRequest('**/auth/*');
+  await page.evaluate(() => {
+   document.dispatchEvent(new Event('visibilitychange'));
+   window.dispatchEvent(new Event('focus'));
+  });
+  await retry.click();
+  assert.match((await request).url(), /\/auth\/logout$/);
+  if (offline) await retry.waitFor();
+ }
+ await page.getByRole('button',{name:'Войти',exact:true}).waitFor({state:'visible'});
  mode=503;await page.getByLabel('Логин',{exact:true}).fill('admin');await page.getByLabel('Пароль',{exact:true}).fill('valid-password-123');await page.getByRole('button',{name:'Войти',exact:true}).click();await page.getByText('Сервис временно недоступен. Повторите запрос.',{exact:true}).waitFor();
  await page.setViewportSize({width:375,height:812});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  await context.close();console.log(`PASS Firefox ${path}`);
