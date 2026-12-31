@@ -37,6 +37,14 @@ expect_failure() {
 # дополнительных баллов, непокрытые файлы входят в знаменатель.
 check_go_coverage "Проверка" - <<<"$go_profile" | grep -F '8 из 10'
 check_js_coverage "Проверка" - <<<"$js_profile" | grep -F '8 из 10'
+expect_failure check_go_coverage "" "пустой профиль"
+expect_failure check_js_coverage "" "пустой профиль"
+expect_failure check_go_coverage "$go_profile"$'\n'"$go_profile" "два профиля Go"
+expect_failure check_js_coverage "$js_profile"$'\n'"$js_profile" "два профиля LCOV"
+expect_failure check_go_coverage "$go_profile"$'\ncorporate-lms/api/questions.go 10 0' "блок без координат"
+expect_failure check_js_coverage "$js_profile"$'\nDA:1,0' "строка после конца записи"
+expect_failure check_js_coverage "$js_profile"$'\nend_of_record' "повтор конца записи"
+expect_failure check_js_coverage "$js_profile"$'\nSF:' "потеря имени файла"
 expect_failure check_go_coverage "${go_profile/8 3/7 3}" "меньше 80%"
 expect_failure check_js_coverage "${js_profile/LH:8/LH:7}" "меньше 80%"
 expect_failure check_go_coverage "${go_profile/question_conditions/other}" "нет файла"
@@ -86,6 +94,27 @@ below_js=${js_profile/LF:8/LF:99998}
 expect_failure check_go_coverage "${below_go/2 0/20001 0}" "79,999%"
 expect_failure check_js_coverage "${below_js/LH:8/LH:79999}" "79,999%"
 
+(
+    reports=$(mktemp -d)
+    trap 'rm -rf "$reports"' EXIT
+    cd "$reports"
+    for check in check_go_coverage check_js_coverage; do
+        if "$check" "Проверка" missing.cover >/dev/null 2>&1; then
+            echo "$check принял отсутствующий файл профиля" >&2
+            exit 1
+        fi
+    done
+
+    # Проверяем и сам запуск Node. Общий файл снижает суммарное покрытие
+    # ниже 80%, хотя основной выполнен целиком.
+    client=(main.mjs)
+    shared_client=(shared.mjs)
+    echo "import './main.mjs'" > sample.test.mjs
+    echo "import './shared.mjs'" > main.mjs
+    printf 'export function unused() {\n    return 1\n}\n' > shared.mjs
+    check_client_coverage "Проверка Node" sample.test.mjs | grep -F 'Проверка Node JavaScript: 1 из 1'
+)
+
 # Сверяем списки самих скриптов с исходниками. Каждая единица логики
 # каждого модуля входит в расчёт ровно один раз.
 report_files() (
@@ -98,9 +127,9 @@ report_files() (
 
 source_files() {
     find api -maxdepth 1 -name 'test*.go' ! -name '*_test.go'
-    find admin/src/Tests admin/src/TestAssignments -name '*.js' ! -name index.js
+    find admin/src/Tests admin/src/TestAssignments admin/src/TestResults -name '*.js' ! -name index.js
     find portal -name 'self-assignment*.js'
-    find portal/test-player -name '*.js'
+    find portal/test-player portal/test-results -name '*.js'
 }
 
 question_files() {
@@ -113,16 +142,20 @@ publication=$(report_files test-publication)
 attempt=$(report_files test-attempt)
 assignment=$(report_files test-assignment)
 player=$(report_files test-player)
+result=$(report_files test-result)
 diff -u <(question_files | sort) <(sort <<<"$questions")
-diff -u <(source_files | sort) <(printf '%s\n' "$builder" "$publication" "$attempt" "$assignment" "$player" | sort)
-grep -Fx 'api/test_threshold.go' <<<"$builder"
-grep -Fx 'api/test_attempt.go' <<<"$publication"
-grep -Fx 'api/test_attempt_time.go' <<<"$publication"
-grep -Fx 'api/test_attempt_result.go' <<<"$publication"
-grep -Fx 'api/test_preview_assignment.go' <<<"$publication"
-grep -Fx 'admin/src/Tests/TestCard/Preview/Introduction/helpers.js' <<<"$publication"
-# Состав постоянного хранения проверяем независимо от массива в скрипте.
-# Перенос файла в другой модуль не должен оставаться незамеченным.
+diff -u <(source_files | sort) \
+    <(printf '%s\n' "$builder" "$publication" "$attempt" "$assignment" "$player" "$result" | sort)
+
+# После сверки остальных модулей в конструкторе должны остаться
+# ровно те исходники, которые не вошли в их состав.
+publication_files() {
+    find api -maxdepth 1 ! -name '*_test.go' \( -name 'test_preview*.go' -o -name 'test_snapshot*.go' \)
+    printf 'api/test_%s.go\n' publish versions restore variant grading result attempt attempt_time attempt_result player_data
+    find admin/src/Tests/TestCard/{Preview,Publications} -name '*.js' ! -name index.js
+    printf 'admin/src/Tests/%s.js\n' preview publication usePublication
+}
+diff -u <(publication_files | sort) <(sort <<<"$publication")
 attempt_files=(data variant store command start state answer finish assignment timeout upgrade)
 diff -u <(printf 'api/test_attempt_%s.go\n' "${attempt_files[@]}" | sort) <(sort <<<"$attempt")
 assignment_files() {
@@ -137,39 +170,64 @@ player_files() {
     find portal/test-player -name '*.js'
 }
 diff -u <(player_files | sort) <(sort <<<"$player")
+result_files() {
+    find api -maxdepth 1 ! -name '*_test.go' \( -name 'test_results*.go' -o -name 'test_portal_results*.go' \)
+    find admin/src/TestResults -name '*.js' ! -name index.js
+    find portal/test-results -name '*.js'
+}
+diff -u <(result_files | sort) <(sort <<<"$result")
 
-# Изменённые на этапе 18 общие файлы обязательны, но не входят в player_files.
-(
-    source scripts/check-test-player-coverage.sh
+# Общие файлы обязательны в профиле, даже если скрипт меняет состав отчёта.
+check_shared_files() (
+    local module=$1 file shared
+    shift
+    source "scripts/check-$module-coverage.sh"
     shared=$(printf 'api/%s.go\n' "${shared_server[@]}"; printf '%s\n' "${shared_client[@]}")
-    for file in api/{main,auth,portal,employees,test_assignment_read,test_assignment_self}.go \
-        api/test_attempt_{command,state,store}.go portal/{app,self-assignment}.js; do
+    for file in "$@"; do
         if ! grep -Fxq "$file" <<<"$shared"; then
-            echo "В составе общих файлов проигрывателя отсутствует $file" >&2
+            echo "В составе общих файлов $module отсутствует $file" >&2
             exit 1
         fi
     done
 )
+check_shared_files test-player \
+    api/{main,auth,portal,employees,test_assignment_read,test_assignment_self}.go \
+    api/test_attempt_{command,state,store}.go portal/{app,self-assignment}.js
+check_shared_files test-result \
+    api/{main,auth,portal,search,test_result,test_player_data,test_portal_player_data}.go \
+    api/test_assignment_{data,history,operation,store}.go api/test_attempt_{data,state,store,variant}.go \
+    admin/src/AdminWorkspace/{helpers,useAdminWorkspace,RecordDialog/helpers,RecordTable/RecordRow/helpers}.js \
+    admin/src/AdminWorkspace/RelatedRecords/{useRelatedLinks,useRelatedTable}.js \
+    admin/src/{App/useCardSession,useInfiniteList}.js \
+    admin/src/TestAssignments/{AssignmentCard,AssignmentFilters}/helpers.js \
+    admin/src/TestAssignments/RelatedAssignments/{useAssignmentLinks,useRelatedAssignments}.js \
+    admin/src/Tests/{numbers,testResponse,useTest,TestCard/helpers,TestCard/Preview/Result/helpers}.js \
+    portal/app.js portal/test-player/{api,response,assignments,completion,player}.js
 
 # В каждом модуле даём основным файлам ровно 80%, общим — сначала 100%, затем 0%.
-# Потеря одного блока или строки любого основного файла должна снизить итог.
+# Потеря одного оператора или строки любого основного файла должна снизить
+# итог, даже если при выводе он всё ещё округляется до 80,00%.
 check_server_profile() (
     local profile file block
     profile=$(
         echo 'mode: atomic'
-        printf 'corporate-lms/api/%s.go:1.1,2.1 8 1\n' "${server[@]}"
-        printf 'corporate-lms/api/%s.go:2.1,3.1 2 0\n' "${server[@]}"
+        printf 'corporate-lms/api/%s.go:1.1,2.1 79999 1\n' "${server[@]}"
+        printf 'corporate-lms/api/%s.go:2.1,3.1 1 1\n' "${server[@]}"
+        printf 'corporate-lms/api/%s.go:3.1,4.1 20000 0\n' "${server[@]}"
         printf 'corporate-lms/api/%s.go:1.1,2.1 100 1\n' "${shared_server[@]}"
     )
     check_go_coverage "$1" - <<<"$profile" | grep -F '80.00%'
     check_go_coverage "$1" - <<<"${profile//100 1/100 0}" | grep -Fq '80.00%'
     for file in "${server[@]}"; do
-        block="corporate-lms/api/$file.go:1.1,2.1 8 1"
+        block="corporate-lms/api/$file.go:2.1,3.1 1 1"
         expect_failure check_go_coverage "${profile/"$block"/"${block%1}0"}" "ниже 80% после пропуска блока $file"
     done
     for file in "${server[@]}" "${shared_server[@]}"; do
         test -f "api/$file.go" || { echo "Нет исходного файла api/$file.go" >&2; exit 1; }
         expect_failure check_go_coverage "${profile//\/$file.go/\/missing.go}" "нет $file"
+        block="corporate-lms/api/$file.go:1.1,2.1"
+        expect_failure check_go_coverage "$profile"$'\n'"$block 1 1" "повтор блока $file"
+        expect_failure check_go_coverage "$profile"$'\n'"corporate-lms/api/$file.go:4.1,5.1 1 bad" "повреждённый счётчик $file"
     done
     shared_server+=("${server[0]}")
     expect_failure check_go_coverage "$profile" "файл одновременно в основном и общем составе"
@@ -178,18 +236,21 @@ check_server_profile() (
 check_client_profile() (
     local profile file record
     profile=$(
-        printf 'SF:%s\nLH:8\nLF:10\nend_of_record\n' "${client[@]}"
+        printf 'SF:%s\nLH:80000\nLF:100000\nend_of_record\n' "${client[@]}"
         printf 'SF:%s\nLH:100\nLF:100\nend_of_record\n' "${shared_client[@]}"
     )
     check_js_coverage "$1" - <<<"$profile" | grep -F '80.00%'
     check_js_coverage "$1" - <<<"${profile//LH:100/LH:0}" | grep -Fq '80.00%'
     for file in "${client[@]}"; do
-        record="SF:$file"$'\nLH:8'
-        expect_failure check_js_coverage "${profile/"$record"/"${record%8}7"}" "ниже 80% после пропуска строки $file"
+        record="SF:$file"$'\nLH:80000'
+        expect_failure check_js_coverage "${profile/"$record"/"${record%80000}79999"}" "ниже 80% после пропуска строки $file"
     done
     for file in "${client[@]}" "${shared_client[@]}"; do
         test -f "$file" || { echo "Нет исходного файла $file" >&2; exit 1; }
         expect_failure check_js_coverage "${profile/"$file"/missing.js}" "нет $file"
+        expect_failure check_js_coverage "$profile"$'\nSF:'"$file"$'\nLH:1\nLF:1\nend_of_record' "повтор $file"
+        record="SF:$file"$'\nLH:'
+        expect_failure check_js_coverage "${profile/"$record"/"${record}bad"}" "повреждённый счётчик $file"
     done
     shared_client+=("${client[0]}")
     expect_failure check_js_coverage "$profile" "файл одновременно в основном и общем составе"
@@ -210,3 +271,4 @@ check_profiles test-publication "Публикации и предпросмот�
 check_profiles test-attempt "Попытки"
 check_profiles test-assignment "Назначения тестов"
 check_profiles test-player "Проигрыватель Portal"
+check_profiles test-result "Результаты тестирования"

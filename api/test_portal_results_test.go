@@ -342,6 +342,35 @@ func testLegacyPortalResults(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	}
 }
 
+func TestPortalResultInvalidScores(t *testing.T) {
+	s := storedSnapshot(t, 1)
+	a := resultAttempt{AttemptNumber: 1, resultTotals: resultTotals{
+		Score: "10.0000", MaxScore: "10.0000", ScorePercent: "100.00",
+	}}
+	sections := make([]resultSection, len(s.Sections))
+	for i, section := range s.Sections {
+		sections[i].attemptSectionResult = attemptSectionResult{
+			SectionID: section.ID, Score: "5", MaxScore: "5", ScorePercent: "100",
+		}
+	}
+	summary := portalResultSummary{}
+	if card, err := summary.forPortal(s, a, sections); err != nil || card.Summary == nil {
+		t.Fatalf("не удалось получить исходную сводку: %v", err)
+	}
+	checkRejected := func() {
+		t.Helper()
+		card, err := summary.forPortal(s, a, sections)
+		if err != errResultData || card != (portalResult{}) {
+			t.Fatalf("при ошибке в баллах выдана частичная сводка: %+v, %v", card, err)
+		}
+	}
+	sections[1].Score = "5.0001"
+	checkRejected()
+	sections[1].Score = "5"
+	a.ScorePercent = "100.001"
+	checkRejected()
+}
+
 // В старой попытке может сохраниться только итог либо отдельный ответ
 // без порядка вариантов и оценки. Настройки публикации разрешают разбор.
 func TestPortalResultPartialLegacy(t *testing.T) {

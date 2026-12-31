@@ -230,7 +230,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/check-test-attempt-coverage.sh` | Отдельная проверка покрытия Go для постоянных прохождений |
 | `scripts/check-test-assignment-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для управления назначениями тестов |
 | `scripts/check-test-player-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для проигрывателя Portal |
-| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из шести модулей, тесты порога и состава отчётов |
+| `scripts/check-test-result-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для результатов и протоколов Admin и Portal |
+| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из семи модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра, назначений и проигрывателя Portal прямо из README |
 | `tests/test-assignments.test.mjs` | Контракты README в Admin и Portal, модель карточки, выбор получателей, обработка конфликтов и повторов |
 | `tests/admin-card-helpers.mjs` | Общий стенд React для хуков назначений и результатов |
@@ -1598,14 +1599,20 @@ node --test --test-name-pattern=README tests/test-player.test.mjs
 для `auth`, `questions`, `test-builder`, `test-publication`, `test-preview`, `test-assignments` и `test-player`.
 Выполни `./tests/coverage.sh`, `./scripts/check-question-coverage.sh`,
 `./scripts/check-test-builder-coverage.sh`, `./scripts/check-test-publication-coverage.sh`,
-`./scripts/check-test-attempt-coverage.sh`, `./scripts/check-test-assignment-coverage.sh`
-и `./scripts/check-test-player-coverage.sh`.
+`./scripts/check-test-attempt-coverage.sh`, `./scripts/check-test-assignment-coverage.sh`,
+`./scripts/check-test-player-coverage.sh` и `./scripts/check-test-result-coverage.sh`.
 Порог каждого модуля — 80% операторов Go до округления.
-Для банка, конструктора, публикаций, назначений и проигрывателя отдельно требуется
-80% строк JavaScript. В основной состав проигрывателя входят три производственных
+Для банка, конструктора, публикаций, назначений, проигрывателя и результатов
+отдельно требуется 80% строк JavaScript по LCOV до округления.
+В основной состав проигрывателя входят три производственных
 файла `api/test_portal_player*.go` и все `portal/test-player/*.js`. Общие файлы
 Go и `portal/app.js`, `portal/self-assignment.js` обязательны в отчётах,
 исключай их из расчёта порога проигрывателя.
+Для результатов учитывай производственные `api/test_results*.go`,
+`api/test_portal_results*.go`, файлы `.js` в `admin/src/TestResults/` без
+реэкспортов `index.js` и все `portal/test-results/*.js`. Общие файлы из
+`shared_server` и `shared_client` обязательны в отчётах и не влияют на порог.
+`api/test_result.go` входит в расчёт публикаций и предпросмотра.
 Запусти десять наборов `*-browser.mjs`, включая `node tests/test-player-browser.mjs`,
 и шесть сценариев `*-e2e.mjs` для вопросов, конструктора, публикаций,
 предпросмотра, назначений и прохождений с Firefox, Nginx, Go API и временными БД

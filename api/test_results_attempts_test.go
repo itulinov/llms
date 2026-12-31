@@ -323,6 +323,29 @@ func testPostgresResultSections(t *testing.T, ctx context.Context, pool *pgxpool
 			}
 		})
 	}
+	t.Run("InvalidSectionScore", func(t *testing.T) {
+		// Итог попытки сохранился, но баллы раздела превышают его максимум.
+		// Ни карточка Portal, ни протокол не должны показывать частичные данные.
+		s := singleQuestionAssignment(t)
+		s.Test.Data.Attempts.Limit = 1
+		p := db.assign(t, s, assignmentPeriod{})
+		start := p.send(t, attemptCommand{action: startAttempt})
+		p.exec(t, `CREATE FUNCTION damage_score() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN NEW.data := jsonb_set(NEW.data, '{results,0,max_score}', '0'); RETURN NEW; END; $$;
+			CREATE TRIGGER damage_score BEFORE UPDATE ON test_assignment_attempts
+			FOR EACH ROW WHEN (NEW.status='completed') EXECUTE FUNCTION damage_score()`)
+		defer p.exec(t, "DROP TRIGGER damage_score ON test_assignment_attempts; DROP FUNCTION damage_score()")
+		p.send(t, finishStep(rightChoice))
+		before := p.history(t)
+		path := testResultsPath + "/" + protocolPath(p.id, start.AttemptID)
+		checkPlayError(t, c.request(ctx, "GET", path, nil), 500, errResultData)
+		checkPlayError(t, p.getResult(""), 500, errResultData)
+		checkPlayError(t, p.getResult("/review"), 500, errResultData)
+		history := questionResult[testPage[portalResultAttempt]](t, p.getResult("/attempts"), 200)
+		if len(history.Items) != 1 || !history.Items[0].IsCredited || p.history(t) != before {
+			t.Fatal("повреждённый раздел изменил историю попыток")
+		}
+	})
 	t.Run("MissingResults", func(t *testing.T) {
 		// Имитируем потерю массива при записи одной попытки. Сводки обеих
 		// попыток и подробности соседнего запуска должны остаться доступны.
