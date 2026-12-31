@@ -6,9 +6,21 @@ export function createAuth(onChange, prefix = 'auth/') {
   try {
    const response = await fetch('/api/' + path, {method, credentials: 'same-origin', cache: 'no-store', signal: current.signal,
     headers: body ? {'Content-Type':'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
-   let data = null; if (response.status !== 204) { try { data = await response.json(); } catch {} }
-   if (!response.ok) { const error = new Error('HTTP'); error.status = response.status; error.retry = Number(response.headers.get('Retry-After')) || 300; throw error; }
-   return data;
+    if (!response.ok) {
+        const error = new Error('HTTP')
+        const retry = response.headers.get('Retry-After')
+        error.status = response.status
+        error.retry = Number(retry) || 300
+        throw error
+    }
+    if (path === prefix + 'logout') {
+        return null
+    }
+    const data = await response.json()
+    if (typeof data?.id !== 'string' || !data.id.trim()) {
+        throw new Error('Не удалось определить владельца сессии')
+    }
+    return data
   } finally { clearTimeout(timer); }
  }
  function message(error, action) {

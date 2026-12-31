@@ -635,7 +635,16 @@ async function recovery(ctx) {
     assert.ok(await field.isDisabled())
     assert.ok(await view.locator('nav').evaluate(el => el.inert))
     await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    // Обрыв ответа проверки сессии не должен уничтожить команду без подтверждения.
+    await page.route('**/api/portal/auth/me', route => route.fulfill({
+        status: 200, contentType: 'application/json', body: '{"id":'
+    }), { times: 1 })
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    const check = button(page, 'Повторить проверку')
+    await check.waitFor()
+    assert.ok(await view.isHidden())
+    assert.ok(await page.locator('#profile').isHidden())
+    await check.click()
     await focused(retry)
     assert.equal(await field.inputValue(), text.text)
     assert.equal(api.bodies.length, 5)

@@ -21,7 +21,7 @@ staff.push({id:'employee',fullname:'Иванов Иван',lastname:'Ивано�
 const employeeName=id=>staff.find(item=>item.id===id)?.fullname ?? null
 let position={...audit,id:'pos',name:'Разработчик',org_id:org.id,org_name:org.name,subdivision_name:sub.name,subdivision_id:'sub',status:'active',collaborator_id:null,updated_at:org.updated_at};
 await page.route('**/api/**',async route=>{const r=route.request(),url=new URL(r.url()),path=url.pathname;let data;
-if(path==='/api/auth/me')data={login:'admin',role:'admin'};
+if(path==='/api/auth/me')data={id:'a',login:'admin',role:'admin'};
 else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
 else if(path==='/api/admin/accounts/by-login') {
     const login=url.searchParams.get('login')
