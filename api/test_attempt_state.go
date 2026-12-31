@@ -60,7 +60,7 @@ func (a *lockedAssignment) updateDeadlines() error {
 // Как в предпросмотре, у версии 1 разбор находится прямо в result.
 // У версии 2 result описывает последний запуск, а разбор относится
 // исключительно к засчитанному варианту окончательного результата.
-func (a *lockedAssignment) fillResults(ctx context.Context, tx pgx.Tx, out *assignmentReceipt) error {
+func (a *lockedAssignment) fillResults(ctx context.Context, tx pgx.Tx, out *assignmentReceipt, includeReview bool) error {
 	s := &a.series
 	if s.latest == nil || a.active != nil && a.active.result == nil {
 		return nil
@@ -73,7 +73,7 @@ func (a *lockedAssignment) fillResults(ctx context.Context, tx pgx.Tx, out *assi
 		return nil
 	}
 	credit := resultSummaryForPlayer(data, s.credited.testScore)
-	if s.final && !a.legacySummaryOnly {
+	if includeReview && s.final && !a.legacySummaryOnly {
 		attempt := a.active
 		if attempt == nil || a.attemptID != a.creditedAttemptID {
 			r, err := a.readAttempt(ctx, tx, true)

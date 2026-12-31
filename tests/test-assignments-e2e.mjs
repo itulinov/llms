@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { button, runAdminE2E } from './admin-e2e.mjs'
-import { admin, changeQuestion, create, learningHistory, request, submit } from './test-e2e-helpers.mjs'
+import {
+    admin, cancelAssignment, changeQuestion, create, deadline, extendAssignment, learningHistory, request, submit
+} from './test-e2e-helpers.mjs'
 import { questionExamples } from './test-publication-fixtures.mjs'
 
 const title = 'Проверка знаний по географии'
@@ -267,13 +269,6 @@ async function directory(page) {
     return page.getByRole('main')
 }
 
-async function deadline(page, days) {
-    const date = new Date(Date.now() + days * 86400000)
-    const local = date.toISOString().slice(0, 10) + 'T12:00'
-    const utc = await page.evaluate(stamp => new Date(stamp).toISOString(), local)
-    return { local, utc }
-}
-
 function checkActive(sql, id, due) {
     const current = JSON.parse(sql(`SELECT to_jsonb(p) FROM test_assignment_attempts p
         JOIN test_assignments a ON a.id = p.assignment_id
@@ -317,11 +312,8 @@ async function manageSelf(page, sql, employee, self, startAttempt) {
     await button(card, 'Прохождение').click()
     await card.getByText('Выполняется', { exact: true }).waitFor()
     await button(card, 'Общие сведения').click()
-    await button(card, 'Продлить').click()
-    const prompt = dialog(page, 'Продление назначения')
     const later = await deadline(page, 4)
-    await prompt.getByLabel('Новый срок окончания').fill(later.local)
-    const extension = await submit(button(prompt, 'Продлить'), path + '/extend', 200)
+    const extension = await extendAssignment(card, id, later)
     const extended = checkOperation(sql, extension, 'extend')
     assert.equal(Date.parse(extended.before.due_at), Date.parse(due.utc))
     assert.equal(Date.parse(extended.after.due_at), Date.parse(later.utc))
@@ -330,10 +322,7 @@ async function manageSelf(page, sql, employee, self, startAttempt) {
     assert.equal(after.started_at, before.started_at)
     assert.equal(issued(), question)
 
-    await button(card, 'Отменить назначение').click()
-    const cancel = dialog(page, 'Отмена назначения')
-    await cancel.getByLabel('Причина отмены').fill(reason)
-    const cancelled = await submit(button(cancel, 'Отменить назначение'), path + '/cancel', 200)
+    const cancelled = await cancelAssignment(card, id, reason)
     assert.equal(cancelled.body.revision, extension.data.revision)
     assert.equal(checkOperation(sql, cancelled, 'cancel').reason, reason)
     await card.getByText('Отменён', { exact: true }).waitFor()

@@ -185,6 +185,7 @@ func TestCreateSessionFailure(t *testing.T) {
 func TestCSRFCardBodyLimits(t *testing.T) {
 	const origin = "http://localhost:8082"
 	const card = "/admin/questions/" + answerID1
+	const assignment = portalPlayerPath + "/" + answerID1
 	a := authService{config: authConfig{origins: map[string]bool{origin: true}}}
 	handler := a.csrf(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -219,6 +220,18 @@ func TestCSRFCardBodyLimits(t *testing.T) {
 		{"POST", "/admin/test-assignments/" + answerID1 + "/cancel", 8192},
 		{"POST", "/admin/test-assignments/" + answerID1 + "/reassign", 8192},
 		{"POST", "/portal/tests/" + answerID1 + "/self-assign", 8192},
+		{"POST", assignment + "/play", 1 << 20},
+		{"POST", assignment + "/play?q=1", 1 << 20},
+		{"PUT", assignment + "/play", 8192},
+		{"DELETE", assignment + "/play", 8192},
+		{"POST", portalPlayerPath + "/bad/play", 8192},
+		{"POST", assignment, 8192},
+		{"POST", assignment + "/play/", 8192},
+		{"POST", assignment + "/play/extra", 8192},
+		{"POST", assignment + "/play-extra", 8192},
+		{"POST", assignment + "%2Fplay", 8192},
+		{"POST", assignment + "/%70lay", 8192},
+		{"POST", portalPlayerPath + "/%34" + answerID1[1:] + "/play", 8192},
 		{"POST", "/admin/tests/bad/publish", 8192},
 		{"POST", "/admin/tests/question-options/preview", 8192},
 		{"POST", builderCardPath + "/publish/", 8192},

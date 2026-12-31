@@ -6,9 +6,21 @@ export function createAuth(onChange, prefix = 'auth/') {
   try {
    const response = await fetch('/api/' + path, {method, credentials: 'same-origin', cache: 'no-store', signal: current.signal,
     headers: body ? {'Content-Type':'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
-   let data = null; if (response.status !== 204) { try { data = await response.json(); } catch {} }
-   if (!response.ok) { const error = new Error('HTTP'); error.status = response.status; error.retry = Number(response.headers.get('Retry-After')) || 300; throw error; }
-   return data;
+    if (!response.ok) {
+        const error = new Error('HTTP')
+        const retry = response.headers.get('Retry-After')
+        error.status = response.status
+        error.retry = Number(retry) || 300
+        throw error
+    }
+    if (path === prefix + 'logout') {
+        return null
+    }
+    const data = await response.json()
+    if (typeof data?.id !== 'string' || !data.id.trim()) {
+        throw new Error('Не удалось определить владельца сессии')
+    }
+    return data
   } finally { clearTimeout(timer); }
  }
  function message(error, action) {
@@ -17,16 +29,27 @@ export function createAuth(onChange, prefix = 'auth/') {
   if (error.status === 429) return `Слишком много попыток. Повторите через ${error.retry} сек.`;
   return 'Сервис временно недоступен. Повторите запрос.';
  }
- let busy = false;
+ let pending
+ let logoutPending = false
  async function run(action, body, background = false) {
+    // До подтверждения выхода сервер ещё может вернуть прежнюю сессию.
+    if (logoutPending && action === 'check') {
+        return
+    }
   const anonymousBackground = background && !user;
-  const mine = ++generation; controller?.abort(); busy = true;
-  if (action === 'logout') user = null;
+  const mine = ++generation
+  controller?.abort()
+  pending = { action, background }
+    if (action === 'logout') {
+        logoutPending = true
+        user = null
+    }
   if (!anonymousBackground) onChange({user, busy:true, error:'', action});
   try {
    const data = await request(prefix + (action === 'check' ? 'me' : action), body, action === 'check' ? 'GET' : 'POST');
    if (mine !== generation) return;
-   user = action === 'logout' ? null : data;
+    logoutPending = false
+    user = data
    onChange({user, busy:false, error:'', action});
   } catch (error) {
    if (mine !== generation) return;
@@ -34,10 +57,22 @@ export function createAuth(onChange, prefix = 'auth/') {
    if (error.status === 401) user = null;
    const retry = error.status === 429 ? error.retry : 0;
    onChange({user, busy:false, error:message(error,action), action, retry,
-    unavailable: error.status !== 401, logoutPending: action === 'logout'});
-  } finally { if (mine === generation) busy = false; }
+    unavailable: error.status !== 401, logoutPending})
+  } finally {
+    if (mine === generation) {
+      pending = null
+    }
+  }
  }
- function refresh() { if (!busy && document.visibilityState === 'visible') run('check', undefined, true); }
+ function refresh() {
+    const changingSession = pending && pending.action !== 'check'
+    if (document.visibilityState !== 'visible' || changingSession) {
+        return
+    }
+    // При новом возврате владелец сессии мог смениться. Сохраняем режим
+    // исходной проверки, чтобы при первом 401 показать форму входа.
+    run('check', undefined, pending?.background ?? true)
+ }
  window.addEventListener('focus',refresh); document.addEventListener('visibilitychange',refresh);
  return {check:()=>run('check'), login:(login,password)=>run('login',{login,password}), logout:()=>run('logout'),
  dispose(){++generation;controller?.abort();window.removeEventListener('focus',refresh);document.removeEventListener('visibilitychange',refresh);}};

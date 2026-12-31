@@ -22,7 +22,22 @@
     <section id="profile" hidden>
       <h2 id="fullname"></h2>
       <p id="username"></p>
-      <button id="assign" aria-controls="self-panel">Назначить себе тест</button>
+      <section id="my-tests" aria-labelledby="tests-title">
+        <div class="tests-toolbar">
+          <h3 id="tests-title" tabindex="-1">Мои тесты</h3>
+          <button id="tests-back" class="secondary" hidden>Вернуться к списку</button>
+          <button id="tests-refresh" class="secondary">Обновить</button>
+          <button id="assign" aria-controls="self-panel">Назначить себе тест</button>
+        </div>
+        <p id="tests-status" role="status"></p>
+        <p id="tests-error" role="alert"></p>
+        <div id="tests-content"></div>
+        <div class="actions">
+          <button id="tests-previous" class="secondary" hidden>Предыдущая страница</button>
+          <button id="tests-next" class="secondary" hidden>Следующая страница</button>
+          <button id="tests-retry" hidden>Повторить запрос</button>
+        </div>
+      </section>
       <section id="self-panel" aria-labelledby="self-title" hidden>
         <h3 id="self-title">Назначить себе тест</h3>
         <form id="self-search" role="search">
@@ -41,6 +56,7 @@
           <button id="self-next" class="secondary" hidden>Далее</button>
           <button id="self-confirm" aria-describedby="self-selected" hidden>Подтвердить назначение</button>
           <button id="self-back" class="secondary" hidden>К поиску</button>
+          <button id="self-open" hidden>Открыть инструкцию</button>
           <button id="self-close" class="secondary">Закрыть</button>
         </div>
       </section>
@@ -48,6 +64,8 @@
     <button id="retry" hidden>Повторить проверку</button>
     <noscript>Для входа включите JavaScript.</noscript>
   </main>
+  <dialog id="test-player" aria-labelledby="player-title"></dialog>
+  <dialog id="player-confirm" aria-labelledby="player-confirm-title" aria-describedby="player-confirm-text"></dialog>
   <script type="module" src="app.js"></script>
 </body>
 </html>

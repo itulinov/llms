@@ -1,4 +1,4 @@
-# Общая проверка банка вопросов, конструктора, публикаций, прохождений и назначений.
+# Общая проверка банка вопросов, конструктора, публикаций, прохождений, назначений и проигрывателя Portal.
 # Скрипт вызова задаёт обязательные файлы server и client. Общие файлы
 # shared_server и shared_client тоже должны присутствовать в отчётах,
 # но не могут повысить итоговый процент проверяемого модуля.
@@ -48,10 +48,19 @@ check_go_coverage() {
             n = split(files, names)
             for (i = 1; i <= n; i++) stage["corporate-lms/api/" names[i] ".go"] = 1
         }
+        NR == 1 || $1 == "mode:" {
+            if (NR != 1 || $0 !~ /^mode: (set|count|atomic)$/) {
+                print "Некорректный заголовок профиля Go: " $0 > "/dev/stderr"
+                invalid = 1
+            }
+            next
+        }
         {
-            split($1, path, ":")
+            parts = split($1, path, ":")
             if (!(path[1] in tracked)) next
-            if (NF != 3 || $1 !~ /:[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$/ ||
+            split(path[2], pos, /[.,]/)
+            if (NF != 3 || parts != 2 || path[2] !~ /^[1-9][0-9]*\.[1-9][0-9]*,[1-9][0-9]*\.[1-9][0-9]*$/ ||
+                pos[1] > pos[3] || (pos[1] == pos[3] && pos[2] > pos[4]) ||
                 $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) {
                 print "Некорректный блок Go для " path[1] > "/dev/stderr"
                 invalid = 1
@@ -106,9 +115,26 @@ check_js_coverage() {
                 invalid = 1
             }
             lines = hits = -1
+            counted = executed = 0
             next
         }
         !(file in tracked) { next }
+        # При наличии построчных данных Node проверяем и сами строки,
+        # и соответствие их числа итогам LF/LH.
+        $1 == "DA" {
+            if (NF != 2 || $2 !~ /^[1-9][0-9]*,[0-9]+$/) {
+                print "Некорректная строка LCOV для " file > "/dev/stderr"
+                invalid = 1
+                next
+            }
+            split($2, entry, ",")
+            if (seen[file, entry[1]]++) {
+                print "Повтор строки LCOV для " file ": " entry[1] > "/dev/stderr"
+                invalid = 1
+            }
+            counted++
+            if (entry[2] > 0) executed++
+        }
         # Node пишет LH перед LF. Оба порядка допустимы, повторы нет.
         $1 == "LF" || $1 == "LH" {
             if (NF != 2 || $2 !~ /^[0-9]+$/ ||
@@ -121,7 +147,8 @@ check_js_coverage() {
         }
         $1 == "end_of_record" {
             delete required[file]
-            if (NF != 1 || lines <= 0 || hits < 0 || hits > lines) {
+            if (NF != 1 || lines <= 0 || hits < 0 || hits > lines ||
+                (counted && (counted != lines || executed != hits))) {
                 print "Некорректные счётчики LCOV для " file > "/dev/stderr"
                 invalid = 1
             } else if (file in stage) {

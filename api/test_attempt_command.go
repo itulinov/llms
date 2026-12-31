@@ -68,55 +68,67 @@ func commandAnswer(raw json.RawMessage) (*testAnswer, *testError) {
 
 type commandHash [sha256.Size]byte
 
-func (c assignmentCommand) fingerprint() (commandHash, error) {
+// Разбор команды для отпечатка общий с Portal. До чтения назначения
+// можно проверить форму ответа, но не принадлежность выданному варианту.
+func (c assignmentCommand) validatedAnswer() (*testAnswer, *testError) {
 	if !questionUUID.MatchString(c.assignmentID) {
-		return commandHash{}, invalidTestField("assignment_id", "Укажите UUID назначения")
+		return nil, invalidTestField("assignment_id", "Укажите UUID назначения")
 	}
 	if c.action == readAttempt {
 		if c.requestID != "" || c.expectedRevision != 0 || c.attemptID != "" || c.itemID != "" ||
 			c.answer != nil || c.position != 0 || c.nextSection {
-			return commandHash{}, invalidTestField("action", "Для чтения состояния достаточно UUID назначения")
+			return nil, invalidTestField("action", "Для чтения состояния достаточно UUID назначения")
 		}
-		return commandHash{}, nil
+		return nil, nil
 	}
 	if !questionUUID.MatchString(c.requestID) {
-		return commandHash{}, invalidTestField("request_id", "Укажите UUID команды")
+		return nil, invalidTestField("request_id", "Укажите UUID команды")
 	}
 	if c.expectedRevision < 1 {
-		return commandHash{}, invalidTestField("expected_revision", "Укажите положительную редакцию назначения")
+		return nil, invalidTestField("expected_revision", "Укажите положительную редакцию назначения")
 	}
 	var answer *testAnswer
 	switch c.action {
 	case submitAnswer, moveQuestion, finishAttempt:
 		if !questionUUID.MatchString(c.attemptID) {
-			return commandHash{}, invalidTestField("attempt_id", "Укажите UUID попытки")
+			return nil, invalidTestField("attempt_id", "Укажите UUID попытки")
 		}
 		if !questionUUID.MatchString(c.itemID) {
-			return commandHash{}, invalidTestField("item_id", "Укажите UUID размещения")
+			return nil, invalidTestField("item_id", "Укажите UUID размещения")
 		}
 		var problem *testError
 		answer, problem = commandAnswer(c.answer)
 		if problem != nil {
-			return commandHash{}, problem
+			return nil, problem
 		}
 		if c.action == submitAnswer && answer == nil {
-			return commandHash{}, invalidTestField("answer", "Для попытки нужен ответ")
+			return nil, invalidTestField("answer", "Для попытки нужен ответ")
 		}
 	case startAttempt, nextAttempt, finalizeAssignment:
 		if c.attemptID != "" || c.itemID != "" || c.answer != nil {
-			return commandHash{}, invalidTestField("action", "Лишние параметры команды назначения")
+			return nil, invalidTestField("action", "Лишние параметры команды назначения")
 		}
 	default:
-		return commandHash{}, invalidTestField("action", "Неизвестная команда назначения")
+		return nil, invalidTestField("action", "Неизвестная команда назначения")
 	}
 	if c.action == moveQuestion && !c.nextSection {
 		if !validTestInteger(c.position) {
-			return commandHash{}, invalidTestField("position", "Укажите позицию вопроса")
+			return nil, invalidTestField("position", "Укажите позицию вопроса")
 		}
 	} else if c.position != 0 || c.nextSection && c.action != moveQuestion {
-		return commandHash{}, invalidTestField("position", "Лишние параметры перехода")
+		return nil, invalidTestField("position", "Лишние параметры перехода")
 	}
+	return answer, nil
+}
 
+func (c assignmentCommand) fingerprint() (commandHash, error) {
+	answer, problem := c.validatedAnswer()
+	if problem != nil {
+		return commandHash{}, problem
+	}
+	if c.action == readAttempt {
+		return commandHash{}, nil
+	}
 	// Все поля фиксированы, UUID ключа уже входит в первичный ключ журнала.
 	// testAnswer сохраняет исходный текст, порядок элементов и точные числа.
 	raw, err := json.Marshal(struct {

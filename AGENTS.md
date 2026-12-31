@@ -28,24 +28,40 @@ Corporate LMS — разрабатываемая корпоративная си
 сроки попыток. Административный API поддерживает выбор теста,
 индивидуальное, повторное и массовое назначение, изменение доступности до
 запуска, продление сроков, отмену, чтение списка, карточки и истории операций.
-В Portal после входа доступно действие «Назначить себе тест». Сотрудник
-ищет открытый тест по названию и подтверждает последнюю публикацию.
+На [этапе 18](#этап-18-проигрыватель-тестов-в-portal) после входа в Portal
+раздел «Мои тесты» показывает личный список назначений,
+сроки и доступность. Действие «Назначить себе тест» открывает поиск по
+названию и подтверждение последней публикации. Инструкция закреплённой версии
+доступна из списка и после самостоятельного назначения без запуска попытки.
+Для команд прохождения и разрешённой сводки результата API использует отдельный POST.
+Полноэкранный проигрыватель Portal поддерживает шесть редакторов ответов,
+карту вопросов, переходы между разделами и продолжение с сохранённой позиции.
+Таймеры теста, раздела и вопроса сверяются с сервером при наступлении срока,
+возврате на вкладку и восстановлении связи. После попытки Portal показывает
+сообщение публикации и разрешённую сводку. Между попытками доступны отсчёт
+до повторного запуска и окончательное завершение назначения.
 В Admin карточка назначения открывается через RecordDialog из справочника,
 карточки теста или сотрудника. Из теста доступны индивидуальная и массовая
 выдача по последней публикации с возможностью выбрать предыдущую версию.
 Из карточки действующего сотрудника доступно индивидуальное назначение.
 Действие «Массовое назначение» открывает выбор публикации и получателей,
 предварительный расчёт и подтверждение количества назначений. Из результата
-можно открыть справочник с фильтром по операции. Интерфейс результатов тестов,
-прохождение в Portal и импорт WebSoft HCM ещё не реализованы.
+можно открыть справочник с фильтром по операции. Отдельные страницы результатов
+и импорт WebSoft HCM ещё не реализованы.
 
 ## Структура
 
 | Путь | Назначение |
 | --- | --- |
 | `compose.yaml` | Четыре сервиса: `portal`, `admin`, `api`, `db`; сеть, порты, переменные и том БД |
-| `portal/index.html` | Статический портал с авторизацией, CSS и JS без сборки |
+| `portal/index.html`, `portal/style.css` | Статический портал без сборки, профиль, «Мои тесты», полноэкранный диалог прохождения и подтверждения |
 | `portal/app.js`, `portal/self-assignment.js` | Профиль сотрудника, поиск открытых тестов, подтверждение публикации и повтор запроса после потери ответа |
+| `portal/test-player/api.js`, `response.js`, `session.js` | Личный список, инструкция, семь команд прохождения, проверка ответов, локальный ввод и восстановление после обрыва или конфликта |
+| `portal/test-player/assignments.js`, `introduction.js` | Страницы «Мои тесты», доступность, сроки, правила закреплённой публикации и разрешённые действия |
+| `portal/test-player/answers.js`, `question.js` | Шесть редакторов ответов, подсказка, восстановление и очистка ввода, проверка формата и подготовка ответа для API |
+| `portal/test-player/player.js`, `navigation.js` | Полноэкранный проигрыватель, карта и список позиций, переходы, отдельные отправки ответа и подтверждения |
+| `portal/test-player/timers.js` | Отсчёт по `server_time` и `performance.now()`, сроки открытых вопросов раздела, планирование одной сверки `state` на ближайшей границе |
+| `portal/test-player/completion.js` | Сообщение публикации, сводки последней и засчитанной попыток, доступность и сроки повторного запуска |
 | `admin/src/App/` | React Admin: вход, роль администратора, меню и проверка API |
 | `admin/src/AdminWorkspace/` | Разделы, списки справочников и открытие карточек |
 | `admin/src/Questions/` | Карточка вопроса, шесть редакторов, смена типа и просмотр размещений |
@@ -111,6 +127,11 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_assignment_read_test.go`, `api/test_assignment_integration_test.go` | Границы времени, проверка выдачи и сверка с движком в `TestPostgresSessions/TestAssignments/Read` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
+| `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
+| `api/test_portal_player_read.go`, `api/test_portal_player_read_test.go` | Личный список назначений и инструкция, проверка доступности и неизменности прохождения в `TestPostgresSessions/PortalPlayer/Read` |
+| `api/test_portal_player.go`, `api/test_portal_player_test.go` | HTTP-команды прохождения, ограничения запросов, безопасная выдача и проверка отзыва сессии в `TestPostgresSessions/PortalPlayer/HTTP` |
+| `api/test_portal_player_integration_test.go` | Команды, продолжение, шесть типов ответов, навигация, сроки, повторы, безопасность, перенос старой попытки и воспроизведение README через HTTP и PostgreSQL |
+| `api/test_portal_player_concurrency_test.go` | Гонки вкладок, блокировки, отзыв сессии, откат и повтор команд в `PortalPlayer/Concurrency`, `Locks` и `Rollback` |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
 | `api/go.mod`, `api/go.sum` | Go-модуль `corporate-lms/api`, зависимости pgx v5 |
 | `api/Dockerfile` | Сборка Go в `golang:1.24-alpine`, запуск бинарника непривилегированным пользователем в Alpine |
@@ -125,12 +146,17 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/check-test-publication-coverage.sh` | Контроль покрытия публикаций и предпросмотра для Go и JavaScript |
 | `scripts/check-test-attempt-coverage.sh` | Отдельная проверка покрытия Go для постоянных прохождений |
 | `scripts/check-test-assignment-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для управления назначениями тестов |
-| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из пяти модулей, тесты порога и состава отчётов |
-| `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра и назначений прямо из README |
+| `scripts/check-test-player-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для проигрывателя Portal |
+| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из шести модулей, тесты порога и состава отчётов |
+| `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра, назначений и проигрывателя Portal прямо из README |
 | `tests/test-assignments.test.mjs` | Контракты README в Admin и Portal, модель карточки, выбор получателей, обработка конфликтов и повторов |
+| `tests/test-player.test.mjs` | Контракт клиентского API, повторы команд, восстановление состояния, смена сотрудника, редакторы, навигация, подтверждения, таймеры с управляемыми часами, повторные попытки и итоговые сводки |
+| `tests/admin-browser-server.mjs`, `tests/portal-browser-helpers.mjs` | Раздача Admin и Portal для Firefox, общий запуск браузера и примеры назначений для проверок авторизации и проигрывателя |
+| `tests/test-player-browser.mjs` | Firefox с управляемыми ответами API и часами проверяет шесть редакторов, навигацию, таймеры, повторы, ошибки, смену сотрудника, фокус и касания |
 | `tests/test-assignments-browser.mjs` | Firefox проверяет справочник, массовую выдачу, четыре уровня вложенности с черновиками, клавиатуру, касания и повторный вход |
 | `tests/admin-e2e.mjs`, `tests/test-e2e-helpers.mjs` | Общий стенд Firefox, Nginx, Go API и PostgreSQL, запросы и сверка истории. Для Portal параметр `withPortal` подключает второй Nginx |
 | `tests/test-assignments-e2e.mjs`, `api/test_assignment_e2e_test.go` | Выдача в Admin и Portal, сроки, отмена, повтор и сохранность результатов. Дочерний процесс Go запускает попытки в созданной стендом БД |
+| `tests/test-player-e2e.mjs` | Сквозное прохождение через Portal, две вкладки, перезапуск API, потеря подтверждения, действия Admin и сверка журнала, ответов и зачёта через SQL |
 | `README.md` | Запуск, API и проверяемые примеры, команды приёмки, переходы на 012–014 |
 | `LICENSE`, `NOTICE` | Условия лицензии |
 
@@ -225,6 +251,7 @@ docker compose up -d --wait db
 ./scripts/migrate.sh
 docker compose up -d --build --wait
 curl http://localhost:8083/health
+curl -fsS --retry 10 --retry-connrefused http://localhost:8081/api/health
 ```
 
 Compose не подключает `schema.sql` к `docker-entrypoint-initdb.d` и не запускает
@@ -321,7 +348,7 @@ npm run build
 
 В Go API есть unit-, HTTP- и интеграционные тесты авторизации, кадровых
 операций, банка вопросов, конструктора, публикаций, предпросмотра,
-постоянных прохождений и управления назначениями. CI-конфигурации пока нет.
+постоянных прохождений, управления назначениями и проигрывателя Portal. CI-конфигурации пока нет.
 В `admin/package.json` доступны `dev`, `build`, `preview`, но нет `test` и `lint`.
 Зависимости админки: React 19, Vite 7, React-плагин Vite 5; lock-файла нет,
 Dockerfile использует `npm install`. Go-модуль указывает `go 1.23.0` и
@@ -398,6 +425,9 @@ Admin использует `admin/src/auth.js`, Portal — идентичный 
 Portal использует `app.js` и `style.css`; `nginx/portal.conf` подключён через Compose
 вне публичной статики. Оба Nginx удаляют /api/; Vite делает то же самое.
 Admin проверяет /api/admin/health. Сессия обновляется при focus/visibilitychange.
+После ошибки выхода сохраняй `logoutPending` в `createAuth` и пропускай
+проверки `me` до успешного выхода или нового входа. В обоих интерфейсах
+«Повторить проверку» в этом состоянии повторяет `logout`.
 Тесты: `node --test tests/auth.test.mjs`; браузерные проверки Firefox:
 `node tests/auth-browser.mjs` после сборки Admin и установки Playwright Firefox.
 Серверная приёмка и отложенные CLI-тесты выполняются отдельно после git pull.
@@ -638,7 +668,8 @@ touch-команда доступна после выбора. Hover/active/focu
 При создании и обновлении `lms.actor_login` задаётся в транзакции без кадрового `adminLock`.
 Лимит тела запроса для записи вопросов и тестов, публикации и предпросмотра —
 1 МиБ. Такой же лимит в `authService.csrf` установлен для точных путей
-`POST /admin/test-assignments/bulk-preview` и `POST /admin/test-assignments/bulk`.
+`POST /admin/test-assignments/bulk-preview`, `POST /admin/test-assignments/bulk`
+и `POST /portal/test-assignments/{id}/play` с полным UUID назначения.
 Для остальных изменений, включая восстановление, лимит составляет 8192 байта.
 
 При повторе POST после обрыва сохраняй `createKey` из `newQuestion()` в
@@ -1266,8 +1297,114 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 и открыть вопрос. В поиске используй ФИО из представления, логин и код
 из `collaborators`, логин автора из операции создания при её наличии.
 
-Прохождение в Portal относится к этапу 18. Протоколы, страницы результатов
-и управление аннулированием относятся к этапу 19, отчёты и экспорт — к этапу 20.
+## Этап 18. Проигрыватель тестов в Portal
+
+См. [путь сотрудника](README.md#от-назначения-до-результата),
+[команды JSON](README.md#команды-проигрывателя) и
+[повтор после обрыва](README.md#потеря-подтверждения-и-конфликты).
+На схеме 014 дополнительных миграций нет. После подготовки БД запусти
+`docker compose up -d --build --wait api admin portal` с обоими origin
+в `AUTH_ALLOWED_ORIGINS`. Открой `http://localhost:8081` под сотрудником
+с доступом в Portal и назначенным тестом. Статику обслуживает Nginx.
+Префикс `/api` указывает браузер. В `api/main.go` маршруты без префикса
+регистрируют `registerPortalPlayerRead` и `registerPortalPlayer`.
+
+В `GET /portal/test-assignments` и `GET /portal/test-assignments/{id}`
+ограничивай выборку сотрудником из сессии Portal до пагинации и подсчёта
+`total`. Для Admin и Portal используй общие `assignmentPageSQL` и
+`scanAssignmentPage`. Инструкцию читай через `testPublication.readSnapshot`
+по UUID закреплённой версии только для `assigned` и `in_progress`.
+Оба GET работают без вызова `pgAttemptStore.state`. При повреждённых настройках
+публикации сохраняй согласованные счётчики и отключай действия в `fillProgress`,
+чтобы недоступная строка не блокировала проверку всей страницы в Portal.
+
+Для `POST /portal/test-assignments/{id}/play` используй `portal.RequireAuth`
+и `pgAttemptStore.transact` с владельцем из сессии. Лимит тела 1 МиБ
+действует на точном пути команды с UUID. После блокировки данных прохождения
+и до обработки таймеров вызывай `lockPortalSession` из `api/portal.go`.
+Эту же проверку использует самостоятельное назначение. При смене логина
+или увольнении вместе со сменой пароля оставляй отзыв сессий за
+`setPortalPassword`. Как и `lockPortalSession`, он сначала блокирует
+`portal_credentials`, затем `portal_sessions`. В Portal выдавай
+`portalPlayerResponse` без загрузки подробного разбора закрытых попыток.
+В `parsePortalPlayerCommand` принимай только `action` для `state`. Для
+`start`, `next_attempt`, `finalize`, `attempt`, `move`, `finish` требуй
+`request_id` и `expected_revision`. Последние три также требуют `attempt_id`,
+`item_id` и `answer`. Для `move` нужна одна цель — `position` или `next_section: true`.
+Подтверждение относится к записи в `test_assignment_commands`. При повторе
+сверяй `accepted_attempt_id` с исходной командой. Текущая попытка может быть
+другой или уже завершиться. Не возвращай полный снимок, будущие вопросы,
+эталоны, кадровые данные и техническое содержимое ошибок.
+
+Для «Моих тестов» используй `createPlayerSession`. После подтверждения
+самостоятельного назначения обновляй первую страницу и открывай инструкцию
+по `assignment_id` из подтверждения только по выбору сотрудника. Для действий
+используй флаги свежей инструкции. Продолжение требует явной команды `state`.
+При проверке сессии и ошибке проверки закрывай оба диалога проигрывателя.
+При повторном возврате на вкладку замени незавершённую проверку сессии
+новой через `createAuth`. Не прерывай вход и выход. Возвращай ввод только
+после подтверждения того же сотрудника последней проверкой. Если чтение
+ответа `me` оборвалось или в нём нет идентификатора, сохраняй ввод и команду
+в памяти до повторной проверки. HTTP 401 обрабатывай независимо от тела ответа.
+При смене сотрудника вызывай `setEmployee` для обеих форм, при HTTP 401
+передавай управление проверке авторизации Portal через `onExpired`. Храни
+подтверждение, локальный ввод и сериализованную команду раздельно в памяти.
+После обрыва `retry()` повторяет исходное тело с прежним `request_id`.
+При HTTP 409 читай `state` без повторной отправки ответа. Для текущего состояния
+используй `revision`, поскольку `accepted_revision` может относиться к более ранней попытке.
+Сохраняй ввод при сверке `state` только для того же сотрудника, назначения,
+активной попытки и доступного для изменения вопроса. Если изменились и
+черновик, и принятый ответ, блокируй запись до явного выбора через
+`resolveAnswer`. При повторной сверке сохраняй нерешённый конфликт.
+При `dirty` или `pending` оставляй защиту `beforeunload`.
+Не сохраняй ответы в `localStorage`. После
+перезагрузки страницы или перезапуска API восстанавливай принятый прогресс
+из PostgreSQL через `state`.
+
+В `questionEditor(state, onEdit, input)` передавай текущий ввод сессии.
+По умолчанию редактор восстанавливает `state.answer`. При чтении `legacy`
+сопоставляй UUID без учёта регистра и используй в ответе написание из варианта.
+При блокировке или истечении времени показывай только принятый ответ.
+Для подготовки ответа
+используй `serializeAnswer(question, input)`. Число до отправки хранится строкой,
+неподтверждённая перестановка — в `unconfirmedOrder`. Только после подтверждения
+появляется `ordered_ids`, в том числе для исходного порядка. Пустой ответ даёт
+`null`, а неполные пары, незавершённое число и неподтверждённый порядок требуют
+исправления или явной очистки.
+
+В активной попытке `createPlayer` показывает текущий вопрос в модальном
+диалоге. Для переходов используй `transition` из `navigation.js`. При одной
+отправке `move` и `finish` сохраняют ввод. При нескольких отправках ответ
+принимает `attempt`. После подтверждения разрешай следующую отправку
+только при изменении ответа. При переходе передавай `null`. Для заблокированного
+вопроса также передавай `null`. Истёкшая позиция разрешает переход даже
+при запрете пропуска, но без принятого ответа не увеличивает прогресс.
+Выход через кнопку или Esc после подтверждения возвращает сотрудника
+в список без отправки команды завершения.
+
+Отсчёт в `playerTiming` строится по `server_time` и `performance.now()`.
+Учитывай `test_deadline`, `section_deadline`, `question_deadline` и известные
+сроки ранее открытых вопросов раздела даже при `show_timer: false`.
+На ближайшей границе, при возврате на вкладку и восстановлении связи запрашивай
+`state`. Если при возврате запрос уже выполняется, отложи одну сверку
+до его завершения. Неподтверждённую запись повторяет только сотрудник.
+Локальный черновик по таймеру не отправляй. Применяй сроки из нового
+ответа, в том числе после продления. Порядок обработки определяет сервер.
+При совпадении сроков тест имеет приоритет над разделом, раздел над вопросом.
+
+После завершения попытки `createPlayer` показывает `completion` в том же диалоге.
+Между попытками действие «Открыть итоги попытки» в инструкции запрашивает
+`state`. При наступлении `next_attempt_at` или `start_before` также запрашивай
+`state`. Доступность повтора может измениться без смены `revision`. Действия
+`next_attempt` и `finalize` запускает только сотрудник. При правиле `last`
+предупреждай о риске ухудшить результат, при отказе от попыток запрашивай
+подтверждение. Для сводки используй только выданные поля `result` и
+`credited_result`. Отсутствие `is_passed` не означает неуспех.
+
+При `show_result: false` в `result` остаётся только `completion_message`,
+`credited_result` отсутствует. Отдельные страницы результатов, история попыток,
+итоги разделов, протоколы ответов, разбор решений и аннулирование относятся
+к этапу 19. Статистика, аналитические отчёты, диаграммы и экспорт относятся к этапу 20.
 
 ## Проверки и обновление модулей тестирования
 
@@ -1286,17 +1423,24 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 Для сверки `v_tests` с API нужен PASS `TestBuilderPostgresReadiness`. Требуется явный
 PASS для `TestPostgresSessions` и его подгрупп `Questions`, `Tests`, `Snapshots`,
 `Publications`, `Versions`, `Restore`, `Preview`, `Attempts`, `Attempts/Upgrade013`,
-`TestAssignments` и `TestAssignments/Upgrade014`. Для `Questions/Search`,
-`Tests`, `Publications`, `Preview`, `Attempts` и `TestAssignments` используй
+`TestAssignments` и `TestAssignments/Upgrade014`. Также проверь явный PASS для
+`TestPostgresSessions/PortalPlayer` и его подгрупп `Read`, `Commands`, `Resume`,
+`AnswerTypes`, `Navigation`, `Timeouts`, `Series`, `Security`, `Concurrency`,
+`Locks`, `Rollback` и `README`. Для `Questions/Search`,
+`Tests`, `Publications`, `Preview`, `Attempts`, `TestAssignments` и `PortalPlayer` используй
 отдельные БД через `newTestDatabase` с очисткой через `t.Cleanup`.
+В `TestPostgresSessions` создавай для каждой группы верхнего уровня отдельный
+`postgresTestContext(t)` с двухминутным тайм-аутом.
 
 Отдельно прогони постоянные прохождения и повтори конкурентные сценарии из `api/`.
 
 ```bash
 go test -race -count=1 -v -run '^TestPostgresSessions$/^Attempts$' .
 go test -race -count=1 -v -run '^TestPostgresSessions$/^TestAssignments$' .
+go test -race -count=1 -v -run '^TestPostgresSessions$/^PortalPlayer$' .
 go test -race -count=10 -v -run '^TestPostgresSessions$/^TestAssignments$/^(Concurrency|Locks|Rollback)$' .
 go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency|Locks|Timeouts)$|^TestPreview.*Concurrent$' .
+go test -race -count=10 -v -run '^TestPostgresSessions$/^PortalPlayer$/^(Concurrency|Locks|Rollback|Timeouts)$' .
 ```
 
 Сохраняй разметку примеров README. `api/question_data_test.go` и
@@ -1326,17 +1470,39 @@ go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency
 node --test --test-name-pattern=README tests/test-assignments.test.mjs
 ```
 
-После `npm run build` в `admin/` запусти из корня шесть наборов `node --test`
-для `auth`, `questions`, `test-builder`, `test-publication`, `test-preview` и `test-assignments`.
+Для `json test-player` сохраняй блоки `list`, `instruction`, `sequence`,
+`replay`, `conflict` и `hidden`. `TestPortalPlayerREADME` сверяет их с контрактом
+Go и публикацией «Меры длины». В `tests/test-player.test.mjs` используй
+`readmeExamples().player` для проверки сериализации команд и ответов.
+В группе `TestPostgresSessions/PortalPlayer/README` подгруппа `Preview`
+сверяет общий сценарий с предпросмотром, `Player` воспроизводит запросы
+из README через API и PostgreSQL, `Hidden` проверяет скрытие итогов.
+
+```bash
+(cd api && go test -count=1 -run '^TestPortalPlayerREADME$' .)
+node --test --test-name-pattern=README tests/test-player.test.mjs
+# На изолированном PostgreSQL 17 с AUTH_TEST_DATABASE_URL
+(cd api && go test -race -count=1 -v -run '^TestPostgresSessions$/^PortalPlayer$/^README$' .)
+```
+
+После `npm run build` в `admin/` запусти из корня семь наборов `node --test`
+для `auth`, `questions`, `test-builder`, `test-publication`, `test-preview`, `test-assignments` и `test-player`.
 Выполни `./tests/coverage.sh`, `./scripts/check-question-coverage.sh`,
 `./scripts/check-test-builder-coverage.sh`, `./scripts/check-test-publication-coverage.sh`,
-`./scripts/check-test-attempt-coverage.sh` и `./scripts/check-test-assignment-coverage.sh`.
-Порог каждого модуля — 80% Go.
-Для банка, конструктора, публикаций и назначений отдельно требуется 80% JavaScript.
-Запусти девять наборов `*-browser.mjs` и пять сценариев
-`*-e2e.mjs` для вопросов, конструктора, публикаций, предпросмотра и назначений
-с Firefox, Nginx, Go API и временными БД без подмены запросов. Для назначений
-выполни `node tests/test-assignments-browser.mjs` и `node tests/test-assignments-e2e.mjs`.
+`./scripts/check-test-attempt-coverage.sh`, `./scripts/check-test-assignment-coverage.sh`
+и `./scripts/check-test-player-coverage.sh`.
+Порог каждого модуля — 80% операторов Go до округления.
+Для банка, конструктора, публикаций, назначений и проигрывателя отдельно требуется
+80% строк JavaScript. В основной состав проигрывателя входят три производственных
+файла `api/test_portal_player*.go` и все `portal/test-player/*.js`. Общие файлы
+Go и `portal/app.js`, `portal/self-assignment.js` обязательны в отчётах,
+исключай их из расчёта порога проигрывателя.
+Запусти десять наборов `*-browser.mjs`, включая `node tests/test-player-browser.mjs`,
+и шесть сценариев `*-e2e.mjs` для вопросов, конструктора, публикаций,
+предпросмотра, назначений и прохождений с Firefox, Nginx, Go API и временными БД
+без подмены запросов. В `node tests/test-assignments-e2e.mjs` сохрани процесс
+`TestAssignmentAttemptProcess`. В `node tests/test-player-e2e.mjs` используй
+публичные маршруты через второй Nginx с `withPortal`.
 В конце выполни `git diff --check`.
 Пропущенные проверки в приёмку не засчитывай.
 

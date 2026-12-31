@@ -70,14 +70,21 @@ func newTestDatabase(t *testing.T, ctx context.Context, raw string) *pgxpool.Poo
 	return pool
 }
 
+// Каждая группа создаёт свои БД. Медленное создание и удаление баз
+// предыдущих групп не должно расходовать время следующей проверки.
+func postgresTestContext(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // AUTH_TEST_DATABASE_URL должен указывать на служебную БД с правом CREATE DATABASE.
 func TestPostgresSessions(t *testing.T) {
 	raw := os.Getenv("AUTH_TEST_DATABASE_URL")
 	if raw == "" {
 		t.Skip("AUTH_TEST_DATABASE_URL is not set")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	ctx := postgresTestContext(t)
 	pool := newTestDatabase(t, ctx, raw)
 	testEmployeeLifecycle(t, pool)
 	testSplitAccess(t, pool)
@@ -212,33 +219,42 @@ func TestPostgresSessions(t *testing.T) {
 	}
 
 	t.Run("Questions", func(t *testing.T) {
+		ctx := postgresTestContext(t)
 		testPostgresQuestions(t, ctx, pool, raw)
 	})
 	t.Run("Tests", func(t *testing.T) {
+		ctx := postgresTestContext(t)
 		testPostgresTests(t, ctx, newTestDatabase(t, ctx, raw))
 	})
 	t.Run("Snapshots", func(t *testing.T) {
+		ctx := postgresTestContext(t)
 		testPostgresSnapshots(t, ctx, newTestDatabase(t, ctx, raw))
 	})
 	t.Run("Publications", func(t *testing.T) {
+		ctx := postgresTestContext(t)
 		testPostgresPublications(t, ctx, newTestDatabase(t, ctx, raw))
 	})
 	t.Run("Versions", func(t *testing.T) {
+		ctx := postgresTestContext(t)
 		testPostgresVersions(t, ctx, newTestDatabase(t, ctx, raw))
 	})
 	t.Run("Restore", func(t *testing.T) {
+		ctx := postgresTestContext(t)
 		testPostgresRestore(t, ctx, newTestDatabase(t, ctx, raw))
 	})
 	t.Run("Preview", func(t *testing.T) {
+		ctx := postgresTestContext(t)
 		testPostgresPreview(t, ctx, newTestDatabase(t, ctx, raw))
 	})
 	t.Run("Attempts", func(t *testing.T) {
+		ctx := postgresTestContext(t)
 		t.Run("Upgrade013", func(t *testing.T) {
 			testAttemptUpgrade(t, ctx, newEmptyTestDatabase(t, ctx, raw))
 		})
 		testPostgresAttempts(t, ctx, newTestDatabase(t, ctx, raw))
 	})
 	t.Run("TestAssignments", func(t *testing.T) {
+		ctx := postgresTestContext(t)
 		t.Run("Upgrade014", func(t *testing.T) {
 			testAssignmentUpgrade(t, ctx, newEmptyTestDatabase(t, ctx, raw))
 		})
@@ -266,6 +282,19 @@ func TestPostgresSessions(t *testing.T) {
 		})
 		t.Run("Recipients", func(t *testing.T) {
 			testPostgresAssignmentRecipients(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+	})
+	t.Run("PortalPlayer", func(t *testing.T) {
+		ctx := postgresTestContext(t)
+		t.Run("HTTP", func(t *testing.T) {
+			testPostgresPortalPlayerHTTP(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+		t.Run("Read", func(t *testing.T) {
+			testPostgresPortalPlayerRead(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+		testPostgresPortalPlayer(t, ctx, newTestDatabase(t, ctx, raw))
+		t.Run("Legacy", func(t *testing.T) {
+			testPortalLegacy(t, ctx, newEmptyTestDatabase(t, ctx, raw))
 		})
 	})
 }

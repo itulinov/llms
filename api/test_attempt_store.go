@@ -14,6 +14,7 @@ import (
 
 type pgAttemptStore struct {
 	pool    *pgxpool.Pool
+	portal  bool             // Публичные команды требуют действующей сессии и только сводки результата.
 	now     func() time.Time // Только для тестов. В рабочем режиме время даёт PostgreSQL.
 	shuffle variantShuffle
 }
@@ -95,10 +96,17 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 			return err
 		}
 		receipt, err = cmd.previous(ctx, tx, hash)
-		if err != nil {
-			return err
+		if err == nil {
+			err = a.load(ctx, tx)
 		}
-		if err := a.load(ctx, tx); err != nil {
+		// После ожидания назначения, попытки и ответов проверяем доступ
+		// даже для state и повтора, в том числе при конфликте request_id.
+		if s.portal {
+			if sessionErr := lockPortalSession(ctx, tx, owner); sessionErr != nil {
+				return sessionErr
+			}
+		}
+		if err != nil {
 			return err
 		}
 		if err := s.readTime(ctx, tx, a); err != nil {
@@ -144,7 +152,7 @@ func (s pgAttemptStore) transact(ctx context.Context, owner string, cmd assignme
 			receipt.acceptedRevision, receipt.acceptedAttemptID = a.revision, a.attemptID
 		}
 		a.fillReceipt(&receipt)
-		return a.fillResults(ctx, tx, &receipt)
+		return a.fillResults(ctx, tx, &receipt, !s.portal)
 	})
 	if err != nil {
 		return nil, err
