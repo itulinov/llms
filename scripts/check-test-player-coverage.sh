@@ -8,11 +8,11 @@ shared_server=(
     test_assignment_self test_attempt_store test_attempt_state test_attempt_command
     test_grading test_player_data test_data question_data
 )
-client=()
-shared_client=()
+client=(portal/test-player/{api,response,session}.js)
+shared_client=(portal/self-assignment.js)
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     cd "$(dirname "$0")/.."
     source scripts/testing-coverage.sh
-    check_server_coverage "Проигрыватель Portal"
+    check_module_coverage "Проигрыватель Portal" tests/test-player.test.mjs tests/test-assignments.test.mjs
 fi

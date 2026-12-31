@@ -49,6 +49,7 @@ API Portal также возвращает личный список назна�
 | `compose.yaml` | Четыре сервиса: `portal`, `admin`, `api`, `db`; сеть, порты, переменные и том БД |
 | `portal/index.html` | Статический портал с авторизацией, CSS и JS без сборки |
 | `portal/app.js`, `portal/self-assignment.js` | Профиль сотрудника, поиск открытых тестов, подтверждение публикации и повтор запроса после потери ответа |
+| `portal/test-player/api.js`, `response.js`, `session.js` | Личный список, инструкция, семь команд прохождения, проверка ответов, локальный ввод и восстановление после обрыва или конфликта |
 | `admin/src/App/` | React Admin: вход, роль администратора, меню и проверка API |
 | `admin/src/AdminWorkspace/` | Разделы, списки справочников и открытие карточек |
 | `admin/src/Questions/` | Карточка вопроса, шесть редакторов, смена типа и просмотр размещений |
@@ -131,10 +132,11 @@ API Portal также возвращает личный список назна�
 | `scripts/check-test-publication-coverage.sh` | Контроль покрытия публикаций и предпросмотра для Go и JavaScript |
 | `scripts/check-test-attempt-coverage.sh` | Отдельная проверка покрытия Go для постоянных прохождений |
 | `scripts/check-test-assignment-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для управления назначениями тестов |
-| `scripts/check-test-player-coverage.sh` | Отдельная проверка покрытия Go для API проигрывателя Portal |
+| `scripts/check-test-player-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для проигрывателя Portal |
 | `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из шести модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра и назначений прямо из README |
 | `tests/test-assignments.test.mjs` | Контракты README в Admin и Portal, модель карточки, выбор получателей, обработка конфликтов и повторов |
+| `tests/test-player.test.mjs` | Контракт клиентского API, подтверждения и повторы команд, восстановление состояния и смена сотрудника |
 | `tests/test-assignments-browser.mjs` | Firefox проверяет справочник, массовую выдачу, четыре уровня вложенности с черновиками, клавиатуру, касания и повторный вход |
 | `tests/admin-e2e.mjs`, `tests/test-e2e-helpers.mjs` | Общий стенд Firefox, Nginx, Go API и PostgreSQL, запросы и сверка истории. Для Portal параметр `withPortal` подключает второй Nginx |
 | `tests/test-assignments-e2e.mjs`, `api/test_assignment_e2e_test.go` | Выдача в Admin и Portal, сроки, отмена, повтор и сохранность результатов. Дочерний процесс Go запускает попытки в созданной стендом БД |
@@ -1287,6 +1289,13 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 Эту же проверку использует самостоятельное назначение. В Portal выдавай
 `portalPlayerResponse` без загрузки подробного разбора закрытых попыток.
 
+В `createPlayerSession` при смене сотрудника вызывай `setEmployee`, при HTTP 401
+передавай управление проверке авторизации Portal через `onExpired`. Храни
+подтверждение, локальный ввод и сериализованную команду раздельно в памяти.
+После обрыва `retry()` повторяет исходное тело с прежним `request_id`.
+При HTTP 409 читай `state` без повторной отправки ответа. Для текущего состояния
+используй `revision`, поскольку `accepted_revision` может относиться к более ранней попытке.
+
 Прохождение в Portal относится к этапу 18. Протоколы, страницы результатов
 и управление аннулированием относятся к этапу 19, отчёты и экспорт — к этапу 20.
 
@@ -1347,14 +1356,14 @@ go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency
 node --test --test-name-pattern=README tests/test-assignments.test.mjs
 ```
 
-После `npm run build` в `admin/` запусти из корня шесть наборов `node --test`
-для `auth`, `questions`, `test-builder`, `test-publication`, `test-preview` и `test-assignments`.
+После `npm run build` в `admin/` запусти из корня семь наборов `node --test`
+для `auth`, `questions`, `test-builder`, `test-publication`, `test-preview`, `test-assignments` и `test-player`.
 Выполни `./tests/coverage.sh`, `./scripts/check-question-coverage.sh`,
 `./scripts/check-test-builder-coverage.sh`, `./scripts/check-test-publication-coverage.sh`,
 `./scripts/check-test-attempt-coverage.sh`, `./scripts/check-test-assignment-coverage.sh`
 и `./scripts/check-test-player-coverage.sh`.
 Порог каждого модуля — 80% Go.
-Для банка, конструктора, публикаций и назначений отдельно требуется 80% JavaScript.
+Для банка, конструктора, публикаций, назначений и проигрывателя отдельно требуется 80% JavaScript.
 Запусти девять наборов `*-browser.mjs` и пять сценариев
 `*-e2e.mjs` для вопросов, конструктора, публикаций, предпросмотра и назначений
 с Firefox, Nginx, Go API и временными БД без подмены запросов. Для назначений

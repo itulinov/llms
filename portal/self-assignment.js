@@ -2,7 +2,7 @@ const base = '/api/portal/tests/';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const pageSize = 5;
 
-function newKey() {
+export function newRequestId() {
   if (crypto.randomUUID) return crypto.randomUUID();
   // В локальной сети по HTTP у браузера может быть только getRandomValues.
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -109,7 +109,7 @@ export function createSelfAssignment(render, onExpired) {
     if (!employee || !['confirm', 'retry'].includes(state.step)) return;
     const { item, query } = state;
     pending ??= {
-      item, query, key: newKey(),
+      item, query, key: newRequestId(),
       body: JSON.stringify({ expected_published_version: item.published_version })
     };
     show({ step: 'saving', item, query });

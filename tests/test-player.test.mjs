@@ -1,0 +1,623 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { listAssignments, playerCommand, readAssignment } from '../portal/test-player/api.js'
+import {
+    checkAssignmentDetail, checkAssignmentPage, checkPlayerReceipt, isUUID, parsePlayerJSON
+} from '../portal/test-player/response.js'
+import { createPlayerSession } from '../portal/test-player/session.js'
+import { readmeExamples } from './test-publication-fixtures.mjs'
+
+const { preview } = readmeExamples()
+const id = '10000000-0000-4000-8000-000000000001'
+const other = '10000000-0000-4000-8000-000000000002'
+const employee = '10000000-0000-4000-8000-000000000003'
+const first = '20000000-0000-4000-8000-000000000001'
+const second = '20000000-0000-4000-8000-000000000002'
+const now = '2026-12-30T09:59:59.123456Z'
+const later = '2026-12-30T09:59:59.123457Z'
+const path = '/api/portal/test-assignments'
+const read = { action: 'state' }
+
+function item(overrides = {}) {
+    return {
+        id, version: 4, test_name: 'Меры длины', assigned_at: now, server_time: now,
+        status: 'assigned', availability: 'available', available_from: null, due_at: null,
+        effective_due_at: null, next_attempt_at: null, attempts_limit: 3, attempts_started: 0,
+        attempts_remaining: 3, can_start: true, can_continue: false, can_start_next_attempt: false,
+        can_finalize: false, ...overrides
+    }
+}
+
+function detail(overrides = {}) {
+    return {
+        ...item(), revision: 1,
+        instruction: {
+            description: '', instructions: 'Инструкция', sections_count: 1, questions_count: 1,
+            time_limit_seconds: 120, completion_period_days: 1, deadline_policy: 'hard',
+            attempts: {
+                limit: 3, allow_after_pass: true, result_policy: 'best',
+                interval_seconds: 60, reselect_questions: true
+            },
+            passing_mode: 'percent', passing_percent: 75, passing_points: null, require_all_sections: false
+        },
+        ...overrides
+    }
+}
+
+// Поля движка берём из проверяемой Go последовательности предпросмотра.
+// В Portal окончание ожидания не увеличивает revision, разбора нет.
+function series(step = 0) {
+    const { preview_id, state_version, ...data } = structuredClone(preview.sequence[step].response)
+    if (data.credited_result) delete data.credited_result.sections
+    if (data.state) data.attempt_id = step === 0 ? first : second
+    return {
+        ...data, assignment_id: id, revision: [2, 3, 3, 4, 5, 6][step],
+        status: data.assignment.is_final ? 'completed' : 'in_progress'
+    }
+}
+
+function accepted(command, data, changes = {}) {
+    const result = {
+        ...data, request_id: command.request_id, accepted_revision: command.expected_revision + 1,
+        replayed: false
+    }
+    if (command.action !== 'finalize') result.accepted_attempt_id = command.attempt_id ?? data.attempt_id
+    return { ...result, ...changes }
+}
+
+function setup(t) {
+    const replies = [], calls = [], renders = []
+    const expired = t.mock.fn()
+    const session = createPlayerSession(model => renders.push(model), expired)
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        const command = options.body && JSON.parse(options.body)
+        calls.push({ url, options, command })
+        const reply = replies.shift()
+        if (reply instanceof Error) throw reply
+        if (reply instanceof Promise || reply instanceof Response) return reply
+        return Response.json(typeof reply === 'function' ? reply(command) : reply)
+    })
+    session.setEmployee(employee)
+    return { replies, calls, renders, expired, session }
+}
+
+async function started(t) {
+    const fixture = setup(t)
+    const { replies, session } = fixture
+    replies.push(detail(), command => accepted(command, series()))
+    await session.open(id)
+    await session.command('start')
+    assert.equal(session.state.problem, null)
+    assert.equal(session.state.confirmed.attempt_id, first)
+    return fixture
+}
+
+test('Личная страница и инструкция читаются по same-origin без команды запуска', async t => {
+    const { replies, calls, session } = setup(t)
+    replies.push({ total: 3, items: [item()] }, detail())
+    await session.list(2, 2)
+    assert.deepEqual(session.state.page, { total: 3, items: [item()] })
+    await session.open(id)
+    assert.deepEqual(session.state.detail, detail())
+    assert.equal(session.state.confirmed, null)
+    assert.deepEqual(calls.map(c => c.url), [path + '?limit=2&offset=2', path + '/' + id])
+    for (const { options } of calls) {
+        assert.equal(options.credentials, 'same-origin')
+        assert.equal(options.mode, 'same-origin')
+        assert.equal(options.cache, 'no-store')
+        assert.equal(options.body, undefined)
+        assert.ok(options.signal instanceof AbortSignal)
+    }
+    await assert.rejects(readAssignment('../admin'), RangeError)
+    await assert.rejects(listAssignments(1, 101), RangeError)
+    await assert.rejects(listAssignments(-1, 10), RangeError)
+    assert.equal(calls.length, 2)
+})
+
+test('Проверка страницы сверяет количество, доступность, сроки и владельца карточки по UUID пути', () => {
+    const page = (items, total = items.length) => checkAssignmentPage({ items, total }, 0, 10)
+    page([])
+    page([item(), item({ id: other, availability: 'waiting_start', available_from: later, can_start: false })])
+    for (const status of ['cancelled', 'expired', 'completed']) {
+        const closed = item({
+            status, availability: status === 'expired' ? 'window_closed' : status,
+            attempts_started: status === 'completed' ? 2 : 0, attempts_remaining: 0, can_start: false
+        })
+        checkAssignmentDetail({ ...closed, revision: 5 }, id)
+        assert.throws(() => checkAssignmentDetail(detail(closed), id))
+    }
+    const waiting = item({
+        status: 'in_progress', availability: 'waiting_next_attempt', can_start: false,
+        attempts_started: 1, attempts_remaining: 2, can_finalize: true, next_attempt_at: later
+    })
+    page([waiting])
+    assert.throws(() => page([item()], 2))
+    assert.throws(() => page([item(), item()]))
+    assert.throws(() => page([{ ...waiting, next_attempt_at: now }]))
+    for (const change of [
+        { version: 0 }, { id: null }, { attempts_remaining: -1 }, { attempts_started: 1 },
+        { can_finalize: true }, { can_continue: true }, { availability: 'completed' },
+        { can_start: 1 }, { assigned_at: '2026-02-29T00:00:00Z' }, { server_time: '2026-01-01' },
+        { available_from: later }, { due_at: now }, { effective_due_at: false }, { result: {} }
+    ]) assert.throws(() => page([item(change)]))
+    assert.throws(() => checkAssignmentDetail(detail(), other))
+    for (const change of [
+        { revision: 2 ** 53 }, { revision: 0 }, { instruction: undefined }, { revision: '1' }
+    ]) assert.throws(() => checkAssignmentDetail(detail(change), id))
+    for (const change of [
+        { instructions: 5 }, { passing_percent: 101 }, { passing_mode: 'points' },
+        { questions_count: 0 }, { completion_period_days: -1 }, { deadline_policy: 'unknown' },
+        { attempts: { ...detail().instruction.attempts, limit: 2 } }, { sections: [] }
+    ]) {
+        const row = detail()
+        Object.assign(row.instruction, change)
+        assert.throws(() => checkAssignmentDetail(row, id))
+    }
+})
+
+test('Неполный GET не передаёт в интерфейс запись или инструкцию', async t => {
+    const { session, replies, renders } = setup(t)
+    replies.push({ items: [item()] }, new Response('{"id":'), detail({ id: other }))
+    await session.list()
+    assert.ok(session.state.problem)
+    await session.open(id)
+    assert.ok(session.state.problem)
+    await session.open(id)
+    assert.ok(session.state.problem)
+    assert.ok(renders.every(s => !s.page && !s.detail))
+})
+
+test('Запуск, завершение, ожидание без смены редакции, повторный запуск и finalize', async t => {
+    const { session, calls, replies } = await started(t)
+    const responses = [1, 2, 3, 4, 5]
+    for (const step of responses) {
+        const { request } = preview.sequence[step]
+        const action = step === 2 ? 'state' : request.action
+        if (request.answer) session.edit(request.answer)
+        replies.push(command => action === 'state' ? series(step) : accepted(command, series(step)))
+        await session.command(action)
+        assert.equal(session.state.problem, null)
+        assert.equal(session.state.pending, null)
+        assert.equal(session.state.dirty, false)
+        assert.deepEqual(session.state.confirmed.assignment, series(step).assignment)
+        if (step === 1) {
+            await session.command('next_attempt')
+            assert.ok(session.state.problem)
+            assert.equal(calls.length, 3)
+        }
+    }
+    const ids = new Set()
+    for (const [index, { url, command, options }] of calls.slice(1).entries()) {
+        assert.equal(url, path + '/' + id + '/play')
+        assert.equal(options.method, 'POST')
+        assert.equal(options.headers['Content-Type'], 'application/json')
+        assert.equal(options.credentials, 'same-origin')
+        assert.equal(options.cache, 'no-store')
+        if (index === 2) {
+            assert.deepEqual(command, read)
+            continue
+        }
+        const request = preview.sequence[index].request
+        assert.ok(isUUID(command.request_id))
+        ids.add(command.request_id)
+        const expected = {
+            action: request.action, request_id: command.request_id,
+            expected_revision: series(index).revision - 1
+        }
+        if (request.action === 'finish') Object.assign(expected, {
+            attempt_id: index === 1 ? first : second, item_id: request.item_id, answer: request.answer
+        })
+        assert.deepEqual(command, expected)
+    }
+    assert.equal(ids.size, 5)
+    assert.equal(session.state.confirmed.status, 'completed')
+    assert.equal(session.state.confirmed.result.score, 0)
+    assert.equal(session.state.confirmed.credited_result.attempt_number, 1)
+})
+
+test('move передаёт ввод, attempt сохраняет отдельный ответ, последующий переход отправляет null', async t => {
+    const { session, replies, calls } = setup(t)
+    const row = detail({ test_name: preview.state.state.name })
+    row.instruction.questions_count = 2
+    const initial = { ...series(), state: preview.state.state }
+    delete initial.question_deadline
+    const answered = {
+        ...initial, revision: 4, state: preview['retry-state'].state,
+        question_deadline: '2026-12-30T10:00:40Z'
+    }
+    const moved = structuredClone(answered)
+    moved.revision = 3
+    Object.assign(moved.state, {
+        answer: null, attempts_used: 0, attempts_remaining: 3,
+        section_answered: [true, false], answered_count: 1
+    })
+    const answer = { option_id: initial.state.question.options[1].id }
+    const back = structuredClone(initial)
+    back.revision = 5
+    Object.assign(back.state, { answer, section_answered: [true, true], answered_count: 2 })
+    replies.push(row, ...[initial, moved, answered, back].map(data => command => accepted(command, data)))
+    await session.open(id)
+    await session.command('start')
+    session.edit(answer)
+    await session.command('move', { position: 2 })
+    assert.equal(session.state.problem, null)
+    assert.deepEqual(calls[2].command, {
+        action: 'move', expected_revision: 2, request_id: calls[2].command.request_id,
+        attempt_id: first, item_id: initial.state.question.item_id, answer, position: 2
+    })
+    session.edit({ text: 'см' })
+    await session.command('attempt')
+    assert.equal(session.state.problem, null)
+    assert.deepEqual(calls[3].command, {
+        action: 'attempt', expected_revision: 3, request_id: calls[3].command.request_id,
+        attempt_id: first, item_id: moved.state.question.item_id, answer: { text: 'см' }
+    })
+    assert.equal(session.state.confirmed.state.attempts_remaining, 2)
+    session.state.input.text = 'локально'
+    assert.equal(session.state.confirmed.state.answer.text, 'см')
+    await session.command('move', { position: 1 })
+    assert.equal(session.state.problem, null)
+    assert.equal(calls[4].command.answer, null)
+    assert.deepEqual(session.state.input, answer)
+})
+
+test('Команды используют только допустимые цели, идентификаторы и действия Portal', () => {
+    const data = series()
+    data.state.sections_count = 2
+    const command = (action, params) => JSON.parse(playerCommand(detail(), data, action, params))
+    const move = command('move', { next_section: true, answer: null, attempt_id: other, expected_revision: 5 })
+    assert.deepEqual(move, {
+        action: 'move', request_id: move.request_id, next_section: true,
+        answer: null, expected_revision: 2, attempt_id: first, item_id: data.state.question.item_id
+    })
+    for (const action of ['finish', 'attempt', 'advance_wait', 'close', 'start', 'next_attempt', 'finalize']) {
+        assert.throws(() => command(action, { answer: { text: 'ответ' } }))
+    }
+    for (const target of [{}, { position: 1 }, { position: 0 }, { next_section: true, position: 2 }]) {
+        assert.throws(() => command('move', { answer: null, ...target }))
+    }
+    assert.deepEqual(command('state', { answer: null }), read)
+})
+
+test('Обрыв и повреждённые подтверждения сохраняют точное тело вплоть до повтора с более новым состоянием', async t => {
+    const { session, calls, replies } = await started(t)
+    const original = { text: '  см\nсМ ' }
+    session.edit(original)
+    const failures = [
+        new TypeError('Обрыв'), new DOMException('Истекло время', 'TimeoutError'),
+        new Response('{"request_id":'), new Response('ошибка', { status: 503 }),
+        Response.json({ error: 'test_attempt_invalid_data', message: 'секрет' }, { status: 500 }),
+        series(1),
+        ...[
+            { request_id: other }, { accepted_revision: 2 }, { accepted_revision: 4 },
+            { accepted_attempt_id: second }, { replayed: undefined }, { revision: 4 },
+            { result: undefined }, { assignment_id: other }
+        ].map(change => command => accepted(command, series(1), change))
+    ]
+    replies.push(...failures, command => accepted(command, series(3), { replayed: true }))
+    const before = session.state.confirmed
+    for (const [index] of failures.entries()) {
+        if (index === 0) await session.command('finish')
+        else await session.retry()
+        assert.ok(session.state.problem)
+        assert.doesNotMatch(session.state.problem.message, /секрет/)
+        assert.equal(session.state.confirmed, before)
+        assert.deepEqual(session.state.input, original)
+        assert.equal(session.state.pending.body, calls[2].options.body)
+        session.edit({ text: 'подмена' })
+        await session.command('finish', { answer: null })
+        await session.command('state')
+        await session.list()
+        assert.equal(calls.length, index + 3)
+    }
+    await session.retry()
+    assert.equal(session.state.problem, null)
+    assert.equal(session.state.pending, null)
+    assert.ok(calls.slice(2).every(c => c.options.body === calls[2].options.body))
+    assert.deepEqual(calls[2].command.answer, original)
+    assert.equal(session.state.confirmed.accepted_revision, 3)
+    assert.equal(session.state.confirmed.accepted_attempt_id, first)
+    assert.equal(session.state.confirmed.revision, 4)
+    assert.equal(session.state.confirmed.attempt_id, second)
+    assert.equal(session.state.input, null)
+    await session.retry()
+    assert.equal(calls.length, failures.length + 3)
+})
+
+test('Один активный запрос, включая повтор не подтверждённого запуска', async t => {
+    const { session, replies, calls } = setup(t)
+    const firstResponse = Promise.withResolvers()
+    const replay = Promise.withResolvers()
+    replies.push(detail(), firstResponse.promise, replay.promise)
+    await session.open(id)
+    const start = session.command('start')
+    for (const action of ['start', 'state']) await session.command(action)
+    await session.retry()
+    assert.equal(calls.length, 2)
+    firstResponse.reject(new Error('обрыв'))
+    await start
+    const next = session.retry()
+    await session.retry()
+    await session.command('start')
+    assert.equal(calls.length, 3)
+    assert.equal(calls[1].options.body, calls[2].options.body)
+    replay.resolve(Response.json(accepted(calls[1].command, series(), { replayed: true })))
+    await next
+    assert.equal(session.state.confirmed.attempt_id, first)
+    assert.equal(session.state.busy, null)
+})
+
+for (const code of ['test_assignment_revision_conflict', 'test_assignment_request_conflict', 'test_attempt_closed']) {
+    test('После 409 ' + code + ' запрашивается только state', async t => {
+        const { session, replies, calls } = await started(t)
+        session.edit({ text: 'черновик' })
+        replies.push(Response.json({ error: code }, { status: 409 }), series(3))
+        await session.command('finish')
+        assert.equal(session.state.problem.code, code)
+        assert.equal(session.state.pending, null)
+        assert.equal(session.state.input, null)
+        assert.equal(session.state.confirmed.attempt_id, second)
+        await session.retry()
+        assert.deepEqual(calls.slice(2).map(c => c.command.action), ['finish', 'state'])
+        assert.deepEqual(calls[3].command, read)
+    })
+}
+
+test('При обрыве сверки 409 запрещает запись до успешного state, смена сроков обновляет инструкцию', async t => {
+    const { session, replies, calls } = setup(t)
+    const updated = detail({ revision: 2, available_from: later, availability: 'waiting_start', can_start: false })
+    replies.push(detail(), new Response('', { status: 409 }), new Error('обрыв'),
+        { status: 'assigned', assignment_id: id, revision: 2, server_time: now }, updated)
+    await session.open(id)
+    await session.command('start')
+    assert.equal(session.state.pending, null)
+    assert.ok(session.state.needsState)
+    await session.command('start')
+    await session.retry()
+    assert.deepEqual(session.state.detail, updated)
+    assert.equal(session.state.needsState, false)
+    await session.command('start')
+    assert.ok(session.state.problem)
+    assert.deepEqual(calls.map(c => c.command?.action), [undefined, 'start', 'state', 'state', undefined])
+})
+
+test('Ранняя сверка сохраняет локальный ввод, истечение времени блокирует его и возвращает принятый ответ', async t => {
+    const { session, replies, calls } = await started(t)
+    const saved = series()
+    saved.revision++
+    Object.assign(saved.state, { answer: { text: 'сохранено' }, answered_count: 1, section_answered: [true] })
+    const expired = structuredClone(saved)
+    expired.revision++
+    expired.server_time = expired.question_deadline
+    Object.assign(expired.state, { answer_locked: true, time_expired: true, section_expired: [true] })
+    replies.push(saved, saved, expired)
+    await session.command('state')
+    session.edit({ text: '  черновик\n' })
+    await session.command('state')
+    assert.equal(session.state.input.text, '  черновик\n')
+    assert.deepEqual(session.state.confirmed.state.answer, saved.state.answer)
+    assert.equal(session.state.dirty, true)
+    await session.command('state')
+    session.edit({ text: 'поздно' })
+    assert.equal(session.state.problem, null)
+    assert.equal(session.state.dirty, false)
+    assert.deepEqual(session.state.input, saved.state.answer)
+    assert.deepEqual(calls.slice(2).map(c => c.command), [read, read, read])
+    assert.equal(JSON.parse(playerCommand(detail(), expired, 'finish', { answer: session.state.input })).answer, null)
+})
+
+test('Ошибка ввода допускает исправление с новой командой, без потери исходного текста', async t => {
+    const { session, replies, calls } = await started(t)
+    session.edit({ text: '  Черновик\n' })
+    const invalid = { error: 'test_validation_failed', field: 'answer.text', message: 'Сократите ответ' }
+    replies.push(Response.json(invalid, { status: 400 }), new Response('', { status: 413 }),
+        new Response('', { status: 415 }), command => accepted(command, series(1)))
+    for (const status of [400, 413, 415]) {
+        await session.command('finish')
+        assert.equal(session.state.problem.status, status)
+        if (status === 400) {
+            assert.equal(session.state.problem.field, invalid.field)
+            assert.equal(session.state.problem.message, invalid.message)
+        }
+        assert.equal(session.state.input.text, '  Черновик\n')
+        assert.equal(session.state.dirty, true)
+        assert.equal(session.state.pending, null)
+        await session.retry()
+    }
+    session.edit({ text: 'м' })
+    await session.command('finish')
+    assert.equal(session.state.problem, null)
+    assert.equal(new Set(calls.slice(2).map(c => c.command.request_id)).size, 4)
+    assert.equal(calls.at(-1).command.answer.text, 'м')
+})
+
+test('Выбор другого назначения отменяет устаревшие GET и state даже во время чтения JSON', async t => {
+    const { session, replies, calls, expired } = await started(t)
+    const lateBody = Promise.withResolvers()
+    const reading = Promise.withResolvers()
+    const lateList = Promise.withResolvers()
+    const lateDetail = Promise.withResolvers()
+    replies.push(Promise.resolve({
+        status: 200,
+        text() {
+            reading.resolve()
+            return lateBody.promise
+        }
+    }), lateList.promise, lateDetail.promise, detail({ id: other }))
+    const stale = session.command('state')
+    await reading.promise
+    const list = session.list()
+    const open = session.open(id)
+    await session.open(other)
+    assert.ok(calls.slice(2, 5).every(c => c.options.signal.aborted))
+    lateBody.resolve(JSON.stringify(series()))
+    lateList.resolve(new Response('', { status: 401 }))
+    lateDetail.resolve(Response.json(detail()))
+    await Promise.all([stale, list, open])
+    assert.equal(expired.mock.callCount(), 0)
+    assert.equal(session.state.detail.id, other)
+    assert.equal(session.state.confirmed, null)
+    assert.equal(session.state.problem, null)
+})
+
+test('Смена сотрудника и выход сбрасывают запрос, локальный ввод и прежнее подтверждение', async t => {
+    const { session, calls, replies, expired } = await started(t)
+    const late = Promise.withResolvers()
+    replies.push(late.promise, detail({ id: other }))
+    session.edit({ text: 'личное' })
+    const task = session.command('finish')
+    session.setEmployee(employee)
+    assert.ok(session.state.pending)
+    session.setEmployee(other)
+    assert.equal(session.state.input, null)
+    assert.equal(session.state.confirmed, null)
+    assert.equal(session.state.pending, null)
+    assert.equal(session.state.detail, null)
+    assert.ok(calls[2].options.signal.aborted)
+    await session.open(other)
+    late.resolve(Response.json(accepted(calls[2].command, series(1))))
+    await task
+    assert.equal(session.state.detail.id, other)
+    assert.equal(session.state.confirmed, null)
+    session.setEmployee(null)
+    await session.list()
+    await session.open(id)
+    await session.command('state')
+    await session.retry()
+    assert.equal(calls.length, 4)
+    assert.equal(expired.mock.callCount(), 0)
+})
+
+for (const status of [401, 403, 404]) {
+    test('HTTP ' + status + ' очищает данные прохождения, авторизации передаётся только 401', async t => {
+        const { session, replies, calls, expired } = await started(t)
+        session.edit({ text: 'черновик' })
+        replies.push(new Response('не JSON', { status }))
+        await session.command('finish')
+        assert.equal(session.state.busy, null)
+        for (const field of ['detail', 'id', 'page', 'confirmed', 'input', 'pending']) {
+            assert.equal(session.state[field], null)
+        }
+        assert.equal(expired.mock.callCount(), Number(status === 401))
+        if (status === 401) await session.open(id)
+        else assert.equal(session.state.problem.status, status)
+        await session.retry()
+        assert.equal(calls.length, 3)
+    })
+}
+
+test('Повторный вход восстанавливает позицию через state без автоматического старта или отправки черновика', async t => {
+    const { session, replies, calls } = await started(t)
+    session.edit({ text: 'не отправлено' })
+    session.close()
+    session.setEmployee(null)
+    session.setEmployee(employee)
+    replies.push(detail({
+        revision: 2, attempts_started: 1, attempts_remaining: 2,
+        status: 'in_progress', availability: 'in_progress', can_start: false, can_continue: true
+    }), series())
+    await session.open(id)
+    await session.command('state')
+    assert.equal(session.state.problem, null)
+    assert.equal(session.state.confirmed.attempt_id, first)
+    assert.equal(session.state.input, null)
+    assert.deepEqual(calls.slice(2).map(c => c.command), [undefined, read])
+})
+
+test('Чужое, устаревшее или противоречивое состояние не заменяет подтверждённый вопрос', async t => {
+    const { session, replies, renders } = await started(t)
+    session.edit({ text: 'черновик' })
+    const before = session.state.confirmed
+    for (const change of [
+        { assignment_id: other }, { attempt_id: 'нет' }, { attempt_id: second },
+        { status: 'assigned' }, { status: 'completed' }, { status: 'cancelled' },
+        { revision: 1 }, { revision: null }, { revision: 3.5 }, { request_id: id },
+        { result: {} }, { credited_result: {} }, { section_deadline: now },
+        { server_time: '2026-01-01T24:00:00Z' }, { test_deadline: 'не дата' },
+        { question_deadline: now }, { state: null }, { assignment: null }
+    ]) {
+        replies.push({ ...series(), ...change })
+        await session.command('state')
+        assert.ok(session.state.problem)
+        assert.equal(session.state.confirmed, before)
+        assert.equal(session.state.input.text, 'черновик')
+    }
+    assert.ok(renders.every(s => !s.confirmed || s.confirmed === before))
+    replies.push({ status: 'cancelled', revision: 3, assignment_id: id, server_time: later })
+    await session.command('state')
+    assert.equal(session.state.problem, null)
+    assert.equal(session.state.confirmed.status, 'cancelled')
+    assert.equal(session.state.input, null)
+})
+
+test('Счётчики, позиция и сроки должны соответствовать активной попытке', () => {
+    const active = series()
+    const valid = result => checkPlayerReceipt(result, detail(), null, read)
+    valid(active)
+    for (const change of [
+        { attempt_number: 0 }, { attempt_limit: 1 }, { attempts_remaining: 0 },
+        { is_final: true }, { can_start_next: true }, { next_attempt_at: later }
+    ]) assert.throws(() => valid({ ...active, assignment: { ...active.assignment, ...change } }))
+    const s = active.state
+    for (const change of [
+        { name: '' }, { answer: undefined }, { section_number: 0 }, { question_number: 2 },
+        { answered_count: 1 }, { section_answered: [true] }, { section_expired: [true] },
+        { section_expired: [] }, { position: 2 }, { time_expired: true }, { answer_locked: true },
+        { attempts_used: 0 }, { question: { ...s.question, max_attempts: 3 } },
+        { question: { ...s.question, item_id: 'не UUID' } }, { question: { ...s.question, type: 'unknown' } },
+        { question: { ...s.question, correct_conditions: [] } }, { navigation: { ...s.navigation, mode: 'all' } },
+        { display: { ...s.display, show_timer: 1 } }, { section_name: null }
+    ]) assert.throws(() => valid({ ...active, state: { ...s, ...change } }))
+    const waiting = series(1)
+    valid(waiting)
+    for (const change of [
+        { attempts_remaining: 0 }, { next_attempt_at: now }, { next_attempt_at: undefined },
+        { can_start_next: true }, { start_before: now }
+    ]) assert.throws(() => valid({ ...waiting, assignment: { ...waiting.assignment, ...change } }))
+    const done = series(5)
+    valid(done)
+    for (const change of [
+        { score: -1 }, { max_score: undefined }, { score_percent: 101 }, { sections: [] },
+        { is_passed: 0 }, { review: [] }, { grade: 4 }, { completion_message: null }
+    ]) assert.throws(() => valid({ ...done, result: { ...done.result, ...change } }))
+    assert.throws(() => valid({ ...done, credited_result: { ...done.credited_result, attempt_number: 3 } }))
+    assert.throws(() => valid({ ...done, question_deadline: now }))
+    valid({ ...done, credited_result: undefined, result: { completion_message: 'Готово' } })
+})
+
+test('Точные баллы и пороги numeric(18,4) не округляются при чтении и проверке', () => {
+    const row = detail()
+    Object.assign(row.instruction, { passing_mode: 'points', passing_percent: null, passing_points: 1 })
+    const source = JSON.stringify(row).replace('"passing_points":1', '"passing_points":99999999999999.9999')
+    const parsed = parsePlayerJSON(source)
+    checkAssignmentDetail(parsed, id)
+    assert.equal(JSON.stringify(parsed.instruction.passing_points), '99999999999999.9999')
+    const done = series(5)
+    done.result = parsePlayerJSON('{"completion_message":"","score":99999999999999.9998,"max_score":99999999999999.9999}')
+    checkPlayerReceipt(done, parsed, null, read)
+    assert.equal(JSON.stringify(done.result.score), '99999999999999.9998')
+    done.result.max_score = parsePlayerJSON('99999999999999.9997')
+    assert.throws(() => checkPlayerReceipt(done, parsed, null, read))
+})
+
+test('У всех шести форматов ответ принадлежит только текущему вопросу', () => {
+    const options = [{ id, text: 'А' }, { id: other, text: 'Б' }]
+    const right = [{ id: first, text: 'А' }, { id: second, text: 'А' }]
+    const pairs = [{ left_id: id, right_id: first }, { left_id: other, right_id: second }]
+    for (const [question, answer, bad] of [
+        [{ type: 'multiple_choice', options }, { option_id: id }, { option_id: employee }],
+        [{ type: 'multiple_response', options, max_choices: 1 }, { option_ids: [id] }, { option_ids: [id, other] }],
+        [{ type: 'gap_fill' }, { text: '  А\n' }, { text: 3 }],
+        [{ type: 'numerical_fill_in_blank' }, { value: 0 }, { value: '0' }],
+        [{ type: 'order', options }, { ordered_ids: [other, id] }, { ordered_ids: [id, id] }],
+        [{ type: 'match_item', left: options, right }, { pairs },
+            { pairs: [pairs[0], { left_id: other, right_id: first }] }]
+    ]) {
+        const data = series()
+        Object.assign(data.state.question, question)
+        Object.assign(data.state, { answer, answered_count: 1, section_answered: [true] })
+        checkPlayerReceipt(data, detail(), null, read)
+        data.state.answer = bad
+        assert.throws(() => checkPlayerReceipt(data, detail(), null, read), question.type)
+    }
+})

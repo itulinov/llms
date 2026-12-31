@@ -85,6 +85,7 @@ source_files() {
     find api -maxdepth 1 -name 'test*.go' ! -name '*_test.go'
     find admin/src/Tests admin/src/TestAssignments -name '*.js' ! -name index.js
     find portal -name 'self-assignment*.js'
+    find portal/test-player -name '*.js'
 }
 
 question_files() {
@@ -116,7 +117,11 @@ assignment_files() {
 }
 diff -u <(assignment_files | sort) <(sort <<<"$assignment")
 grep -Fx 'portal/self-assignment.js' <<<"$assignment"
-diff -u <(find api -maxdepth 1 -name 'test_portal_player*.go' ! -name '*_test.go' | sort) <(sort <<<"$player")
+player_files() {
+    find api -maxdepth 1 -name 'test_portal_player*.go' ! -name '*_test.go'
+    find portal/test-player -name '*.js'
+}
+diff -u <(player_files | sort) <(sort <<<"$player")
 
 # В каждом модуле даём всем основным файлам ровно 80%, общим — 100%.
 # Потеря одного блока или строки любого основного файла должна снизить итог.
@@ -161,7 +166,7 @@ check_client_profile() (
 check_profiles() (
     source "scripts/check-$1-coverage.sh"
     check_server_profile "$2"
-    if [[ $1 == test-attempt || $1 == test-player ]]; then
+    if [[ $1 == test-attempt ]]; then
         (( ${#client[@]} == 0 && ${#shared_client[@]} == 0 ))
     else
         check_client_profile "$2"
