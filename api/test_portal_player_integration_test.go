@@ -260,7 +260,7 @@ func (db portalPlayDB) readmePreview(t *testing.T) {
 
 // Отправляем через HTTP тела из test-player. Подставляем только UUID,
 // которые PostgreSQL создаёт для назначения и каждого запуска.
-func (db portalPlayDB) readmePlayer(t *testing.T, hidden bool) {
+func (db portalPlayDB) readmePlayer(t *testing.T, hidden bool) *portalPlaySession {
 	e := readPortalPlayerExamples(t)
 	snapshot := readmeExtendedPublication(t).snapshot
 	snapshot.Test.Data.Results.ShowResult = !hidden
@@ -296,7 +296,7 @@ func (db portalPlayDB) readmePlayer(t *testing.T, hidden bool) {
 	if hidden {
 		e.hidden.AssignmentID = p.id
 		checkBuilderJSON(t, p.out, string(builderJSON(t, e.hidden)))
-		return
+		return p
 	}
 
 	p.now = e.replay.ServerTime
@@ -311,6 +311,7 @@ func (db portalPlayDB) readmePlayer(t *testing.T, hidden bool) {
 		AND (SELECT count(*) FROM test_assignment_attempts p JOIN test_assignment_answers b ON b.attempt_id=p.id
 			JOIN test_answer_attempts e ON e.assignment_answer_id=b.id WHERE p.assignment_id=a.id)=2
 		FROM test_assignments a WHERE id=$1`, p.id)
+	return p
 }
 
 func (db portalPlayDB) commands(t *testing.T) {

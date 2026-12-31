@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -38,6 +40,75 @@ func testPostgresResults(t *testing.T, raw string) {
 	t.Run("Concurrency", withDB(newTestDatabase, testPostgresResultConcurrency))
 	t.Run("Locks", withDB(newTestDatabase, testPostgresResultLocks))
 	t.Run("Rollback", withDB(newTestDatabase, testPostgresResultRollback))
+	t.Run("README", withDB(newTestDatabase, testPostgresResultsREADME))
+}
+
+// После повторной отправки первого finish и конфликта из test-player
+// обе попытки должны совпасть с историей test-attempt. В разбор Portal
+// входит только первая, хотя последней завершилась вторая.
+func testPostgresResultsREADME(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	c, db := resultClients(t, ctx, pool)
+	p := db.readmePlayer(t, false)
+	examples := readmeTestExamples(t, "test-attempt", "history", "result")
+	var history []struct {
+		RunNumber int `json:"run_number"`
+		resultEvent
+	}
+	var want struct {
+		resultCard
+		Data attemptData `json:"data"`
+	}
+	if err := json.Unmarshal(examples["history"], &history); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(examples["result"], &want); err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 || want.AttemptsStarted != 2 || want.CreditedAttemptNumber != 1 || len(want.Data.Results) != 1 {
+		t.Fatal("в README ожидаются две попытки и один раздел первой засчитанной попытки")
+	}
+
+	card := c.card(t, p.id)
+	attempts := c.attempts(t, p.id, "", 2, 2)
+	if card.CreditedAttemptID != attempts[0].ID || card.CreditedAttemptNumber != want.CreditedAttemptNumber ||
+		card.AttemptsStarted != want.AttemptsStarted || !card.FinishedAt.Equal(want.FinishedAt) ||
+		card.Score != want.Score || card.MaxScore != want.MaxScore || card.ScorePercent != want.ScorePercent ||
+		!reflect.DeepEqual(card.IsPassed, want.IsPassed) || !sameAttemptTime(card.ValidUntil, want.ValidUntil) {
+		t.Fatalf("карточка не совпадает с test-attempt result: %s", builderJSON(t, card))
+	}
+	for i, row := range attempts {
+		if row.AttemptNumber != history[i].RunNumber || row.IsCredited != (row.AttemptNumber == want.CreditedAttemptNumber) {
+			t.Fatalf("неверный номер или зачёт попытки %d", i+1)
+		}
+		q := c.questions(t, p.id, row.ID, "", 1, 1)[0]
+		event := c.events(t, eventPath(p.id, row.ID, q.ItemID), 1, 1)[0]
+		expected := history[i].resultEvent
+		if event.SequenceNumber != expected.SequenceNumber || event.EventType != expected.EventType ||
+			!reflect.DeepEqual(event.AttemptNumber, expected.AttemptNumber) {
+			t.Fatalf("неверный тип или номер события в попытке %d", row.AttemptNumber)
+		}
+		checkLastEvent(t, expected, q)
+		checkLastEvent(t, event, q)
+		if !row.IsCredited {
+			continue
+		}
+		sections := c.attempt(t, row).Sections
+		if len(sections) != 1 || !reflect.DeepEqual(sections[0].attemptSectionResult, want.Data.Results[0]) {
+			t.Fatalf("итог раздела не совпадает с test-attempt result: %+v", sections)
+		}
+		// В разборе Portal лимит отправок из протокола Admin не показывается.
+		q.MaxAttempts = 0
+		checkPlayError(t, p.getResult("/review"), 200, testPage[portalResultReview]{Total: 1, Items: []portalResultReview{{
+			SectionID: sections[0].SectionID, QuestionNumber: 1,
+			playerReview: playerReview{playerQuestion: q.playerQuestion, playerSolution: &q.playerSolution, Feedback: q.Feedback},
+		}}})
+	}
+	result := questionResult[portalResult](t, p.getResult(""), 200)
+	credit := p.out.CreditedResult
+	if result.Summary == nil || credit == nil || result.Summary.CreditedAttemptNumber != credit.AttemptNumber ||
+		!reflect.DeepEqual(result.Summary.playerTotals, credit.playerTotals) || !result.Summary.FinishedAt.Equal(want.FinishedAt) {
+		t.Fatal("повторно открытый результат Portal отличается от итога test-player")
+	}
 }
 
 // Зачтена первая попытка, последняя завершена с другим ответом.
