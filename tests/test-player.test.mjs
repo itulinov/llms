@@ -10,7 +10,7 @@ import { questionEditor } from '../portal/test-player/question.js'
 import { exitPrompt, navigation, positionLabel, transition } from '../portal/test-player/navigation.js'
 import { createPlayer } from '../portal/test-player/player.js'
 import { atDeadline, formatTime, playerTiming } from '../portal/test-player/timers.js'
-import { assignmentInfo, assignmentPage } from '../portal/test-player/assignments.js'
+import { assignmentInfo, assignmentPage, localTime } from '../portal/test-player/assignments.js'
 import { instructionActions, instructionFacts } from '../portal/test-player/introduction.js'
 import { readmeExamples } from './test-publication-fixtures.mjs'
 
@@ -60,9 +60,9 @@ test('Мои тесты различают сроки, состояние наз
         ['in_progress', 'in_progress', 'В процессе',
             { ...between, can_continue: true, can_finalize: false }, ['state']],
         ['in_progress', 'waiting_next_attempt', 'Ожидание следующей попытки',
-            { ...between, next_attempt_at: later }, ['finalize']],
+            { ...between, next_attempt_at: later }, ['finalize', 'state']],
         ['in_progress', 'next_attempt_available', 'Доступна повторная попытка',
-            { ...between, can_start_next_attempt: true }, ['next_attempt', 'finalize']],
+            { ...between, can_start_next_attempt: true }, ['next_attempt', 'finalize', 'state']],
         ['completed', 'completed', 'Завершён', { attempts_remaining: 0, attempts_started: 1 }, []],
         ['expired', 'window_closed', 'Срок истёк', { attempts_remaining: 0 }, []],
         ['cancelled', 'cancelled', 'Отменён', { attempts_remaining: 0 }, []]
@@ -1167,7 +1167,7 @@ test('Отдельная отправка и истечение разрешаю
 
 // Кнопки запускают настоящий обработчик сессии и запросы через API Portal.
 // Заглушка DOM позволяет проверить фокус и блокировку в процессе отправки.
-async function openPlayer(t, initial = series()) {
+async function openPlayer(t, initial = series(), row = detail()) {
     stubDocument(t)
     const dialog = document.createElement('dialog')
     const prompt = document.createElement('dialog')
@@ -1175,12 +1175,14 @@ async function openPlayer(t, initial = series()) {
     const fixture = setup(t, model => render?.(model))
     const { session, replies } = fixture
     render = createPlayer(dialog, prompt, session, session.close)
-    const row = detail({ test_name: initial.state.name })
-    row.instruction.questions_count = initial.state.questions_count
-    row.instruction.sections_count = initial.state.sections_count
-    replies.push(row, command => accepted(command, initial))
+    if (initial.state) {
+        row.test_name = initial.state.name
+        row.instruction.questions_count = initial.state.questions_count
+        row.instruction.sections_count = initial.state.sections_count
+    }
+    replies.push(row, command => command.action === 'state' ? initial : accepted(command, initial))
     await session.open(id)
-    await session.command('start')
+    await session.command(row.can_start ? 'start' : 'state')
     assert.equal(session.state.problem, null)
     assert.ok(dialog.open)
     const find = tag => nodes(dialog).filter(node => node.tag === tag)
@@ -1409,8 +1411,10 @@ test('Последовательная карта служит указател�
     assert.equal(calls[4].command.answer, null)
     assert.equal(session.state.problem, null)
     assert.ok(session.state.confirmed.result)
-    assert.ok(!dialog.open && !prompt.open)
-    assert.equal(dialog.children.length, 0)
+    assert.ok(dialog.open && !prompt.open)
+    assert.equal(find('fieldset').length, 0)
+    assert.equal(find('h2')[0].textContent, 'Попытка завершена')
+    assert.equal(document.activeElement, find('h2')[0])
 })
 
 test('При конфликте восстанавливается серверная позиция с истёкшим сроком, смена сотрудника снимает подтверждение', async t => {
@@ -1581,7 +1585,10 @@ test('Скрытые таймеры с общей границей запраш�
     await clock.tick(1499)
     assert.equal(calls.length, 2)
     await clock.tick(1)
-    assert.ok(!dialog.open)
+    assert.ok(dialog.open)
+    assert.equal(find('h2')[0].textContent, 'Назначение завершено')
+    assert.equal(find('textarea').length, 0)
+    assert.equal(find('button').filter(node => !node.hidden).length, 1)
     assert.equal(session.state.timing, null)
     assert.equal(session.state.input, null)
     assert.deepEqual(session.state.confirmed, done)
@@ -1777,4 +1784,268 @@ test('Дальняя граница не переполняет setTimeout, от
     assert.equal(refresh.mock.callCount(), 0)
     await clock.tick(20)
     assert.equal(refresh.mock.callCount(), 1)
+})
+
+function betweenAttempts(waiting = false) {
+    return detail({
+        status: 'in_progress', revision: 3, attempts_started: 1, attempts_remaining: 2,
+        can_start: false, can_start_next_attempt: !waiting, can_finalize: true,
+        availability: waiting ? 'waiting_next_attempt' : 'next_attempt_available',
+        next_attempt_at: waiting ? at(65000) : null, server_time: at(waiting ? 5000 : 65000)
+    })
+}
+
+function visibleText(root) {
+    return nodes(root).filter(node => !node.hidden && node.textContent).map(node => node.textContent).join('\n')
+}
+
+test('Интервал и допуск сверяются без смены редакции, повтор по best запускается только по кнопке', async t => {
+    const clock = playerClock(t)
+    const { dialog, prompt, find, enter, button, click, replies, calls, session } = await openPlayer(t)
+    const timer = () => find('div').find(node => node.role === 'timer')
+    const firstField = find('textarea')[0]
+    find('details')[0].open = true
+    enter('м')
+    const ready = series(2)
+    ready.assignment.start_before = at(95000)
+    replies.push(command => accepted(command, series(1)), { ...series(1), server_time: at(64750) }, ready)
+    click('Завершить попытку')
+    await click('Завершить попытку', prompt)
+    assert.equal(session.state.problem, null)
+    assert.equal(session.state.input, null)
+    assert.equal(session.state.timing.questions.size, 0)
+    assert.equal(find('details').length, 0)
+    assert.equal(button('Повторить попытку'), undefined)
+    assert.ok(button('Завершить назначение'))
+    const waiting = visibleText(dialog)
+    assert.match(waiting, /Спасибо!/)
+    assert.match(waiting, /Осталось попыток\n2\nИнтервал между попытками\n1 мин/)
+    assert.ok(waiting.includes(localTime(at(65000))))
+    assert.equal(waiting.match(/Баллы/g).length, 1)
+    assert.doesNotMatch(waiting, /Ответ сохранён|Вспомните|Назовите/)
+    assert.equal(timer()['aria-live'], undefined)
+    assert.equal(visibleText(timer()), 'До следующей попытки 01:00')
+    await clock.tick(59999)
+    assert.equal(visibleText(timer()), 'До следующей попытки 00:01')
+    assert.equal(calls.length, 3)
+    await clock.tick(1)
+    assert.equal(session.state.timing.next, 60250)
+    assert.equal(button('Повторить попытку'), undefined)
+    await clock.tick(250)
+    assert.deepEqual(calls.slice(3).map(c => c.command), [read, read])
+    assert.equal(session.state.confirmed.revision, 3)
+    assert.match(visibleText(dialog), /Доступна повторная попытка/)
+    assert.ok(visibleText(dialog).includes('Начать до\n' + localTime(at(95000))))
+    assert.equal(visibleText(timer()), 'На запуск осталось 00:30')
+    const next = series(3)
+    replies.push(command => accepted(command, next))
+    await click('Повторить попытку')
+    assert.ok(!prompt.open)
+    assert.equal(calls[5].command.action, 'next_attempt')
+    assert.equal(calls[5].command.expected_revision, 3)
+    assert.equal(session.state.confirmed.attempt_id, second)
+    assert.equal(session.state.timing.startBefore, Infinity)
+    assert.equal(session.state.timing.next, 90250)
+    assert.notEqual(find('textarea')[0], firstField)
+    assert.equal(find('textarea')[0].value, '')
+    assert.ok(!find('details')[0].open)
+    assert.equal(find('progress')[0].value, 0)
+    assert.equal(find('strong')[0].textContent, 'Попытка 2 из 3')
+    assert.doesNotMatch(visibleText(dialog), /Спасибо!|Засчитывается|Баллы|На запуск осталось/)
+})
+
+test('При повторе в другой вкладке тот же вопрос получает новые счётчики, таймер и пустой редактор', async t => {
+    const clock = playerClock(t)
+    const initial = series()
+    const next = series(3)
+    for (const { state } of [initial, next]) {
+        state.question.max_attempts = 3
+        Object.assign(state, { attempts_used: 0, attempts_remaining: 3 })
+    }
+    const { session, find, enter, click, replies, calls } = await openPlayer(t, initial)
+    const saved = structuredClone(initial)
+    saved.revision++
+    Object.assign(saved.state, {
+        attempts_used: 1, attempts_remaining: 2, answer: { text: 'принято' },
+        section_answered: [true], answered_count: 1
+    })
+    next.revision = 5
+    replies.push(command => accepted(command, saved), next)
+    enter('принято')
+    await click('Ответить')
+    enter('черновик')
+    find('details')[0].open = true
+    assert.match(visibleText(find('nav')[0]), /1 из 3.*Осталось — 2/)
+    assert.ok(session.state.dirty)
+    clock.advance(65000)
+    await session.synchronize()
+    assert.deepEqual(calls.slice(3).map(c => c.command), [read])
+    assert.equal(session.state.confirmed.attempt_id, second)
+    assert.equal(session.state.input, null)
+    assert.equal(session.state.dirty, false)
+    assert.equal(session.state.timing.next, 95000)
+    assert.equal(find('textarea')[0].value, '')
+    assert.ok(!find('details')[0].open)
+    assert.match(visibleText(find('nav')[0]), /0 из 3.*Осталось — 3/)
+})
+
+test('Последняя и засчитанная попытки различаются, отказ во время ожидания требует подтверждения', async t => {
+    const clock = playerClock(t)
+    const { session, dialog, prompt, click, button, find, calls, replies } = await openPlayer(t, series(4), betweenAttempts())
+    assert.deepEqual(calls[1].command, read)
+    assert.match(visibleText(dialog), /Засчитывается попытка 1\nРезультат\nТест пройден\nБаллы\n1,25 из 1,25\nВыполнение\n100,00 %/)
+    assert.match(visibleText(dialog), /Последняя попытка 2\nРезультат\nТест не пройден\nБаллы\n0 из 1,25\nВыполнение\n0,00 %/)
+    const label = 'Завершить назначение'
+    click(label)
+    assert.match(visibleText(prompt), /отказаться от всех оставшихся попыток/)
+    click('Отмена', prompt)
+    assert.equal(document.activeElement, button(label))
+    assert.equal(calls.length, 2)
+    click(label)
+    replies.push(new TypeError('Обрыв'), command => accepted(command, series(5), { replayed: true }))
+    await click(label, prompt)
+    assert.equal(calls[2].command.action, 'finalize')
+    assert.equal(calls[2].command.expected_revision, 5)
+    assert.ok(find('nav')[0].inert)
+    assert.equal(document.activeElement, button('Повторить запрос'))
+    click('Вернуться к списку')
+    assert.match(visibleText(prompt), /Подтверждение не получено/)
+    click('Отмена', prompt)
+    await clock.tick(61000)
+    assert.equal(calls.length, 3)
+    await click('Повторить запрос')
+    assert.equal(calls[2].options.body, calls[3].options.body)
+    assert.equal(session.state.problem, null)
+    assert.equal(session.state.timing, null)
+    assert.equal(find('h2')[0].textContent, 'Назначение завершено')
+    assert.deepEqual(find('h3').map(n => n.textContent), ['Засчитана попытка 1', 'Последняя попытка 2'])
+    assert.doesNotMatch(visibleText(dialog), /Осталось попыток|Повторить попытку|Завершить назначение|Ожидание/)
+    click('Вернуться к списку')
+    assert.ok(!dialog.open && !prompt.open)
+    assert.equal(dialog.children.length, 0)
+    assert.equal(calls.length, 4)
+})
+
+test('last предупреждает до повтора, отмена и двойное нажатие не создают лишний запуск', async t => {
+    const row = betweenAttempts()
+    row.instruction.attempts.result_policy = 'last'
+    row.instruction.attempts.interval_seconds = 0
+    const ready = series(2)
+    delete ready.assignment.start_before
+    const { session, dialog, prompt, button, click, calls, replies } = await openPlayer(t, ready, row)
+    assert.match(visibleText(dialog), /Без ожидания/)
+    assert.doesNotMatch(visibleText(dialog), /Начать до/)
+    const label = 'Повторить попытку'
+    click(label)
+    assert.match(visibleText(prompt), /последняя попытка.*ухудшиться/)
+    prompt.oncancel({ preventDefault() {} })
+    assert.equal(document.activeElement, button(label))
+    assert.equal(calls.length, 2)
+    click(label)
+    const response = Promise.withResolvers()
+    replies.push(response.promise)
+    const launch = click(label, prompt)
+    click(label, dialog, 2)
+    assert.ok(!prompt.open)
+    assert.equal(calls.length, 3)
+    response.resolve(Response.json(accepted(calls[2].command, series(3))))
+    await launch
+    assert.equal(session.state.confirmed.attempt_id, second)
+    assert.deepEqual(Object.keys(calls[2].command).sort(), ['action', 'expected_revision', 'request_id'])
+})
+
+test('Закрытие окна снимает предупреждение last и получает окончательный итог одним state', async t => {
+    const clock = playerClock(t)
+    const row = betweenAttempts()
+    row.instruction.attempts.result_policy = 'last'
+    const ready = series(2)
+    ready.assignment.start_before = at(67000)
+    const { session, dialog, prompt, click, button, replies, calls } = await openPlayer(t, ready, row)
+    const closed = series(2)
+    closed.revision++
+    closed.server_time = at(67000)
+    closed.status = 'completed'
+    closed.assignment = { ...series(5).assignment, attempt_number: 1 }
+    replies.push(closed)
+    click('Повторить попытку')
+    const stale = button('Повторить попытку', prompt)
+    await clock.tick(1999)
+    assert.ok(prompt.open)
+    await clock.tick(1)
+    assert.ok(!prompt.open)
+    assert.equal(session.state.timing, null)
+    assert.match(visibleText(dialog), /Назначение завершено\nСпасибо!\nЗасчитана попытка 1/)
+    assert.equal(button('Повторить попытку'), undefined)
+    assert.equal(button('Завершить назначение'), undefined)
+    await stale.onclick({ detail: 1 })
+    await clock.tick(120000)
+    assert.deepEqual(calls.slice(1).map(c => c.command), [read, read])
+    dialog.oncancel({ preventDefault() {} })
+    assert.ok(!dialog.open)
+})
+
+test('Скрытая сводка оставляет сообщение как текст и действия, смена сотрудника очищает экран', async t => {
+    const clock = playerClock(t)
+    const row = betweenAttempts(true)
+    const action = instructionActions(row).find(a => a.label === 'Открыть итоги попытки')
+    assert.equal(action.action, 'state')
+    const waiting = series(1)
+    const message = 'Готово!\n<b>Сохранено</b>'
+    waiting.result = { completion_message: message }
+    delete waiting.credited_result
+    const { dialog, session, button, find, calls, replies } = await openPlayer(t, waiting, row)
+    assert.ok(visibleText(dialog).includes(message))
+    assert.equal(find('b').length, 0)
+    assert.ok(button('Завершить назначение'))
+    assert.doesNotMatch(visibleText(dialog), /Баллы|Выполнение|Оценка|пройден|Засчит|Последняя попытка/)
+    replies.push({ ...waiting, status: 'completed', revision: 4, assignment: { ...series(5).assignment, attempt_number: 1 } })
+    await clock.tick(60000)
+    assert.equal(session.state.problem, null)
+    assert.equal(find('dl').length, 0)
+    assert.equal(find('h3').length, 0)
+    assert.ok(visibleText(dialog).endsWith(message))
+    assert.deepEqual(calls.slice(1).map(c => c.command), [read, read])
+    session.setEmployee(other)
+    assert.ok(!dialog.open && !dialog.children.length)
+})
+
+test('Диагностика показывает разрешённые точные показатели, без статуса неуспеха и разбора', async t => {
+    const row = betweenAttempts()
+    Object.assign(row.instruction, { passing_mode: 'none', passing_percent: null })
+    const done = series(5)
+    done.result = parsePlayerJSON('{"completion_message":"","score":99999999999999.9998,"max_score":99999999999999.9999,"score_percent":99.99}')
+    done.credited_result = parsePlayerJSON('{"attempt_number":1,"score":900719925474.0993,"max_score":900719925474.0994,"score_percent":100,"grade":"<i>А</i>"}')
+    const { dialog, find } = await openPlayer(t, done, row)
+    const text = visibleText(dialog)
+    assert.match(text, /Диагностический тест/)
+    assert.match(text, /99999999999999,9998 из 99999999999999,9999\nВыполнение\n99,99 %/)
+    assert.match(text, /900719925474,0993 из 900719925474,0994\nВыполнение\n100,00 %\nОценка\n<i>А<\/i>/)
+    assert.equal(find('i').length, 0)
+    assert.doesNotMatch(text, /пройден|Верно|Метр обозначают|Вопрос|Основной/)
+    for (const key of ['result', 'credited_result']) {
+        for (const field of ['sections', 'review', 'correct_answers', 'correct_conditions', 'feedback', 'explanation']) {
+            const extra = { ...done, [key]: { ...done[key], [field]: 'служебные данные' } }
+            assert.throws(() => checkPlayerReceipt(extra, row, null, read))
+        }
+    }
+})
+
+test('Единственное прохождение без credited_result отображает только полученные поля', async t => {
+    const start = series()
+    Object.assign(start.assignment, { attempt_limit: 1, attempts_remaining: 0 })
+    const row = detail({ attempts_limit: 1, attempts_remaining: 1 })
+    row.instruction.attempts.limit = 1
+    const { dialog, click, prompt, replies, enter, session } = await openPlayer(t, start, row)
+    const done = series(5)
+    done.revision = 3
+    done.assignment = { ...start.assignment, is_final: true }
+    done.result = { completion_message: 'Готово', grade: 'Зачёт', is_passed: true }
+    delete done.credited_result
+    replies.push(command => accepted(command, done))
+    enter('м')
+    click('Завершить тест')
+    await click('Завершить тест', prompt)
+    assert.equal(session.state.problem, null)
+    assert.match(visibleText(dialog), /Последняя попытка 1\nРезультат\nТест пройден\nОценка\nЗачёт/)
+    assert.doesNotMatch(visibleText(dialog), /Баллы|Выполнение|Засчит|Повторить попытку/)
 })

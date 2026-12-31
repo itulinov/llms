@@ -132,8 +132,7 @@ function renderTests(s) {
   } else if (page) {
     renderPage(s);
   } else if (playing) {
-    status.textContent = confirmed.result && !confirmed.assignment.is_final ?
-      'Попытка завершена.' : availabilityLabel(confirmed);
+    status.textContent = availabilityLabel(confirmed);
     title.focus();
   } else if (detail) {
     content.append(introduction(detail, tests.command));

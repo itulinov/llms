@@ -36,7 +36,7 @@ function accept(model, confirmed, action, sentAt) {
   let notice = '';
   if (confirmed.replayed && confirmed.accepted_revision < confirmed.revision) {
     notice = 'Команда принята. Показано актуальное состояние.';
-  } else if (model.pending?.sendsAnswer) {
+  } else if (state && model.pending?.sendsAnswer) {
     notice = 'Ответ сохранён.';
   }
   return {

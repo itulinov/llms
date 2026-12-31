@@ -1,4 +1,5 @@
 import { element } from './assignments.js';
+import { completion } from './completion.js';
 import { exitPrompt, navigation, positionLabel, transition } from './navigation.js';
 import { questionEditor } from './question.js';
 import { countdown } from './timers.js';
@@ -20,11 +21,7 @@ function message(role) {
   return node;
 }
 
-function summary({ state, assignment }, exit, timers) {
-  const header = element('header');
-  const title = element('h1', state.name, 'test-text');
-  title.id = 'player-title';
-  header.append(title, exit);
+function summary({ state, assignment }, timers) {
   const info = element('div', null, 'player-summary');
   info.append(element('strong', 'Попытка ' + assignment.attempt_number + ' из ' + assignment.attempt_limit));
   if (state.display.show_progress) {
@@ -36,12 +33,16 @@ function summary({ state, assignment }, exit, timers) {
     info.append(label);
   }
   if (state.display.show_timer) info.append(timers);
-  return [header, info];
+  return info;
 }
 
 function showTimers(container, timing) {
   const clocks = [];
-  for (const [label, end] of [['Тест', timing.test], ['Раздел', timing.section], ['Вопрос', timing.question]]) {
+  const deadlines = [
+    ['Тест', timing.test], ['Раздел', timing.section], ['Вопрос', timing.question],
+    ['До следующей попытки', timing.wait], ['На запуск осталось', timing.startBefore]
+  ];
+  for (const [label, end] of deadlines) {
     if (Number.isFinite(end)) clocks.push({ label, end, node: element('span') });
   }
   container.hidden = !clocks.length;
@@ -123,28 +124,55 @@ function controls(state, nav, move, submit) {
   return nodes;
 }
 
-function questionView(confirmed, input, session, leave) {
+function questionView(layout, confirmed, timers, input, onEdit) {
   const { state } = confirmed;
   const { display } = state;
-  const exit = button('Выйти из теста', leave);
-  const layout = element('div', null, 'player-layout');
-  const timers = element('div', null, 'player-timers');
-  timers.setAttribute('role', 'timer');
-  timers.setAttribute('aria-label', 'Осталось времени');
-  layout.append(...summary(confirmed, exit, timers));
+  layout.append(summary(confirmed, timers));
   if (display.show_section_name) {
     layout.append(element('h2', state.section_name, 'test-text'));
   }
   if (state.section_instructions) layout.append(element('p', state.section_instructions, 'test-text'));
   if (display.show_question_number) layout.append(element('p', 'Вопрос ' + state.question_number, 'player-number'));
-  const editor = questionEditor(state, session.edit, input);
+  const editor = questionEditor(state, onEdit, input);
+  layout.append(editor);
+  return editor;
+}
+
+function playerView({ confirmed, detail, input }, session, leave, ask) {
+  const { state } = confirmed;
+  const layout = element('div', null, 'player-layout');
+  const header = element('header');
+  const title = element('h1', detail.test_name, 'test-text');
+  title.id = 'player-title';
+  const exit = button(state ? 'Выйти из теста' : 'Вернуться к списку', leave);
+  header.append(title, exit);
+  layout.append(header);
+  const timers = element('div', null, 'player-timers');
+  timers.setAttribute('role', 'timer');
+  timers.setAttribute('aria-label', 'Осталось времени');
   const status = message('status');
   const error = message('alert');
   const actions = element('nav');
   actions.setAttribute('aria-label', 'Навигация по тесту');
   const retry = button('Повторить запрос', session.retry, false, true);
-  layout.append(editor, status, error, retry, actions);
-  return { layout, editor, status, error, retry, exit, actions, timers };
+  let editor, heading;
+  if (state) {
+    editor = questionView(layout, confirmed, timers, input, session.edit);
+    heading = editor.querySelector('h3');
+  } else {
+    const result = completion(confirmed, detail.instruction, timers);
+    layout.append(result.content);
+    heading = result.heading;
+    actions.className = 'actions';
+    for (const { action, label, warning } of result.actions) {
+      const send = () => session.command(action);
+      const run = warning ? () => ask({ label, message: warning }, send) : send;
+      actions.append(button(label, run, false, action === 'next_attempt'));
+    }
+    actions.hidden = !result.actions.length;
+  }
+  layout.append(status, error, retry, actions);
+  return { layout, heading, editor, status, error, retry, exit, actions, timers };
 }
 
 // Оба диалога модальные. Esc и кнопка выхода проходят через одну проверку,
@@ -185,7 +213,13 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
   }
 
   function leave() {
-    if (!session.state.busy && current) ask(exitPrompt(session.state), onLeave);
+    if (session.state.busy || !current) return;
+    if (current.state) return ask(exitPrompt(session.state), onLeave);
+    if (session.state.pending) return ask({
+      label: 'Вернуться к списку',
+      message: 'Подтверждение не получено. После выхода повторить этот запрос будет нельзя.'
+    }, onLeave);
+    return onLeave();
   }
   dialog.oncancel = event => {
     event.preventDefault();
@@ -208,7 +242,7 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
 
   return function render(model) {
     const { confirmed, busy, pending, needsState, input, problem, notice } = model;
-    if (!confirmed?.state) {
+    if (!confirmed?.state && !confirmed?.result) {
       if (current) {
         stopCountdown?.();
         dismiss();
@@ -220,32 +254,33 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
     }
     const { state } = confirmed;
     if (busy === 'state' && confirmation.open) dismiss();
-    if (busy === 'state' && view?.editor.contains(document.activeElement)) restoreFocus = document.activeElement;
+    if (busy === 'state' && dialog.contains(document.activeElement)) restoreFocus = document.activeElement;
     if (current !== confirmed) {
       stopCountdown?.();
-      const sameQuestion = current?.attempt_id === confirmed.attempt_id &&
+      const sameQuestion = state && current?.attempt_id === confirmed.attempt_id &&
         current.state.question.item_id === state.question.item_id;
-      // При ранней сверке той же редакции оставляем поле, каретку и
-      // прокрутку на месте. Оценку времени уточняем при каждом ответе.
-      if (!sameQuestion || current.revision !== confirmed.revision) {
+      // Окончание ожидания меняет доступные действия без новой редакции.
+      const sameResult = current?.result && confirmed.result &&
+        current.assignment.can_start_next === confirmed.assignment.can_start_next;
+      if ((!sameQuestion && !sameResult) || current.revision !== confirmed.revision) {
         const hintOpen = sameQuestion && view.editor.querySelector('details')?.open;
         dismiss();
         lastNav = restoreFocus = null;
-        view = questionView(confirmed, input, session, leave);
-        const hint = view.editor.querySelector('details');
+        view = playerView(model, session, leave, ask);
+        const hint = view.editor?.querySelector('details');
         if (hint && hintOpen) hint.open = true;
         dialog.replaceChildren(view.layout);
         if (!dialog.open) dialog.showModal();
         dialog.scrollTop = 0;
-        view.editor.querySelector('h3').focus({ preventScroll: true });
+        view.heading.focus({ preventScroll: true });
       }
       current = confirmed;
-      stopCountdown = state.display.show_timer ? showTimers(view.timers, model.timing) : null;
+      stopCountdown = model.timing && (!state || state.display.show_timer) ? showTimers(view.timers, model.timing) : null;
     }
 
     // Ввод обновляет доступность кнопок без замены поля, каретки и подсказки.
-    const nav = navigation(confirmed, input);
-    if (!lastNav || lastNav.canAdvance !== nav.canAdvance || lastNav.canSubmit !== nav.canSubmit) {
+    const nav = state && navigation(confirmed, input);
+    if (nav && (!lastNav || lastNav.canAdvance !== nav.canAdvance || lastNav.canSubmit !== nav.canSubmit)) {
       view.actions.replaceChildren(...controls(state, nav, move, () => session.command('attempt')));
       const selected = view.actions.querySelector('[aria-current="step"]');
       if (selected) {
@@ -256,7 +291,7 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
     }
     const retry = Boolean(pending || needsState);
     view.exit.disabled = Boolean(busy);
-    view.editor.querySelector('fieldset').disabled = nav.locked || retry || Boolean(busy);
+    if (nav) view.editor.querySelector('fieldset').disabled = nav.locked || retry || Boolean(busy);
     view.actions.inert = retry || Boolean(busy);
     view.retry.hidden = !retry || Boolean(busy);
     view.error.textContent = problem?.message || '';

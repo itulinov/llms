@@ -6,7 +6,7 @@ const policies = {
   require_full_time: 'Для запуска должно оставаться время на всю попытку.'
 };
 
-function duration(seconds) {
+export function duration(seconds) {
   const parts = [];
   const minutes = Math.floor(seconds % 3600 / 60);
   if (seconds >= 3600) parts.push(Math.floor(seconds / 3600) + ' ч');
@@ -55,20 +55,28 @@ export function instructionFacts(row) {
   return facts;
 }
 
-export function instructionActions(row) {
+export function repeatActions(attempts, canStart) {
   const actions = [];
-  if (row.can_start) actions.push({ action: 'start', label: 'Начать тест' });
-  if (row.can_continue) actions.push({ action: 'state', label: 'Продолжить тест' });
-  if (row.can_start_next_attempt) {
-    const warning = row.instruction.attempts.result_policy === 'last' ?
-      'Засчитывается последняя попытка. Результат может ухудшиться. Повторить попытку?' : null;
+  if (canStart) {
+    const warning = attempts.result_policy === 'last' ?
+      'Засчитывается последняя попытка. Результат может ухудшиться.' : null;
     actions.push({ action: 'next_attempt', label: 'Повторить попытку', warning });
   }
-  if (row.can_finalize) actions.push({
+  actions.push({
     action: 'finalize', label: 'Завершить назначение',
-    warning: 'Завершить назначение и отказаться от всех оставшихся попыток?'
+    warning: 'Вы собираетесь отказаться от всех оставшихся попыток. Отменить это действие нельзя.'
   });
   return actions;
+}
+
+export function instructionActions(row) {
+  if (row.can_start) return [{ action: 'start', label: 'Начать тест' }];
+  if (row.can_continue) return [{ action: 'state', label: 'Продолжить тест' }];
+  if (!row.can_finalize) return [];
+  return [
+    ...repeatActions(row.instruction.attempts, row.can_start_next_attempt),
+    { action: 'state', label: 'Открыть итоги попытки' }
+  ];
 }
 
 export function introduction(row, onAction) {
@@ -82,9 +90,10 @@ export function introduction(row, onAction) {
   card.append(element('p', notice + 'После выхода из теста таймеры продолжают отсчёт.', 'test-notice'));
   const controls = element('div', null, 'actions');
   for (const { action, label, warning } of instructionActions(row)) {
-    const button = element('button', label, action === 'finalize' ? 'secondary' : '');
+    const secondary = action === 'finalize' || (action === 'state' && row.can_start_next_attempt);
+    const button = element('button', label, secondary ? 'secondary' : '');
     button.onclick = () => {
-      if (!warning || window.confirm(warning)) onAction(action);
+      if (!warning || window.confirm(label + '?\n' + warning)) onAction(action);
     };
     controls.append(button);
   }

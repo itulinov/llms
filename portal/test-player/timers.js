@@ -25,7 +25,8 @@ export function playerTiming(previous, receipt, sentAt, receivedAt) {
   const section = deadline(receipt.section_deadline);
   const question = deadline(receipt.question_deadline);
   const wait = deadline(assignment.next_attempt_at);
-  let next = Math.min(test, section, wait, deadline(assignment.start_before));
+  const startBefore = deadline(assignment.start_before);
+  let next = Math.min(test, section, wait, startBefore);
 
   // API передаёт срок только текущей позиции. У ранее открытых вопросов
   // таймеры продолжают идти, даже если возврат к ним уже запрещён.
@@ -42,7 +43,7 @@ export function playerTiming(previous, receipt, sentAt, receivedAt) {
       else next = Math.min(next, local(end));
     }
   }
-  return { time, origin, attempt, sectionNumber, questions, test, section, question, wait, next };
+  return { time, origin, attempt, sectionNumber, questions, test, section, question, wait, startBefore, next };
 }
 
 // При совпадении границ один state определит результат для всех таймеров.

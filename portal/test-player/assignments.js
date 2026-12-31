@@ -11,7 +11,7 @@ const labels = {
 };
 
 const dateTime = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' });
-const localTime = value => dateTime.format(new Date(value));
+export const localTime = value => dateTime.format(new Date(value));
 
 export function availabilityLabel(row) {
   // После истечения срока сервер тоже возвращает window_closed.

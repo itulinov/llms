@@ -201,6 +201,17 @@ dialog { border: 0; color: inherit; overflow-wrap: anywhere; }
   font-variant-numeric: tabular-nums;
 }
 .player-timers span { white-space: nowrap; }
+.player-completion .test-card { margin-top: 16px; background: white; }
+.player-completion h3 { margin: 0; font-size: 1.1rem; }
+.player-completion dd { white-space: pre-wrap; font-variant-numeric: tabular-nums; }
+.player-completion .player-timers { margin-top: 12px; }
+.player-completion .player-timers span { white-space: normal; }
+.player-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 0 16px;
+}
+.player-results .test-card:first-child { border-color: #97b3de; }
 .player-number { margin: 12px 0 8px; color: #485b77; font-weight: 600; }
 .player-layout .test-question { padding: 24px; background: white; }
 .player-layout > [role="status"] { color: #126341; }
