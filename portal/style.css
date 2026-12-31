@@ -111,6 +111,57 @@ p:empty { display: none; }
 .test-card .test-facts + .test-facts { border-top: 1px solid #dce4f0; padding-top: 14px; }
 .test-notice { padding: 12px; background: #edf2fa; border-radius: 8px; }
 
+.test-question {
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid #dce4f0;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.test-question h3 { margin: 0; font-size: 1.2rem; }
+.test-question fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.test-question fieldset > button { margin: 12px 0 0; }
+.test-question summary {
+  margin-top: 12px;
+  padding: 12px 0;
+  color: #214992;
+  font-weight: 600;
+  cursor: pointer;
+}
+.test-question details p { margin: 0; }
+.test-help { display: block; margin: 4px 0 8px; font-size: .95rem; color: #485b77; }
+.test-question :is(textarea, select) {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #758196;
+  border-radius: 6px;
+  background: white;
+  color: inherit;
+  font: inherit;
+}
+.test-question textarea { margin-top: 6px; resize: vertical; }
+.test-question :is(input, textarea, select):disabled { color: #485b77; background: #f3f6fa; }
+.test-choice {
+  display: flex;
+  align-items: start;
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 12px;
+  border: 1px solid #dce4f0;
+  border-radius: 8px;
+}
+.test-choice:has(:enabled) { cursor: pointer; }
+.test-choice:has(:checked) { border-color: #295cb5; background: #edf2fa; }
+.test-choice:has(:disabled):not(:has(:checked)) { color: #586982; }
+.test-choice input { flex: none; width: 20px; height: 20px; padding: 0; margin: 2px 0; accent-color: #295cb5; }
+.test-variants, .test-order { padding-left: 2.25em; }
+.test-variants li, .test-order li { margin-block: 8px; }
+.test-pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: center; gap: 12px; }
+.test-order li > div { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; }
+.test-order button { width: 44px; height: 44px; padding: 0; margin: 0; font-size: 1.25rem; }
+
 @media (max-width: 480px) {
   body { padding: 12px; }
   main { padding: 20px; }
@@ -118,7 +169,10 @@ p:empty { display: none; }
   h2 { font-size: 1.25rem; }
   .tests-toolbar button { padding-inline: 10px; }
   #tests-title:has(+ #tests-back:not([hidden])) { flex-basis: 100%; }
-  .test-card { padding: 12px; }
+  .test-card, .test-question { padding: 12px; }
+  .test-pair { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .test-order li > div { grid-template-columns: 44px minmax(44px, 1fr); }
+  .test-order li span { grid-column: 1 / -1; }
   .test-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .test-facts dt:not(:first-child) { margin-top: 8px; }
   .test-facts dt { font-size: .9rem; }

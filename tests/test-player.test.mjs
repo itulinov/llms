@@ -5,6 +5,8 @@ import {
     checkAssignmentDetail, checkAssignmentPage, checkPlayerReceipt, isUUID, parsePlayerJSON
 } from '../portal/test-player/response.js'
 import { createPlayerSession } from '../portal/test-player/session.js'
+import { changePair, moveOrder, serializeAnswer } from '../portal/test-player/answers.js'
+import { questionEditor } from '../portal/test-player/question.js'
 import { assignmentInfo, assignmentPage } from '../portal/test-player/assignments.js'
 import { instructionActions, instructionFacts } from '../portal/test-player/introduction.js'
 import { readmeExamples } from './test-publication-fixtures.mjs'
@@ -715,4 +717,303 @@ test('У всех шести форматов ответ принадлежит 
         data.state.answer = bad
         assert.throws(() => checkPlayerReceipt(data, detail(), null, read), question.type)
     }
+})
+
+const options = [{ id, text: 'А' }, { id: other, text: 'Б' }, { id: employee, text: 'В' }]
+const right = [{ id: first, text: 'Да' }, { id: second, text: 'Да' }]
+const matchQuestion = { type: 'match_item', left: options.slice(0, 2), right }
+const pairs = [{ left_id: id, right_id: second }, { left_id: other, right_id: first }]
+const orderQuestion = { type: 'order', options }
+const multiple = { type: 'multiple_response', options, max_choices: 2 }
+const numeric = { type: 'numerical_fill_in_blank' }
+
+test('Для шести типов команда передаёт только ответ, принятый ответ восстанавливается без потерь', () => {
+    for (const [question, input, expected = input] of [
+        [{ type: 'multiple_choice', options }, { option_id: other }],
+        [multiple, { option_ids: [other, id] }],
+        [{ type: 'gap_fill' }, { text: '  СМ\n\tСм <b>см</b>\n  ' }],
+        [numeric, { value: ' -000,123400 ' }, { value: -0.1234 }],
+        [matchQuestion, { pairs }],
+        [orderQuestion, { ordered_ids: [employee, other, id] }]
+    ]) {
+        const data = series()
+        Object.assign(data.state.question, question)
+        const draft = structuredClone(input)
+        assert.equal(serializeAnswer(question, null), null)
+        const answer = serializeAnswer(question, draft)
+        const body = playerCommand(detail(), data, 'finish', { answer })
+        const saved = JSON.parse(body).answer
+        assert.deepEqual(saved, expected)
+        assert.deepEqual(draft, input)
+        Object.assign(data.state, { answer: saved, answered_count: 1, section_answered: [true] })
+        checkPlayerReceipt(data, detail(), null, read)
+        assert.deepEqual(serializeAnswer(question, data.state.answer), expected)
+        assert.throws(() => serializeAnswer(question, { ...input, is_correct: true }))
+    }
+})
+
+test('Числовой ответ проверяется до округления, ноль и миллионные доли поступают в JSON числами', () => {
+    for (const [value, expected] of [
+        ['', 'null'], ['  ', 'null'], ['0', '0'], ['-0,000000', '0'], ['000,2500', '0.25'],
+        ['+,25', '0.25'], ['-.5', '-0.5'], ['0.000001', '0.000001'], ['-0,000001', '-0.000001'],
+        ['999999999,999999', '999999999.999999'], ['-999999999.999999', '-999999999.999999'],
+        ['999999999.000001', '999999999.000001'], [' 123456789,123456 ', '123456789.123456']
+    ]) {
+        const result = serializeAnswer(numeric, { value })
+        assert.equal(JSON.stringify(result), expected === 'null' ? expected : '{"value":' + expected + '}')
+    }
+    for (const value of ['-', '.', ',', '1,', '1.2,3', '0x10', 'NaN', 'Infinity', '1 2', '1e-7',
+        '0.0000001', '1.0000000', '999999999.99999901', '-999999999,9999991', '1000000000', '-1000000000']) {
+        assert.throws(() => serializeAnswer(numeric, { value }), RangeError, value)
+    }
+    for (const value of [NaN, Infinity, false, null, 1e-7, 1e9]) {
+        assert.throws(() => serializeAnswer(numeric, { value }))
+    }
+})
+
+test('Пустота текста совпадает с Go, регистр, пробелы и переводы строк сохраняются', () => {
+    const question = { type: 'gap_fill' }
+    for (const text of ['', ' \t\n\u0085\u00a0']) {
+        assert.equal(serializeAnswer(question, { text }), null)
+        assert.throws(() => playerCommand(detail(), series(), 'finish', { answer: { text } }))
+    }
+    for (const text of ['\ufeff', '  Аа\nБб \t ', '\u0085\r\n  Строка 1\nСтрока 2\n\n']) {
+        assert.deepEqual(serializeAnswer(question, { text }), { text })
+    }
+})
+
+test('Выбор ограничен выданными UUID и max_choices, снятие всех флажков очищает ответ', () => {
+    assert.equal(serializeAnswer(multiple, { option_ids: [] }), null)
+    const all = { option_ids: [other, id, employee] }
+    assert.deepEqual(serializeAnswer({ type: multiple.type, options }, all), all)
+    assert.throws(() => serializeAnswer(multiple, all), /количество вариантов/)
+    for (const option_ids of [[other, other], [first], Array(2), '']) {
+        assert.throws(() => serializeAnswer(multiple, { option_ids }))
+    }
+    assert.throws(() => serializeAnswer({ type: 'multiple_choice', options }, { option_id: first }))
+    assert.throws(() => serializeAnswer({ type: 'unknown' }, { text: 'а' }))
+})
+
+test('У пар независимые UUID, одинаковый текст справа допустим, пропуск и повтор UUID исключены', () => {
+    const send = input => serializeAnswer(matchQuestion, input)
+    const one = changePair([], id, second)
+    assert.throws(() => send(one), /все пары/)
+    assert.throws(() => changePair(one.pairs, other, second), /уже выбран/)
+    const both = changePair(one.pairs, other, first)
+    assert.deepEqual(send(both), { pairs })
+    assert.deepEqual(changePair(both.pairs, other, ''), one)
+    assert.deepEqual(changePair(one.pairs, id, first), { pairs: [{ left_id: id, right_id: first }] })
+    assert.equal(changePair(one.pairs, id, ''), null)
+    assert.equal(send({ pairs: [] }), null)
+    assert.throws(() => send({ pairs: '' }))
+    for (const changed of [{ left_id: id }, { right_id: second }, { left_id: first }, { right_id: other }]) {
+        assert.throws(() => send({ pairs: [pairs[0], { ...pairs[1], ...changed }] }))
+    }
+    assert.deepEqual(both, { pairs })
+})
+
+test('Перестановки сохраняют все UUID, сам перенос не подтверждает порядок', () => {
+    const ids = [id, other, employee]
+    const moved = moveOrder(ids, 1, -1)
+    assert.deepEqual(moved.unconfirmedOrder, [other, id, employee])
+    assert.throws(() => serializeAnswer(orderQuestion, moved), /Подтвердите/)
+    assert.deepEqual(moveOrder(moved.unconfirmedOrder, 0, 1).unconfirmedOrder, ids)
+    assert.deepEqual(ids, [id, other, employee])
+    for (const [index, step] of [[0, -1], [2, 1], [0, 0], [0, 2]]) {
+        assert.throws(() => moveOrder(ids, index, step), RangeError)
+    }
+    for (const ordered_ids of [[id, other], [id, other, first], [id, id, employee], Array(3)]) {
+        assert.throws(() => serializeAnswer(orderQuestion, { ordered_ids }))
+    }
+})
+
+// Для проверки обработчиков без браузера достаточно дерева созданных узлов.
+// События ввода вызываем явно, изменения читаем через тот же onEdit, что у сессии.
+function editors(t) {
+    function nodes(root) {
+        return [root, ...root.children.flatMap(nodes)]
+    }
+    globalThis.document = {
+        createElement(tag) {
+            return {
+                tag, children: [],
+                get options() { return this.children },
+                append(...children) { this.children.push(...children) },
+                replaceChildren(...children) { this.children = children },
+                setAttribute(name, value) { this[name] = value },
+                focus() { document.activeElement = this },
+                querySelector(selector) {
+                    assert.equal(selector, ':enabled')
+                    return nodes(this).find(n => ['button', 'select', 'input', 'textarea'].includes(n.tag) && !n.disabled)
+                }
+            }
+        }
+    }
+    t.after(() => { delete globalThis.document })
+    return (question, answer = null, flags = {}, input = answer) => {
+        const state = { question: { item_id: first, content: 'Вопрос', ...question }, answer, ...flags }
+        const edits = []
+        const editor = questionEditor(state, value => edits.push(value), input)
+        const find = tag => nodes(editor).filter(node => node.tag === tag)
+        return { find, edits, clear: () => find('button').find(n => n.textContent === 'Очистить ответ').onclick() }
+    }
+}
+
+test('Радиокнопки и флажки восстанавливают ввод, лимит освобождается при снятии флажка', t => {
+    const render = editors(t)
+    const single = render({ type: 'multiple_choice', options }, { option_id: other })
+    const radios = single.find('input')
+    assert.ok(radios.every(n => n.type === 'radio' && n.name === first))
+    assert.deepEqual(radios.map(n => n.checked), [false, true, false])
+    radios[2].onchange()
+    assert.deepEqual(single.edits, [{ option_id: employee }])
+    single.clear()
+    assert.equal(single.edits.at(-1), null)
+    assert.ok(single.find('input').every(n => !n.checked))
+    assert.equal(document.activeElement, single.find('input')[0])
+
+    const multi = render(multiple, { option_ids: [id, other] })
+    const boxes = multi.find('input')
+    assert.match(multi.find('p')[0].textContent, /2/)
+    assert.ok(boxes.every(n => n.type === 'checkbox'))
+    assert.deepEqual(boxes.map(n => n.disabled), [false, false, true])
+    function toggle(index) {
+        const box = boxes[index]
+        assert.equal(box.disabled, false)
+        box.checked = !box.checked
+        box.onchange()
+    }
+    toggle(0)
+    toggle(2)
+    assert.equal(boxes[0].disabled, true)
+    toggle(1)
+    toggle(2)
+    assert.deepEqual(multi.edits, [{ option_ids: [other] }, { option_ids: [other, employee] },
+        { option_ids: [employee] }, null])
+})
+
+test('Ввод сохраняет незавершённое число и многострочный текст, очистка не меняет принятый ответ', t => {
+    const render = editors(t)
+    const saved = { value: 0 }
+    const number = render(numeric, saved)
+    const [control] = number.find('input')
+    assert.equal(control.inputMode, 'decimal')
+    assert.equal(control.value, '0')
+    for (const value of ['-', '-0,', '-0,0500']) {
+        control.value = value
+        control.oninput()
+        const draft = number.edits.at(-1)
+        assert.deepEqual(draft, { value })
+        assert.equal(render(numeric, saved, {}, draft).find('input')[0].value, value)
+    }
+    number.clear()
+    assert.equal(number.find('input')[0].value, '')
+    assert.deepEqual(saved, { value: 0 })
+
+    const original = { text: '  Принято\n' }
+    const text = render({ type: 'gap_fill', hint: ' \u0085' }, original)
+    const [area] = text.find('textarea')
+    assert.equal(text.find('details').length, 0)
+    assert.equal(area.value, original.text)
+    area.value = '  <b>Текст</b>\nВторая\n'
+    area.oninput()
+    assert.deepEqual(text.edits[0], { text: area.value })
+    area.value = ''
+    area.oninput()
+    assert.equal(text.edits[1], null)
+    assert.equal(original.text, '  Принято\n')
+})
+
+test('При блокировке виден принятый ответ и доступна подсказка без интерпретации HTML', t => {
+    const render = editors(t)
+    const content = '<i>Вопрос</i>\nСтрока'
+    const hint = '  <b>Подсказка</b>\n  '
+    for (const flags of [{ answer_locked: true }, { time_expired: true }]) {
+        const editor = render({ type: 'gap_fill', hint, content }, { text: 'Принято' }, flags, { text: 'Поздно' })
+        assert.equal(editor.find('h3')[0].textContent, content)
+        assert.equal(editor.find('fieldset')[0].disabled, true)
+        assert.equal(editor.find('textarea')[0].value, 'Принято')
+        assert.equal(editor.find('summary')[0].textContent, 'Подсказка')
+        assert.equal(editor.find('details')[0].children[1].textContent, hint)
+        assert.match(editor.find('p')[0].textContent, flags.time_expired ? /истекло/ : /изменить нельзя/)
+        editor.find('textarea')[0].oninput()
+        editor.clear()
+        assert.equal(editor.find('textarea')[0].value, 'Принято')
+        assert.deepEqual(editor.edits, [])
+    }
+})
+
+test('Списки соответствий различают одинаковые подписи и освобождают выбранный UUID', t => {
+    const render = editors(t)
+    const editor = render(matchQuestion, { pairs: [...pairs].reverse() })
+    const [a, b] = editor.find('select')
+    assert.equal(a.value, second)
+    assert.equal(b.value, first)
+    assert.deepEqual(a.options.slice(1).map(n => n.textContent), ['1. Да', '2. Да'])
+    assert.deepEqual(a.options.slice(1).map(n => n.disabled), [true, false])
+    assert.equal(b.options[2].disabled, true)
+    a.value = ''
+    a.onchange()
+    assert.equal(b.options[2].disabled, false)
+    b.value = second
+    b.onchange()
+    assert.equal(a.options[2].disabled, true)
+    a.value = first
+    a.onchange()
+    assert.deepEqual(editor.edits.at(-1), { pairs: [
+        { left_id: other, right_id: second }, { left_id: id, right_id: first }
+    ] })
+    editor.clear()
+    assert.ok(editor.find('select').every(n => !n.value && n.options.every(item => !item.disabled)))
+})
+
+test('У длинных соответствий разворачивается только активная строка с учётом занятых вариантов', t => {
+    const render = editors(t)
+    const rows = () => Array.from({ length: 40 }, (_, i) => ({ id: crypto.randomUUID(), text: String(i) }))
+    const left = rows()
+    const right = rows()
+    const editor = render({ type: 'match_item', left, right })
+    const [a, b] = editor.find('select')
+    assert.equal(editor.find('option').length, left.length)
+    a.onfocus()
+    assert.equal(a.options.length, 41)
+    a.value = right[10].id
+    a.onchange()
+    a.onblur()
+    assert.equal(a.options.length, 2)
+    assert.equal(a.value, right[10].id)
+    b.onfocus()
+    assert.equal(b.options[11].disabled, true)
+})
+
+test('Ранжирование требует подтверждения исходного и изменённого порядка, фокус следует за элементом', t => {
+    const render = editors(t)
+    const editor = render(orderQuestion)
+    const [confirm] = editor.find('input')
+    assert.equal(confirm.checked, false)
+    assert.deepEqual(editor.edits, [])
+    assert.equal(editor.find('button')[0].disabled, true)
+    confirm.checked = true
+    confirm.onchange()
+    assert.deepEqual(editor.edits[0], { ordered_ids: [id, other, employee] })
+    editor.find('button')[1].onclick()
+    assert.equal(document.activeElement['aria-label'], 'Переместить вниз «А»')
+    document.activeElement.onclick()
+    assert.equal(document.activeElement['aria-label'], 'Переместить вверх «А»')
+    assert.equal(confirm.checked, false)
+    const pending = editor.edits.at(-1)
+    assert.throws(() => serializeAnswer(orderQuestion, pending), /Подтвердите/)
+    const restored = render(orderQuestion, null, {}, pending)
+    assert.equal(restored.find('input')[0].checked, false)
+    assert.deepEqual(restored.find('span').slice(0, 3).map(n => n.textContent), ['Б', 'В', 'А'])
+    confirm.checked = true
+    confirm.onchange()
+    const accepted = serializeAnswer(orderQuestion, editor.edits.at(-1))
+    assert.deepEqual(accepted, { ordered_ids: [other, employee, id] })
+    const saved = render(orderQuestion, accepted)
+    assert.ok(saved.find('input')[0].checked)
+    saved.clear()
+    assert.equal(saved.edits.at(-1), null)
+    assert.equal(saved.find('input')[0].checked, false)
+    assert.deepEqual(saved.find('span').slice(0, 3).map(n => n.textContent), ['А', 'Б', 'В'])
 })

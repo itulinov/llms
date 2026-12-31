@@ -11,7 +11,8 @@ function fields(value, allowed) {
 }
 
 const text = value => typeof value === 'string';
-const filled = value => text(value) && value.trim().length > 0;
+// Как strings.TrimSpace в Go, считаем U+0085 пробелом, а U+FEFF частью текста.
+export const filled = value => text(value) && /\P{White_Space}/u.test(value);
 const flag = value => typeof value === 'boolean';
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const count = value => Number.isInteger(value) && value >= 0 && value <= 2147483647;
@@ -167,7 +168,8 @@ function checkQuestion(question) {
 
 function checkSelection(items, ids) {
   const remaining = new Set(items.map(item => item.id.toLowerCase()));
-  check(Array.isArray(ids) && ids.length && ids.every(id => isUUID(id) && remaining.delete(id.toLowerCase())));
+  check(Array.isArray(ids) && ids.length);
+  for (const id of ids) check(isUUID(id) && remaining.delete(id.toLowerCase()));
 }
 
 // Проверяем только формат и принадлежность выданным элементам, без оценивания.
@@ -203,6 +205,8 @@ export function checkAnswer(question, answer) {
       checkSelection(question.left, answer.pairs.map(pair => pair.left_id));
       checkSelection(question.right, answer.pairs.map(pair => pair.right_id));
       break;
+    default:
+      check(false);
   }
 }
 
