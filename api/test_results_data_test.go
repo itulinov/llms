@@ -12,6 +12,95 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const resultREADMEKey = "19000000-0000-4000-8000-000000000001"
+
+type resultExamples struct {
+	list                        testPage[resultListItem]
+	card                        resultCard
+	attempts                    testPage[resultAttempt]
+	sections                    resultAttemptDetail
+	protocol                    testPage[resultQuestion]
+	events                      testPage[resultEvent]
+	portal, hidden, invalidated portalResult
+	portalAttempts              testPage[portalResultAttempt]
+	review                      json.RawMessage
+	invalidate                  json.RawMessage
+	confirmation                assignmentConfirmation
+	conflict                    assignmentError
+}
+
+func readResultExamples(t *testing.T) resultExamples {
+	t.Helper()
+	var e resultExamples
+	blocks := readmeTestExamples(t, "test-result")
+	targets := map[string]any{
+		"list": &e.list, "card": &e.card, "attempts": &e.attempts, "sections": &e.sections,
+		"protocol": &e.protocol, "events": &e.events, "portal": &e.portal, "portal-attempts": &e.portalAttempts,
+		"review": &e.review, "hidden": &e.hidden, "invalidated": &e.invalidated,
+		"invalidate": &e.invalidate, "confirmation": &e.confirmation, "conflict": &e.conflict,
+	}
+	if len(blocks) != len(targets) {
+		t.Fatalf("в README ожидается %d примеров test-result, получено %d", len(targets), len(blocks))
+	}
+	for name, out := range targets {
+		if err := json.Unmarshal(blocks[name], out); err != nil {
+			t.Fatalf("test-result %s: %v", name, err)
+		}
+		// Обратная сериализация выявляет лишние и пропущенные поля без округления чисел.
+		checkBuilderJSON(t, out, string(blocks[name]))
+	}
+	if len(e.list.Items) != 1 || len(e.attempts.Items) != 2 || len(e.sections.Sections) != 1 ||
+		len(e.protocol.Items) != 1 || len(e.events.Items) != 1 || e.portal.Summary == nil {
+		t.Fatal("в примерах ожидаются один результат, две попытки, раздел, вопрос и событие")
+	}
+	return e
+}
+
+func TestResultREADME(t *testing.T) {
+	e := readResultExamples(t)
+	player := readPortalPlayerExamples(t)
+	final := player.sequence[len(player.sequence)-1].Response
+	var pub testPublication
+	blocks := readmeTestExamples(t, "test-publication", "extended-published")
+	if err := json.Unmarshal(blocks["extended-published"], &pub); err != nil {
+		t.Fatal(err)
+	}
+	card := e.card
+	if card.ID != final.AssignmentID || card.Revision != final.Revision ||
+		card.TestID != pub.TestID || card.TestVersionID != pub.ID || card.Version != pub.Version ||
+		card.CreditedAttemptID != player.sequence[0].Response.AttemptID ||
+		e.attempts.Items[1].ID != player.sequence[3].Response.AttemptID ||
+		!card.FinishedAt.Equal(final.ServerTime) || card.ServerTime.Before(e.list.Items[0].ServerTime) ||
+		e.list.Items[0].ServerTime.Before(card.FinishedAt) {
+		t.Fatal("результат не соответствует публикации или прохождению из README")
+	}
+	row := e.list.Items[0]
+	row.ServerTime = card.ServerTime
+	checkBuilderJSON(t, row, string(builderJSON(t, card.resultListItem)))
+	checkBuilderJSON(t, e.sections.resultAttempt, string(builderJSON(t, e.attempts.Items[0])))
+	q := e.protocol.Items[0]
+	checkLastEvent(t, e.events.Items[0], q)
+	// В разборе Portal лимит отправок из протокола Admin не показывается.
+	q.MaxAttempts = 0
+	checkBuilderJSON(t, testPage[portalResultReview]{Total: 1, Items: []portalResultReview{{
+		SectionID: e.sections.Sections[0].SectionID, QuestionNumber: 1,
+		playerReview: playerReview{playerQuestion: q.playerQuestion, playerSolution: &q.playerSolution, Feedback: q.Feedback},
+	}}}, string(e.review))
+	checkBuilderJSON(t, e.hidden, string(builderJSON(t, player.hidden.Result)))
+	checkBuilderJSON(t, e.invalidated, string(builderJSON(t, portalResult{CompletionMessage: invalidatedResultMessage})))
+
+	var in resultInvalidateInput
+	req := publishRequest(testResultsPath+"/"+card.ID+"/invalidate", string(e.invalidate), resultREADMEKey)
+	w, key := assignmentInputHTTP(req, &in)
+	if w.Code != 204 || key != resultREADMEKey || in.Revision != card.Revision ||
+		e.confirmation.AssignmentID != card.ID || e.confirmation.Revision != in.Revision+1 ||
+		!questionUUID.MatchString(e.confirmation.OperationID) {
+		t.Fatal("неверный запрос или подтверждение аннулирования из README")
+	}
+	checkBuilderJSON(t, in, string(e.invalidate))
+	checkBuilderJSON(t, errAssignmentChanged, string(builderJSON(t, e.conflict)))
+}
+
 func TestResultAdminJSON(t *testing.T) {
 	const totals = `"score":99999999999999.9998,"max_score":99999999999999.9999,"score_percent":100.00,
 		"is_passed":null,"grade":null,"finish_reason":"timeout","duration_seconds":12.000001`

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readmeExamples } from './test-publication-fixtures.mjs'
 import {
     readResult as readPortalResult, readAttempts, readReview
 } from '../portal/test-results/api.js'
@@ -161,6 +162,73 @@ function openResult(t, response = Response.json(saved)) {
     const params = { initialId: id, first: response, useModel, admin }
     return openAdminCard(t, params)
 }
+
+test('README: карточка, зачёт, разделы, протокол и события Admin связаны с прохождением', () => {
+    const { player, publication, result } = readmeExamples()
+    const { list, card, attempts, sections, protocol, events } = result
+    const final = player.sequence.at(-1).response
+    assert.equal(getResultPageInfo(list, null, 0, 50), 1)
+    for (const [field, value] of Object.entries(list.items[0])) {
+        if (field !== 'server_time') assert.deepEqual(card[field], value, field)
+    }
+    checkResultResponse(card, final.assignment_id)
+    assert.equal(card.test_version_id, publication['extended-version'].id)
+    assert.equal(card.revision, final.revision)
+    assert.equal(card.credited_attempt_number, final.credited_result.attempt_number)
+    const query = { ...paging, saved: card }
+    checkResultAttempts(attempts, query)
+    checkResultAttempt(sections, { ...query, attemptId: card.credited_attempt_id })
+    const [part] = sections.sections
+    const filter = { ...query, attempt: sections, sectionId: part.section_id }
+    checkResultQuestions(protocol, filter)
+    const [question] = protocol.items
+    checkResultEvents(events, { ...filter, question })
+    const finish = player.sequence.find(step => step.request.attempt_id === sections.id)
+    assert.equal(question.item_id, finish.request.item_id)
+    assert.deepEqual(question.answer, finish.request.answer)
+    assert.equal(events.items[0].score, final.credited_result.score)
+})
+
+test('README: Admin отправляет причину с редакцией карточки и распознаёт конфликт', async t => {
+    const { card, invalidate, confirmation, conflict } = readmeExamples().result
+    const request = getInvalidationRequest(card, invalidate.reason)
+    assert.deepEqual(request.body, invalidate)
+    checkInvalidationConfirmation(confirmation, request)
+    const view = await openAdminCard(t, {
+        admin, initialId: card.id, first: Response.json(card), useModel: useTestResult
+    })
+    await view.call('setReason', invalidate.reason)
+    view.replies.push(Response.json(conflict, { status: 409 }))
+    assert.equal(await view.call('invalidate'), false)
+    const post = view.calls.at(-1)
+    assert.equal(post.path, '/api/admin/test-results/' + card.id + '/invalidate')
+    assert.equal(post.method, 'POST')
+    assert.deepEqual(parseTestJSON(post.body), invalidate)
+    assert.equal(view.card().conflict, conflict.error)
+    assert.equal(view.card().error, conflict.message)
+    assert.equal(view.card().command.reason, invalidate.reason)
+})
+
+test('README: Portal читает зачёт, историю, разбор и только сообщение при ограничении доступа', async t => {
+    const { result, player } = readmeExamples()
+    const { replies } = portalRequests(t)
+    replies.push(result.portal, result['portal-attempts'], result.review, result.hidden, result.invalidated)
+    const { id } = result.card
+    const { summary } = await readPortalResult(id)
+    const history = await readAttempts({ id, summary })
+    const selected = history.items.find(row => row.is_credited)
+    assert.equal(selected.attempt_number, result.sections.attempt_number)
+    assert.equal(selected.score, result.card.score)
+    const sectionId = summary.sections[0].section_id
+    const review = await readReview({ id, summary, sectionId })
+    const [question] = result.protocol.items
+    for (const key of ['item_id', 'answer', 'is_correct', 'correct_conditions', 'feedback', 'explanation']) {
+        assert.deepEqual(review.items[0][key], question[key], key)
+    }
+    assert.deepEqual(await readPortalResult(player.hidden.assignment_id), player.hidden.result)
+    assert.deepEqual(await readPortalResult(id), { completion_message: 'Результат аннулирован' })
+    assert.equal(replies.length, 0)
+})
 
 test('Вложенная запись результата обновляет результаты и назначения', () => {
     const entity = 'test-results'

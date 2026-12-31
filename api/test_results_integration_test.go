@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,6 +50,7 @@ func testPostgresResults(t *testing.T, raw string) {
 func testPostgresResultsREADME(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	c, db := resultClients(t, ctx, pool)
 	p := db.readmePlayer(t, false)
+	e := readResultExamples(t)
 	examples := readmeTestExamples(t, "test-attempt", "history", "result")
 	var history []struct {
 		RunNumber int `json:"run_number"`
@@ -68,8 +70,23 @@ func testPostgresResultsREADME(t *testing.T, ctx context.Context, pool *pgxpool.
 		t.Fatal("в README ожидаются две попытки и один раздел первой засчитанной попытки")
 	}
 
+	list := c.page(t, "outcome=passed&validity=current&limit=50&offset=0", e.list.Total, 1)
 	card := c.card(t, p.id)
-	attempts := c.attempts(t, p.id, "", 2, 2)
+	attempts := c.attempts(t, p.id, "", e.attempts.Total, 2)
+	// Времена прохождения задаёт сценарий test-player. Только server_time
+	// и UUID созданных на стенде строк отличаются от примеров.
+	ids := strings.NewReplacer(e.card.ID, p.id, e.card.CollaboratorID, p.owner,
+		e.card.TestID, p.testID, e.card.TestVersionID, card.TestVersionID,
+		e.attempts.Items[0].ID, attempts[0].ID, e.attempts.Items[1].ID, attempts[1].ID)
+	check := func(got, expected any) {
+		t.Helper()
+		checkBuilderJSON(t, got, ids.Replace(string(builderJSON(t, expected))))
+	}
+	e.list.Items[0].ServerTime, e.card.ServerTime = list[0].ServerTime, card.ServerTime
+	check(list, e.list.Items)
+	check(card, e.card)
+	check(attempts, e.attempts.Items)
+	section := "?section_id=" + e.sections.Sections[0].SectionID
 	if card.CreditedAttemptID != attempts[0].ID || card.CreditedAttemptNumber != want.CreditedAttemptNumber ||
 		card.AttemptsStarted != want.AttemptsStarted || !card.FinishedAt.Equal(want.FinishedAt) ||
 		card.Score != want.Score || card.MaxScore != want.MaxScore || card.ScorePercent != want.ScorePercent ||
@@ -80,8 +97,8 @@ func testPostgresResultsREADME(t *testing.T, ctx context.Context, pool *pgxpool.
 		if row.AttemptNumber != history[i].RunNumber || row.IsCredited != (row.AttemptNumber == want.CreditedAttemptNumber) {
 			t.Fatalf("неверный номер или зачёт попытки %d", i+1)
 		}
-		q := c.questions(t, p.id, row.ID, "", 1, 1)[0]
-		event := c.events(t, eventPath(p.id, row.ID, q.ItemID), 1, 1)[0]
+		q := c.questions(t, p.id, row.ID, section, e.protocol.Total, 1)[0]
+		event := c.events(t, eventPath(p.id, row.ID, q.ItemID), e.events.Total, 1)[0]
 		expected := history[i].resultEvent
 		if event.SequenceNumber != expected.SequenceNumber || event.EventType != expected.EventType ||
 			!reflect.DeepEqual(event.AttemptNumber, expected.AttemptNumber) {
@@ -92,23 +109,55 @@ func testPostgresResultsREADME(t *testing.T, ctx context.Context, pool *pgxpool.
 		if !row.IsCredited {
 			continue
 		}
-		sections := c.attempt(t, row).Sections
-		if len(sections) != 1 || !reflect.DeepEqual(sections[0].attemptSectionResult, want.Data.Results[0]) {
-			t.Fatalf("итог раздела не совпадает с test-attempt result: %+v", sections)
+		detail := c.attempt(t, row)
+		if len(detail.Sections) != 1 || !reflect.DeepEqual(detail.Sections[0].attemptSectionResult, want.Data.Results[0]) {
+			t.Fatalf("итог раздела не совпадает с test-attempt result: %+v", detail.Sections)
 		}
-		// В разборе Portal лимит отправок из протокола Admin не показывается.
-		q.MaxAttempts = 0
-		checkPlayError(t, p.getResult("/review"), 200, testPage[portalResultReview]{Total: 1, Items: []portalResultReview{{
-			SectionID: sections[0].SectionID, QuestionNumber: 1,
-			playerReview: playerReview{playerQuestion: q.playerQuestion, playerSolution: &q.playerSolution, Feedback: q.Feedback},
-		}}})
+		check(detail, e.sections)
+		// pgx читает timestamptz в часовом поясе процесса.
+		q.StartedAt = attemptDeadlineTime(q.StartedAt)
+		q.QuestionDeadline = attemptDeadlineTime(q.QuestionDeadline)
+		q.AnsweredAt = attemptDeadlineTime(q.AnsweredAt)
+		event.AnsweredAt = attemptDeadlineTime(event.AnsweredAt)
+		check(q, e.protocol.Items[0])
+		check(event, e.events.Items[0])
 	}
-	result := questionResult[portalResult](t, p.getResult(""), 200)
+	checkPlayError(t, p.getResult("/review"+section), 200, e.review)
+	checkPlayError(t, p.getResult("/attempts"), 200, e.portalAttempts)
+	w := p.getResult("")
+	checkPlayError(t, w, 200, e.portal)
+	result := questionResult[portalResult](t, w, 200)
 	credit := p.out.CreditedResult
 	if result.Summary == nil || credit == nil || result.Summary.CreditedAttemptNumber != credit.AttemptNumber ||
 		!reflect.DeepEqual(result.Summary.playerTotals, credit.playerTotals) || !result.Summary.FinishedAt.Equal(want.FinishedAt) {
 		t.Fatal("повторно открытый результат Portal отличается от итога test-player")
 	}
+	t.Run("Invalidate", func(t *testing.T) {
+		before := preservedOnInvalidate(t, ctx, pool, p.id)
+		post := func(key string) *httptest.ResponseRecorder {
+			return c.requestWithKey(ctx, "POST", testResultsPath+"/"+p.id+"/invalidate", e.invalidate, key)
+		}
+		receipt := checkAssignmentChange(t, post(resultREADMEKey), p.id, card.Revision+1)
+		e.confirmation.OperationID = receipt.OperationID
+		check(receipt, e.confirmation)
+		checkPlayError(t, post(resultREADMEKey), 200, receipt)
+		checkPlayError(t, post(answerID2), 409, e.conflict)
+		checkAttemptRows(t, ctx, pool, `SELECT count(*)=1 AND bool_and(id=$2 AND accepted_revision=$3
+			AND data->>'reason'=($4::jsonb->>'reason')) FROM test_assignment_operations
+			WHERE assignment_id=$1 AND action='invalidate'`, p.id, receipt.OperationID, receipt.Revision, e.invalidate)
+		if preservedOnInvalidate(t, ctx, pool, p.id) != before {
+			t.Fatal("аннулирование из README изменило показатели или историю прохождения")
+		}
+		checkPlayError(t, p.getResult(""), 200, e.invalidated)
+		checkPlayError(t, p.getResult("/attempts"), 404, errResultMissing)
+		checkPlayError(t, p.getResult("/review"), 404, errResultMissing)
+	})
+	t.Run("Hidden", func(t *testing.T) {
+		hidden := db.readmePlayer(t, true)
+		checkPlayError(t, hidden.getResult(""), 200, e.hidden)
+		checkPlayError(t, hidden.getResult("/attempts"), 404, errResultMissing)
+		checkPlayError(t, hidden.getResult("/review"), 404, errResultMissing)
+	})
 }
 
 // Зачтена первая попытка, последняя завершена с другим ответом.

@@ -47,7 +47,8 @@ Corporate LMS — разрабатываемая корпоративная си
 Из карточки действующего сотрудника доступно индивидуальное назначение.
 Действие «Массовое назначение» открывает выбор публикации и получателей,
 предварительный расчёт и подтверждение количества назначений. Из результата
-можно открыть справочник с фильтром по операции. На этапе 19 административные
+можно открыть справочник с фильтром по операции.
+На [этапе 19](#этап-19-результаты-и-протоколы-тестирования) административные
 `GET /admin/test-results` и `GET /admin/test-results/{id}` выдают список
 и карточку завершённого назначения, включая аннулированные результаты.
 `GET /admin/test-results/{id}/attempts` возвращает историю запусков по страницам,
@@ -193,7 +194,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_assignment_read_test.go`, `api/test_assignment_integration_test.go` | Границы времени, проверка выдачи и сверка с движком в `TestPostgresSessions/TestAssignments/Read` |
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_results_data.go`, `api/test_results_validation.go` | Контракты результатов Admin, общие ошибки, проверка UUID, фильтров и страниц. Для аннулирования `resultInvalidateInput` разбирается через `readAssignmentRequest` |
-| `api/test_results_data_test.go`, `api/test_results_validation_test.go` | Проверки состава JSON, точности чисел, пропущенных значений, ошибок чтения и параметров запросов результатов |
+| `api/test_results_data_test.go`, `api/test_results_validation_test.go` | Проверки состава JSON, точности чисел, пропущенных значений, ошибок чтения и параметров запросов. `TestResultREADME` сверяет примеры с публикацией, командами и HTTP-фильтром аннулирования |
 | `api/test_results.go`, `api/test_results_read.go`, `api/search.go` | Справочник и карточка результатов Admin по кадровому снимку, публикации и засчитанной попытке. Для `server_time` и проверки `valid_until` используется `statement_timestamp()` |
 | `api/test_results_read_test.go` | Доступ, поиск, фильтры, пагинация, границы срока действия и сохранность исторических показателей в `TestPostgresSessions/TestResults/Read` |
 | `api/test_results_attempts.go` | История попыток в порядке запуска, признак зачёта и собственный `effective_due_at`. Итоги разделов связаны с публикацией по UUID. При общем тайм-ауте у неоткрытых разделов нет отметок времени |
@@ -206,7 +207,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_results_invalidate_test.go` | `TestPostgresSessions/TestResults/Invalidate` проверяет аннулирование действующих и просроченных результатов, конфликты ключей и редакций, сохранность попыток, ответов и команд |
 | `api/test_portal_results.go`, `api/test_portal_results_data.go` | Три GET и отдельные структуры Portal. В одном снимке PostgreSQL сначала блокируется назначение владельца через `FOR SHARE`, затем `lockPortalSession` проверяет сессию. Настройки берутся из закреплённой публикации |
 | `api/test_portal_results_test.go` | `TestPostgresSessions/TestResults/Portal` проверяет 64 сочетания флагов показа, доступ по сессии, зачёт, страницы, исторические попытки и аннулирование |
-| `api/test_results_integration_test.go` | Регистрация подгрупп `TestPostgresSessions/TestResults` с отдельными БД и `postgresTestContext`. В `Security` проверяются права, отзыв одной сессии, чтение карточки и истории в Admin до и после фиксации, сохранность данных и представлений |
+| `api/test_results_integration_test.go` | Регистрация подгрупп `TestPostgresSessions/TestResults` с отдельными БД и `postgresTestContext`. В `Security` проверяются права, отзыв одной сессии, чтение карточки и истории в Admin до и после фиксации, сохранность данных и представлений. `README` воспроизводит примеры результатов через HTTP и PostgreSQL, включая `Invalidate` и `Hidden` |
 | `api/test_results_concurrency_test.go` | В `TestResults/Concurrency`, `Locks` и `Rollback` проверяются конкурирующие аннулирования, завершение, повторная выдача, чтение Portal, отзыв сессии, откат и потеря HTTP-подтверждения после `COMMIT` |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
@@ -232,10 +233,10 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/check-test-player-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для проигрывателя Portal |
 | `scripts/check-test-result-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для результатов и протоколов Admin и Portal |
 | `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из семи модулей, тесты порога и состава отчётов |
-| `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра, назначений и проигрывателя Portal прямо из README |
+| `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра, назначений, проигрывателя и результатов прямо из README через `readmeExamples()` |
 | `tests/test-assignments.test.mjs` | Контракты README в Admin и Portal, модель карточки, выбор получателей, обработка конфликтов и повторов |
 | `tests/admin-card-helpers.mjs` | Общий стенд React для хуков назначений и результатов |
-| `tests/test-results.test.mjs` | `node --test tests/test-results.test.mjs` проверяет в Admin смену выбора, точность, повторы и восстановление сессии. В Portal проверяются 64 сочетания настроек выдачи, точность баллов, поля разбора, `legacy`, отмена и повтор GET, аннулирование между запросами |
+| `tests/test-results.test.mjs` | `node --test tests/test-results.test.mjs` сверяет примеры `json test-result`, проверяет в Admin смену выбора, точность, повторы и восстановление сессии. В Portal проверяются 64 сочетания настроек выдачи, точность баллов, поля разбора, `legacy`, отмена и повтор GET, аннулирование между запросами |
 | `tests/test-player.test.mjs` | Контракт клиентского API, повторы команд, восстановление состояния, смена сотрудника, редакторы, навигация, подтверждения, таймеры с управляемыми часами, повторные попытки и итоговые сводки. Совместно с `createAuth` проверяется доступ к открытому результату после возврата на вкладку, смены сотрудника и выхода |
 | `tests/admin-browser-server.mjs`, `tests/portal-browser-helpers.mjs` | Раздача Admin и Portal для Firefox, общий запуск браузера и примеры назначений для проверок авторизации и проигрывателя |
 | `tests/test-player-browser.mjs` | Firefox с управляемыми ответами API и часами проверяет шесть редакторов, навигацию, таймеры, повторы, ошибки, смену сотрудника, фокус и касания |
@@ -246,7 +247,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `tests/test-assignments-e2e.mjs`, `api/test_assignment_e2e_test.go` | Выдача в Admin и Portal, сроки, отмена, повтор и сохранность результатов. Дочерний процесс Go запускает попытки в созданной стендом БД |
 | `tests/test-player-e2e.mjs` | Сквозное прохождение через Portal, две вкладки, перезапуск API, потеря подтверждения, действия Admin и сверка журнала, ответов и зачёта через SQL |
 | `tests/test-results-e2e.mjs` | На отдельном стенде PostgreSQL 17 команда `node tests/test-results-e2e.mjs` сверяет результаты Admin и Portal, разделы, выданные варианты и события с SQL. Проверяет пороги, таймеры, режимы разбора, сохранность истории после новой публикации, перевода и перезапуска API, аннулирование и повторное назначение |
-| `README.md` | Запуск, API и проверяемые примеры, команды приёмки, переходы на 012–014 |
+| `README.md` | Запуск, API и проверяемые примеры, команды приёмки, переходы на 012–015 |
 | `LICENSE`, `NOTICE` | Условия лицензии |
 
 ## Связь компонентов
@@ -442,7 +443,8 @@ npm run build
 
 В Go API есть unit-, HTTP- и интеграционные тесты авторизации, кадровых
 операций, банка вопросов, конструктора, публикаций, предпросмотра,
-постоянных прохождений, управления назначениями и проигрывателя Portal. CI-конфигурации пока нет.
+постоянных прохождений, управления назначениями, проигрывателя Portal, результатов
+и протоколов тестирования. CI-конфигурации пока нет.
 В `admin/package.json` доступны `dev`, `build`, `preview`, но нет `test` и `lint`.
 Зависимости админки: React 19, Vite 7, React-плагин Vite 5; lock-файла нет,
 Dockerfile использует `npm install`. Go-модуль указывает `go 1.23.0` и
@@ -720,6 +722,8 @@ touch-команда доступна после выбора. Hover/active/focu
 Миграция 013 добавляет три таблицы и представление `v_test_assignment_attempts`.
 Миграция 014 добавляет журнал выдачи и изменения назначений. Правила
 записи приведены в [этапе 17](#этап-17-управление-назначениями-тестов).
+Миграция 015 добавляет в этот журнал аннулирование результата без изменения
+истории прежних назначений.
 
 Административные API вопросов, конструктора и публикаций описаны в этапах 11–15.
 См. [контракт хранения и примеры запросов](README.md#тестирование).
@@ -1407,7 +1411,8 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 См. [путь сотрудника](README.md#от-назначения-до-результата),
 [команды JSON](README.md#команды-проигрывателя) и
 [повтор после обрыва](README.md#потеря-подтверждения-и-конфликты).
-На схеме 014 дополнительных миграций нет. После подготовки БД запусти
+Сам проигрыватель работает со схемы 014. Для результатов нужна 015.
+После подготовки БД запусти
 `docker compose up -d --build --wait api admin portal` с обоими origin
 в `AUTH_ALLOWED_ORIGINS`. Открой `http://localhost:8081` под сотрудником
 с доступом в Portal и назначенным тестом. Статику обслуживает Nginx.
@@ -1514,6 +1519,61 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 `show_correct_answers` исключай ответ, правильность, решения и объяснение.
 Статистика, аналитические отчёты, диаграммы и экспорт относятся к этапу 20.
 
+## Этап 19. Результаты и протоколы тестирования
+
+Функциональность реализована на схеме 015. В `api/main.go` подключены
+`registerTestResults` и `registerPortalResults`. См. [пути и фильтры Admin](README.md#справочник-и-карточка-результата-через-api),
+[матрицу Portal](README.md#результат-в-portal), [повтор операции](README.md#аннулирование-результата)
+и [ошибки](README.md#ошибки-api-результатов).
+
+### Чтение истории
+
+- UUID результата совпадает с UUID окончательно завершённого назначения.
+  Для Admin читай `v_test_assignments` с `status='completed'` и попытку по
+  `credited_attempt_id`. В `v_test_results` нет аннулированных записей.
+  Время завершения и редакция относятся к назначению, длительность, причина
+  завершения и показатели — к засчитанной попытке. Сравнивай `valid_until`
+  с `statement_timestamp()`. Состояние `invalidated` имеет приоритет над `expired`.
+- Используй снимок сотрудника при первом запуске и закреплённую версию теста.
+  Для поиска по публикации бери название и код из `test_versions.data`.
+  В GET результатов не вызывай `state`, `advance`, `resume` или `issueQuestion`.
+  При чтении разделов сопоставляй `attemptData.Results` по UUID. Сохраняй
+  различие между диагностикой и неуспехом, не вычисляй зачёт по округлённому
+  проценту. Для чисел используй `testNumber`, `parseTestJSON` и `parsePlayerJSON`.
+- В протоколе проверяй фактический состав варианта через `restoreIssuedVariant`.
+  Загружай документы и события страницами в одном снимке `REPEATABLE READ`.
+  Для истории найди строку выдачи по назначению, попытке и `item_id`, затем
+  читай события по `assignment_answer_id` в порядке `sequence_number`.
+  У старых закрытых попыток `legacy` могут отсутствовать разделы, выдача,
+  порядок вариантов, время и оценка. Не дополняй пробелы текущим состоянием
+  банка. Для повреждённых современных данных возвращай `test_result_invalid_data`.
+- В Portal сначала заблокируй завершённое назначение владельца через `FOR SHARE`,
+  затем проверь сессию через `lockPortalSession`. После SQLSTATE `40001`
+  начни чтение с проверки прав. Для каждой страницы применяй настройки
+  публикации и отдельные структуры Portal. При скрытом или аннулированном
+  результате возвращай только сообщение, для подробностей — 404. Разбор
+  ограничен зачётом. Не включай в него историю событий, баллы вопроса
+  и служебные данные. Сохраняй `Cache-Control: no-store`.
+
+### Аннулирование и клиентское состояние
+
+- Проверяй запрос через `readAssignmentRequest`. В `pgAssignmentStore.transact`
+  сначала проверь повтор по автору и ключу, затем заблокируй назначение
+  `FOR UPDATE`. Проверь статус, редакцию и отсутствие аннулирования. Запиши
+  изменение и операцию с редакцией из `UPDATE RETURNING` до одного `COMMIT`.
+  `guard_invalidation` сверяет автора, причину и редакцию, `check_invalidation`
+  требует подтверждение, `ix_test_operations_invalidate` исключает дубликат.
+  Сохраняй `legacy_invalidation` отдельно от страниц истории и счётчика.
+- В Admin используй `RecordDialog`, `RecordCard` и `RelatedRecords`.
+  Открывай страницу засчитанной попытки. При смене выбора отменяй устаревшие
+  запросы. До подтверждения сохраняй ключ и тело в `useCardSession` для того
+  же администратора, после подтверждения повторяй только чтение. Обновляй
+  списки результатов и назначений без потери родительских черновиков.
+- В Portal передавай в `createResultSession` изменения авторизации. Пока
+  идёт проверка, оставляй только позицию. После 404 при запросе подробностей
+  перечитай итог один раз. При смене сотрудника очисти модель. При возврате
+  восстанови страницу «Моих тестов» и фокус на кнопке назначения.
+
 ## Проверки и обновление модулей тестирования
 
 Выполни [команды приёмки](README.md#проверки-банка-вопросов-и-конструктора)
@@ -1534,9 +1594,13 @@ PASS для `TestPostgresSessions` и его подгрупп `Questions`, `Test
 `TestAssignments` и `TestAssignments/Upgrade014`. Также проверь явный PASS для
 `TestPostgresSessions/PortalPlayer` и его подгрупп `Read`, `Commands`, `Resume`,
 `AnswerTypes`, `Navigation`, `Timeouts`, `Series`, `Security`, `Concurrency`,
-`Locks`, `Rollback` и `README`. Для `Questions/Search`,
-`Tests`, `Publications`, `Preview`, `Attempts`, `TestAssignments` и `PortalPlayer` используй
-отдельные БД через `newTestDatabase` с очисткой через `t.Cleanup`.
+`Locks`, `Rollback` и `README`. Проверь PASS `TestPostgresSessions/TestResults`
+и всех подгрупп — `Upgrade015`, `Read`, `Attempts`, `Sections`, `Protocol`,
+`Events`, `Legacy`, `Invalidate`, `Portal`, `Security`, `Concurrency`, `Locks`,
+`Rollback`, `README`. Для переходов между версиями схемы используй
+`newEmptyTestDatabase` и последовательные миграции. Для `Questions/Search`,
+`Tests`, `Publications`, `Preview`, `Attempts`, `TestAssignments`, `PortalPlayer`
+и `TestResults` в остальных сценариях используй отдельные БД через `newTestDatabase` с очисткой через `t.Cleanup`.
 В `TestPostgresSessions` создавай для каждой группы верхнего уровня отдельный
 `postgresTestContext(t)` с двухминутным тайм-аутом.
 
@@ -1595,8 +1659,24 @@ node --test --test-name-pattern=README tests/test-player.test.mjs
 (cd api && go test -race -count=1 -v -run '^TestPostgresSessions$/^PortalPlayer$/^README$' .)
 ```
 
-После `npm run build` в `admin/` запусти из корня семь наборов `node --test`
-для `auth`, `questions`, `test-builder`, `test-publication`, `test-preview`, `test-assignments` и `test-player`.
+Для `json test-result` сохраняй 14 блоков — `list`, `card`, `attempts`, `sections`,
+`protocol`, `events`, `portal`, `portal-attempts`, `review`, `hidden`, `invalidate`,
+`confirmation`, `conflict`, `invalidated`. Согласуй их с `test-publication extended-published`,
+`test-player sequence`, `test-attempt history` и `test-attempt result`. В JavaScript
+используй `readmeExamples().result`. Сценарий `TestResults/README` проверяет
+ответы для двух попыток «Мер длины», доступ после аннулирования, повтор
+подтверждения, конфликт и единственную запись в журнале.
+
+```bash
+(cd api && go test -count=1 -run '^TestResultREADME$' .)
+node --test --test-name-pattern=README tests/test-results.test.mjs
+# На изолированном PostgreSQL 17 с AUTH_TEST_DATABASE_URL
+(cd api && go test -race -count=1 -v -run '^TestPostgresSessions$/^TestResults$/^README$' .)
+```
+
+После `npm run build` в `admin/` запусти из корня восемь наборов `node --test`
+для `auth`, `questions`, `test-builder`, `test-publication`, `test-preview`,
+`test-assignments`, `test-player` и `test-results`.
 Выполни `./tests/coverage.sh`, `./scripts/check-question-coverage.sh`,
 `./scripts/check-test-builder-coverage.sh`, `./scripts/check-test-publication-coverage.sh`,
 `./scripts/check-test-attempt-coverage.sh`, `./scripts/check-test-assignment-coverage.sh`,
@@ -1608,17 +1688,20 @@ node --test --test-name-pattern=README tests/test-player.test.mjs
 файла `api/test_portal_player*.go` и все `portal/test-player/*.js`. Общие файлы
 Go и `portal/app.js`, `portal/self-assignment.js` обязательны в отчётах,
 исключай их из расчёта порога проигрывателя.
-Для результатов учитывай производственные `api/test_results*.go`,
+В `scripts/check-test-result-coverage.sh` для результатов учитывай
+производственные `api/test_results*.go`,
 `api/test_portal_results*.go`, файлы `.js` в `admin/src/TestResults/` без
 реэкспортов `index.js` и все `portal/test-results/*.js`. Общие файлы из
 `shared_server` и `shared_client` обязательны в отчётах и не влияют на порог.
 `api/test_result.go` входит в расчёт публикаций и предпросмотра.
-Запусти десять наборов `*-browser.mjs`, включая `node tests/test-player-browser.mjs`,
-и шесть сценариев `*-e2e.mjs` для вопросов, конструктора, публикаций,
-предпросмотра, назначений и прохождений с Firefox, Nginx, Go API и временными БД
+Запусти одиннадцать наборов `*-browser.mjs`, включая `node tests/test-player-browser.mjs`
+и `node tests/test-results-browser.mjs`, и семь сценариев `*-e2e.mjs` для вопросов,
+конструктора, публикаций, предпросмотра, назначений, прохождений и результатов
+с Firefox, Nginx, Go API и временными БД
 без подмены запросов. В `node tests/test-assignments-e2e.mjs` сохрани процесс
 `TestAssignmentAttemptProcess`. В `node tests/test-player-e2e.mjs` используй
-публичные маршруты через второй Nginx с `withPortal`.
+публичные маршруты через второй Nginx с `withPortal`. В `node tests/test-results-e2e.mjs`
+сверяй исторические данные обоих интерфейсов с SQL до и после аннулирования.
 В конце выполни `git diff --check`.
 Пропущенные проверки в приёмку не засчитывай.
 
@@ -1634,9 +1717,15 @@ Go и `portal/app.js`, `portal/self-assignment.js` обязательны в о�
 Для [перехода на 014](README.md#переход-на-миграцию-014) сохрани отдельную
 копию заполненной схемы 013 и восстанови её в проверочной БД. Выполни пробную
 миграцию в одной транзакции. Сравни `audit014` до и после перехода, вызови
-`check014` для проверки исторических сроков, ссылок и триггеров. Только после
-этого примени `./scripts/migrate.sh` к основной БД и повтори сверку до запуска
-обработчика сроков. Запусти оба Nginx вместе с новым API, проверь `/health`,
-`/api/health` через Portal, вход в Admin и Portal, карточки, публикации,
-предпросмотр и выдачу. Для отката нужна проверенная копия соответствующей
-версии с отдельным учётом последующих изменений.
+`check014` для проверки исторических сроков, ссылок и триггеров. Для остановки
+на 014 используй скрипт и миграции из `d4bd39a` по инструкции README.
+
+Для [перехода на 015](README.md#переход-на-миграцию-015) оставь запись
+остановленной. Сделай отдельную копию заполненной схемы 014 и проверь
+восстановление в пустой БД. Сравни `audit015` до и после восстановления,
+пробного перехода и штатного `./scripts/migrate.sh`. Проверь `check015`
+на копии и на обновлённой БД до запуска обработчика сроков. Запусти оба
+Nginx вместе с API, проверь `/health`, `/api/health` через Portal, вход
+в оба интерфейса, карточки и протоколы. Для отката после фиксации восстанови
+проверенную копию 014 в новую БД и отдельно учти последующие изменения.
+Сохрани исходную БД и том `pgdata`.
