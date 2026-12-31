@@ -50,8 +50,8 @@ export function savedTest() {
 
 export function readmeExamples() {
     const blocks =
-        /^```json test-(builder|publication|preview) ([a-z-]+)\r?\n(.+?)^```\r?$/gms
-    const examples = { builder: {}, publication: {}, preview: {} }
+        /^```json test-(builder|publication|preview|assignment) ([a-z-]+)\r?\n(.+?)^```\r?$/gms
+    const examples = { builder: {}, publication: {}, preview: {}, assignment: {} }
     for (const [, group, name, raw] of readme.matchAll(blocks)) {
         const duplicate = Object.hasOwn(examples[group], name)
         assert.equal(duplicate, false, 'Повтор примера ' + name)

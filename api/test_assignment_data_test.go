@@ -82,6 +82,86 @@ func TestAssignmentInputHTTP(t *testing.T) {
 	}
 }
 
+func TestAssignmentREADME(t *testing.T) {
+	examples := readmeTestExamples(t, "test-assignment", "create", "created", "update", "extend",
+		"cancel", "reassign", "self", "bulk-preview", "preview", "bulk", "bulk-created", "conflict")
+	var created assignmentConfirmation
+	var preview assignmentPreview
+	var result assignmentBulkResult
+	for name, reply := range map[string]any{"created": &created, "preview": &preview, "bulk-created": &result} {
+		if err := json.Unmarshal(examples[name], reply); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		checkBuilderJSON(t, reply, string(examples[name]))
+	}
+	checkBuilderJSON(t, errAssignmentPreviewChanged, string(examples["conflict"]))
+
+	card := testAssignmentsPath + "/" + created.AssignmentID
+	var create assignmentCreateInput
+	var update assignmentUpdateInput
+	var extend assignmentExtendInput
+	var cancel assignmentCancelInput
+	var reassign assignmentReassignInput
+	var selection assignmentPreviewInput
+	var bulk assignmentBulkInput
+	for _, tc := range []struct {
+		name, path string
+		input      assignmentInput
+	}{
+		{"create", testAssignmentsPath, &create},
+		{"update", card, &update},
+		{"extend", card + "/extend", &extend},
+		{"cancel", card + "/cancel", &cancel},
+		{"reassign", card + "/reassign", &reassign},
+		{"self", "/portal/tests/10000000-0000-4000-8000-000000000003/self-assign", &assignmentSelfInput{}},
+		{"bulk-preview", testAssignmentsPath + "/bulk-preview", &selection},
+		{"bulk", testAssignmentsPath + "/bulk", &bulk},
+	} {
+		r := publishRequest(tc.path, string(examples[tc.name]), answerID1)
+		if tc.name == "update" {
+			r.Method = http.MethodPut
+		}
+		if tc.name == "bulk-preview" {
+			r.Header.Del("Idempotency-Key")
+		}
+		w, _ := assignmentInputHTTP(r, tc.input)
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("%s: HTTP %d %s", tc.name, w.Code, w.Body)
+		}
+	}
+	// Между изменением доступности и продлением произошёл первый запуск.
+	if created.Revision != 1 || update.Revision != created.Revision || extend.Revision != update.Revision+2 ||
+		cancel.Revision != extend.Revision+1 || reassign.Revision != cancel.Revision+1 ||
+		update.DueAt == nil || !extend.DueAt.After(*update.DueAt) {
+		t.Fatal("примеры изменения назначения не согласованы с историей карточки")
+	}
+	checkBuilderJSON(t, selection, string(builderJSON(t, bulk.assignmentPreviewInput)))
+	if selection.TestID != create.TestID || selection.assignmentVersion != create.assignmentVersion ||
+		bulk.PreviewRevision != preview.PreviewRevision || bulk.ExpectedCount != preview.Counts.Recipients ||
+		result.CreatedCount != bulk.ExpectedCount || result.ExcludedCount != preview.Counts.Unique-result.CreatedCount {
+		t.Fatal("публикация, расчёт и подтверждение массовой выдачи не согласованы")
+	}
+
+	// В примере выбрана одна организация. У второго сотрудника есть
+	// закрытое назначение, третьего администратор исключил вручную.
+	if len(preview.Items) != 3 || len(selection.CollaboratorIDs) != 1 || len(selection.OrgIDs) != 1 ||
+		len(selection.ExcludedCollaboratorIDs) != 1 || selection.CollaboratorIDs[0] != preview.Items[0].CollaboratorID ||
+		selection.ExcludedCollaboratorIDs[0] != preview.Items[2].CollaboratorID {
+		t.Fatal("в примере изменился состав кандидатов")
+	}
+	page := assignmentPreview{PreviewRevision: preview.PreviewRevision}
+	for i, item := range preview.Items {
+		r := assignmentRecipient{assignmentCandidate: item, matches: len(item.MatchedBy)}
+		if i == 1 {
+			r.eligibility.closedID = answerID2
+		}
+		r.ExclusionReason = nil
+		r.decide(selection.IncludeReassignments, i == 2)
+		page.add(r, assignmentPreviewQuery{limit: 25})
+	}
+	checkBuilderJSON(t, page, string(examples["preview"]))
+}
+
 func TestAssignmentBodyHTTP(t *testing.T) {
 	const path = testAssignmentsPath + "/bulk"
 	body := "{" + assignmentPreviewJSON + "," + assignmentRevisionJSON + `,"expected_count":1}`

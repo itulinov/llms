@@ -11,6 +11,9 @@ import {
     assignLabel, discardPrompt, findBulkField, getPreviewBody, newBulkAssignment
 } from '../admin/src/TestAssignments/BulkAssignment/helpers.js'
 import {
+    bulkRequest, readPreview, writeBulk
+} from '../admin/src/TestAssignments/BulkAssignment/bulkApi.js'
+import {
     useBulkAssignment
 } from '../admin/src/TestAssignments/BulkAssignment/useBulkAssignment.js'
 import {
@@ -78,7 +81,7 @@ import {
     getPublicationColumns, getTestColumns, parseTestOptions, publicationText
 } from '../admin/src/TestAssignments/AssignmentCard/publications.js'
 import {
-    history, publishedTest, savedTest, versionDetails, versionPage
+    history, publishedTest, readmeExamples, savedTest, versionDetails, versionPage
 } from './test-publication-fixtures.mjs'
 
 const id = '10000000-0000-4000-8000-000000000001'
@@ -149,6 +152,71 @@ function inZone(t, zone) {
         }
     })
 }
+
+test('README содержит запросы карточки назначения и подтверждение создания', t => {
+    inZone(t, 'Europe/Moscow')
+    const { assignment: examples } = readmeExamples()
+    const fresh = getAssignmentState(newAssignment(selection))
+    const draft = changeAssignment(fresh, {
+        available_from: '2027-01-05T09:00', due_at: '2027-01-08T12:00',
+        time_limit_seconds: '90'
+    })
+    const request = getAssignmentRequest('create', draft)
+    assert.deepEqual(request.body, examples.create)
+    checkConfirmation(examples.created, request)
+    const saved = assignment({ ...examples.create, revision: examples.created.revision })
+    checkAssignmentWrite(saved, fresh.saved, { ...request, confirmation: examples.created })
+    const changed = changeAssignment(getAssignmentState(saved), { available_from: '' })
+    assert.deepEqual(getBodyByAction('update', changed), examples.update)
+
+    const active = getAssignmentState(inProgress({ revision: 3 }))
+    const extension = { due_at: '2027-01-10T12:00' }
+    assert.deepEqual(getBodyByAction('extend', active, extension), examples.extend)
+    const extended = getAssignmentState(inProgress({ revision: 4, due_at: examples.extend.due_at }))
+    const reason = 'Сотрудник переведён на другую программу'
+    assert.deepEqual(getBodyByAction('cancel', extended, { reason }), examples.cancel)
+    const closed = getAssignmentState(assignment({ revision: 5, status: 'cancelled' }))
+    assert.deepEqual(getBodyByAction('reassign', closed, selection), examples.reassign)
+})
+
+test('README связывает расчёт, подтверждение массовой выдачи и конфликт', async t => {
+    const { assignment: examples } = readmeExamples()
+    const { preview, conflict } = examples
+    const card = {
+        ...newBulkAssignment(), ...selection, include_reassignments: true,
+        collaborator_ids: [{ id: preview.items[0].collaborator_id }],
+        org_ids: [{ id: '40000000-0000-4000-8000-000000000001' }],
+        excluded_collaborator_ids: [{ id: preview.items[2].collaborator_id }]
+    }
+    const body = getPreviewBody(card)
+    assert.deepEqual(body, examples['bulk-preview'])
+    const replies = [
+        Response.json(preview),
+        Response.json(examples['bulk-created'], { status: 201 }),
+        Response.json(conflict, { status: 409 })
+    ]
+    t.mock.method(globalThis, 'fetch', async () => replies.shift())
+    const { signal } = new AbortController()
+    const page = await readPreview({ body }, signal)
+    const request = bulkRequest(page)
+    assert.deepEqual(request.body, examples.bulk)
+    assert.deepEqual(await writeBulk(request, signal), examples['bulk-created'])
+    await assert.rejects(readPreview({ body, previous: page }, signal), {
+        status: 409, code: 'test_assignment_preview_changed', field: 'preview_revision',
+        message: conflict.message
+    })
+})
+
+test('README показывает запрос сотрудника из Portal', async t => {
+    const { assignment: examples } = readmeExamples()
+    const { self, calls, replies, view } = portalAssignment(t)
+    replies.push(openPage(), Response.json(confirmation(1), { status: 201 }))
+    await self.open()
+    self.choose(view().items[0])
+    await self.confirm()
+    verifyWrite(calls[1], 'POST', '/api/portal/tests/' + testId + '/self-assign', examples.self)
+    assert.equal(view().step, 'done')
+})
 
 test('После повторного входа под черновиком открыт справочник назначений', () => {
     const entity = 'test-assignments'
