@@ -55,6 +55,7 @@ func main() {
 	assignments := newAssignmentStore(pool)
 	registerTestAssignments(mux, auth, assignments)
 	registerSelfAssignments(mux, portal, assignments)
+	registerPortalPlayerRead(mux, portal, assignments)
 	previews := newPreviewSessions(time.Now)
 	registerTestPreview(mux, auth, tests, previews)
 

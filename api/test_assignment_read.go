@@ -71,16 +71,17 @@ func assignmentListParams(r *http.Request) (assignmentListQuery, *assignmentErro
 	return q, nil
 }
 
-// Одна команда даёт странице, счётчику и настройкам общий снимок и время.
-// Сначала ограничиваем страницу. Даже при массовой выдаче настройки и
-// таймеры разделов каждой публикации читаем один раз, без items и ответов.
+// Для расчёта доступности в Admin и Portal нужны одни и те же поля.
+const assignmentProgressColumns = `v.id, v.test_id, v.test_version_id, v.version, v.status,
+	v.assigned_at, v.available_from, v.due_at, v.time_limit_seconds, v.attempts_started,
+	v.next_attempt_at, v.effective_due_at, v.active_attempt_id IS NOT NULL AS active,
+	v.revision, v.expires_at`
+
 var assignmentReadSQL = `WITH matches AS NOT MATERIALIZED (
-	SELECT v.id, v.collaborator_id, v.collaborator_fullname, v.test_id, v.test_version_id, v.version,
-		v.status, v.source_type, v.assigned_at, v.available_from, v.due_at, v.time_limit_seconds,
-		v.attempts_started, v.next_attempt_at, v.effective_due_at, v.active_attempt_id IS NOT NULL AS active,
-		v.revision, v.creation_method, v.assigned_by, coalesce(o.actor_login, author.login) AS assigned_by_login,
+	SELECT ` + assignmentProgressColumns + `, v.collaborator_id, v.collaborator_fullname, v.source_type,
+		v.creation_method, v.assigned_by, coalesce(o.actor_login, author.login) AS assigned_by_login,
 		a.creation_operation_id, a.previous_assignment_id, v.started_at, v.last_activity_at,
-		v.expires_at, v.finished_at, v.created_at, v.updated_at
+		v.finished_at, v.created_at, v.updated_at
 	FROM v_test_assignments v JOIN test_assignments a ON a.id=v.id
 	LEFT JOIN test_assignment_operations o ON o.id=a.creation_operation_id
 	LEFT JOIN accounts author ON author.id=v.assigned_by
@@ -96,7 +97,12 @@ var assignmentReadSQL = `WITH matches AS NOT MATERIALIZED (
 		AND (@due_from::timestamptz IS NULL OR v.due_at>=@due_from)
 		AND (@due_to::timestamptz IS NULL OR v.due_at<=@due_to)
 		AND (@q='' OR ` + cardSearch(assignmentSearchDocument, "@q") + ` OR ` + assignmentTestSearchSQL + `)
-), page AS (
+), ` + assignmentPageSQL
+
+// Одна команда даёт странице, счётчику и настройкам общий снимок и время.
+// Сначала ограничиваем страницу. Даже при массовой выдаче настройки и
+// таймеры разделов каждой публикации читаем один раз, без items и ответов.
+const assignmentPageSQL = `page AS (
 	SELECT * FROM matches ORDER BY assigned_at DESC, id DESC LIMIT @limit OFFSET @offset
 ), cards AS (
 	SELECT page.*, p.data ? 'legacy' AS legacy, p.current_section_id, p.section_deadline
@@ -137,17 +143,21 @@ type assignmentReadRow struct {
 }
 
 func (s pgAssignmentStore) readAssignments(ctx context.Context, q assignmentListQuery) ([]assignmentCard, int64, error) {
-	var rows []assignmentReadRow
-	var total int64
-	var now time.Time
-	var publications map[string]json.RawMessage
 	args := pgx.NamedArgs{
 		"id": q.id, "q": q.search, "limit": q.limit, "offset": q.offset,
 		"status": q.status, "source": q.sourceType, "test": q.testID, "version": q.versionID,
 		"person": q.collaboratorID, "operation": q.operationID, "available": q.availableFrom,
 		"due_from": q.dueFrom, "due_to": q.dueTo,
 	}
-	if err := s.pool.QueryRow(ctx, assignmentReadSQL, args).Scan(&rows, &total, &now, &publications); err != nil {
+	return scanAssignmentPage(s.pool.QueryRow(ctx, assignmentReadSQL, args))
+}
+
+func scanAssignmentPage(result pgx.Row) ([]assignmentCard, int64, error) {
+	var rows []assignmentReadRow
+	var total int64
+	var now time.Time
+	var publications map[string]json.RawMessage
+	if err := result.Scan(&rows, &total, &now, &publications); err != nil {
 		return nil, 0, err
 	}
 	settings := make(map[string]*testSnapshot, len(publications))

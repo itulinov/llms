@@ -268,6 +268,11 @@ func TestPostgresSessions(t *testing.T) {
 			testPostgresAssignmentRecipients(t, ctx, newTestDatabase(t, ctx, raw))
 		})
 	})
+	t.Run("PortalPlayer", func(t *testing.T) {
+		t.Run("Read", func(t *testing.T) {
+			testPostgresPortalPlayerRead(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+	})
 }
 
 // Выполняется только как дочерний процесс интеграционного теста.

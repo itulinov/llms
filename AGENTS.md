@@ -30,6 +30,8 @@ Corporate LMS — разрабатываемая корпоративная си
 запуска, продление сроков, отмену, чтение списка, карточки и истории операций.
 В Portal после входа доступно действие «Назначить себе тест». Сотрудник
 ищет открытый тест по названию и подтверждает последнюю публикацию.
+API Portal также возвращает личный список назначений и инструкцию
+из закреплённой публикации без запуска попытки.
 В Admin карточка назначения открывается через RecordDialog из справочника,
 карточки теста или сотрудника. Из теста доступны индивидуальная и массовая
 выдача по последней публикации с возможностью выбрать предыдущую версию.
@@ -112,6 +114,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_result.go`, `api/test_attempt_result.go` | Расчёт по порогам теста и разделов, выбор засчитываемой попытки |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
+| `api/test_portal_player_read.go`, `api/test_portal_player_read_test.go` | Личный список назначений и инструкция, проверка доступности и неизменности прохождения в `TestPostgresSessions/PortalPlayer/Read` |
 | `api/test_preview_assignment.go`, `api/test_preview_attempt.go` | Временное назначение, моделируемое время и хранение результатов предпросмотра |
 | `api/go.mod`, `api/go.sum` | Go-модуль `corporate-lms/api`, зависимости pgx v5 |
 | `api/Dockerfile` | Сборка Go в `golang:1.24-alpine`, запуск бинарника непривилегированным пользователем в Alpine |
@@ -126,7 +129,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/check-test-publication-coverage.sh` | Контроль покрытия публикаций и предпросмотра для Go и JavaScript |
 | `scripts/check-test-attempt-coverage.sh` | Отдельная проверка покрытия Go для постоянных прохождений |
 | `scripts/check-test-assignment-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для управления назначениями тестов |
-| `scripts/check-test-player-coverage.sh` | Отдельная проверка покрытия Go для контракта проигрывателя Portal |
+| `scripts/check-test-player-coverage.sh` | Отдельная проверка покрытия Go для API проигрывателя Portal |
 | `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из шести модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра и назначений прямо из README |
 | `tests/test-assignments.test.mjs` | Контракты README в Admin и Portal, модель карточки, выбор получателей, обработка конфликтов и повторов |
@@ -1267,6 +1270,13 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 не вызывай `pgAttemptStore.state`, поскольку он может изменить прохождение
 и открыть вопрос. В поиске используй ФИО из представления, логин и код
 из `collaborators`, логин автора из операции создания при её наличии.
+
+В `GET /portal/test-assignments` и `GET /portal/test-assignments/{id}`
+ограничивай выборку сотрудником из сессии Portal до пагинации и подсчёта
+`total`. Для Admin и Portal используй общие `assignmentPageSQL` и
+`scanAssignmentPage`. Инструкцию читай через `testPublication.readSnapshot`
+по UUID закреплённой версии только для `assigned` и `in_progress`.
+Оба GET работают без вызова `pgAttemptStore.state`.
 
 Прохождение в Portal относится к этапу 18. Протоколы, страницы результатов
 и управление аннулированием относятся к этапу 19, отчёты и экспорт — к этапу 20.
