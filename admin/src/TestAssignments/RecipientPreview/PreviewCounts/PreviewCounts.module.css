@@ -1,0 +1,35 @@
+.counts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1px;
+    margin: 0;
+    background: #e1e7f0;
+    border: 1px solid #e1e7f0;
+}
+
+.counts > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    background: #f6f8fc;
+    color: #536884;
+}
+
+.counts dd {
+    margin: 0 0 0 8px;
+    font-weight: 600;
+    color: #202b3b;
+}
+
+.counts div:last-child {
+    font-weight: 600;
+    background: #e8efff;
+    color: #254987;
+}
+
+@media (max-width: 960px) {
+    .counts {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

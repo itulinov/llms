@@ -79,19 +79,24 @@ function postgres(url) {
     sql('CREATE DATABASE ' + database, 'postgres')
     cleanup.push(() => sql('DROP DATABASE ' + database + ' WITH (FORCE)', 'postgres'))
     assert.equal(sql('SELECT current_database()'), database)
-    return { connection, sql }
+    const child = new URL(url)
+    child.pathname = '/' + database
+    return { connection, sql, testURL: child.href }
+}
+
+function testProcess(name, env) {
+    const args = ['test', '-count=1', '-v', '-run', '^' + name + '$', '.']
+    const output = run('go', args, {
+        cwd: join(root, 'api'),
+        env: { ...process.env, ...env }
+    })
+    assert.ok(output.includes('--- PASS: ' + name + ' '), output)
+    return output
 }
 
 function bootstrap(url, sql) {
     sql(readFileSync(join(root, 'postgres/schema.sql')))
-    const child = new URL(url)
-    child.pathname = '/' + database
-    const args = ['test', '-count=1', '-v', '-run', '^TestBootstrapProcess$', '.']
-    const output = run('go', args, {
-        cwd: join(root, 'api'),
-        env: { ...process.env, LMS_BOOTSTRAP_TEST_URL: child.href }
-    })
-    assert.match(output, /--- PASS: TestBootstrapProcess /)
+    const output = testProcess('TestBootstrapProcess', { LMS_BOOTSTRAP_TEST_URL: url })
     assert.doesNotMatch(output, /ADMIN_ALREADY_EXISTS/)
     assert.equal(sql('SELECT login, role, is_active FROM accounts'), 'bootstrap|admin|t')
 }
@@ -129,7 +134,7 @@ async function ready(url) {
     }
 }
 
-async function startServices(stand, connection, sql) {
+async function startServices(stand, connection, sql, withPortal) {
     const dir = mkdtempSync(join(tmpdir(), 'llms-admin-e2e-'))
     cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
     const dist = join(dir, 'dist')
@@ -153,9 +158,25 @@ async function startServices(stand, connection, sql) {
     ])
     const origin = originFor(nginx, 80)
     const api = originFor(nginx, 8080)
+    let portal
+    if (withPortal) {
+        // Второй Nginx использует штатный portal.conf и тот же Go API.
+        const [admin] = JSON.parse(docker('inspect', nginx))
+        const host = admin.NetworkSettings.Networks[stand.network].IPAddress
+        assert.ok(isIPv4(host))
+        const id = startContainer([
+            '--network', stand.network, '--add-host', 'api:' + host,
+            '-p', '127.0.0.1::80',
+            '-v', join(root, 'portal') + ':/usr/share/nginx/html:ro',
+            '-v', join(root, 'nginx/portal.conf') + ':/etc/nginx/conf.d/default.conf:ro'
+        ])
+        portal = originFor(id, 80)
+        assert.equal(await ready(portal), readFileSync(join(root, 'portal/index.html'), 'utf8'))
+    }
+    const origins = withPortal ? [origin, portal] : [origin]
     const env = {
         ...connection, PGHOST: stand.host, PGPORT: '5432', PGDATABASE: database,
-        PGAPPNAME: database, AUTH_ALLOWED_ORIGINS: origin
+        PGAPPNAME: database, AUTH_ALLOWED_ORIGINS: origins.join(',')
     }
     startContainer([
         '--network', 'container:' + nginx, '--user', '65534:65534',
@@ -164,7 +185,7 @@ async function startServices(stand, connection, sql) {
     ], env)
 
     assert.equal(await ready(origin), readFileSync(join(dist, 'index.html'), 'utf8'))
-    for (const url of [api + '/health', origin + '/api/health']) {
+    for (const url of [api + '/health', ...origins.map(base => base + '/api/health')]) {
         assert.deepEqual(JSON.parse(await ready(url)), {
             status: 'ok', database: 'connected'
         })
@@ -172,34 +193,46 @@ async function startServices(stand, connection, sql) {
     // Успешный Ping сам по себе не подтверждает, какую базу использует API.
     assert.equal(sql(`SELECT bool_and(datname = current_database())
         FROM pg_stat_activity WHERE application_name = '${database}'`), 't')
-    return origin
+    return { origin, portal }
 }
 
 export function button(scope, name) {
     return scope.getByRole('button', { name, exact: true })
 }
 
-async function runBrowser(origin, sql, scenario) {
+async function runBrowser({ origin, portal }, { sql, testURL }, scenario) {
     const browser = await firefox.launch()
     const errors = []
-    async function signIn(login = 'bootstrap', password = 'bootstrap-password-123') {
+    async function loginAt(url, login, password, action) {
         const context = await browser.newContext({
             viewport: { width: 1500, height: 900 }
         })
         context.setDefaultTimeout(10000)
         context.on('weberror', event => errors.push(event.error().message))
         const page = await context.newPage()
-        await page.goto(origin)
+        await page.goto(url)
         await page.getByLabel('Логин', { exact: true }).fill(login)
         await page.getByLabel('Пароль', { exact: true }).fill(password)
         await button(page, 'Войти').click()
-        await button(page, 'Тестирование').waitFor()
+        await button(page, action).waitFor()
         return page
+    }
+    function signIn(login = 'bootstrap', password = 'bootstrap-password-123') {
+        return loginAt(origin, login, password, 'Тестирование')
+    }
+    function signInPortal(login, password) {
+        return loginAt(portal, login, password, 'Назначить себе тест')
+    }
+    function startAttempt(owner, { assignment_id, revision }, answer) {
+        testProcess('TestAssignmentAttemptProcess', {
+            LMS_ASSIGNMENT_TEST_URL: testURL,
+            LMS_ASSIGNMENT_ATTEMPT: JSON.stringify({ owner, assignment_id, revision, answer })
+        })
     }
 
     try {
         const page = await signIn()
-        await scenario({ page, signIn, sql })
+        await scenario({ page, signIn, signInPortal, sql, startAttempt })
         assert.deepEqual(errors, [])
     } finally {
         await browser.close()
@@ -218,17 +251,17 @@ function dispose() {
     }
 }
 
-export async function runAdminE2E(scenario) {
+export async function runAdminE2E(scenario, { withPortal = false } = {}) {
     process.once('SIGINT', () => process.exit(130))
     process.once('SIGTERM', () => process.exit(143))
     process.once('exit', dispose)
     try {
         const stand = checkStand()
-        const { connection, sql } = postgres(stand.url)
-        const origin = await startServices(stand, connection, sql)
-        bootstrap(stand.url, sql)
+        const db = postgres(stand.url)
+        const services = await startServices(stand, db.connection, db.sql, withPortal)
+        bootstrap(db.testURL, db.sql)
         console.log('Готовы Nginx, Go API и временная БД PostgreSQL 17', database)
-        await runBrowser(origin, sql, scenario)
+        await runBrowser(services, db, scenario)
     } finally {
         dispose()
     }

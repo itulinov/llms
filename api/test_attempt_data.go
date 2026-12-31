@@ -102,6 +102,7 @@ func (d *attemptData) UnmarshalJSON(raw []byte) error {
 type attemptRecord struct {
 	status                       string
 	startedAt, lastActivityAt    time.Time
+	effectiveDueAt               *time.Time
 	expiresAt, finishedAt        *time.Time
 	finishReason                 attemptFinishReason
 	currentSectionID             string
@@ -146,7 +147,8 @@ func (a *testAttempt) record(lastActivity time.Time, legacy bool) (*attemptRecor
 	current := a.currentSection()
 	r := &attemptRecord{
 		status: "in_progress", startedAt: attemptInstant(a.sections[0].startedAt), lastActivityAt: attemptInstant(lastActivity),
-		expiresAt: attemptDeadlineTime(a.testDeadline), currentSectionID: a.variant.sections[a.section].source.ID,
+		effectiveDueAt: attemptDeadlineTime(a.effectiveDueAt), expiresAt: attemptDeadlineTime(a.testDeadline),
+		currentSectionID: a.variant.sections[a.section].source.ID,
 		sectionStartedAt: attemptInstant(current.startedAt), sectionDeadline: attemptDeadlineTime(current.deadline),
 		data:      attemptData{SchemaVersion: 1, Legacy: legacy, Sections: []attemptSectionData{}},
 		questions: rows, issuedCount: len(rows),
@@ -197,9 +199,10 @@ func (a *testAttempt) record(lastActivity time.Time, legacy bool) (*attemptRecor
 	return r, nil
 }
 
-// limit — индивидуальный лимит назначения, dueAt — зафиксированный effective_due_at.
+// Индивидуальный лимит неизменяем. Срок берём из самой попытки, даже
+// если после её завершения назначение продлевали для следующих запусков.
 // Сроки, наступившие после записи, вызывающий код обрабатывает через advance.
-func (r *attemptRecord) restore(s *testSnapshot, limit *int, dueAt *time.Time) (*testAttempt, error) {
+func (r *attemptRecord) restore(s *testSnapshot, limit *int) (*testAttempt, error) {
 	completed := r.status == "completed"
 	if r.data.SchemaVersion != 1 || r.issuedCount != len(r.questions) || r.currentPosition < 1 ||
 		r.currentPosition > r.issuedCount || r.startedAt.IsZero() || r.lastActivityAt.Before(r.startedAt) ||
@@ -213,19 +216,17 @@ func (r *attemptRecord) restore(s *testSnapshot, limit *int, dueAt *time.Time) (
 	if limit == nil {
 		limit = s.Test.TimeLimitSeconds
 	}
-	if limit != nil && !validTestInteger(*limit) || dueAt != nil && dueAt.IsZero() {
+	if limit != nil && !validTestInteger(*limit) || r.effectiveDueAt != nil && r.effectiveDueAt.IsZero() {
 		return nil, errAttemptData
 	}
-	dueAt = attemptDeadlineTime(dueAt)
+	dueAt := attemptDeadlineTime(r.effectiveDueAt)
+	before, problem := storedAttemptStartBefore(dueAt, s.Test.Data.DeadlinePolicy, limit)
+	if problem != nil || dueAt != nil && !r.startedAt.Before(before) {
+		return nil, errAttemptData
+	}
 	a := newTestAttempt(v, r.startedAt.UTC(), limit, dueAt)
 	if !sameAttemptTime(a.testDeadline, r.expiresAt) {
 		return nil, errAttemptData
-	}
-	if dueAt != nil {
-		before, problem := attemptStartBefore(*dueAt, s.Test.Data.DeadlinePolicy, limit)
-		if problem != nil || !r.startedAt.Before(before) {
-			return nil, errAttemptData
-		}
 	}
 	n := 0
 	for i, part := range v.sections {

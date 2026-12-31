@@ -46,7 +46,7 @@ func TestAttemptDataREADME(t *testing.T) {
 		if err := json.Unmarshal(example.Data, &r.data); err != nil {
 			t.Fatal(err)
 		}
-		a, err = r.restore(s, nil, nil)
+		a, err = r.restore(s, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,7 +76,10 @@ func roundTripAttempt(t *testing.T, a *testAttempt, lastActivity time.Time, limi
 	if problem != nil {
 		t.Fatal(problem)
 	}
-	reloaded, err := r.restore(s, limit, due)
+	if !sameAttemptTime(r.effectiveDueAt, due) {
+		t.Fatalf("срок попытки %v вместо %v", r.effectiveDueAt, due)
+	}
+	reloaded, err := r.restore(s, limit)
 	if err != nil {
 		t.Fatalf("раздел %d, позиция %d, статус %s: %v", a.section, a.position, r.status, err)
 	}
@@ -231,7 +234,7 @@ func TestAttemptRestoreBackNavigation(t *testing.T) {
 	}
 	// Возврат определяется по открытию следующего вопроса даже без ответа на него.
 	s.Test.Data.Navigation.AllowBack = false
-	if _, err := r.restore(s, nil, nil); err != errAttemptData {
+	if _, err := r.restore(s, nil); err != errAttemptData {
 		t.Fatalf("восстановлен запрещённый возврат к первому вопросу: %v", err)
 	}
 }
@@ -262,7 +265,7 @@ func TestAttemptRestoreBackWithoutSkip(t *testing.T) {
 			t.Fatal(err)
 		}
 		change(r)
-		if _, err := r.restore(s, nil, nil); err != errAttemptData {
+		if _, err := r.restore(s, nil); err != errAttemptData {
 			t.Errorf("восстановлен недопустимый переход (%s): %v", reason, err)
 		}
 	}
@@ -311,7 +314,7 @@ func TestAttemptRestoreOpeningOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.Test.Data.Navigation.Mode = "sequential"
-		if _, err := r.restore(s, nil, nil); err != errAttemptData {
+		if _, err := r.restore(s, nil); err != errAttemptData {
 			t.Errorf("восстановлена невозможная последовательная выдача при позиции %d: %v", position, err)
 		}
 		s.Test.Data.Navigation.Mode = "free"
@@ -371,7 +374,7 @@ func TestAttemptRestoreSubmittedSection(t *testing.T) {
 	}
 	// При запрете пропуска нельзя было сдать раздел после первого ответа.
 	s.Test.Data.Navigation.AllowSkip = false
-	if _, err := r.restore(s, nil, nil); err != errAttemptData {
+	if _, err := r.restore(s, nil); err != errAttemptData {
 		t.Fatalf("принят сданный раздел с пропущенными вопросами: %v", err)
 	}
 }
@@ -397,7 +400,7 @@ func TestAttemptStorageLegacy(t *testing.T) {
 	first := &r.questions[0]
 	first.data = bytes.Replace(first.data, []byte("{"), []byte(`{"attempts_used":0,"answer_locked":false,"time_expired":false,`), 1)
 	first.answer = []byte(`{"option_id":"` + answerID1 + `","schema_version":1}`)
-	restored, err := r.restore(s, nil, nil)
+	restored, err := r.restore(s, nil)
 	if err != nil || restored.position != 1 || restored.answers[cmd.itemID].answer.OptionID != answerID1 ||
 		restored.sections[0].startedAt != attemptStartTime || !r.data.Legacy {
 		t.Fatalf("не продолжена попытка схемы 012: %v", err)
@@ -406,14 +409,16 @@ func TestAttemptStorageLegacy(t *testing.T) {
 	if err != nil || !next.data.Legacy {
 		t.Fatal("утрачен признак старой попытки")
 	}
-	if _, err := r.restore(s, new(int), nil); err != errAttemptData {
+	if _, err := r.restore(s, new(int)); err != errAttemptData {
 		t.Fatal("принят нулевой лимит времени")
 	}
-	if _, err := r.restore(s, nil, &attemptStartTime); err != errAttemptData {
+	r.effectiveDueAt = &attemptStartTime
+	if _, err := r.restore(s, nil); err != errAttemptData {
 		t.Fatal("принят запуск в момент окончания срока назначения")
 	}
+	r.effectiveDueAt = nil
 	r.questions[0].data = []byte(`{"schema_version":1}`)
-	if _, err := r.restore(s, s.Test.TimeLimitSeconds, nil); err != errAttemptData {
+	if _, err := r.restore(s, s.Test.TimeLimitSeconds); err != errAttemptData {
 		t.Fatal("утраченный порядок подменён новым")
 	}
 }
@@ -455,7 +460,7 @@ func TestAttemptRejectsCorruptState(t *testing.T) {
 				t.Fatal(err)
 			}
 			change(record)
-			if restored, err := record.restore(s, limit, nil); err != errAttemptData || restored != nil {
+			if restored, err := record.restore(s, limit); err != errAttemptData || restored != nil {
 				t.Fatalf("ожидался безопасный отказ при восстановлении: %v", err)
 			}
 		})
@@ -544,7 +549,7 @@ func TestAttemptRejectsLateAnswer(t *testing.T) {
 	} {
 		first := r.questions[0]
 		change(&r.questions[0])
-		if _, err := r.restore(s, limit, nil); err != errAttemptData {
+		if _, err := r.restore(s, limit); err != errAttemptData {
 			t.Fatal("принято нарушение срока ответа")
 		}
 		r.questions[0] = first

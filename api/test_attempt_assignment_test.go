@@ -460,3 +460,84 @@ func testStoredPassPriority(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 		t.Fatal("результат назначения объединил разные запуски")
 	}
 }
+
+// Изменения сроков вносим отдельными транзакциями. Движок каждый раз
+// восстанавливает состояние из БД, включая разбор первой попытки при best.
+func testExtendedDeadlines(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	s := singleQuestionAssignment(t)
+	s.Test.Data.DeadlinePolicy = "hard"
+	settings := s.Test.Data.Attempts
+	settings.Limit, settings.AllowAfterPass, settings.IntervalSeconds = 2, true, 3
+	f := seedAssignment(t, ctx, pool, s, false)
+	// guard_test_assignment проверяет срок относительно часов PostgreSQL.
+	var start time.Time
+	if err := pool.QueryRow(ctx, "SELECT clock_timestamp() + interval '1 minute'").Scan(&start); err != nil {
+		t.Fatal(err)
+	}
+	at := func(seconds int) time.Time { return start.Add(time.Duration(seconds) * time.Second) }
+	limit := 20
+	f.setWindow(t, ctx, pool, start, at(8), &limit)
+	now := start
+	store := pgAttemptStore{pool: pool, now: func() time.Time { return now }}
+	first, err := store.start(ctx, f.owner, f.id, answerID1, f.revision)
+	if err != nil || !sameAttemptTime(first.testDeadline, attemptTimestamp(at(8))) {
+		t.Fatalf("неверный срок первой попытки: %+v, %v", first, err)
+	}
+	f.attemptID = first.attemptID
+	checkTimeoutRows(t, ctx, pool, `SELECT effective_due_at=$2 AND expires_at=$2
+		FROM test_assignment_attempts WHERE id=$1`, f.attemptID, at(8))
+	p := &answerSession{ctx, pool, f, first}
+	extend := func(second, due, timeout int) {
+		t.Helper()
+		now = at(second)
+		previous := p.out
+		_, err := pool.Exec(ctx, `WITH changed AS (
+			UPDATE test_assignments SET due_at=$2, effective_due_at=$2, next_timeout_at=$3,
+				expires_at=CASE WHEN expires_at IS NOT NULL THEN $3::timestamptz END
+			WHERE id=$1 RETURNING id, effective_due_at, expires_at)
+			UPDATE test_assignment_attempts p SET effective_due_at=a.effective_due_at, expires_at=a.expires_at
+			FROM changed a WHERE p.assignment_id=a.id AND p.status='in_progress'`, f.id, at(due), at(timeout))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.out, err = store.state(ctx, f.owner, f.id)
+		if err != nil || p.out.revision != previous.revision+1 || p.out.attemptID != previous.attemptID ||
+			!reflect.DeepEqual(p.out.state, previous.state) || !sameAttemptTime(p.out.sectionDeadline, previous.sectionDeadline) ||
+			!sameAttemptTime(p.out.questionDeadline, previous.questionDeadline) {
+			t.Fatalf("после продления изменилось прохождение: %+v, %v", p.out, err)
+		}
+		if p.out.attemptID != "" && !sameAttemptTime(p.out.testDeadline, attemptTimestamp(at(timeout))) {
+			t.Fatalf("окончание попытки %v вместо %v", p.out.testDeadline, at(timeout))
+		}
+	}
+	extend(1, 10, 10)
+	extend(2, 12, 12)
+	p.out = p.finish(t, at(5).Sub(attemptStartTime), p.request(finishStep(rightChoice)))
+	extend(6, 16, 16)
+	if !sameAttemptTime(p.out.assignment.NextAttemptAt, attemptTimestamp(at(8))) {
+		t.Fatal("продление сбросило интервал повтора")
+	}
+	now = at(13)
+	ready, err := store.state(ctx, f.owner, f.id)
+	if err != nil || !ready.assignment.CanStartNext || !sameAttemptTime(ready.assignment.StartBefore, attemptTimestamp(at(16))) {
+		t.Fatalf("не восстановлено продлённое окно запуска: %+v, %v", ready, err)
+	}
+	p.next(t, store, answerID2)
+	checkTimeoutRows(t, ctx, pool, `SELECT effective_due_at=$2 AND expires_at=$2
+		FROM test_assignment_attempts WHERE id=$1`, p.attemptID, at(16))
+	// Дальнейшее продление не сдвигает индивидуальный лимит от второго запуска.
+	extend(14, 40, 33)
+	p.out = p.finish(t, at(17).Sub(attemptStartTime), p.request(finishStep(wrongChoice)))
+	p.checkState(t)
+	credit := p.out.creditedResult
+	if p.out.status != "completed" || credit == nil || credit.AttemptNumber != 1 || credit.ScorePercent != "100.00" ||
+		len(credit.Sections) != 1 || len(credit.Sections[0].Review) != 1 || credit.Sections[0].Review[0].Answer == nil ||
+		credit.Sections[0].Review[0].Answer.OptionID != answerID1 {
+		t.Fatal("после продлений потерян разбор лучшей попытки")
+	}
+	checkTimeoutRows(t, ctx, pool, `SELECT a.credited_attempt_id=p.id AND p.effective_due_at=$3 AND p.expires_at=$3
+		AND q.effective_due_at=$4 AND q.expires_at=$5 AND a.effective_due_at=$4
+		FROM test_assignments a JOIN test_assignment_attempts p ON p.assignment_id=a.id
+		JOIN test_assignment_attempts q ON q.assignment_id=a.id AND q.attempt_number=2
+		WHERE a.id=$1 AND p.id=$2`, f.id, first.attemptID, at(12), at(40), at(33))
+}

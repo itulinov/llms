@@ -1,0 +1,40 @@
+.toolbar, .toolbar > div {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.toolbar {
+    justify-content: space-between;
+    margin: 12px 0;
+    gap: 10px;
+}
+
+.toolbar span {
+    margin-right: 6px;
+    color: #536884;
+}
+
+.toolbar button {
+    margin: 0;
+    padding: 6px 8px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    color: #294dce;
+    background: white;
+    font: inherit;
+}
+
+.toolbar button:disabled {
+    cursor: default;
+}
+
+.toolbar button:hover:enabled {
+    background: #edf3ff;
+}
+
+.toolbar button[aria-pressed='true'] {
+    background: #eff3ff;
+    border-color: #375ff5;
+}

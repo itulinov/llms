@@ -1,5 +1,6 @@
-import React from 'react'
+import React from "react"
 import Button from '../../../Button'
+import AssignmentFilters from '../../../TestAssignments/AssignmentFilters'
 import RecordToolbar from '../../RecordToolbar'
 import RecordTable from '../../RecordTable'
 import styles from './RecordList.module.css'
@@ -23,6 +24,7 @@ export default function RecordList({ model }) {
     return (
         <>
             <RecordToolbar model={model} />
+            <AssignmentFilters model={model} />
             <RecordTable model={model} />
             {emptyMessage}
             {touchButton}

@@ -114,7 +114,7 @@ func (a *authService) csrf(next http.Handler) http.Handler {
 				return
 			}
 			limit := int64(8192)
-			if isQuestionWrite(r) || isTestWrite(r) || isTestAction(r) {
+			if isQuestionWrite(r) || isTestWrite(r) || isTestAction(r) || isBulkAssignment(r) {
 				limit = 1 << 20
 			}
 			body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
@@ -138,6 +138,13 @@ func (a *authService) csrf(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+func isBulkAssignment(r *http.Request) bool {
+	path := r.URL.EscapedPath()
+	return r.Method == http.MethodPost &&
+		(path == testAssignmentsPath+"/bulk-preview" || path == testAssignmentsPath+"/bulk")
+}
+
 func (a *authService) clientIP(r *http.Request) string {
 	host, _, e := net.SplitHostPort(r.RemoteAddr)
 	if e != nil {

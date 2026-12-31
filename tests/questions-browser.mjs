@@ -256,7 +256,7 @@ async function checkDesktop(browser) {
     const menu = page.getByRole('navigation', { name: 'Меню тестирования' })
     const bank = button(menu, 'База вопросов')
     const entries = await menu.getByRole('button').allTextContents()
-    assert.deepEqual(entries, ['База вопросов', 'Тесты'])
+    assert.deepEqual(entries, ['База вопросов', 'Тесты', 'Назначения'])
     assert.equal(await bank.getAttribute('aria-current'), 'page')
     await page.getByRole('button', { name: 'Новая запись' }).waitFor()
     const row = name => page.getByRole('row', { name, exact: true })

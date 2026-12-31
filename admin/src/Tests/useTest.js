@@ -1,5 +1,11 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useCardSnapshot, useRestoredCard } from '../App/useCardSession.js'
+import {
+    useAssignmentLinks
+} from '../TestAssignments/RelatedAssignments/useAssignmentLinks.js'
+import {
+    latestPublication
+} from '../TestAssignments/AssignmentCard/publications.js'
 import { useCardError } from '../RecordCard/useCardError.js'
 import {
     getSectionDraft,
@@ -24,6 +30,7 @@ import {
 } from './structure.js'
 import {
     findTestField,
+    getAssignmentRestriction,
     getMissingNameError,
     getTestPages
 } from './TestCard/helpers.js'
@@ -53,6 +60,8 @@ export function useTest(props) {
     const [historyRevision, refreshHistory] = useState(0)
     const requests = useRef(null)
     const { saved, original, draft, questions } = state
+    const assignments = useAssignmentLinks(props, { test_id: saved?.id })
+    const assignmentRestriction = getAssignmentRestriction(saved)
     const card = draft ?? original
     const summary = useMemo(() => {
         return card && getTestSummary(card, questions)
@@ -141,6 +150,21 @@ export function useTest(props) {
             close()
         }
         setPicker({ current, origin, choose, close, onUnauthorized })
+    }
+
+    async function assign(origin, bulk) {
+        if (assignmentRestriction || busy) {
+            return
+        }
+        function load({ saved }, signal) {
+            return latestPublication(saved.id, signal)
+        }
+        const current = requests.current
+        const params = getSaveParams(origin)
+        const initialAssignment = await current.run(params, load)
+        if (initialAssignment && !current.signal.aborted) {
+            assignments.open(null, origin, { initialAssignment, bulk })
+        }
     }
 
     function openQuestion(item, origin) {
@@ -269,6 +293,7 @@ export function useTest(props) {
 
     return {
         ...actions,
+        assignments, assignmentRestriction, assign,
         historyRevision, onHistory, onUnauthorized,
         saved, card, draft, questions, update, updateData, save, busy, dirty,
         summary, picker, openPicker, openQuestion,

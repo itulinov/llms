@@ -238,6 +238,36 @@ func TestPostgresSessions(t *testing.T) {
 		})
 		testPostgresAttempts(t, ctx, newTestDatabase(t, ctx, raw))
 	})
+	t.Run("TestAssignments", func(t *testing.T) {
+		t.Run("Upgrade014", func(t *testing.T) {
+			testAssignmentUpgrade(t, ctx, newEmptyTestDatabase(t, ctx, raw))
+		})
+		testPostgresAssignmentOperations(t, ctx, newTestDatabase(t, ctx, raw))
+		t.Run("Create", func(t *testing.T) {
+			testPostgresAssignmentCreate(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+		t.Run("Self", func(t *testing.T) {
+			testPostgresAssignmentSelf(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+		t.Run("Bulk", func(t *testing.T) {
+			testPostgresAssignmentBulk(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+		t.Run("Cancel", func(t *testing.T) {
+			testPostgresAssignmentCancel(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+		t.Run("History", func(t *testing.T) {
+			testPostgresAssignmentHistory(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+		t.Run("Read", func(t *testing.T) {
+			testPostgresAssignmentRead(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+		t.Run("Schedule", func(t *testing.T) {
+			testPostgresAssignmentSchedule(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+		t.Run("Recipients", func(t *testing.T) {
+			testPostgresAssignmentRecipients(t, ctx, newTestDatabase(t, ctx, raw))
+		})
+	})
 }
 
 // Выполняется только как дочерний процесс интеграционного теста.

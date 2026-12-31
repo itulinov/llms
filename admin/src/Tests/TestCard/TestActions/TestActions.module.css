@@ -2,3 +2,19 @@ button.action {
     white-space: nowrap;
     min-height: 43px;
 }
+
+button.action[title]:disabled {
+    cursor: default;
+}
+
+.choice {
+    display: grid;
+    gap: 8px;
+    padding: 0 16px 16px;
+}
+
+.choice label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}

@@ -1,4 +1,5 @@
 import React from "react"
+import RelatedAssignments from '../../../TestAssignments/RelatedAssignments'
 import GeneralFields from '../GeneralFields'
 import AttemptSettings from '../AttemptSettings'
 import DisplaySettings from '../DisplaySettings'
@@ -8,7 +9,7 @@ import FeedbackSettings from '../FeedbackSettings'
 import Description from '../Description'
 import Publications from '../Publications'
 import Sections from '../Sections'
-import SectionSettings from '../SectionSettings'
+import TestPanel from './TestPanel'
 import TestStructure from '../TestStructure'
 import SavedState from './SavedState'
 import styles from './TestPanels.module.css'
@@ -20,9 +21,16 @@ export default function TestPanels({ model, sections }) {
     const generalState = hideGeneral ? null : state
     const structureState = page === 'structure' ? state : null
 
+    const restriction = model.assignmentRestriction
+    const message = restriction && (
+        <p className={styles.restriction}>{restriction}</p>
+    )
+    const list = saved.id && <RelatedAssignments links={model.assignments} />
+    const assignments = page === 'assignments' && <>{message}{list}</>
     const settings = { data: card.data, updateData }
     const fields = { card, update }
     const content = {
+        assignments,
         attempts: <AttemptSettings {...fields} updateData={updateData} />,
         display: <DisplaySettings {...settings} />,
         navigation: <NavigationSettings {...settings} />,
@@ -34,18 +42,6 @@ export default function TestPanels({ model, sections }) {
         publications: page === 'publications' && <Publications model={model} />
     }
     const entries = Object.entries(sections)
-    const panels = entries.map(([id, item]) => {
-        const hidden = page !== id
-        const panel = item.nested
-            ? <SectionSettings item={item} model={model} />
-            : content[id]
-        return (
-            <div key={id} hidden={hidden} data-page={id} tabIndex={-1}>
-                <h2 className={styles.title}>{item.label}</h2>
-                {panel}
-            </div>
-        )
-    })
 
     return (
         <>
@@ -53,7 +49,11 @@ export default function TestPanels({ model, sections }) {
                 <GeneralFields {...fields} />
                 {generalState}
             </div>
-            {panels}
+            {entries.map(([id, item]) => (
+                <TestPanel key={id} id={id} item={item} model={model}>
+                    {content[id]}
+                </TestPanel>
+            ))}
         </>
     )
 }

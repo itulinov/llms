@@ -1,0 +1,19 @@
+.field {
+    color: #536884;
+}
+
+.field select {
+    display: block;
+    margin-top: 4px;
+    width: 100%;
+    height: 28px;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    color: #202b3b;
+    background: #fff;
+}
+
+.field select:focus-visible {
+    outline-offset: 0;
+}

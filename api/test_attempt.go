@@ -34,6 +34,7 @@ type testAttempt struct {
 	extraTextBytes    int
 	section, position int
 	sections          []attemptSection
+	effectiveDueAt    *time.Time
 	testDeadline      *time.Time
 	deadlineReason    attemptFinishReason
 	result            *testResult
@@ -65,13 +66,9 @@ type attemptQuestion struct {
 func newTestAttempt(v *testVariant, now time.Time, limit *int, dueAt *time.Time) *testAttempt {
 	a := &testAttempt{
 		variant: v, answers: make(testAnswers), sections: make([]attemptSection, len(v.sections)),
-		testDeadline: attemptTimeLimit(now, limit), deadlineReason: attemptTimeout,
-	}
-	if dueAt != nil && v.snapshot.Test.Data.DeadlinePolicy == "hard" &&
-		(a.testDeadline == nil || !dueAt.After(*a.testDeadline)) {
-		a.testDeadline, a.deadlineReason = dueAt, attemptDeadline
 	}
 	a.beginSection(0, now)
+	a.setDeadline(limit, dueAt)
 	return a
 }
 

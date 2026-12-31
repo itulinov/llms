@@ -11,6 +11,9 @@ export default function RecordCard(props) {
     const { record, title, onClose, onOpenRelated, busy, extraActions } = props
     const { sections, page, onChange, children, closePrompt } = props
     const [messageTarget, setMessageTarget] = React.useState(null)
+    const metadata = record && (
+        <CardMetadata record={record} onOpenRelated={onOpenRelated} />
+    )
     const { formId, onSaveAndClose, onConfirm } = getSaveActions(props)
     const prompt = closePrompt?.confirming && (
         <SaveChangesDialog
@@ -38,7 +41,7 @@ export default function RecordCard(props) {
                         onChange={onChange}
                         sections={sections}
                     />
-                    <CardMetadata record={record} onOpenRelated={onOpenRelated} />
+                    {metadata}
                 </div>
                 <div className={styles.panel}>
                     <CardMessageTarget.Provider value={messageTarget}>

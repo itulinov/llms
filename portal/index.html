@@ -1,2 +1,53 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LMS — Портал</title><link rel="stylesheet" href="style.css"></head><body><main><h1>Портал сотрудника</h1><p id="status" role="status">Проверяем сессию…</p><p id="error" role="alert"></p><form id="login" hidden><label>Логин<input name="login" autocomplete="username" required></label><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><button>Войти</button></form><section id="profile" hidden><h2 id="fullname"></h2><p id="username"></p></section><button id="retry" hidden>Повторить проверку</button><button id="logout" hidden>Выйти</button><noscript>Для входа включите JavaScript.</noscript></main><script type="module" src="app.js"></script></body></html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LMS — Портал</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Портал сотрудника</h1>
+      <button id="logout" class="secondary" hidden>Выйти</button>
+    </header>
+    <p id="status" role="status">Проверяем сессию…</p>
+    <p id="error" role="alert"></p>
+    <form id="login" hidden>
+      <label>Логин<input name="login" autocomplete="username" required></label>
+      <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+      <button>Войти</button>
+    </form>
+    <section id="profile" hidden>
+      <h2 id="fullname"></h2>
+      <p id="username"></p>
+      <button id="assign" aria-controls="self-panel">Назначить себе тест</button>
+      <section id="self-panel" aria-labelledby="self-title" hidden>
+        <h3 id="self-title">Назначить себе тест</h3>
+        <form id="self-search" role="search">
+          <label for="self-query">Поиск открытых тестов</label>
+          <div class="actions">
+            <input id="self-query" type="search" placeholder="Название теста" autocomplete="off">
+            <button id="self-find">Найти</button>
+          </div>
+        </form>
+        <p id="self-status" role="status"></p>
+        <p id="self-error" role="alert"></p>
+        <div id="self-options"></div>
+        <div id="self-selected" hidden></div>
+        <div class="actions">
+          <button id="self-previous" class="secondary" hidden>Назад</button>
+          <button id="self-next" class="secondary" hidden>Далее</button>
+          <button id="self-confirm" aria-describedby="self-selected" hidden>Подтвердить назначение</button>
+          <button id="self-back" class="secondary" hidden>К поиску</button>
+          <button id="self-close" class="secondary">Закрыть</button>
+        </div>
+      </section>
+    </section>
+    <button id="retry" hidden>Повторить проверку</button>
+    <noscript>Для входа включите JavaScript.</noscript>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

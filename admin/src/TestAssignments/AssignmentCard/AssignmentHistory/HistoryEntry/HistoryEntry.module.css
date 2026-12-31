@@ -1,0 +1,13 @@
+.entry {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    padding-bottom: 20px;
+    border-bottom: 1px solid #d5deef;
+}
+
+.period h3 {
+    margin: 0 0 8px;
+    font-size: 13px;
+    font-weight: 600;
+}

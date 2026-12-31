@@ -81,7 +81,6 @@
     border-bottom: 1px solid #d5deef;
 }
 .results th:nth-child(2):last-child { width: clamp(100px, 36%, 350px); }
-.results tbody tr { cursor: pointer; }
 .results tr[aria-selected='true'] { background: #f3f6ff; }
 .results tbody tr:hover { background: #dce8ff; }
 .results tr:focus-visible { outline: 1px solid #375ff5; outline-offset: -1px; }
@@ -116,4 +115,9 @@
 .results th:nth-child(2):nth-last-child(4),
 .results th:nth-child(5):last-child {
     width: 13%;
+}
+.caption {
+    align-self: center;
+    padding-inline: 16px;
+    font-size: 13px;
 }

@@ -80,7 +80,7 @@ func (a *lockedAssignment) fillResults(ctx context.Context, tx pgx.Tx, out *assi
 			if err != nil {
 				return err
 			}
-			attempt, err = r.restore(a.snapshot, a.timeLimitSeconds, a.effectiveDueAt)
+			attempt, err = r.restore(a.snapshot, a.timeLimitSeconds)
 			if err != nil {
 				return err
 			}

@@ -118,3 +118,33 @@ const questionSearchDocument = `jsonb_build_array(
 		ELSE jsonb_path_query_array(q.data, '$.answers[*].text ? (@.type() == "string")')
 	END
 )`
+
+// После первого запуска ФИО берём только из v_test_assignments. Кадровый
+// логин и код не входят в снимок. У версии ищем только строки имени и кода,
+// даже если в базе остался документ неизвестного формата.
+const assignmentSearchDocument = `jsonb_build_array(
+	v.collaborator_fullname, c.login, c.code, coalesce(o.actor_login, author.login),
+	v.status, CASE v.status
+		WHEN 'assigned' THEN 'Назначен'
+		WHEN 'in_progress' THEN 'В процессе'
+		WHEN 'completed' THEN 'Завершён'
+		WHEN 'expired' THEN 'Срок истёк'
+		WHEN 'cancelled' THEN 'Отменён'
+	END,
+	v.source_type, CASE v.source_type
+		WHEN 'manual' THEN 'Вручную администратором'
+		WHEN 'self' THEN 'Самостоятельно'
+		WHEN 'adaptation' THEN 'Адаптация'
+		WHEN 'course' THEN 'Курс'
+		WHEN 'learning_program' THEN 'Программа обучения'
+		WHEN 'assessment' THEN 'Оценка'
+		WHEN 'rule' THEN 'Правило'
+		WHEN 'schedule' THEN 'Расписание'
+	END
+)`
+
+const assignmentTestSearchSQL = `v.test_version_id IN (
+	SELECT p.id FROM test_versions p
+	WHERE (jsonb_typeof(p.data #> '{test,name}')='string' AND p.data #>> '{test,name}' ILIKE @q)
+		OR (jsonb_typeof(p.data #> '{test,code}')='string' AND p.data #>> '{test,code}' ILIKE @q)
+)`

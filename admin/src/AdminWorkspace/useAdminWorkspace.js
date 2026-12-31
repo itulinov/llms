@@ -1,3 +1,4 @@
+import { getAssignmentColumns } from '../TestAssignments/helpers.js'
 import { useInfiniteList } from '../useInfiniteList.js'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { CardSession } from '../App/useCardSession.js'
@@ -5,6 +6,7 @@ import { parseTestJSON } from '../Tests/numbers.js'
 import { structureApi } from '../structure-api.js'
 import {
     focusAfterRemoval,
+    getListPath,
     getSectionEntities,
     getStatesAfterSave
 } from './helpers.js'
@@ -17,7 +19,8 @@ const entities = {
     subdivisions: 'Подразделения',
     orgs: 'Организации',
     questions: 'База вопросов',
-    tests: 'Тесты'
+    tests: 'Тесты',
+    'test-assignments': 'Назначения'
 }
 const sections = [
     ['structure', null, 'Персонал'],
@@ -26,6 +29,7 @@ const sections = [
     ['surveys', '☷', 'Опросы']
 ]
 const columns = {
+    'test-assignments': getAssignmentColumns(),
     tests: [
         ['name', 'Название'],
         ['code', 'Код'],
@@ -97,6 +101,9 @@ export function useAdminWorkspace(props) {
     const [lastEntity, setLastEntity] = useState({ tests: restored?.entity })
     const [states, setStates] = useState(initialStates)
     const [editor, setEditor] = useState(() => {
+        if (restored?.bulk) {
+            return { entity: restored.entity, bulk: true }
+        }
         // Карточка уже содержит исходную редакцию. Повторный GET не нужен.
         return restored ? { entity: restored.entity, id: null } : null
     })
@@ -111,11 +118,11 @@ export function useAdminWorkspace(props) {
         currentEntities[id] = entities[id]
     }
     const sectionTitle = sections.find(([id]) => id === section)[2]
-    const entity = lastEntity[section] ?? ids[0]
+    const last = lastEntity[section]
+    const entity = ids.includes(last) ? last : ids[0]
     const state = states[entity]
     const selected = state?.selected
-    const query = state?.q ? '?' + new URLSearchParams({ q: state.q }) : ''
-    const path = entity ? entity + query : null
+    const path = getListPath(entity, state)
     const result = useInfiniteList(path, {
         slot: entity,
         parse: entity === 'tests' ? parseTestJSON : undefined,
@@ -155,12 +162,25 @@ export function useAdminWorkspace(props) {
     }
 
     function params(values) {
-        scroll.current[entity] = 0
+        delete scroll.current[entity]
         updateState({ ...values, selected: null })
     }
 
     function refreshLists(savedEntity) {
         setStates(previous => getStatesAfterSave(previous, savedEntity))
+    }
+
+    function openBulk(event) {
+        origin.current = { element: event.currentTarget, entity }
+        setEditor({ entity, bulk: true })
+    }
+
+    function filterOperation(operation_id) {
+        const filters = { operation_id }
+        params({
+            filters, filterValues: filters, filtersOpen: true,
+            q: '', filterDraft: null, filterError: null
+        })
     }
 
     function open(id, event) {
@@ -215,6 +235,10 @@ export function useAdminWorkspace(props) {
         setEntity,
         fallbackFocus,
         open,
+        openBulk,
+        filterOperation,
+        updateState,
+        onUnauthorized,
         result,
         state,
         params,

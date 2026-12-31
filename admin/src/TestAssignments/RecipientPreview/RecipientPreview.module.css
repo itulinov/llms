@@ -1,0 +1,105 @@
+.empty, .preview p {
+    color: #536884;
+}
+
+.preview h2 {
+    margin: 0 0 12px;
+    font-size: 14px;
+}
+
+.scroll {
+    max-height: 55dvh;
+    overflow: auto;
+    scroll-padding-top: 54px;
+    border: 1px solid #d5deef;
+}
+
+.scroll table {
+    width: 100%;
+    min-width: 980px;
+    border-spacing: 0;
+    text-align: left;
+    table-layout: fixed;
+}
+
+.scroll th, .scroll td {
+    padding: 7px 8px;
+    vertical-align: top;
+    border-bottom: 1px solid #e1e7f0;
+}
+
+.scroll th {
+    position: sticky;
+    top: 0;
+    color: #506990;
+    background: #eff3fb;
+    font-weight: 500;
+}
+
+.scroll th:first-child {
+    width: 17%;
+}
+
+.scroll th:nth-child(6), .scroll th:last-child {
+    width: 10%;
+}
+
+.scroll tr:hover {
+    background: #f5f7fc;
+}
+
+.scroll:focus-visible {
+    outline: 1px solid #375ff5;
+}
+
+@media (max-width: 800px) {
+    .scroll {
+        scroll-padding-top: 0;
+    }
+
+    .scroll table, .scroll tbody, .scroll tr, .scroll td {
+        display: block;
+        min-width: 0;
+    }
+
+    .scroll thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+
+    .scroll tr {
+        padding: 8px;
+        border-bottom: 1px solid #d5deef;
+    }
+
+    .scroll td {
+        border: none;
+        padding: 3px 0;
+    }
+
+    .scroll td:first-child {
+        font-weight: 600;
+    }
+
+    .scroll td[data-label] {
+        display: grid;
+        grid-template-columns: 40% 1fr;
+        gap: 8px;
+    }
+
+    .scroll td[data-label]::before {
+        content: attr(data-label);
+        color: #536884;
+    }
+
+    .scroll td:empty, .scroll td:has(button[hidden]) {
+        display: none;
+    }
+
+    .scroll button {
+        min-height: 40px;
+    }
+}

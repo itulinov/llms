@@ -18,7 +18,7 @@ const title = 'Охрана труда'
 const pages = [
     'Общие сведения', 'Прохождение', 'Отображение', 'Навигация',
     'Разделы', 'Основной', 'Структура теста', 'Шкалы',
-    'Обратная связь', 'Описание', 'Публикации'
+    'Обратная связь', 'Описание', 'Публикации', 'Назначения'
 ]
 
 function fixture() {
@@ -252,6 +252,60 @@ async function checkThresholdList(browser) {
     await page.close()
 }
 
+async function checkRelatedHistory(browser) {
+    const { page, record, card, writes, errors } = await openAdmin(browser)
+    const requests = []
+    const items = Array.from({ length: 51 }, (_, index) => ({
+        id: crypto.randomUUID(), collaborator_fullname: 'Сотрудник ' + (index + 1),
+        test_name: title, version: index % 4 + 1, status: 'completed',
+        source_type: 'manual', attempts_started: 1, attempts_limit: 3,
+        assigned_at: published
+    }))
+    await page.route('**/api/admin/test-assignments?*', route => {
+        const url = new URL(route.request().url())
+        const query = Object.fromEntries(url.searchParams)
+        requests.push(query)
+        const matches = query.q
+            ? items.filter(row => row.collaborator_fullname === query.q) : items
+        const offset = Number(query.offset)
+        return route.fulfill({ json: {
+            items: matches.slice(offset, offset + 50), total: matches.length
+        } })
+    })
+    await row(page, title).dblclick()
+    await field(card, 'Название').fill('Правки закрытого теста')
+    const assign = button(card, 'Назначить')
+    assert.ok(await assign.isDisabled())
+    await button(card, 'Назначения').click()
+    await card.getByText('Назначить можно только активный тест.').waitFor()
+    const first = row(card, 'Сотрудник 1')
+    await first.waitFor()
+    await card.locator('[data-list-scroll]').evaluate(el => {
+        el.scrollTop = el.scrollHeight
+    })
+    await row(card, 'Сотрудник 51').waitFor()
+    const initial = { test_id: record.id, limit: '50', offset: '0' }
+    assert.deepEqual(requests, [initial, { ...initial, offset: '50' }])
+    assert.equal(await first.locator('td').nth(2).textContent(), '1')
+    assert.equal(await row(card, 'Сотрудник 2').locator('td').nth(2).textContent(), '2')
+    const filters = card.getByRole('region', { name: 'Связанные назначения' })
+    await filters.getByLabel('Статус').selectOption('completed')
+    await filters.getByLabel('Источник').selectOption('manual')
+    const search = filters.getByLabel('Поиск назначений')
+    await search.fill('Сотрудник 25')
+    await search.press('Enter')
+    await row(card, 'Сотрудник 25').waitFor()
+    assert.deepEqual(requests.at(-1), {
+        ...initial, status: 'completed', source_type: 'manual', q: 'Сотрудник 25'
+    })
+    assert.equal(await filters.locator('tbody tr').count(), 1)
+    await button(card, 'Общие сведения').click()
+    assert.equal(await field(card, 'Название').inputValue(), 'Правки закрытого теста')
+    assert.deepEqual(writes, [])
+    assert.deepEqual(errors, [])
+    await page.close()
+}
+
 async function checkCreate(browser) {
     const { page, card, writes, errors } = await openAdmin(browser)
     const headers = await page.getByRole('columnheader').allTextContents()
@@ -277,7 +331,7 @@ async function checkCreate(browser) {
     const actions = card.locator('header button:not([aria-label])')
     assert.deepEqual(await actions.allTextContents(), [
         'Сохранить', 'Сохранить и закрыть', '+ Новый раздел',
-        'Предпросмотр', 'Опубликовать'
+        'Предпросмотр', 'Опубликовать', 'Назначить'
     ])
     const status = card.getByRole('combobox', { name: 'Статус' })
     const access = card.getByRole('checkbox', {
@@ -311,6 +365,10 @@ async function checkCreate(browser) {
             assert.ok(await control.isEnabled())
         }
     }
+    const assign = button(card, 'Назначить')
+    assert.ok(await assign.isDisabled())
+    await card.getByText('Сохраните тест, чтобы назначить его сотрудникам.').waitFor()
+    await button(nav, 'Публикации').click()
     const hint = 'Сохраните тест, чтобы увидеть историю публикаций.'
     await card.getByText(hint).waitFor()
     await checkGuard(page, false)
@@ -373,6 +431,8 @@ async function checkCreate(browser) {
     const [{ method, body, key }] = writes
     assert.equal(method, 'POST')
     assert.match(key, /^[a-f\d-]{36}$/)
+    assert.ok(await assign.isDisabled())
+    assert.match(await assign.getAttribute('title'), /опубликуйте/)
     assert.equal(body.name, 'Контроль знаний')
     assert.equal(body.status, 'active')
     assert.equal(body.access_mode, 'open')
@@ -2258,6 +2318,7 @@ try {
     browser = await firefox.launch()
     await checkThresholdList(browser)
     console.log('PASS Firefox: поиск и точные пороги в справочнике тестов')
+    await checkRelatedHistory(browser)
     await checkCreate(browser)
     console.log('PASS Firefox: таблица, вкладки, проверка полей, POST и PUT')
     await checkAttempts(browser)

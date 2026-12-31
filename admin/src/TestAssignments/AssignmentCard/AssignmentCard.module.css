@@ -1,0 +1,13 @@
+.card {
+    min-width: 0;
+    font-size: 13px;
+}
+
+.card [aria-invalid='true'] {
+    outline: 1px solid #ac3434;
+    outline-offset: 1px;
+}
+
+.card form[inert] {
+    opacity: 0.75;
+}

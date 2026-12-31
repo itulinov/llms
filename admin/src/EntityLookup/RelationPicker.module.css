@@ -30,6 +30,9 @@
 .root > button:enabled:hover {
     background: #edf3ff;
 }
+.relation dd:has(.clear) {
+    align-items: center;
+}
 .relation dd .clear {
     display: grid;
     place-items: center;

@@ -9,11 +9,14 @@ export default function RecordTable({ model }) {
     const { selected, setSelected, open } = model
     const container = React.useRef(null)
     React.useLayoutEffect(() => {
-        container.current.scrollTop = scroll.current[entity] || 0
-    }, [entity, state.q, scroll])
+        const position = scroll.current[entity]
+        container.current.scrollTop = position?.top ?? 0
+        container.current.scrollLeft = position?.left ?? 0
+    }, [entity, state.q, state.filters, scroll])
 
     function rememberScroll(event) {
-        scroll.current[entity] = event.currentTarget.scrollTop
+        const { scrollTop, scrollLeft } = event.currentTarget
+        scroll.current[entity] = { top: scrollTop, left: scrollLeft }
     }
 
     const tableClass = styles[entity]

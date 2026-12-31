@@ -12,8 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Прогоняем через движок именно те строки, которые создаёт переход с 012.
-func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+// Общая исходная БД для проверок переходов с 012 и с 013. Активную
+// попытку можно перенести только через migrateAttempts с проверкой движком.
+func prepareAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) []byte {
+	t.Helper()
 	files, err := filepath.Glob("../postgres/migrations/*.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -49,9 +51,15 @@ func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	if _, err := pool.Exec(ctx, "CREATE TABLE public.schema_migrations(version text PRIMARY KEY)"); err != nil {
 		t.Fatal(err)
 	}
+	return sql
+}
+
+// Прогоняем через движок именно те строки, которые создаёт переход с 012.
+func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	sql := prepareAttemptUpgrade(t, ctx, pool)
 	// Оба варианта выданы, но полному баллу соответствует только второй.
 	var active string
-	err = pool.QueryRow(ctx, `UPDATE test_assignment_answers b SET
+	err := pool.QueryRow(ctx, `UPDATE test_assignment_answers b SET
 		answer=jsonb_set(answer,'{option_id}',b.data#>'{option_ids,0}')
 		FROM test_assignments a WHERE a.id=b.assignment_id AND a.status='in_progress'
 		AND b.position=1 RETURNING a.id::text`).Scan(&active)
@@ -180,6 +188,22 @@ func testAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		out.state.Position != 2 || out.state.AnsweredCount != 1 || len(out.state.Question.Options) != 2 ||
 		out.state.Question.Options[0].ID != option || !sameAttemptTime(out.sectionDeadline, &deadline) {
 		t.Fatalf("не удалось продолжить перенесённую попытку: %+v, %v", out, err)
+	}
+	// Проверка migrate-013 и чтение активного прохождения выше выполнены
+	// без колонки срока. Продолжаем ту же попытку после её переноса в 014.
+	migration, err := os.ReadFile("../postgres/migrations/014_manage_test_assignments.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, string(migration))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := store.state(ctx, f.owner, f.id)
+	if err != nil || !reflect.DeepEqual(upgraded, out) {
+		t.Fatalf("после 014 изменилось активное прохождение 012: %v", err)
 	}
 	p := answerSession{ctx, pool, f, out}
 	now = now.Add(time.Second)

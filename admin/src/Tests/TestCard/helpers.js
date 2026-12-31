@@ -23,8 +23,25 @@ export function getTestPages(card) {
         scale: { label: 'Шкалы' },
         feedback: { label: 'Обратная связь' },
         description: { label: 'Описание' },
-        publications: { label: 'Публикации' }
+        publications: { label: 'Публикации' },
+        assignments: { label: 'Назначения' }
     }
+}
+
+export function getAssignmentRestriction(saved) {
+    if (!saved?.id) {
+        return 'Сохраните тест, чтобы назначить его сотрудникам.'
+    }
+
+    if (!saved.published_version) {
+        return 'Чтобы назначить тест, опубликуйте его первую версию.'
+    }
+
+    if (saved.status !== 'active') {
+        return 'Назначить можно только активный тест.'
+    }
+
+    return ''
 }
 
 export function getMissingNameError(card) {

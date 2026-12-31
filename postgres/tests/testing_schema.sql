@@ -289,8 +289,11 @@ BEGIN
     PERFORM pg_temp.reject_deferred(format('UPDATE test_assignments SET status=''in_progress'',
         started_at=now(), attempts_started=1 WHERE id=%L',aid));
 
+    UPDATE test_assignments SET due_at=now()+interval '1 day' WHERE id=aid;
     UPDATE test_assignments SET status='in_progress', started_at=at_start, attempts_started=1,
         effective_due_at=now()+interval '1 day' WHERE id=aid;
+    PERFORM pg_temp.reject(format('INSERT INTO test_assignment_attempts(assignment_id,attempt_number,
+        started_at,issued_count,effective_due_at) VALUES (%L,1,%L,1,now())',aid,at_start));
     INSERT INTO test_assignment_attempts(assignment_id,attempt_number,started_at,issued_count)
         VALUES (aid,1,at_start,1) RETURNING id INTO first_id;
     PERFORM pg_temp.reject_deferred('SELECT 1'); -- Вариант без выданного вопроса.
@@ -342,6 +345,16 @@ BEGIN
     SET CONSTRAINTS ALL DEFERRED;
     ASSERT (SELECT active_attempt_id IS NULL AND credited_attempt_number=1 AND score IS NULL
         AND next_attempt_at IS NOT NULL FROM v_test_assignments WHERE id=aid);
+    -- Продление в интервале ожидания не переписывает срок и результат
+    -- первой попытки. При повторном запуске действует уже новый срок.
+    PERFORM pg_temp.reject(format('UPDATE test_assignment_attempts SET effective_due_at=now() WHERE id=%L',first_id));
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET due_at=now()+interval ''2 days'',
+        effective_due_at=now()+interval ''2 days'',next_attempt_at=NULL WHERE id=%L',aid));
+    UPDATE test_assignments SET due_at=now()+interval '2 days',effective_due_at=now()+interval '2 days',
+        next_timeout_at=now()+interval '2 days' WHERE id=aid;
+    SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
+    ASSERT (SELECT next_attempt_at=at_start+interval '1 minute' FROM test_assignments WHERE id=aid);
     ASSERT NOT EXISTS (SELECT FROM v_test_results);
     PERFORM pg_temp.reject(format('UPDATE test_assignment_attempts SET status=''in_progress'' WHERE id=%L',first_id));
     PERFORM pg_temp.reject(format('UPDATE test_assignment_answers SET score=0 WHERE id=%L',first_answer));
@@ -399,6 +412,8 @@ BEGIN
     SET CONSTRAINTS ALL IMMEDIATE;
     ASSERT (SELECT count(*)=2 AND count(*) FILTER (WHERE is_credited AND id=first_id)=1
         FROM v_test_assignment_attempts WHERE assignment_id=aid);
+    ASSERT (SELECT effective_due_at=now()+interval '1 day' FROM test_assignment_attempts WHERE id=first_id);
+    ASSERT (SELECT effective_due_at=now()+interval '2 days' FROM test_assignment_attempts WHERE id=second_id);
     ASSERT (SELECT count(*)=1 AND bool_and(duration_seconds=10 AND is_diagnostic AND is_passed IS NULL
         AND is_current AND grade='A' AND score_percent=100) FROM v_test_results);
     ASSERT (SELECT count(*)=1 AND sum(issued_count)=1 AND sum(correct_count)=1 AND sum(answered_count)=1
@@ -560,6 +575,220 @@ BEGIN
         ASSERT NOT (SELECT can_publish FROM v_tests WHERE id=t);
         UPDATE test_sections SET data='{"schema_version":2,"passing_mode":"none"}' WHERE id=s;
         ASSERT (SELECT can_publish FROM v_tests WHERE id=t);
+    END LOOP;
+END;
+$$;
+
+-- Один ключ у администратора и сотрудника, даже если их UUID совпадают.
+-- Назначение записывается до неизменяемого подтверждения операции.
+SET CONSTRAINTS ALL DEFERRED;
+DO $$
+DECLARE
+    actor uuid := (SELECT id FROM accounts WHERE login='author');
+    second_actor uuid;
+    second_person uuid;
+    t uuid := (SELECT test_id FROM test_versions WHERE version=1);
+    v uuid := (SELECT id FROM test_versions WHERE version=1);
+    v2 uuid := (SELECT id FROM test_versions WHERE version=2);
+    other_v uuid;
+    other_t uuid := (SELECT id FROM tests WHERE name='Другой');
+    request uuid := gen_random_uuid();
+    op uuid := gen_random_uuid();
+    first_id uuid;
+    repeat_id uuid;
+    sample jsonb;
+    bad jsonb;
+    assign_sql text := 'INSERT INTO test_assignments(test_id,test_version_id,collaborator_id,assignment_key,
+        source_type,creation_method,assigned_by,creation_operation_id,previous_assignment_id)
+        VALUES (%L,%L,%L,gen_random_uuid()::text,''manual'',''manual'',%L,%L,%L)';
+BEGIN
+    INSERT INTO collaborators(id,lastname,login) VALUES (actor,'Смирнов','employee');
+    INSERT INTO collaborators(lastname) VALUES ('Петров') RETURNING id INTO second_person;
+    INSERT INTO accounts(login,password_hash,role) VALUES ('other','hash','admin') RETURNING id INTO second_actor;
+    INSERT INTO test_versions(test_id,version,source_revision,published_by,published_by_login,data)
+    VALUES (other_t,1,1,actor,'author','{"schema_version":1}') RETURNING id INTO other_v;
+
+    PERFORM pg_temp.reject(format(assign_sql,t,v,actor,actor,op,NULL) || '; SET CONSTRAINTS ALL IMMEDIATE','23503');
+    EXECUTE format(assign_sql,t,v,actor,actor,op,NULL) || ' RETURNING id' INTO first_id;
+    PERFORM pg_temp.reject(format(assign_sql,t,v2,actor,actor,gen_random_uuid(),NULL),'23505');
+    PERFORM pg_temp.reject(format(assign_sql,t,v,second_person,actor,gen_random_uuid(),first_id));
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET creation_operation_id=NULL WHERE id=%L',first_id));
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET assigned_by=NULL WHERE id=%L',first_id));
+
+    -- Сверяем тип и форму подтверждения независимо от повторов ключа.
+    sample := jsonb_build_object('id',op,'action','create','actor_account_id',actor,'actor_login','author',
+        'idempotency_key',request,'request_hash',sha256('create'),'assignment_id',first_id,
+        'accepted_revision',1,'created_count',1,'data','{"schema_version":1}'::jsonb,'created_at',now());
+    FOREACH bad IN ARRAY ARRAY[
+        '{"action":"unknown"}'::jsonb, '{"actor_account_id":null}', '{"actor_login":" "}',
+        jsonb_build_object('actor_collaborator_id',actor), jsonb_build_object('actor_account_id',second_actor),
+        '{"action":"self_assign"}', '{"action":"reassign"}', '{"assignment_id":null}',
+        '{"accepted_revision":0}', '{"accepted_revision":null}', '{"created_count":0}',
+        '{"action":"bulk_create"}', '{"data":{}}', '{"request_hash":"short"}'
+    ] LOOP
+        PERFORM pg_temp.reject(format('INSERT INTO test_assignment_operations
+            SELECT * FROM jsonb_populate_record(NULL::test_assignment_operations,%L)',sample || bad));
+    END LOOP;
+    INSERT INTO test_assignment_operations SELECT * FROM jsonb_populate_record(NULL::test_assignment_operations,sample);
+    SET CONSTRAINTS ALL IMMEDIATE;
+    SET CONSTRAINTS ALL DEFERRED;
+    PERFORM pg_temp.reject(format(assign_sql,t,v,second_person,actor,op,NULL));
+
+    -- Одинаковый ключ того же автора конфликтует даже для другого действия.
+    PERFORM pg_temp.reject(format('INSERT INTO test_assignment_operations(action,actor_account_id,actor_login,
+        idempotency_key,request_hash,assignment_id,accepted_revision,created_count,data)
+        VALUES (''update'',%L,''author'',%L,sha256(''update''),%L,1,0,''{"schema_version":1}'')',
+        actor,request,first_id),'23505');
+    UPDATE test_assignments SET available_from=now(),due_at=now()+interval '1 day',time_limit_seconds=600
+        WHERE id=first_id;
+    INSERT INTO test_assignment_operations(action,actor_account_id,actor_login,idempotency_key,request_hash,
+        assignment_id,accepted_revision,created_count,data)
+    SELECT 'update',second_actor,'other',request,sha256('update'),id,revision,0,
+        jsonb_build_object('schema_version',1,'before','{}'::jsonb,'after',jsonb_build_object('due_at',due_at))
+        FROM test_assignments WHERE id=first_id;
+    UPDATE test_assignments SET status='cancelled',finish_reason='cancelled',finished_at=now() WHERE id=first_id;
+    PERFORM pg_temp.reject(format('INSERT INTO test_assignment_operations(action,actor_account_id,actor_login,
+        idempotency_key,request_hash,assignment_id,accepted_revision,created_count,data)
+        VALUES (''cancel'',%L,''author'',gen_random_uuid(),sha256(''cancel''),%L,3,0,
+        ''{"schema_version":1,"reason":" "}'' )',actor,first_id));
+    INSERT INTO test_assignment_operations(action,actor_account_id,actor_login,idempotency_key,request_hash,
+        assignment_id,accepted_revision,created_count,data)
+    VALUES ('cancel',actor,'author',gen_random_uuid(),sha256('cancel'),first_id,3,0,
+        '{"schema_version":1,"reason":"Перенос"}');
+
+    op := gen_random_uuid();
+    PERFORM pg_temp.reject(format(assign_sql,t,v2,second_person,actor,op,first_id),'23503');
+    PERFORM pg_temp.reject(format(assign_sql,other_t,other_v,actor,actor,op,first_id),'23503');
+    EXECUTE format(assign_sql,t,v2,actor,actor,op,first_id) || ' RETURNING id' INTO repeat_id;
+    INSERT INTO test_assignment_operations(id,action,actor_account_id,actor_login,idempotency_key,request_hash,
+        assignment_id,accepted_revision,created_count,data)
+    VALUES (op,'reassign',actor,'author',gen_random_uuid(),sha256('repeat'),repeat_id,1,1,'{"schema_version":1}');
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET previous_assignment_id=NULL WHERE id=%L',repeat_id));
+    PERFORM pg_temp.reject(format('UPDATE test_assignments SET due_at=now() WHERE id=%L',first_id));
+    ASSERT (SELECT status='cancelled' AND revision=3 AND test_version_id=v FROM test_assignments WHERE id=first_id);
+
+    op := gen_random_uuid();
+    INSERT INTO test_assignments(test_id,test_version_id,collaborator_id,source_type,creation_method,
+        assignment_key,creation_operation_id)
+    VALUES (other_t,other_v,actor,'self','self','self_014',op) RETURNING id INTO first_id;
+    INSERT INTO test_assignment_operations(id,action,actor_collaborator_id,actor_login,idempotency_key,request_hash,
+        assignment_id,accepted_revision,created_count,data)
+    VALUES (op,'self_assign',actor,'employee',request,sha256('self'),first_id,1,1,'{"schema_version":1}');
+    ASSERT (SELECT count(*)=3 FROM test_assignment_operations WHERE idempotency_key=request);
+    PERFORM pg_temp.reject('INSERT INTO test_assignment_operations(id,action,actor_collaborator_id,actor_login,
+        idempotency_key,request_hash,assignment_id,accepted_revision,created_count,data)
+        SELECT gen_random_uuid(),action,actor_collaborator_id,actor_login,idempotency_key,request_hash,
+        assignment_id,accepted_revision,created_count,data FROM test_assignment_operations WHERE action=''self_assign''','23505');
+
+    op := gen_random_uuid();
+    INSERT INTO test_assignments(test_id,test_version_id,collaborator_id,assignment_key,
+        source_type,creation_method,assigned_by,creation_operation_id)
+    SELECT t,v,id,gen_random_uuid()::text,'manual','manual',actor,op FROM collaborators WHERE id<>actor;
+    PERFORM pg_temp.reject(format('INSERT INTO test_assignment_operations(id,action,actor_account_id,actor_login,
+        idempotency_key,request_hash,created_count,data) VALUES (%L,''bulk_create'',%L,''author'',
+        gen_random_uuid(),sha256(''bulk''),1,''{"schema_version":1}'')',op,actor));
+    INSERT INTO test_assignment_operations(id,action,actor_account_id,actor_login,idempotency_key,
+        request_hash,created_count,data)
+    VALUES (op,'bulk_create',actor,'author',gen_random_uuid(),sha256('bulk'),2,'{"schema_version":1}');
+    SET CONSTRAINTS ALL IMMEDIATE;
+    ASSERT (SELECT count(*)=2 FROM test_assignments WHERE creation_operation_id=op);
+    PERFORM pg_temp.reject('UPDATE test_assignment_operations SET actor_login=''replacement''');
+    PERFORM pg_temp.reject('DELETE FROM test_assignment_operations');
+    PERFORM pg_temp.reject('TRUNCATE test_assignment_operations CASCADE');
+END;
+$$;
+
+-- Политика и лимит берутся из закреплённой публикации. Индивидуальные
+-- 600 секунд у hard заменяют 900 секунд публикации и не начинаются заново.
+DO $$
+DECLARE
+    actor uuid := (SELECT id FROM accounts WHERE login='author');
+    person uuid := (SELECT id FROM collaborators WHERE lastname='Сидоров');
+    item test_questions := (SELECT i FROM test_questions i JOIN tests t ON t.id=i.test_id
+        WHERE t.name='Новое название' LIMIT 1);
+    policy text;
+    version_number integer := 2;
+    publication uuid;
+    aid uuid;
+    pid uuid;
+    start_time timestamptz;
+    original_due timestamptz;
+    original_expiry timestamptz;
+    new_due timestamptz;
+    new_expiry timestamptz;
+    deadline timestamptz;
+    change_root text;
+    change_attempt text;
+BEGIN
+    FOR policy,start_time IN VALUES ('hard',now()-interval '30 seconds'), ('soft',now()-interval '30 seconds'),
+        ('require_full_time',now()-interval '30 seconds'), ('hard',now()-interval '10 minutes')
+    LOOP
+        SET CONSTRAINTS ALL DEFERRED;
+        version_number := version_number+1;
+        original_due := start_time + CASE WHEN policy='require_full_time' THEN interval '20 minutes' ELSE interval '5 minutes' END;
+        original_expiry := start_time + CASE WHEN policy='hard' THEN interval '5 minutes' ELSE interval '15 minutes' END;
+        new_expiry := start_time + CASE WHEN policy='hard' THEN interval '10 minutes' ELSE interval '15 minutes' END;
+        new_due := start_time+interval '1 hour';
+        deadline := start_time+interval '2 minutes';
+        INSERT INTO test_versions(test_id,version,source_revision,published_by,published_by_login,data)
+        VALUES (item.test_id,version_number,1,actor,'author',
+            jsonb_build_object('schema_version',3,'test',jsonb_build_object('time_limit_seconds',900,
+            'completion_period_days',1,'data',jsonb_build_object('schema_version',2,'deadline_policy',policy))))
+        RETURNING id INTO publication;
+        INSERT INTO test_assignments(test_id,test_version_id,collaborator_id,assignment_key,source_type,
+            creation_method,due_at,time_limit_seconds)
+        VALUES (item.test_id,publication,person,'deadline_'||version_number,'manual','manual',original_due,
+            CASE WHEN policy='hard' THEN 600 END) RETURNING id INTO aid;
+        PERFORM pg_temp.reject(format('UPDATE test_assignments SET effective_due_at=due_at WHERE id=%L',aid));
+        UPDATE test_assignments SET status='in_progress',started_at=start_time,attempts_started=1,
+            effective_due_at=due_at,expires_at=original_expiry,next_timeout_at=deadline WHERE id=aid;
+        INSERT INTO test_assignment_attempts(assignment_id,attempt_number,started_at,issued_count,effective_due_at,
+            expires_at,section_started_at,section_deadline)
+        VALUES (aid,1,start_time,1,original_due,original_expiry,start_time,start_time+interval '3 minutes')
+        RETURNING id INTO pid;
+        INSERT INTO test_assignment_answers(assignment_id,attempt_id,question_id,question_revision,section_id,
+            item_id,position,section_position,max_score,max_answer_attempts,started_at,question_deadline)
+        VALUES (aid,pid,item.question_id,1,item.section_id,item.id,1,1,1,1,start_time,deadline);
+        SET CONSTRAINTS ALL IMMEDIATE;
+        SET CONSTRAINTS ALL DEFERRED;
+
+        change_root := format('UPDATE test_assignments SET due_at=%L,effective_due_at=%L,expires_at=%L WHERE id=%L',
+            new_due,new_due,new_expiry,aid);
+        IF original_due <= now() THEN
+            -- Обработчик ещё не успел закрыть просроченную попытку.
+            PERFORM pg_temp.reject(change_root);
+            CONTINUE;
+        END IF;
+        change_attempt := format('UPDATE test_assignment_attempts SET effective_due_at=%L,expires_at=%L WHERE id=%L',
+            new_due,new_expiry,pid);
+        PERFORM pg_temp.reject_deferred(change_root);
+        PERFORM pg_temp.reject_deferred(change_attempt);
+        PERFORM pg_temp.reject(format('UPDATE test_assignments SET available_from=started_at WHERE id=%L',aid));
+        PERFORM pg_temp.reject(format('UPDATE test_assignments SET due_at=NULL WHERE id=%L',aid));
+        PERFORM pg_temp.reject(format('UPDATE test_assignments SET due_at=now(),effective_due_at=now() WHERE id=%L',aid));
+        PERFORM pg_temp.reject(format('UPDATE test_assignments SET due_at=started_at+interval ''48 hours'',
+            effective_due_at=started_at+interval ''48 hours'' WHERE id=%L',aid));
+        PERFORM pg_temp.reject(format('UPDATE test_assignment_attempts SET expires_at=NULL WHERE id=%L',pid));
+        PERFORM pg_temp.reject(format('UPDATE test_assignment_attempts SET effective_due_at=NULL WHERE id=%L',pid));
+        PERFORM pg_temp.reject(format('UPDATE test_assignment_attempts SET effective_due_at=%L,
+            expires_at=%L WHERE id=%L',new_due,new_due,pid));
+        PERFORM pg_temp.reject(format('UPDATE test_assignment_attempts SET effective_due_at=%L,
+            expires_at=%L,section_deadline=NULL WHERE id=%L',new_due,new_expiry,pid));
+
+        EXECUTE change_root;
+        EXECUTE change_attempt;
+        INSERT INTO test_assignment_operations(action,actor_account_id,actor_login,idempotency_key,request_hash,
+            assignment_id,accepted_revision,created_count,data)
+        SELECT 'extend',actor,'author',gen_random_uuid(),sha256('extend'),id,revision,0,
+            jsonb_build_object('schema_version',1,'before',jsonb_build_object('due_at',original_due),
+                'after',jsonb_build_object('due_at',due_at)) FROM test_assignments WHERE id=aid;
+        SET CONSTRAINTS ALL IMMEDIATE;
+        ASSERT (SELECT a.revision=3 AND p.revision=2 AND a.effective_due_at=new_due
+            AND p.effective_due_at=new_due AND p.expires_at=new_expiry AND a.expires_at=new_expiry
+            AND a.next_timeout_at=deadline AND p.section_deadline=start_time+interval '3 minutes'
+            AND b.question_deadline=deadline AND b.revision=1
+            FROM test_assignments a JOIN test_assignment_attempts p ON p.assignment_id=a.id
+            JOIN test_assignment_answers b ON b.attempt_id=p.id WHERE a.id=aid);
     END LOOP;
 END;
 $$;

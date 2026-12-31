@@ -28,6 +28,7 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 	portal := &authService{portal: true, store: portalStore{pool}, config: admin.config, limiter: newLimiter(), dummy: hash}
 	admin.register(mux)
 	portal.register(mux)
+	registerSelfAssignments(mux, portal, newAssignmentStore(pool))
 	registerEmployees(mux, admin, pool)
 	type obj = map[string]any
 	request := func(method, path string, body obj, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -79,9 +80,14 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 	expect(401, request("GET", "/admin/health", nil, p))
 	expect(401, request("GET", "/portal/auth/me", nil, a))
 	expect(200, request("GET", "/portal/auth/me", nil, p, a))
+	const selfPath = "/portal/tests/" + answerID1 + "/self-assign"
+	expect(401, request("GET", selfOptionsPath, nil, a))
+	expect(401, request("POST", selfPath, nil, a))
+	expect(200, request("GET", selfOptionsPath, nil, a, p))
 	expect(204, request("POST", "/portal/auth/logout", nil, p, a))
 	expect(200, request("GET", "/auth/me", nil, p, a))
 	expect(401, request("GET", "/portal/auth/me", nil, p))
+	expect(401, request("POST", selfPath, nil, p, a))
 	p = login("/portal/auth", "same", "portal-password-1")
 	account := func(name string) obj {
 		return expect(200, request("GET", "/admin/accounts/by-login?login="+name, nil, b))
@@ -118,6 +124,7 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 	}
 	expect(401, request("GET", "/auth/me", nil, a))
 	expect(200, request("GET", "/portal/auth/me", nil, p))
+	expect(200, request("GET", selfOptionsPath, nil, p))
 	if expect(409, setActive(account("other"), false))["error"] != "last_active_admin" {
 		t.Fatal("last admin")
 	}
@@ -199,6 +206,8 @@ func testSplitAccess(t *testing.T, pool *pgxpool.Pool) {
 	}
 	expect(401, request("GET", "/auth/me", nil, a))
 	expect(401, request("GET", "/portal/auth/me", nil, p))
+	expect(401, request("GET", selfOptionsPath, nil, p, b))
+	expect(401, request("POST", selfPath, nil, p, b))
 	expect(200, request("GET", "/auth/me", nil, b))
 	expect(200, changePassword(account("same"), "after-dismissal", b))
 	if account("same")["is_active"] != false {

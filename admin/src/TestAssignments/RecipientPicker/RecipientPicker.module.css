@@ -1,0 +1,27 @@
+.picker {
+    composes: picker from '../../EntityLookup/ObjectPicker.module.css';
+    font-size: 13px;
+}
+
+.search {
+    composes: search from '../../EntityLookup/ObjectPicker.module.css';
+}
+
+.results {
+    composes: results from '../../EntityLookup/ObjectPicker.module.css';
+}
+
+.picker footer {
+    flex-wrap: wrap;
+}
+
+.picker footer span {
+    margin-right: auto;
+    color: #536884;
+}
+
+@media (max-width: 450px) {
+    .picker footer span {
+        flex-basis: 100%;
+    }
+}

@@ -14,6 +14,8 @@ type portalStore struct{ pool *pgxpool.Pool }
 
 const portalIdentity = `c.id::text,c.login,c.fullname`
 const portalJoin = ` FROM collaborators c JOIN portal_credentials p ON p.collaborator_id=c.id `
+const activePortalSession = portalJoin + `JOIN portal_sessions s ON s.collaborator_id=c.id
+	WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND p.is_active AND NOT c.is_dismiss AND c.login IS NOT NULL`
 const portalLoginMatch = `lower(c.login COLLATE pg_catalog.pg_c_utf8)=lower($1::text COLLATE pg_catalog.pg_c_utf8)`
 
 func (s portalStore) credentials(ctx context.Context, login string) (u user, hash string, active bool, err error) {
@@ -23,8 +25,7 @@ func (s portalStore) credentials(ctx context.Context, login string) (u user, has
 }
 func (s portalStore) session(ctx context.Context, token []byte) (u user, err error) {
 	h := sha256.Sum256(token)
-	err = s.pool.QueryRow(ctx, "SELECT "+portalIdentity+portalJoin+`JOIN portal_sessions s ON s.collaborator_id=c.id
- WHERE s.token_hash=$1 AND s.expires_at>now() AND p.is_active AND NOT c.is_dismiss AND c.login IS NOT NULL`, h[:]).Scan(&u.ID, &u.Login, &u.Fullname)
+	err = s.pool.QueryRow(ctx, "SELECT "+portalIdentity+activePortalSession, h[:]).Scan(&u.ID, &u.Login, &u.Fullname)
 	u.CollaboratorID = &u.ID
 	return
 }

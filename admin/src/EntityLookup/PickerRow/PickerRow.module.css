@@ -1,0 +1,4 @@
+.row {
+    cursor: pointer;
+    touch-action: manipulation;
+}

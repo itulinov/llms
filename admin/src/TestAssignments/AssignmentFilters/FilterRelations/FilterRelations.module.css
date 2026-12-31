@@ -1,0 +1,12 @@
+.relations {
+    display: contents;
+}
+
+.relations > div {
+    width: 100%;
+    min-width: 0;
+}
+
+.relations dl {
+    grid-template-columns: minmax(0, 1fr);
+}

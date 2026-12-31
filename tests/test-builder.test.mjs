@@ -42,6 +42,7 @@ import {
 } from '../admin/src/Tests/TestCard/GradingScale/useBoundaries.js'
 import {
     findTestField,
+    getAssignmentRestriction,
     getMissingNameError,
     getTestPageByField,
     getTestPages
@@ -265,6 +266,20 @@ test('Справочник различает режимы, нулевой и н
     assert.equal(value, '99999999999999,9999 балла')
 })
 
+test('Назначение использует статус и публикацию сохранённого теста', () => {
+    assert.match(getAssignmentRestriction(newTest()), /Сохраните/)
+    const test = { ...savedTest(), status: 'active', published_version: null }
+    assert.match(getAssignmentRestriction(test), /опубликуйте/)
+    const published = {
+        ...test, published_version: 3, can_publish: false,
+        has_unpublished_changes: true, has_changed_questions: true
+    }
+    assert.equal(getAssignmentRestriction(published), '')
+    for (const status of ['draft', 'closed', 'archive']) {
+        assert.match(getAssignmentRestriction({ ...published, status }), /активный/)
+    }
+})
+
 test('useTest создаёт только новую карточку до первого запроса', () => {
     function InitialCard(props) {
         const { saved, card, dirty, busy } = useTest(props)
@@ -333,7 +348,7 @@ test('Меню и переход к ошибке учитывают текущи
     const pages = getTestPages(card)
     assert.deepEqual(Object.keys(pages), [
         'attempts', 'display', 'navigation', 'sections', extra.id, main.id,
-        'structure', 'scale', 'feedback', 'description', 'publications'
+        'structure', 'scale', 'feedback', 'description', 'publications', 'assignments'
     ])
     assert.equal(pages[main.id].nested, true)
     assert.equal(pages[extra.id].label, extra.name)

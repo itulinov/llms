@@ -12,6 +12,7 @@ psql_db -d postgres -c "CREATE DATABASE $check_db"
 trap cleanup EXIT
 migration_012=postgres/migrations/012_extend_test_builder.sql
 migration_013=postgres/migrations/013_create_test_attempts.sql
+migration_014=postgres/migrations/014_manage_test_assignments.sql
 
 dump_upgrade() {
     # Новые версии pg_dump добавляют случайный ключ для psql.
@@ -77,6 +78,20 @@ SQL
     echo 'Сохранность данных, диагностика и полный откат миграции 013 проверены'
 }
 
+check_upgrade_014() {
+    # На копии 012 получаем реальные строки legacy. Без подтверждения
+    # движком активную попытку не фиксируем. Отдельно проверяем COMMIT
+    # и откат на заполненной БД в TestPostgresSessions/TestAssignments/Upgrade014.
+    # Перед ALTER TABLE выполняем отложенные проверки добавленных назначений,
+    # не затрагивая отложенный FK active_013, который проверяет команда Go.
+    {
+        cat postgres/tests/testing_upgrade_013.sql "$migration_013" postgres/tests/testing_upgrade_014.sql
+        echo 'SET CONSTRAINTS check_assignment IMMEDIATE;'
+        cat "$migration_014"
+    } | psql_db -d "$check_db" -c BEGIN -f - -c 'SELECT pg_temp.check_migrated_014()' -c ROLLBACK
+    echo 'Перенос сроков и сохранность данных при миграции 014 проверены'
+}
+
 for file in postgres/migrations/*.sql; do
     if [[ $file == "$migration_012" ]]; then
         # Пробный переход 011 → 012 не оставляет данных в проверяемой БД.
@@ -85,6 +100,7 @@ for file in postgres/migrations/*.sql; do
         echo 'Сохранность данных при миграции 012 проверена'
     elif [[ $file == "$migration_013" ]]; then
         check_upgrade_013
+        check_upgrade_014
     fi
     psql_db -d "$check_db" --single-transaction -f - < "$file"
 done

@@ -1,0 +1,7 @@
+.toggle {
+    composes: create from '../RecordToolbar.module.css';
+}
+
+.toggle[aria-expanded="true"] {
+    box-shadow: inset 0 -2px #315cff;
+}
