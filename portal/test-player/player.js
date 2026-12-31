@@ -254,7 +254,13 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
     }
     const { state } = confirmed;
     if (busy === 'state' && confirmation.open) dismiss();
-    if (busy === 'state' && dialog.contains(document.activeElement)) restoreFocus = document.activeElement;
+    if (busy === 'state' && dialog.contains(document.activeElement)) {
+      // После ошибки кнопка повтора могла прокрутить поле за край экрана.
+      // При обычной фоновой сверке сохраняем положение прокрутки.
+      const fromRetry = document.activeElement === view.retry;
+      const target = fromRetry ? restoreFocus?.target ?? view.heading : document.activeElement;
+      restoreFocus = { target, preventScroll: !fromRetry };
+    }
     if (current !== confirmed) {
       stopCountdown?.();
       const sameQuestion = state && current?.attempt_id === confirmed.attempt_id &&
@@ -301,8 +307,8 @@ export function createPlayer(dialog, confirmation, session, onLeave) {
       needsState ? 'Нужно сверить состояние теста.' : notice;
     if (!view.retry.hidden) view.retry.focus();
     else if (problem) view.error.focus();
-    else if (!busy) restoreFocus?.focus({ preventScroll: true });
-    if (!busy) restoreFocus = null;
+    else if (!busy && restoreFocus) restoreFocus.target.focus({ preventScroll: restoreFocus.preventScroll });
+    if (!busy && !needsState) restoreFocus = null;
     return true;
   };
 }

@@ -148,6 +148,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра и назначений прямо из README |
 | `tests/test-assignments.test.mjs` | Контракты README в Admin и Portal, модель карточки, выбор получателей, обработка конфликтов и повторов |
 | `tests/test-player.test.mjs` | Контракт клиентского API, повторы команд, восстановление состояния, смена сотрудника, редакторы, навигация, подтверждения, таймеры с управляемыми часами, повторные попытки и итоговые сводки |
+| `tests/admin-browser-server.mjs`, `tests/portal-browser-helpers.mjs` | Раздача Admin и Portal для Firefox, общий запуск браузера и примеры назначений для проверок авторизации и проигрывателя |
+| `tests/test-player-browser.mjs` | Firefox с управляемыми ответами API и часами проверяет шесть редакторов, навигацию, таймеры, повторы, ошибки, смену сотрудника, фокус и касания |
 | `tests/test-assignments-browser.mjs` | Firefox проверяет справочник, массовую выдачу, четыре уровня вложенности с черновиками, клавиатуру, касания и повторный вход |
 | `tests/admin-e2e.mjs`, `tests/test-e2e-helpers.mjs` | Общий стенд Firefox, Nginx, Go API и PostgreSQL, запросы и сверка истории. Для Portal параметр `withPortal` подключает второй Nginx |
 | `tests/test-assignments-e2e.mjs`, `api/test_assignment_e2e_test.go` | Выдача в Admin и Portal, сроки, отмена, повтор и сохранность результатов. Дочерний процесс Go запускает попытки в созданной стендом БД |
@@ -1406,7 +1408,7 @@ node --test --test-name-pattern=README tests/test-assignments.test.mjs
 и `./scripts/check-test-player-coverage.sh`.
 Порог каждого модуля — 80% Go.
 Для банка, конструктора, публикаций, назначений и проигрывателя отдельно требуется 80% JavaScript.
-Запусти девять наборов `*-browser.mjs` и пять сценариев
+Запусти десять наборов `*-browser.mjs`, включая `node tests/test-player-browser.mjs`, и пять сценариев
 `*-e2e.mjs` для вопросов, конструктора, публикаций, предпросмотра и назначений
 с Firefox, Nginx, Go API и временными БД без подмены запросов. Для назначений
 выполни `node tests/test-assignments-browser.mjs` и `node tests/test-assignments-e2e.mjs`.

@@ -1,27 +1,16 @@
 // Сначала: cd admin && npm install && npx playwright install firefox
-import { firefox } from '../admin/node_modules/playwright/index.mjs';
-import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
-import { resolve, extname } from 'node:path';
 import assert from 'node:assert/strict';
-const root=resolve(import.meta.dirname,'..');
-const server=createServer(async(req,res)=>{
- const url=new URL(req.url,'http://localhost');
- const path=url.pathname.startsWith('/portal/')?url.pathname.slice(1):'admin/dist'+url.pathname;
- try {const file=resolve(root,path.endsWith('/')?path+'index.html':path);if(!file.startsWith(root+'/'))throw Error();const data=await readFile(file);res.setHeader('Content-Type',({'.js':'application/javascript','.css':'text/css','.html':'text/html'})[extname(file)]||'application/octet-stream');res.end(data);}catch{res.statusCode=404;res.end();}
-});
-await new Promise(r=>server.listen(0,'127.0.0.1',r));
-let browser;
-try {
- browser=await firefox.launch();
- await checkSelfAssignment(browser, `http://127.0.0.1:${server.address().port}`);
- await checkMyTests(browser, `http://127.0.0.1:${server.address().port}`);
+import { assignmentDetail, assignmentRow, runPortalBrowser } from './portal-browser-helpers.mjs';
+
+await runPortalBrowser(async (browser, base) => {
+ await checkSelfAssignment(browser, base);
+ await checkMyTests(browser, base);
  // Реальный fetch в браузере при зависшем HTTP-запросе должен завершиться по таймауту.
  {
  const context=await browser.newContext();const page=await context.newPage();
  let calls=0;const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/api/**',route=>{calls++; /* Не отвечаем: имитируем зависший API. */});
- await page.goto(`http://127.0.0.1:${server.address().port}/portal/`);
+ await page.goto(base + '/portal/');
  await page.getByText('Сервис временно недоступен. Повторите запрос.',{exact:true}).waitFor({timeout:13000});
  assert.equal(await page.locator('#status').textContent(),'Вход в корпоративную LMS');
  assert.equal(calls,1);assert.deepEqual(errors,[]);
@@ -41,7 +30,6 @@ try {
   else data={status:'ok',database:'connected'};
   await route.fulfill({status,headers:{'Content-Type':'application/json','Retry-After':'1'},body:status===204?'':JSON.stringify(data)});
  });
- const base=`http://127.0.0.1:${server.address().port}`;
  await page.goto(base+path);
  await page.getByRole('button',{name:'Войти',exact:true}).waitFor({state:'visible'});
  await page.getByLabel('Логин',{exact:true}).fill('admin');await page.getByLabel('Пароль',{exact:true}).fill('valid-password-123');
@@ -58,28 +46,7 @@ try {
  await page.setViewportSize({width:375,height:812});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  await context.close();console.log(`PASS Firefox ${path}`);
  }
-}finally{await browser?.close();await new Promise(r=>server.close(r));}
-
-function assignmentRow(i, changes = {}) {
- return {
-  id: '30000000-0000-4000-8000-' + String(i).padStart(12, '0'),
-  test_name: 'Проверка знаний ' + i, version: 4, status: 'assigned', availability: 'available',
-  server_time: '2026-12-31T10:00:00Z', assigned_at: '2026-12-30T12:30:00Z',
-  available_from: null, due_at: '2027-01-02T14:00:00Z', effective_due_at: null, next_attempt_at: null,
-  attempts_started: 0, attempts_remaining: 2, attempts_limit: 2, can_start: true, can_continue: false,
-  can_start_next_attempt: false, can_finalize: false, ...changes
- };
-}
-
-function assignmentDetail(item) {
- return { ...item, revision: 1, instruction: {
-  description: 'Описание публикации', instructions: 'Первая строка\n<b>Вторая строка</b>',
-  sections_count: 2, questions_count: 7, time_limit_seconds: 180, completion_period_days: null,
-  deadline_policy: 'hard', passing_mode: 'percent', passing_percent: 80, passing_points: null,
-  require_all_sections: false, attempts: { limit: 2, allow_after_pass: true, result_policy: 'last',
-   interval_seconds: 60, reselect_questions: false }
- }};
-}
+});
 
 async function checkSelfAssignment(browser, base) {
  const context = await browser.newContext({ viewport: { width: 375, height: 812 } });

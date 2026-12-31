@@ -1732,16 +1732,20 @@ test('Возврат во время запуска откладывает од�
 
 test('Восстановление связи повторяет state после обрыва, но не отправляет неподтверждённую запись', async t => {
     const clock = playerClock(t)
-    const { session, calls, replies, enter, find } = await openPlayer(t)
+    const { session, calls, replies, enter, find, button } = await openPlayer(t)
+    const field = find('textarea')[0]
+    field.focus()
     enter('черновик')
     const delayed = Promise.withResolvers()
     replies.push(new Error('нет сети'), series(), delayed.promise)
     await clock.tick(30000)
     assert.ok(session.state.needsState && find('fieldset')[0].disabled)
+    assert.equal(document.activeElement, button('Повторить запрос'))
     await clock.tick(5000)
     assert.equal(calls.length, 3)
     await session.synchronize()
     assert.equal(session.state.input.text, 'черновик')
+    assert.equal(document.activeElement, field)
     assert.ok(!session.state.needsState && !find('fieldset')[0].disabled)
     const sent = session.command('finish')
     await session.synchronize()
