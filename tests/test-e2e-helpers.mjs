@@ -34,6 +34,21 @@ export function create(page, path, body, key, discard = false) {
     return admin(page, path, { method: 'POST', body, key, discard }, 201)
 }
 
+// Подписываемся до щелчка, чтобы отличить запись от автоматического
+// перечитывания той же карточки. Исходный ключ нужен для проверки повтора.
+export async function submit(control, path, status = 201, method = 'POST') {
+    const [response] = await Promise.all([
+        control.page().waitForResponse(r => r.request().method() === method &&
+            new URL(r.url()).pathname === '/api/' + path),
+        control.click()
+    ])
+    assert.equal(response.status(), status, path + ' ' + await response.text())
+    const request = response.request()
+    const key = request.headers()['idempotency-key']
+    assert.match(key, /^[\da-f-]{36}$/)
+    return { data: await response.json(), body: request.postDataJSON(), key }
+}
+
 export async function prepareBank(page, customize = () => {}) {
     const bank = []
     for (const input of questionExamples()) {
@@ -139,15 +154,18 @@ export function seedAssignments(sql) {
 }
 
 // Сравнение полного текста JSONB сохраняет и точность чисел, и временные метки.
-export function learningHistory(sql, { versions = false } = {}) {
+export function learningHistory(sql, { versions = false, startedOnly = false } = {}) {
+    // Повторное назначение добавляет незапущенную запись. Её проверяем
+    // отдельно, а попытки, ответы, команды и результаты сравниваем целиком.
+    const filter = startedOnly ? 'WHERE started_at IS NOT NULL' : ''
     return sql(`SELECT jsonb_build_object(
         ${versions ? "'versions', (SELECT jsonb_agg(v ORDER BY id) FROM test_versions v)," : ''}
-        'assignments', (SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a),
+        'assignments', (SELECT jsonb_agg(a ORDER BY id) FROM test_assignments a ${filter}),
         'attempts', (SELECT jsonb_agg(p ORDER BY id) FROM test_assignment_attempts p),
         'answers', (SELECT jsonb_agg(r ORDER BY id) FROM test_assignment_answers r),
         'events', (SELECT jsonb_agg(e ORDER BY id) FROM test_answer_attempts e),
         'commands', (SELECT jsonb_agg(c ORDER BY assignment_id, request_id) FROM test_assignment_commands c),
-        'assignmentView', (SELECT jsonb_agg(a ORDER BY id) FROM v_test_assignments a),
+        'assignmentView', (SELECT jsonb_agg(a ORDER BY id) FROM v_test_assignments a ${filter}),
         'attemptView', (SELECT jsonb_agg(p ORDER BY id) FROM v_test_assignment_attempts p),
         'results', (SELECT jsonb_agg(s ORDER BY id) FROM v_test_results s),
         'statistics', (SELECT jsonb_agg(q ORDER BY question_id, question_revision)

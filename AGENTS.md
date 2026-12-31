@@ -125,7 +125,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из пяти модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций и предпросмотра прямо из README |
 | `tests/test-assignments-browser.mjs` | Firefox проверяет справочник, массовую выдачу, четыре уровня вложенности с черновиками, клавиатуру, касания и повторный вход |
-| `tests/admin-e2e.mjs` | Общий стенд Firefox, Nginx, Go API и PostgreSQL для четырёх сквозных сценариев |
+| `tests/admin-e2e.mjs`, `tests/test-e2e-helpers.mjs` | Общий стенд Firefox, Nginx, Go API и PostgreSQL, запросы и сверка истории. Для Portal параметр `withPortal` подключает второй Nginx |
+| `tests/test-assignments-e2e.mjs`, `api/test_assignment_e2e_test.go` | Выдача в Admin и Portal, сроки, отмена, повтор и сохранность результатов. Дочерний процесс Go запускает попытки в созданной стендом БД |
 | `README.md`, `LICENSE`, `NOTICE` | Краткое описание и условия лицензии |
 
 ## Связь компонентов
@@ -1264,9 +1265,10 @@ go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency
 `./scripts/check-test-attempt-coverage.sh` и `./scripts/check-test-assignment-coverage.sh`.
 Порог каждого модуля — 80% Go.
 Для банка, конструктора, публикаций и назначений отдельно требуется 80% JavaScript.
-Запусти девять наборов `*-browser.mjs` и четыре сценария
-`*-e2e.mjs` для вопросов, конструктора, публикаций и предпросмотра с Firefox,
-Nginx, Go API и временными БД без подмены запросов. Выполни `git diff --check`.
+Запусти девять наборов `*-browser.mjs` и пять сценариев
+`*-e2e.mjs` для вопросов, конструктора, публикаций, предпросмотра и назначений
+с Firefox, Nginx, Go API и временными БД без подмены запросов. Для назначений
+выполни `node tests/test-assignments-e2e.mjs`. Выполни `git diff --check`.
 Пропущенные проверки в приёмку не засчитывай.
 
 Для [перехода на 013](README.md#переход-на-миграцию-013) согласуй одно окно
