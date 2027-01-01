@@ -90,11 +90,14 @@ function switchReport(state, report, patch) {
     const draft = changeAnalyticsReport(state.draft, report, removed)
     const notice = removed.size
         ? 'Несовместимые фильтры и настройки периода сброшены.' : undefined
-    const next = { ...source, ...patch }
+    const { filters, ...settings } = patch
+    const next = { ...source, ...settings }
+    Object.assign(next.filters, filters)
+    Object.assign(draft.filters, filters)
     next.choices = state.appliedChoices
     draft.choices = state.draft.choices
     draft.calendar = state.draft.calendar
-    return withReport(state, next, { ...draft, ...patch }, notice)
+    return withReport(state, next, { ...draft, ...settings }, notice)
 }
 
 function detailQuery(applied, params) {

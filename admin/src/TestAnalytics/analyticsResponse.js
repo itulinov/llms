@@ -155,7 +155,9 @@ function hasSelectionByGroup(key, group) {
 }
 
 function hasMetadata(row) {
-    return hasFields(row, ['published_at'], isAssignmentTime) &&
+    const names = ['right_label', 'section_name']
+    return hasFields(row, names, value => typeof value === 'string') &&
+        hasFields(row, ['published_at'], isAssignmentTime) &&
         hasFields(row, ['test_id'], isTestUUID) &&
         hasFields(row, ['version', 'previous_version'], isTestInteger) &&
         hasFields(row, ['previous_period'], isAnalyticsPeriod) &&

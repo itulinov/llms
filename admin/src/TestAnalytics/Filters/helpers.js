@@ -1,3 +1,4 @@
+import { getTestNumberText } from '../../Tests/numbers.js'
 import { analyticsCount } from '../helpers.js'
 import { getFieldsByReport, getLookups, getStaffLabels } from './fields.js'
 
@@ -57,7 +58,8 @@ export function getOptionTitle(row) {
 
 export function getOptionPage(query, data) {
     const limit = BigInt(query.limit)
-    const start = BigInt(query.offset)
+    const offset = getTestNumberText(query.offset)
+    const start = BigInt(offset)
     const total = analyticsCount(data.total)
     const end = start + limit
     const previous = start >= limit ? start - limit : null
@@ -148,6 +150,12 @@ export function describeFilters(filters, choices = {}, report = 'summary') {
     const fields = getFieldsByReport(report)
     const entries = Object.entries(filters)
     return entries.map(([name, value]) => {
+        if (name === 'question_revision') {
+            return 'Редакция вопроса — ' + getTestNumberText(value)
+        }
+        if (name === 'question_ids') {
+            return 'Вопросы — ' + value.join(', ')
+        }
         const field = fields[name]
         const values = Array.isArray(value) ? value : [value]
         const texts = values.map(id => {

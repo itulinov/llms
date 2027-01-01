@@ -1,5 +1,6 @@
 import React from "react"
 import Button from '../../Button'
+import Dashboard from '../Dashboard'
 import Filters from '../Filters'
 import Choice from '../Filters/Choice'
 import { getReportLabels } from '../Filters/fields'
@@ -20,6 +21,9 @@ export default function TestAnalytics({ model }) {
 
     const labels = getReportLabels()
     const value = applied.report
+    if (value === 'distribution') {
+        labels.distribution = 'Распределение ответов'
+    }
     const field = { label: 'Отчёт', name: 'report', value, labels }
     const navigate = (name, value) => selectReport(value)
     const ready = !busy
@@ -41,6 +45,7 @@ export default function TestAnalytics({ model }) {
                 {error?.message}
                 <Button onClick={retry}>Повторить</Button>
             </div>
+            <Dashboard analytics={analytics} />
         </section>
     )
 }

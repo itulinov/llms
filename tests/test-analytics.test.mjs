@@ -1,5 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {
+    getCards,
+    getReading
+} from '../admin/src/TestAnalytics/Metric/helpers.js'
+import {
+    getCharts,
+    getPointLabel
+} from '../admin/src/TestAnalytics/Charts/helpers.js'
+import {
+    getHintPosition,
+    getPlot
+} from '../admin/src/TestAnalytics/Charts/geometry.js'
+import {
+    getDashboard,
+    getSelection
+} from '../admin/src/TestAnalytics/Dashboard/helpers.js'
 import { act } from '../admin/node_modules/react/index.js'
 import {
     changeFilter,
@@ -45,12 +61,14 @@ import {
 } from '../admin/src/TestAnalytics/helpers.js'
 import {
     analyticsPage,
+    dashboard,
     group,
     metric,
     mountAnalytics,
     overview,
     periodQuery,
     questionId,
+    rate,
     response,
     testId
 } from './test-analytics-fixtures.mjs'
@@ -985,3 +1003,354 @@ test('Ошибки фильтров видны до отправки и сохр
             field: 'filters.has_due'
         })
     })
+
+test('Карточки берут итог, исключения и сравнение непосредственно из API', () => {
+    const data = dashboard(periodQuery('summary'))
+    const cards = getCards(data)
+    const ids = cards.map(card => card.metric.id)
+    assert.deepEqual(ids, ['assigned', 'results', 'passed_rate'])
+    const card = cards.at(-1)
+    assert.match(card.formula, /диагностич/)
+    assert.equal(card.value, '20,00 %')
+    assert.equal(card.ratio, '2 из 10')
+    assert.equal(card.basis, 'По дате завершения')
+    assert.equal(card.excluded, '1')
+    assert.match(card.change, /-30,00 п\. п\./)
+    assert.deepEqual(card.query, {
+        metric: 'passed_rate', detail_part: 'numerator'
+    })
+    const empty = rate('passed_rate', null, 0, 0)
+    const unknown = getReading(empty)
+    assert.equal(unknown.value, 'Нет данных')
+    assert.equal(unknown.ratio, '0 из 0')
+    assert.equal(unknown.change, '')
+    const percent = rate('average_percent', 74.999, 0, 1)
+    const rounded = getReading(percent)
+    assert.equal(rounded.value, '75,00 %')
+    const big = JSON.rawJSON('9007199254740993')
+    const participants = metric('participants', big)
+    const reading = getReading(participants)
+    const digits = reading.value.replace(/\s/g, '')
+    assert.equal(digits, '9007199254740993шт.')
+    const duration = metric('average_duration', JSON.rawJSON('0.000001'))
+    duration.unit = 'seconds'
+    const time = getReading(duration)
+    assert.equal(time.value, '0,000001 с')
+})
+
+test('Сводка сохраняет ключи API и не подменяет отсутствующие доли', () => {
+    const data = dashboard(periodQuery('summary'))
+    const charts = getCharts(data)
+    const status = charts.find(chart => chart.id === 'status')
+    assert.equal(status.rows[0].label, 'Назначен')
+    const bins = charts.find(chart => chart.id === 'percent_bin')
+    assert.equal(bins.rows[0].value, '0 шт.')
+    assert.deepEqual(bins.rows[0].query, {
+        group_by: 'percent_bin', selection: { bin: 0 },
+        detail_part: 'records', metric: 'percent_count'
+    })
+    const tests = charts.find(chart => chart.id === 'publications')
+    const [first, other] = tests.rows
+    assert.match(first.label, /Меры длины.*3/)
+    assert.equal(other.value, '20,00 %')
+    assert.match(other.hint, /11 шт\./)
+    assert.deepEqual(other.query.selection, { other: true })
+    const org = charts.find(chart => chart.id === 'organizations')
+    assert.equal(org.rows[0].query.metric, 'results')
+    assert.deepEqual(org.rows[0].query.selection, { missing: true })
+    assert.equal(org.rows[0].value, '11 шт.')
+})
+
+test('График сохраняет календарный порядок, разрывы и исходные интервалы', () => {
+    const query = periodQuery('dynamics')
+    query.interval = 'day'
+    query.metric = 'passed_rate'
+    const points = [0, null, 100, 50, null].map((value, index) => {
+        const from = '2026-12-0' + (index + 1) + 'T00:00:00.000001Z'
+        const to = '2026-12-0' + (index + 2) + 'T00:00:00.000001Z'
+        const m = rate(query.metric, value, 0, 0)
+        const point = group({ from, to }, m)
+        point.label = from.slice(0, 10)
+        return point
+    })
+    points[3].partial = true
+    points[4].future = true
+    points[4].metrics[0].detail_parts = []
+    const items = points.toReversed()
+    const line = { metric: query.metric, group_by: 'interval', points }
+    const data = analyticsPage(query, { items, series: [line] })
+    const [chart] = getCharts(data)
+    assert.equal(chart.rows[0].label, '01.12.2026')
+    assert.equal(chart.rows[0].value, '0,00 %')
+    assert.equal(chart.rows[1].value, 'Нет данных')
+    assert.match(chart.rows[3].hint, /Неполный интервал/)
+    assert.match(chart.rows[4].hint, /Будущий интервал/)
+    assert.equal(chart.rows[4].query, null)
+    const plot = getPlot(chart)
+    assert.equal(plot.marks.length, 3)
+    assert.match(plot.lines[0].d, /^M[^L]+M[^L]+L/)
+    const [zero, full, half] = plot.marks
+    assert.equal(full.shape.y + zero.shape.y, 2 * half.shape.y)
+    assert.equal(half.row.query.group_by, 'interval')
+    assert.equal(half.row.query.selection, points[3].selection)
+    assert.equal(half.row.metric, points[3].metrics[0])
+    assert.equal(plot.labels.at(-1).text, '05.12.2026')
+    assert.equal(data.items[0], points[4])
+})
+
+test('Ряды сводки имеют общую шкалу и отдельный выбор при совпадении', () => {
+    const query = periodQuery('summary')
+    const data = overview(query, 5)
+    const item = metric('launches', 10)
+    item.cumulative = JSON.rawJSON('9223372036854775807')
+    const key = data.series[0].points[0].selection
+    const point = group(key, item)
+    const launches = { metric: 'launches', group_by: 'interval', points: [point] }
+    data.series.push(launches)
+    const [chart] = getCharts(data)
+    const plot = getPlot(chart)
+    assert.equal(plot.lines.length, 2)
+    assert.equal(plot.marks[0].shape.x, '50%')
+    assert.equal(plot.marks[1].shape.x, '50%')
+    assert.ok(plot.marks[0].shape.y > plot.marks[1].shape.y)
+    const one = getPlot(chart, 1)
+    assert.equal(one.marks.length, 1)
+    const { row } = one.marks[0]
+    assert.equal(row.query.metric, 'launches')
+    assert.match(row.description, /Накоплено/)
+    assert.equal(row.query.selection, key)
+})
+
+test('Нулевые сегменты и интервалы не создают ложных ненулевых столбцов', () => {
+    const data = dashboard(periodQuery('summary'))
+    const statuses = data.series.find(line => line.group_by === 'status')
+    const second = metric('assigned', 30)
+    statuses.points.push(group({ value: 'completed' }, second))
+    const charts = getCharts(data)
+    const status = charts.find(chart => chart.id === 'status')
+    const stack = getPlot(status)
+    assert.equal(stack.marks[0].shape.width, '25%')
+    assert.equal(stack.marks[1].shape.x, '25%')
+    assert.equal(stack.marks[1].shape.width, '75%')
+    const bins = charts.find(chart => chart.id === 'percent_bin')
+    const histogram = getPlot(bins)
+    assert.equal(histogram.marks[0].shape.height, 0)
+    assert.ok(histogram.marks[0].hit.height > 0)
+    assert.equal(histogram.marks[0].name.text, '[0, 10) %')
+    const empty = { ...status, rows: [] }
+    assert.equal(getPlot(empty), null)
+    const zero = { ...status, rows: bins.rows }
+    const segment = getPlot(zero)
+    assert.equal(segment.marks[0].shape.width, '0%')
+    const published = charts.find(chart => chart.id === 'publications')
+    const bars = getPlot(published)
+    assert.equal(bars.marks[1].shape.width, '20%')
+    assert.equal(published.report, 'publications')
+})
+
+test('Матрица различает UUID, позиции и неполные строки страницы', () => {
+    const query = periodQuery('distribution')
+    const selected = metric('choices', 0)
+    const a = group({ left_id: testId, right_id: questionId }, selected)
+    const b = group({ left_id: questionId, right_id: testId }, selected)
+    a.right_label = b.right_label = 'Общее название'
+    const data = analyticsPage(query, { items: [a, b] })
+    const [matrix] = getCharts(data)
+    assert.equal(matrix.kind, 'matrix')
+    const plot = getPlot(matrix)
+    assert.equal(plot.marks.length, 2)
+    assert.notEqual(plot.marks[0].shape.x, plot.marks[1].shape.x)
+    assert.notEqual(plot.marks[0].shape.y, plot.marks[1].shape.y)
+    assert.equal(plot.marks[0].row.label, 'Группа → Общее название')
+    assert.equal(plot.marks[1].row.query.selection, b.selection)
+    const count = metric('choices', 8)
+    const first = group({ id: testId, number: 1 }, count)
+    const last = group({ id: testId, number: 3 }, selected)
+    data.items = [first, last]
+    const [positions] = getCharts(data)
+    const cells = getPlot(positions)
+    assert.equal(cells.marks[0].shape.y, cells.marks[1].shape.y)
+    assert.equal(cells.labels[1].text, '№ 3')
+    assert.match(positions.rows[1].hint, /Позиция 3/)
+    assert.ok(cells.marks[0].shape.fillOpacity > cells.marks[1].shape.fillOpacity)
+    const choice = group({ id: testId }, count)
+    const bin = group({ number: 1 }, metric('bin_count', 1))
+    data.items = [choice, bin]
+    const [variant, amount] = getCharts(data)
+    assert.equal(variant.kind, 'bars')
+    assert.equal(amount.kind, 'columns')
+    assert.deepEqual(amount.rows[0].query.selection, { number: 1 })
+    const answer = group({ bin: 0 }, metric('bin_count', 0))
+    data.items = [answer]
+    const [ranges] = getCharts(data)
+    assert.equal(ranges.rows[0].query.selection.bin, 0)
+})
+
+test('Подсказки учитывают положение указателя, фокус и узкое окно', () => {
+    const viewport = { innerWidth: 280, innerHeight: 480 }
+    const box = { left: 30, width: 20, top: 380, height: 40 }
+    const currentTarget = { getBoundingClientRect: () => box }
+    const keyboard = getHintPosition({ currentTarget }, viewport)
+    assert.equal(keyboard.bottom, 94)
+    const event = { currentTarget, clientX: 272, clientY: 10 }
+    const pointer = getHintPosition(event, viewport)
+    assert.equal(pointer.top, 24)
+    assert.ok(pointer.left + pointer.width < viewport.innerWidth)
+})
+
+test('Обзор поясняет исключения и не подменяет пропуски нулевыми долями', () => {
+    const query = periodQuery('summary')
+    query.interval = 'day'
+    const applied = prepareAnalytics(query)
+    const data = dashboard(applied)
+    data.previous_period = query.period
+    data.excluded = [{ reason: 'diagnostic', count: 8 }]
+    data.warnings = ['Проверка']
+    const report = getDashboard(data, applied)
+    assert.equal(report.page, null)
+    assert.equal(report.messages[0], 'Проверка')
+    assert.match(report.messages[1], /Период сравнения/)
+    assert.match(report.messages[2], /Без оценки успешности.*8/)
+    const future = { ...data, future: true }
+    const waiting = getDashboard(future, applied)
+    assert.match(waiting.messages.at(-1), /ещё не наступил/)
+    assert.equal(getDashboard(undefined, applied), null)
+    const empty = analyticsPage(periodQuery('distribution'))
+    const blank = getDashboard(empty, applied)
+    assert.match(blank.messages[0], /Нет данных/)
+    const attempt = group({ number: 1 }, rate('passed_rate', null, 0, 0))
+    const title = getPointLabel('attempt_number', attempt)
+    assert.equal(title, 'Попытка 1')
+    const diagnostic = group({ value: 'diagnostic' }, metric('results'))
+    const outcome = getPointLabel('outcome', diagnostic)
+    assert.equal(outcome, 'Диагностический тест')
+})
+
+test('Выбор с диаграммы отправляет часть доли, период и применённые фильтры',
+    async t => {
+        const app = await mountAnalytics(t)
+        const data = dashboard(app.body)
+        await resolve(app.pending, data)
+        const filters = { test_ids: [testId] }
+        await app.call('edit', { filters })
+        const cards = getCards(app.model.data)
+        const row = cards.at(-1)
+        const first = queueReplies(app, 1)
+        await app.call('openDetails', row.query)
+        assert.equal(app.body.detail_part, 'numerator')
+        assert.equal(app.body.group_by, undefined)
+        assert.deepEqual(app.body.filters, {})
+        const details = analyticsPage(app.body, { metric: row.metric })
+        await resolve(first, details)
+        const info = getSelection(row, app.model.details)
+        assert.match(info.status, /выборке — 0/)
+        assert.equal(info.value, '20,00 %')
+        const second = queueReplies(app, 1)
+        await app.call('openDetails', info.options[1].params)
+        assert.equal(app.body.detail_part, 'denominator')
+        const current = analyticsPage(app.body, { metric: row.metric })
+        await resolve(second, current)
+        const total = getSelection(row, app.model.details)
+        const third = queueReplies(app, 1)
+        await app.call('openDetails', total.comparison)
+        assert.equal(app.body.detail_part, 'denominator')
+        assert.equal(app.body.comparison_side, 'previous')
+        const previous = analyticsPage(app.body, { metric: row.metric })
+        await resolve(third, previous)
+        const earlier = getSelection(row, app.model.details)
+        assert.equal(earlier.value, '50,00 %')
+        assert.equal(earlier.ratio, '')
+        assert.equal(earlier.comparison.comparison_side, 'current')
+        const charts = getCharts(app.model.data)
+        const tests = charts.find(item => item.id === 'publications')
+        const other = tests.rows[1]
+        const fourth = queueReplies(app, 1)
+        await app.call('openDetails', other.query)
+        assert.deepEqual(app.body.selection, { other: true })
+        assert.equal(app.body.group_by, 'publications')
+        assert.equal(app.body.metric, 'passed_rate')
+        assert.equal(app.body.comparison_side, undefined)
+        const reply = analyticsPage(app.body, { metric: other.metric })
+        await resolve(fourth, reply)
+        assert.equal(app.model.details.error, undefined)
+        assert.deepEqual(app.model.draft.filters, filters)
+    })
+
+test('Сложность и матрица сохраняют редакцию, отдельный черновик и малую группу',
+    async t => {
+        const app = await mountAnalytics(t)
+        const initial = overview(app.body)
+        await resolve(app.pending, initial)
+        const filters = { test_ids: [testId] }
+        const wait = queueReplies(app, 1)
+        await app.call('selectReport', 'questions', { filters })
+        const question_revision = JSON.rawJSON('9007199254740993')
+        const key = { question_id: questionId, question_revision }
+        const difficulty = rate('difficulty', 25, 1, 4)
+        const point = group(key, difficulty)
+        point.label = 'Длинная подпись '.repeat(18)
+        point.small_sample = true
+        point.incomplete = true
+        const fields = { items: [point], totals: [difficulty], total: 1 }
+        const data = analyticsPage(app.body, fields)
+        await resolve(wait, data)
+        const { applied } = app.model
+        const panel = getDashboard(app.model.data, applied)
+        const [chart] = panel.charts
+        assert.equal(chart.sortable, true)
+        const plot = getPlot(chart)
+        const [mark] = plot.marks
+        assert.match(mark.name.text, /….*n = 4.*⚠/)
+        assert.ok(mark.row.label.startsWith(point.label))
+        assert.match(mark.row.label, /9007199254740993/)
+        assert.match(mark.row.hint, /Малая выборка.*Неполные данные/)
+        const draft = { ...filters, has_retry: true }
+        await app.call('edit', { filters: draft })
+        const loading = queueReplies(app, 1)
+        await app.call('openDetails', mark.row.query)
+        const request = app.calls.at(-1)
+        assert.match(request.body, /"question_revision":9007199254740993/)
+        const info = getSelection(mark.row, app.model.details)
+        const answer = queueReplies(app, 1)
+        await app.call('selectReport', 'distribution', info.distribution)
+        await resolve(loading, {})
+        const distribution = app.calls.at(-1)
+        const body = parseTestJSON(distribution.body)
+        assert.deepEqual(body.filters.question_ids, [questionId])
+        assert.deepEqual(body.filters.test_ids, [testId])
+        assert.equal(body.filters.has_retry, undefined)
+        assert.equal(app.model.draft.filters.has_retry, true)
+        const labels = describeFilters(body.filters)
+        assert.ok(labels.includes('Редакция вопроса — 9007199254740993'))
+        const reply = analyticsPage(body)
+        await resolve(answer, reply)
+        const back = queueReplies(app, 1)
+        await app.call('selectReport', 'questions')
+        const result = analyticsPage(app.body, fields)
+        await resolve(back, result)
+        assert.deepEqual(app.model.draft.filters, draft)
+        assert.deepEqual(app.model.applied.filters, filters)
+    })
+
+test('Сравнение групп учитывает доступный показатель и страницу API', () => {
+    const query = periodQuery('organizations')
+    query.offset = 9007199254741000n
+    const applied = prepareAnalytics(query)
+    const total = JSON.rawJSON('9007199254741001')
+    const item = group({ id: testId }, metric('results', 12))
+    const data = analyticsPage(applied, { items: [item], total })
+    const report = getDashboard(data, applied)
+    assert.equal(report.page.next, null)
+    assert.equal(report.page.previous, 9007199254740950n)
+    assert.equal(report.charts[0].rows[0].metric.id, 'results')
+    const ratio = rate('passed_rate', 75, 9, 12)
+    data.totals.push(ratio)
+    item.metrics.push(ratio)
+    const [chart] = getCharts(data)
+    assert.equal(chart.rows[0].metric.id, 'passed_rate')
+    assert.equal(chart.rows[0].value, '75,00 %')
+    assert.equal(chart.rows[0].query.selection.id, testId)
+    const filtered = analyticsPage(periodQuery('questions'))
+    const hidden = getCharts(filtered)
+    assert.deepEqual(hidden, [])
+})

@@ -1,0 +1,26 @@
+.chart {
+    min-width: 0;
+    background: white;
+    border-radius: 5px;
+    border: 1px solid #d5deef;
+    padding: 14px;
+}
+
+.chart header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+}
+
+.chart h3 {
+    margin: 0 auto 0 0;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.chart button[type='button']:focus-visible {
+    outline: 2px solid #5273a6;
+    outline-offset: 1px;
+}

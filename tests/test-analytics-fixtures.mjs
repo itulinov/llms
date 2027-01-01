@@ -76,3 +76,43 @@ export async function mountAnalytics(t, enabled = true) {
         }
     }
 }
+
+export function rate(id, value, numerator, denominator) {
+    return {
+        ...metric(id, value), unit: 'percent', sample_size: denominator,
+        numerator, denominator, detail_parts: ['numerator', 'denominator']
+    }
+}
+
+export function dashboard(query) {
+    const data = overview(query, 10)
+    const assigned = data.totals[0]
+    const passed = rate('passed_rate', 20, 2, 10)
+    passed.basis = 'finished_at'
+    passed.excluded = 1
+    passed.comparison = {
+        previous: 50, absolute: -30, percentage_points: -30, relative: -60
+    }
+    const results = metric('results', 11)
+    const bin = metric('percent_count', 0)
+    const status = group({ value: 'assigned' }, assigned)
+    const bucket = group({ bin: 0 }, bin)
+    bucket.label = '[0, 10) %'
+    const published = group({ id: testId }, passed)
+    published.version = 3
+    published.label = 'Меры длины'
+    const rest = group({ other: true }, passed)
+    rest.label = 'Остальные'
+    rest.metrics.push(results)
+    const missing = group({ missing: true }, results)
+    missing.label = 'Нет данных'
+    const publications = [published, rest]
+    data.totals.push(results, passed)
+    data.series.push(
+        { group_by: 'status', metric: 'assigned', points: [status] },
+        { group_by: 'percent_bin', metric: bin.id, points: [bucket] },
+        { group_by: 'publications', metric: passed.id, points: publications },
+        { group_by: 'organizations', metric: results.id, points: [missing] }
+    )
+    return data
+}

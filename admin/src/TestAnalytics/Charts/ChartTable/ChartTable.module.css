@@ -1,0 +1,46 @@
+.root {
+    overflow: auto;
+    max-height: min(60dvh, 560px);
+}
+
+.root table {
+    border-collapse: collapse;
+    width: 100%;
+    table-layout: fixed;
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.root th, .root td {
+    text-align: left;
+    padding: 8px;
+    border-bottom: 1px solid #d5deef;
+}
+
+.root thead th {
+    position: sticky;
+    top: 0;
+    background: #f4f7fd;
+}
+
+.root th:first-child {
+    width: 32%;
+}
+
+.root th:nth-child(2) {
+    width: 26%;
+}
+
+@media (max-width: 480px) {
+    .root th, .root td {
+        padding: 5px 3px;
+    }
+}
+
+.root button[type='button'] {
+    max-width: 100%;
+    padding: 6px;
+    overflow-wrap: anywhere;
+    text-align: left;
+}

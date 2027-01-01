@@ -286,6 +286,10 @@ export function changeAnalyticsReport(query, report, removed) {
     const filters = {}
     const entries = Object.entries(query.filters)
     for (const [name, value] of entries) {
+        if (query.report === 'distribution' && report !== 'distribution' &&
+            (name === 'question_ids' || name === 'question_revision')) {
+            continue
+        }
         if (!Object.hasOwn(rules.filters, name)) {
             removed.add(name)
             continue
