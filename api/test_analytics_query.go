@@ -169,31 +169,42 @@ func (w *analyticsWhere) assignments(f analyticsFilters) {
 	w.list("policies", "pub.data #>> '{test,data,deadline_policy}'", f.DeadlinePolicies)
 }
 
-func (w *analyticsWhere) results(f analyticsFilters, scope string) {
+func (w *analyticsWhere) scores(f analyticsFilters) {
 	// Действительность проверяется в отчёте после общих ограничений.
 	// Для доли аннулирований нужны все подходящие завершения.
 	w.list("outcomes", "state.outcome", f.Outcomes)
 	w.anyOf("grades", "p.grade", f.Grades, "::text[]", slices.Contains(f.Missing, "grade"))
-	w.list("result_policies", resultPolicySQL, f.ResultPolicies)
 	w.numbers("score", "p.score", f.Score)
 	w.numbers("percent", "p.score_percent", f.Percent)
 	w.numbers("duration", "state.duration_seconds", f.DurationSeconds)
+}
+
+func (w *analyticsWhere) attemptSettings(f analyticsFilters) {
+	w.list("result_policies", resultPolicySQL, f.ResultPolicies)
 	w.numbers("attempt_count", "v.attempts_started", f.AttemptCount)
 	w.flag("has_retry", "v.attempts_started>1", f.HasRetry)
+}
 
-	// Даже в режиме всех попыток баллы результата относятся к зачёту p.
-	// Критерии запуска и вопроса должны совпасть внутри одной попытки run.
-	run := analyticsWhere{args: w.args}
+// Отбор по запуску и вопросу должен выполняться на одной попытке run.
+func (run *analyticsWhere) attempts(f analyticsFilters) {
 	run.numbers("attempt_number", "run.attempt_number", f.AttemptNumber)
 	run.flag("credited", "run.id=v.credited_attempt_id", f.Credited)
 	run.flag("legacy", `run.data @> '{"legacy":true}'`, f.Legacy)
 	run.list("reasons", "run.finish_reason", f.FinishReasons)
-	answer := analyticsWhere{args: w.args}
+	answer := analyticsWhere{args: run.args}
 	answer.questions(f)
 	if len(answer.terms) > 0 {
 		run.add(`EXISTS (SELECT FROM test_assignment_answers b
 			WHERE b.assignment_id=v.id AND b.attempt_id=run.id AND ` + answer.sql() + ")")
 	}
+}
+
+func (w *analyticsWhere) results(f analyticsFilters, scope string) {
+	// Даже в режиме всех попыток баллы результата относятся к зачёту p.
+	w.scores(f)
+	w.attemptSettings(f)
+	run := analyticsWhere{args: w.args}
+	run.attempts(f)
 	if len(run.terms) > 0 {
 		if scope != "all_completed" {
 			run.add("run.id=v.credited_attempt_id")
@@ -230,8 +241,8 @@ func (w *analyticsWhere) questions(f analyticsFilters) {
 	}
 }
 
-// Общий источник сохраняет одну строку на назначение. Его можно использовать
-// для итогов и группировок до добавления сортировки и ограничений страницы.
+// Источник даёт одну строку на назначение либо на запуск для attempts.
+// В обоих случаях фильтры вопросов сохраняют исходную кратность.
 func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 	f := in.Filters
 	w.common(f)
@@ -243,6 +254,15 @@ func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 	case analyticsResults:
 		source = resultSourceAt("@at")
 		w.results(f, in.AttemptScope)
+	case analyticsAttempts:
+		source = " FROM v_test_assignments v JOIN test_assignment_attempts run ON run.assignment_id=v.id"
+		w.attemptSettings(f)
+		w.attempts(f)
+		w.dates("due", "run.effective_due_at", f.DueAt)
+		w.flag("has_due", "run.effective_due_at IS NOT NULL", f.HasDue)
+		if f.Credited != nil {
+			w.add("v.status='completed' AND run.status='completed'")
+		}
 	default:
 		return "", unsupportedAnalytics("report")
 	}
@@ -307,7 +327,7 @@ func (in analyticsRequest) basis() string {
 	if in.Period.Basis != "event" {
 		return in.Period.Basis
 	}
-	if in.Report == analyticsResults {
+	if in.Report == analyticsResults || in.Report == analyticsAttempts {
 		return "finished_at"
 	}
 	return "assigned_at"

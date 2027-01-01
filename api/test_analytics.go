@@ -84,6 +84,8 @@ func (r analyticsReader) report(w http.ResponseWriter, req *http.Request) {
 			return s.assignmentReport(ctx, in, &out)
 		case analyticsResults:
 			return s.resultReport(ctx, in, &out)
+		case analyticsAttempts:
+			return s.attemptReport(ctx, in, &out)
 		case analyticsTests, analyticsPublications, analyticsEmployees, analyticsOrganizations, analyticsSubdivisions, analyticsPositions:
 			return s.groupReport(ctx, in, &out)
 		default:

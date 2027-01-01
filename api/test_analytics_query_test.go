@@ -39,6 +39,8 @@ func (c analyticsClient) page(t *testing.T, in analyticsRequest, records int) an
 	metric := analyticsMetricID("assigned")
 	if in.Report == analyticsResults {
 		metric = "results"
+	} else if in.Report == analyticsAttempts {
+		metric = "launches"
 	}
 	for _, m := range out.Totals {
 		if m.ID == metric && m.Value != nil && string(*m.Value) == strconv.Itoa(records) {

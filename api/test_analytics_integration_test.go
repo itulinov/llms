@@ -28,6 +28,7 @@ func testPostgresAnalytics(t *testing.T, raw string) {
 	t.Run("Options", withDB(newTestDatabase, testAnalyticsOptions))
 	t.Run("Periods", withDB(newTestDatabase, testAnalyticsPeriodReport))
 	t.Run("Summary", withDB(newTestDatabase, testAnalyticsSummary))
+	t.Run("Attempts", withDB(newTestDatabase, testAnalyticsAttempts))
 	t.Run("Security", withDB(newTestDatabase, testAnalyticsSecurity))
 }
 

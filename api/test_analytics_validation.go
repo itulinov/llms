@@ -368,13 +368,15 @@ func (f *analyticsFilters) read(o analyticsFields, set analyticsFilterSet) {
 		o.read("active", &f.Active)
 		f.Availability = o.list("availability", analyticsAvailability...)
 		f.AvailableFrom = o.dateRange("available_from")
-		f.DueAt = o.dateRange("due_at")
-		o.read("has_due", &f.HasDue)
 		o.read("open", &f.Open)
 		o.read("unfinished", &f.Unfinished)
 		o.read("overdue_unstarted", &f.OverdueUnstarted)
 		o.read("after_due", &f.AfterDue)
 		f.DeadlinePolicies = o.list("deadline_policies", "hard", "soft", "require_full_time")
+	}
+	if set&(filterAssignments|filterAttemptDue) != 0 {
+		f.DueAt = o.dateRange("due_at")
+		o.read("has_due", &f.HasDue)
 		if f.HasDue != nil && !*f.HasDue && f.DueAt != nil {
 			o.reject("due_at", "Диапазон срока требует назначения со сроком")
 		}
@@ -530,7 +532,7 @@ func (in *analyticsRequest) metricAvailable(id analyticsMetricID) bool {
 // Для распределений числитель определяется ключом строки отчёта.
 // Детализация знаменателя может запрашиваться и без выбранного диапазона.
 func (in *analyticsRequest) metricColumn(id analyticsMetricID) bool {
-	if in.Report == analyticsResults || in.grouped() {
+	if in.Report == analyticsResults || in.Report == analyticsAttempts || in.grouped() {
 		switch id {
 		case "percent_count", "percent_rate":
 			return in.GroupBy == "percent_bin"
@@ -538,6 +540,8 @@ func (in *analyticsRequest) metricColumn(id analyticsMetricID) bool {
 			return in.GroupBy == "duration_bin"
 		case "grade_rate":
 			return in.GroupBy == "grade" && in.metricAvailable(id)
+		case "finish_reason_rate":
+			return in.GroupBy == "finish_reason" && in.metricAvailable(id)
 		}
 	}
 	return in.metricAvailable(id)

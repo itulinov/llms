@@ -116,6 +116,18 @@ Corporate LMS — разрабатываемая корпоративная си
 Для отдельного отчёта по аннулированным укажи `filters.validity=invalidated`.
 Доля аннулирований рассчитывается до отбора по действительности.
 Период полуоткрытый, параметры передаются в теле JSON.
+Для `attempts` доступны группировки `attempt_number`, `attempt_count`,
+`finish_reason`, `percent_bin` и `duration_bin`. В `launches` входят и запуски
+отменённых назначений или назначений с аннулированным результатом.
+Для баллов, длительности и успешности по умолчанию берутся все завершённые
+попытки окончательных результатов (`attempt_scope=all_completed`).
+Режим `credited` оставляет только окончательный зачёт в этих показателях.
+Показатель `attempt_count` считает уникальные итоговые назначения в группе.
+При `period.basis=event` запуски отбираются по началу попытки, итоговые
+показатели — по завершению назначения. Для границ отдельного запуска укажи
+`attempt_started_at` или `attempt_finished_at`. Фильтры `due_at` и `has_due`
+проверяют `effective_due_at` самого запуска. Для `average_change` сравниваются
+первая и последняя завершённые попытки за всю историю выбранного назначения.
 Отчёты `employees`, `organizations`, `subdivisions`, `positions`, `tests`
 и `publications` объединяют показатели выдачи и итогов по UUID. Отбор
 по результату влияет на показатели знаний. Получатели неотменённых
@@ -267,7 +279,7 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_results_integration_test.go` | Регистрация подгрупп `TestPostgresSessions/TestResults` с отдельными БД и `postgresTestContext`. В `Security` проверяются права, отзыв одной сессии, чтение карточки и истории в Admin до и после фиксации, сохранность данных и представлений. `README` воспроизводит примеры результатов через HTTP и PostgreSQL, включая `Invalidate` и `Hidden` |
 | `api/test_results_concurrency_test.go` | В `TestResults/Concurrency`, `Locks` и `Rollback` проверяются конкурирующие аннулирования, завершение, повторная выдача, чтение Portal, отзыв сессии, откат и потеря HTTP-подтверждения после `COMMIT` |
 | `api/test_analytics_data.go`, `api/test_analytics_validation.go` | Контракты аналитики и проверка параметров через `readAnalyticsRequest`. Для пяти точных POST-путей в `auth.go` действует предел 64 КиБ |
-| `api/test_analytics.go`, `api/test_analytics_query.go` | `registerTestAnalytics` использует административную сессию и `pgAssignmentStore`. В `analyticsReader.read` один снимок `REPEATABLE READ READ ONLY` и одно время PostgreSQL. Для результатов используй `resultSourceAt` с параметром времени. Связанные попытки и вопросы отбирай через вложенные `EXISTS` |
+| `api/test_analytics.go`, `api/test_analytics_query.go` | `registerTestAnalytics` использует административную сессию и `pgAssignmentStore`. В `analyticsReader.read` один снимок `REPEATABLE READ READ ONLY` и одно время PostgreSQL. Для результатов используй `resultSourceAt` с параметром времени. В отчёте результатов отбирай связанные попытки и вопросы через вложенные `EXISTS` |
 | `api/test_analytics_assignments.go`, `api/test_assignment_read.go` | Для открытых назначений `assignmentAvailability` читает сокращённые настройки каждой публикации один раз через `assignmentProgressSQL`. Состояние определяет `fillProgress`. Если настройки не позволяют его подтвердить, отчёт возвращает `test_analytics_invalid_data`. Второй запрос считает группы и общий итог через `GROUPING SETS` |
 | `api/test_analytics_assignments_test.go` | `TestPostgresSessions/TestAnalytics/Assignments` сверяет состояния с Admin, проверяет сроки до и после запуска, продление, повторную выдачу, исключения из долей, страницы и неизменность истории |
 | `api/test_analytics_results.go` | `resultReportSQL` берёт показатели зачёта из `resultSourceAt` и считает итоги по исходным наблюдениям через `GROUPING SETS`. В секундах выдаются `total_duration` по зачёту, `attempts_duration` по всем завершённым попыткам, `calendar_duration` от первого запуска до окончательного завершения. Диагностика определяется по `is_passed IS NULL` |
@@ -276,8 +288,10 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_analytics_options.go` | Варианты фильтров из `v_test_assignments` и `test_versions`. Поиск предшествует выбору последнего совпавшего названия. Редакции вопроса различаются по UUID и `revision` |
 | `api/test_analytics_groups_test.go` | `TestPostgresSessions/TestAnalytics/Groups` и `Options` проверяют кадровые изменения, уникальные итоги, сравнение и восстановление публикаций, исторический поиск и страницы |
 | `api/test_analytics_periods.go` | `calendar` строит границы в выбранной зоне. PostgreSQL распределяет события по этим моментам через `width_bucket`. Для накопленного числа участников учитывается первое появление сотрудника в выборке |
-| `api/test_analytics_summary.go` | В том же снимке `summaryCharts` группирует выдачи по статусу и результаты по исходу, интервалам, публикациям, тестам и кадровым UUID. Категория без кадровой связи отделена от «Остальных» |
+| `api/test_analytics_summary.go` | В том же снимке `summaryCharts` группирует выдачи по статусу и результаты по исходу, интервалам, публикациям, тестам и кадровым UUID. Категория без кадровой связи отделена от «Остальных». В ряду успешности по `attempt_number` после первых десяти номеров доля пересчитывается по оставшимся попыткам |
 | `api/test_analytics_periods_test.go`, `api/test_analytics_summary_test.go` | `TestAnalyticsCalendar` проверяет встроенные зоны. В `TestPostgresSessions/TestAnalytics` группы `Periods` и `Summary` сверяют календарь с PostgreSQL, два основания периода, сравнения, гистограммы и итоги отчётов |
+| `api/test_analytics_attempts.go` | `attemptSource` отбирает запуски и присоединяет итоговый зачёт через `resultSourceAt`. В `attemptComparisonsSQL` для группы и общего итога отдельно отбираются уникальные назначения. Формулы `attemptHistorySQL` используются и в кадровых группировках |
+| `api/test_analytics_attempts_test.go` | `TestPostgresSessions/TestAnalytics/Attempts` сверяет отчёт с историей Admin и сводкой, проверяет продление, повторную выборку, предварительный и окончательный зачёт, отмену, аннулирование и распределения |
 | `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go`, `api/test_analytics_security_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` и `Security` проверяют снимок, фильтры, страницы, отмену, доступ и неизменность истории |
 | `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |

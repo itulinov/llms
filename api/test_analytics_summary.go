@@ -14,9 +14,9 @@ func summaryBins(in analyticsRequest, args pgx.NamedArgs) string {
 	return ", state.outcome, " + duration + " AS duration_bin, " + percent + " AS percent_bin"
 }
 
-// Отдельный ряд статусов описывает выдачи, остальные — учтённые
-// результаты. Одна строка результата попадает ровно в одну категорию
-// каждого ряда. Пустые интервалы добавляем только к гистограммам.
+// Ряд статусов описывает выдачи, ряд номеров — завершённые попытки,
+// остальные ряды — учтённые результаты. После первых десяти запусков
+// пересчитываем общую успешность по оставшимся попыткам.
 const summaryChartsSQL = `, included AS (
 	SELECT f.*,r.is_passed,r.outcome,r.percent_bin,r.duration_bin
 	FROM filtered f JOIN scores r USING(id)
@@ -31,6 +31,10 @@ const summaryChartsSQL = `, included AS (
 		('tests',test_id::text),('publications',test_version_id::text),
 		('organizations',coalesce(org_id::text,'')),('subdivisions',coalesce(subdivision_id::text,''))
 	) dims(dim,key)
+	UNION ALL
+	SELECT 'attempt_number',CASE WHEN p.attempt_number>@top THEN 'other' ELSE p.attempt_number::text END,
+		i.id,i.collaborator_id,p.is_passed
+	FROM included i JOIN test_assignment_attempts p ON p.assignment_id=i.id AND p.status='completed'
 ), ranks AS (
 	SELECT dim,key,row_number() OVER (PARTITION BY dim ORDER BY count(*) DESC,key) AS rank
 	FROM categories WHERE dim IN ('tests','publications','organizations','subdivisions') AND key<>''
@@ -61,7 +65,7 @@ SELECT dim,key,coalesce(l.name,pub.data #>> '{test,name}',''),coalesce(pub.test_
 	trim_scale(100.0*n/nullif(total,0))::text
 FROM groups LEFT JOIN labels l USING(dim,key)
 LEFT JOIN test_versions pub ON pub.id=l.publication
-ORDER BY dim,key='other',CASE WHEN dim IN ('duration_bin','percent_bin') THEN key::int END,
+ORDER BY dim,key='other',CASE WHEN dim IN ('duration_bin','percent_bin','attempt_number') THEN nullif(key,'other')::int END,
 	CASE WHEN dim IN ('tests','publications','organizations','subdivisions') THEN n END DESC,key`
 
 func (s analyticsSnapshot) summaryCharts(ctx context.Context, in analyticsRequest, out *analyticsResponse[analyticsGroup], source string, args pgx.NamedArgs) error {
@@ -96,6 +100,20 @@ func (s analyticsSnapshot) summaryCharts(ctx context.Context, in analyticsReques
 				Numerator: analyticsInteger(num), Denominator: analyticsInteger(den), DetailParts: []string{"numerator", "denominator"}}
 		}
 		switch dim {
+		case "attempt_number":
+			if !in.metricAvailable("passed_rate") {
+				continue
+			}
+			if *key == "other" {
+				g.Label, g.Other = "Остальные", true
+			} else {
+				in.GroupBy = dim
+				g, err = resultGroup(in, key)
+				if err != nil {
+					return err
+				}
+			}
+			g.Metrics = []analyticsMetric{ratio("passed_rate", rate, passed, evaluated, n-evaluated)}
 		case "status", "outcome":
 			g.Label, g.Selection.Value = *key, *key
 			id := analyticsMetricID("results")

@@ -291,6 +291,7 @@ const (
 	filterEvents
 	filterPercentBounds
 	filterNumericBounds
+	filterAttemptDue
 )
 
 type analyticsRules struct {
@@ -326,11 +327,11 @@ var (
 		"average_change", "improved", "worsened", "unchanged",
 	}
 	publicationChanges = []analyticsMetricID{"results_change", "passed_rate_change", "average_percent_change", "average_duration_change"}
-	groupExtraMetrics  = slices.Concat(attemptMetrics, []analyticsMetricID{
+	participantMetrics = []analyticsMetricID{
 		"completed_recipients", "passed_participants", "open_recipients", "overdue_recipients",
 		"results_per_participant", "participant_rate",
-	})
-	groupMetrics    = slices.Concat(assignmentMetrics, resultMetrics, groupExtraMetrics)
+	}
+	groupMetrics    = slices.Concat(assignmentMetrics, resultMetrics, attemptMetrics, participantMetrics)
 	questionMetrics = []analyticsMetricID{
 		"issued", "opened", "answered", "skipped", "opened_skipped", "not_opened", "correct", "incorrect", "ungraded",
 		"answered_rate", "correct_total_rate", "correct_answered_rate", "correct_graded_rate", "difficulty", "sample_size",
@@ -366,7 +367,7 @@ func (report analyticsReport) rules() (analyticsRules, bool) {
 		}
 		return analyticsRules{filterAssignments | observations, cohortBases, []string{string(report)}, metrics}, true
 	case analyticsAttempts:
-		return analyticsRules{observations | filterPercentBounds, slices.Concat(resultBases, []string{"attempt_started_at", "attempt_finished_at"}),
+		return analyticsRules{observations | filterPercentBounds | filterAttemptDue, slices.Concat(resultBases, []string{"attempt_started_at", "attempt_finished_at"}),
 			[]string{"attempt_number", "attempt_count", "finish_reason", "percent_bin", "duration_bin"}, slices.Concat(attemptMetrics, scoreMetrics)}, true
 	case analyticsSections:
 		return analyticsRules{observations | filterPercentBounds, resultBases, []string{"section"},

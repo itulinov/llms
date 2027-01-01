@@ -116,22 +116,12 @@ const groupAttemptsSQL = `
 		coalesce(sum(completed_attempts),0) AS completed_attempts,coalesce(sum(cancelled_attempts),0) AS cancelled_attempts,
 		coalesce(sum(retries),0) AS retries,count(*) FILTER (WHERE retries>0) AS retried_assignments,
 		count(DISTINCT c.collaborator_id) FILTER (WHERE included AND is_passed) AS passed_participants,
-		count(*) FILTER (WHERE included AND attempts_started>1) AS retried_results,
-		trim_scale(avg(attempts_started) FILTER (WHERE included)) AS average_attempts,
 		count(*) FILTER (WHERE included) AS credited,
 		coalesce(sum(uncredited) FILTER (WHERE included),0) AS uncredited,
 		coalesce(sum(submitted) FILTER (WHERE included),0) AS submitted,
 		coalesce(sum(timeout) FILTER (WHERE included),0) AS timeout,
 		coalesce(sum(deadline) FILTER (WHERE included),0) AS deadline,
-		count(*) FILTER (WHERE included AND first_pass) AS first_passed,
-		count(first_pass) FILTER (WHERE included) AS first_evaluated,
-		count(*) FILTER (WHERE included AND NOT first_pass AND is_passed) AS retry_passed,
-		count(is_passed) FILTER (WHERE included AND NOT first_pass AND attempts_started>1) AS retry_evaluated,
-		count(change) FILTER (WHERE included AND attempts_started>1) AS changes,
-		trim_scale(avg(change) FILTER (WHERE included AND attempts_started>1)) AS average_change,
-		count(*) FILTER (WHERE included AND change>0) AS improved,
-		count(*) FILTER (WHERE included AND change<0) AS worsened,
-		count(*) FILTER (WHERE included AND change=0 AND attempts_started>1) AS unchanged
+		` + attemptHistorySQL + `
 	FROM cohort c LEFT JOIN retries p USING(assignment_id)
 	GROUP BY GROUPING SETS ((key),())
 )`
@@ -140,8 +130,7 @@ const participantRatesSQL = `
 		trim_scale(100.0*participants/nullif(kept_recipients,0)) AS participant_rate,
 		trim_scale(results::numeric/nullif(participants,0)) AS results_per_participant,
 		trim_scale(100.0*retried_results/nullif(results,0)) AS retried_rate,
-		trim_scale(100.0*first_passed/nullif(first_evaluated,0)) AS first_passed_rate,
-		trim_scale(100.0*retry_passed/nullif(retry_evaluated,0)) AS retry_passed_rate`
+		` + attemptPassRatesSQL
 
 const changesSQL = `,
 		lag(version) OVER releases AS previous_version, lag(m.key) OVER releases AS previous_id,
@@ -288,19 +277,15 @@ func (v resultMeasures) groupIndicators(in analyticsRequest, a assignmentObserva
 	if in.Period.Basis == "event" {
 		basis = "finished_at"
 	}
-	var metrics []analyticsMetric
-	for _, id := range groupExtraMetrics {
+	metrics := v.attemptIndicators(in, overall)
+	for _, id := range participantMetrics {
 		if !in.metricColumn(id) {
 			continue
 		}
 		m := analyticsMetric{ID: id, Basis: basis, Value: v[id], Unit: "count", DetailParts: []string{"records"}}
-		ratio := func(num, den int64) {
-			m.Unit, m.SampleSize = "percent", den
-			m.Numerator, m.Denominator = analyticsInteger(num), analyticsInteger(den)
-			m.DetailParts = []string{"numerator", "denominator"}
-			m.Excluded = v.count("results") - den
-		}
 		switch id {
+		case "passed_participants":
+			m.SampleSize = v.count(id)
 		case "completed_recipients", "open_recipients", "overdue_recipients":
 			m.SampleSize = a.counts[id]
 			m.Value = analyticsInteger(m.SampleSize)
@@ -308,29 +293,13 @@ func (v resultMeasures) groupIndicators(in analyticsRequest, a assignmentObserva
 				m.Basis = "assigned_at"
 			}
 		case "participant_rate":
-			ratio(v.count("participants"), a.counts["kept_recipients"])
+			m.Unit, m.SampleSize = "percent", a.counts["kept_recipients"]
+			m.Numerator, m.Denominator = v["participants"], analyticsInteger(m.SampleSize)
+			m.DetailParts = []string{"numerator", "denominator"}
 			m.Excluded = a.counts["recipients"] - m.SampleSize
 		case "results_per_participant":
 			m.SampleSize = v.count("participants")
 			m.Numerator, m.Denominator = v["results"], v["participants"]
-		case "launches", "active_attempts", "completed_attempts", "cancelled_attempts", "retries", "retried_assignments":
-			if in.Period.Basis == "event" {
-				m.Basis = "attempt_started_at"
-			}
-			m.SampleSize = v.count(id)
-		case "average_attempts":
-			m.SampleSize = v.count("results")
-		case "retried_rate":
-			ratio(v.count("retried_results"), v.count("results"))
-		case "first_passed_rate":
-			ratio(v.count("first_passed"), v.count("first_evaluated"))
-		case "retry_passed_rate":
-			ratio(v.count("retry_passed"), v.count("retry_evaluated"))
-		case "average_change":
-			m.Unit, m.SampleSize = "percentage_points", v.count("changes")
-			m.Excluded = v.count("results") - m.SampleSize
-		default:
-			m.SampleSize = v.count(id)
 		}
 		metrics = append(metrics, m)
 	}

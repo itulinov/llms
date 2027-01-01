@@ -39,6 +39,7 @@ func testAnalyticsGroups(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		checkAnalyticsCounts(t, page.Totals, map[analyticsMetricID]int{"recipients": 9, "completed_recipients": 9, "participants": 9, "passed_participants": 1, "results": 10, "reassigned": 1})
 		checkAnalyticsRate(t, page.Totals, "participant_rate", 9, 9, "100")
 		checkAnalyticsRate(t, page.Totals, "passed_rate", 2, 10, "20")
+		checkResultValues(t, page.Totals, 1, "count", map[analyticsMetricID]string{"passed_participants": "1"})
 		checkResultValues(t, page.Totals, 9, "count", map[analyticsMetricID]string{"results_per_participant": "1.1111111111111111"})
 		in.Report, in.Sort, in.Limit = analyticsEmployees, &analyticsSort{"results", "desc"}, 1
 		page = client.page(t, in, 10)
