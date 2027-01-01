@@ -285,9 +285,15 @@ export function changeAnalyticsReport(query, report, removed) {
     const rules = getRulesByReport(report)
     const filters = {}
     const entries = Object.entries(query.filters)
+    const child = query.report === 'distribution' || query.report === 'events'
     for (const [name, value] of entries) {
-        if (query.report === 'distribution' && report !== 'distribution' &&
-            (name === 'question_ids' || name === 'question_revision')) {
+        if (name === 'question_types' && report === 'distribution' &&
+            value.length > 1) {
+            removed.add(name)
+            continue
+        }
+        const revision = name === 'question_ids' || name === 'question_revision'
+        if (child && revision && report !== 'distribution') {
             continue
         }
         if (!Object.hasOwn(rules.filters, name)) {

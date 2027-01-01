@@ -1,0 +1,86 @@
+.grid {
+    overflow: auto;
+    max-height: max(260px, 60dvh);
+    scroll-padding-block: 78px;
+    border: 1px solid #d5deef;
+}
+
+.grid table {
+    width: 100%;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    border-spacing: 0;
+    line-height: 1.45;
+}
+
+.grid :is(th, td) {
+    padding: 7px 9px;
+    min-width: 108px;
+    max-width: 260px;
+    text-align: right;
+    border-bottom: 1px solid #e0e6f2;
+}
+
+.grid th:first-child {
+    text-align: left;
+    min-width: clamp(126px, 30vw, 240px);
+    border-right: 1px solid #e0e6f2;
+    position: sticky;
+    left: 0;
+    background: inherit;
+}
+
+.grid thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    color: #455e80;
+    background: #f4f6fb;
+}
+
+.grid thead th:first-child {
+    z-index: 2;
+    background: #f4f6fb;
+}
+
+.grid thead button[type='button'] {
+    width: 100%;
+    text-align: inherit;
+    background: transparent;
+    padding: 4px 2px;
+    font-weight: 600;
+}
+
+.grid thead th[aria-sort] {
+    background: #e2edff;
+}
+
+.grid tfoot {
+    position: sticky;
+    bottom: 0;
+}
+
+.grid tfoot tr {
+    background: #f0f5ff;
+    font-weight: 600;
+}
+
+.grid td[colspan] {
+    text-align: left;
+    max-width: none;
+}
+
+.grid:focus-visible {
+    outline: 2px solid #5273a6;
+}
+
+@media (max-width: 520px) {
+    .grid th:first-child {
+        position: static;
+    }
+
+    .grid thead th:first-child {
+        position: sticky;
+        left: auto;
+    }
+}

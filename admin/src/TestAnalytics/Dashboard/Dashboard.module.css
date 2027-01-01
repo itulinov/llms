@@ -6,7 +6,7 @@
     gap: 14px;
 }
 
-.notes, .pages:not([hidden]) {
+.notes {
     display: flex;
     align-items: center;
     flex-wrap: wrap;

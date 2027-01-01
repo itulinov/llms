@@ -1,24 +1,6 @@
 import { getTestNumberText } from '../../Tests/numbers.js'
 import { getBasisLabels } from '../Filters/fields.js'
-
-export function getMetricLabels() {
-    return {
-        assigned: 'Назначено', completed: 'Завершено',
-        completed_rate: 'Доля завершения', unfinished: 'Незавершено',
-        overdue_unstarted: 'Просрочено без запуска',
-        results: 'Учтено результатов',
-        passed_rate: 'Успешность', average_percent: 'Средний процент',
-        average_duration: 'Средняя продолжительность',
-        retries: 'Повторные попытки', invalidated: 'Аннулировано',
-        launches: 'Запуски', participants: 'Участники', passed: 'Пройдено',
-        expired: 'Срок истёк', percent_count: 'Результаты',
-        duration_count: 'Результаты', percent_rate: 'Доля результатов',
-        duration_rate: 'Доля результатов', difficulty: 'Сложность',
-        choices: 'Выбрано', choice_rate: 'Доля ответов',
-        bin_count: 'Ответы', bin_rate: 'Доля ответов',
-        average_position: 'Средняя позиция'
-    }
-}
+import { getMetricLabels } from './labels.js'
 
 function getFormulas() {
     const assignments = 'Назначения'
@@ -61,12 +43,12 @@ export function formatAmount(amount, unit) {
         return 'Нет данных'
     }
     const text = getTestNumberText(amount)
-    if (unit === 'percent' || unit === 'points_change') {
+    if (unit === 'percent' || unit === 'percentage_points') {
         const suffix = unit === 'percent' ? ' %' : ' п. п.'
         return percentFormat.format(text) + suffix
     }
 
-    const suffix = { count: ' шт.', seconds: ' с' }
+    const suffix = { count: ' шт.', seconds: ' с', points: ' б.' }
     return numberFormat.format(text) + (suffix[unit] ?? '')
 }
 
@@ -76,7 +58,7 @@ function getChangeByUnit(metric) {
         return ''
     }
 
-    const unit = metric.unit === 'percent' ? 'points_change' : metric.unit
+    const unit = metric.unit === 'percent' ? 'percentage_points' : metric.unit
     const value = comparison.percentage_points ?? comparison.absolute
     const text = getTestNumberText(value)
     const prefix = Number(text) > 0 ? '+' : ''
@@ -84,9 +66,9 @@ function getChangeByUnit(metric) {
     return prefix + difference
 }
 
-export function getReading(metric, group, selection) {
+export function getReading(metric, group, selection, labels) {
     const { id, unit, numerator, denominator, detail_parts } = metric
-    const names = getMetricLabels()
+    const names = labels ?? getMetricLabels()
     const bases = getBasisLabels()
     const name = names[id] ?? id
     const basis = bases[metric.basis] ?? metric.basis

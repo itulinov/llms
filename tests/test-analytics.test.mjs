@@ -16,6 +16,19 @@ import {
     getDashboard,
     getSelection
 } from '../admin/src/TestAnalytics/Dashboard/helpers.js'
+import {
+    getCurrentRow,
+    getTable,
+    handleRowKey
+} from '../admin/src/TestAnalytics/Reports/helpers.js'
+import {
+    getQuestionActions
+} from '../admin/src/TestAnalytics/Questions/helpers.js'
+import {
+    getProtocolPage
+} from '../admin/src/TestResults/ResultCard/Protocol/helpers.js'
+import { getIdentifiers } from '../admin/src/TestAnalytics/Reports/groups.js'
+import { formatAmount } from '../admin/src/TestAnalytics/Metric/helpers.js'
 import { act } from '../admin/node_modules/react/index.js'
 import {
     changeFilter,
@@ -62,6 +75,9 @@ import {
 import {
     analyticsPage,
     dashboard,
+    distributionPage,
+    publicationPage,
+    tablePage,
     group,
     metric,
     mountAnalytics,
@@ -1207,7 +1223,7 @@ test('Обзор поясняет исключения и не подменяе�
     data.excluded = [{ reason: 'diagnostic', count: 8 }]
     data.warnings = ['Проверка']
     const report = getDashboard(data, applied)
-    assert.equal(report.page, null)
+    assert.equal(getTable(data, applied), null)
     assert.equal(report.messages[0], 'Проверка')
     assert.match(report.messages[1], /Период сравнения/)
     assert.match(report.messages[2], /Без оценки успешности.*8/)
@@ -1340,8 +1356,10 @@ test('Сравнение групп учитывает доступный пок
     const item = group({ id: testId }, metric('results', 12))
     const data = analyticsPage(applied, { items: [item], total })
     const report = getDashboard(data, applied)
-    assert.equal(report.page.next, null)
-    assert.equal(report.page.previous, 9007199254740950n)
+    const table = getTable(data, applied)
+    const page = getProtocolPage(table.request)
+    assert.equal(page.next, null)
+    assert.equal(page.previous, 9007199254740950n)
     assert.equal(report.charts[0].rows[0].metric.id, 'results')
     const ratio = rate('passed_rate', 75, 9, 12)
     data.totals.push(ratio)
@@ -1353,4 +1371,467 @@ test('Сравнение групп учитывает доступный пок
     const filtered = analyticsPage(periodQuery('questions'))
     const hidden = getCharts(filtered)
     assert.deepEqual(hidden, [])
+})
+
+function reportQuery(report, group_by, patch) {
+    const query = periodQuery(report)
+    return prepareAnalytics({ ...query, group_by, ...patch })
+}
+
+test('У назначений и итогов ключи и значения подписаны по справочникам', () => {
+    const cases = [
+        ['assignments', 'status', 'in_progress', 'В процессе'],
+        ['assignments', 'source_type', 'self', 'Самостоятельно'],
+        ['assignments', 'issuance', 'unknown', 'Не определена'],
+        ['assignments', 'availability', 'available', 'Доступен'],
+        ['results', 'validity', 'invalidated', 'Аннулирован'],
+        ['results', 'outcome', 'failed', 'Не пройден'],
+        ['attempts', 'finish_reason', 'timeout', 'Время вышло'],
+        ['events', 'event_type', 'legacy', 'Перенос']
+    ]
+    for (const [report, groupBy, value, expected] of cases) {
+        const applied = reportQuery(report, groupBy)
+        const count = metric('assigned', 0)
+        const data = tablePage(applied, [count], { value })
+        const table = getTable(data, applied)
+        assert.equal(table.headers[0].field, groupBy)
+        assert.equal(table.headers[0].next.direction, 'asc')
+        assert.equal(table.rows[0].label, expected)
+        assert.equal(table.rows[0].cells[0].value, '0 шт.')
+    }
+    const applied = reportQuery('results', 'max_score')
+    const maximum = { ...metric('max_score', 4.1234), unit: 'points' }
+    const page = tablePage(applied, [maximum], { max_score: 6 })
+    const table = getTable(page, applied)
+    assert.equal(table.headers[0].next.field, 'max_score')
+    assert.equal(table.headers[1].next, undefined)
+    assert.equal(table.rows[0].label, '6 б.')
+    assert.equal(table.rows[0].cells[0].value, '4,1234 б.')
+})
+
+test('Кадровые строки показывают источник и общий итог уникальных людей', () => {
+    const reports = ['employees', 'organizations', 'subdivisions', 'positions']
+    for (const report of reports) {
+        const applied = reportQuery(report)
+        const people = metric('participants', 7)
+        const row = { label: 'Отдел №1', staff_source: 'snapshot' }
+        const data = tablePage(applied, [people], { id: testId }, row)
+        const other = group({ id: questionId }, people)
+        data.items.push({ ...other, staff_source: 'current' })
+        data.totals = [metric('participants', 8)]
+        if (report !== 'employees') {
+            const unknown = group({ missing: true }, people)
+            data.items.push({ ...unknown, label: 'Нет данных' })
+        }
+        const { rows, headers, total } = getTable(data, applied)
+        assert.equal(headers[0].field, 'name')
+        assert.equal(rows[0].note, 'Исторический снимок')
+        assert.equal(rows[1].note, 'Текущие сведения')
+        if (report !== 'employees') {
+            assert.equal(rows[2].label, 'Нет данных')
+            assert.equal(rows[2].note, '')
+        }
+        assert.equal(total.cells[0].value, '8 шт.')
+        assert.equal(total.readings[0].query.selection, undefined)
+        assert.equal(rows[0].readings[0].query.selection.id, testId)
+    }
+})
+
+test('Сравнение версий использует числа сервера, зону и ограничение', () => {
+    const applied = reportQuery('publications')
+    const data = publicationPage(applied)
+    const table = getTable(data, applied)
+    const [row] = table.rows
+    assert.match(row.note, /Д-42.*Лучшая попытка.*Порог в баллах/)
+    assert.match(row.note, /7,1234–12.*3 → 5.*Сопоставимость ограничена/)
+    assert.equal(table.headers[1].field, 'version')
+    assert.equal(table.headers[2].field, 'published_at')
+    assert.equal(row.cells[0].value, 5)
+    assert.match(row.cells[1].value, /13\.12\.2026.*01:34:00,123456/)
+    assert.equal(row.cells.at(-2).value, '2,75 п. п.')
+    assert.equal(row.cells.at(-1).value, 'Нет данных')
+    assert.equal(table.total.cells.at(-2).value, '—')
+    assert.equal(table.total.cells[2].value, '29 шт.')
+    const comparison = getTable(data, applied, 'Сравнение публикаций')
+    assert.equal(comparison.headers.length, 5)
+    const all = getTable(data, applied, 'Все показатели')
+    assert.equal(all.total.cells[3].value, '7 шт.')
+    const item = data.items[0]
+    delete item.previous_version
+    delete item.limited_comparability
+    item.min_possible_score = 12
+    const first = getTable(data, applied)
+    assert.match(first.rows[0].note, /Максимум баллов 12 · Нет предыдущей/)
+    const tests = reportQuery('tests')
+    const testData = tablePage(tests, data.totals, item.selection, {
+        test_code: 'Код', label: 'Тест'
+    })
+    const testTable = getTable(testData, tests)
+    assert.equal(testTable.rows[0].note, 'Код')
+})
+
+test('Попытки и разделы различают объём зачёта, нули и пробелы до 013', () => {
+    const duration = { ...metric('average_duration', null), unit: 'seconds' }
+    const pass = rate('passed_rate', null, 0, 0)
+    const runs = metric('launches', 5)
+    const applied = reportQuery('attempts', 'attempt_number')
+    const median = { ...duration, id: 'median_duration' }
+    const valuesByRun = [runs, pass, duration, median]
+    const data = tablePage(applied, valuesByRun, { number: 2 })
+    const table = getTable(data, applied)
+    assert.match(table.scope, /все завершённые попытки/)
+    assert.equal(table.rows[0].label, 'Попытка 2')
+    assert.equal(table.rows[0].cells[1].value, 'Нет данных')
+    assert.equal(table.rows[0].cells[1].ratio, '0 из 0')
+    data.attempt_scope = 'credited'
+    const credited = getTable(data, applied, 'Время')
+    assert.match(credited.scope, /только засчитанные/)
+    assert.equal(credited.total.cells[0].value, 'Нет данных')
+    const query = reportQuery('sections')
+    const selection = { section_id: testId, test_version_id: questionId }
+    const values = [metric('issued', 5), metric('opened', 0), pass, duration]
+    const page = tablePage(query, values, selection, { version: 2 })
+    page.excluded = [{ reason: 'legacy_missing_sections', count: 3 }]
+    const panel = getDashboard(page)
+    assert.match(panel.messages[0], /без итогов разделов.*3/)
+    const sections = getTable(page, query, 'Все показатели')
+    assert.match(sections.rows[0].label, /Версия 2/)
+    assert.equal(sections.rows[0].cells.at(-1).value, 'Нет данных')
+    assert.equal(formatAmount(0, 'seconds'), '0 с')
+    assert.equal(formatAmount(0.000001, 'seconds'), '0,000001 с')
+})
+
+test('Таблица динамики сохраняет страницу и границы сравнения от API', () => {
+    const query = reportQuery('dynamics', 'interval', { metric: 'assigned' })
+    const item = metric('assigned', 7)
+    item.cumulative = 12
+    item.comparison = { previous: 5, absolute: 2, relative: 40 }
+    const { from, to } = query.period
+    const first = group({ from, to }, item)
+    first.partial = true
+    first.previous_period = query.period
+    const empty = metric('assigned', null)
+    empty.detail_parts = []
+    const later = group({ from: to, to: '2027-01-01T00:00:00Z' }, empty)
+    later.future = true
+    const page = analyticsPage(query, {
+        items: [later, first], total: 2, totals: [item],
+        previous_period: query.period, observed_to: to
+    })
+    const table = getTable(page, query)
+    assert.equal(table.headers[0].field, 'from')
+    assert.match(table.rows[0].note, /Будущий/)
+    assert.equal(table.rows[0].readings[0].query, null)
+    assert.equal(table.rows[0].cells[0].value, 'Нет данных')
+    const current = table.rows[1]
+    assert.match(current.note, /Неполный/)
+    assert.match(current.label, /03:00:00,000001.*03:00:00,000002/)
+    assert.deepEqual(current.cells.slice(0, 5).map(cell => cell.value), [
+        '7 шт.', '5 шт.', '+2 шт.', '40,00 %', '12 шт.'
+    ])
+    assert.equal(current.cells.at(-1).value, current.label)
+    const success = rate('passed_rate', 25, 1, 4)
+    success.comparison = {
+        previous: 0, absolute: 25, percentage_points: 25, relative: null
+    }
+    const rates = tablePage(query, [success], { from, to })
+    const comparison = getTable(rates, query)
+    assert.equal(comparison.headers.length, 6)
+    assert.equal(comparison.total.cells[2].value, '+25,00 п. п.')
+    assert.equal(comparison.total.cells[3].value, 'Нет данных')
+})
+
+test('Размещения показывают редакцию, выборку и ограничения переноса', () => {
+    const applied = reportQuery('questions', 'placement')
+    const values = [
+        metric('issued', 13), metric('sample_size', 4),
+        rate('difficulty', 75, 3, 4)
+    ]
+    const selection = {
+        test_version_id: testId, section_id: questionId, item_id: testId,
+        max_score: 2.1234
+    }
+    const revision = JSON.rawJSON('9007199254740993')
+    const fields = {
+        label: 'Проверка', question_type: 'match_item', version: 2,
+        section_name: 'Теория', question_id: questionId,
+        question_revision: revision, small_sample: true, incomplete: true
+    }
+    const data = tablePage(applied, values, selection, fields)
+    const table = getTable(data, applied)
+    const [row] = table.rows
+    assert.match(row.label, /9007199254740993.*Версия 2.*Теория/)
+    assert.match(row.note, /Соответствие.*2,1234.*Малая выборка.*Неполные/)
+    assert.equal(row.cells[0].value, '13 шт.')
+    assert.equal(row.cells[1].value, '4 шт.')
+    assert.equal(row.cells[2].ratio, '3 из 4')
+    assert.deepEqual(row.readings[2].query.selection, selection)
+    const ids = getIdentifiers(row.point)
+    assert.equal(ids.length, 4)
+    const actions = getQuestionActions('questions', row.point)
+    assert.deepEqual(actions.map(action => action.report), [
+        'distribution', 'events'
+    ])
+    for (const { patch } of actions) {
+        assert.deepEqual(patch.filters.question_ids, [questionId])
+        assert.equal(patch.filters.question_revision, revision)
+    }
+    const events = getQuestionActions('questions')
+    assert.equal(events[0].report, 'events')
+    assert.equal(events[0].patch, undefined)
+    const back = getQuestionActions('distribution')
+    assert.equal(back[0].report, 'questions')
+})
+
+test('Шесть типов распределения различают варианты, пары, позиции и интервалы',
+    () => {
+        const filters = { question_ids: [questionId], question_revision: 42 }
+        const query = reportQuery('distribution', 'answer', { filters })
+        const cases = [
+            ['multiple_choice', { id: testId }, 'Единица'],
+            ['multiple_response', { number: 3 }, 'Выбрано вариантов · 3'],
+            ['match_item', { left_id: testId, right_id: questionId },
+                'Левая → Правая'],
+            ['order', { id: testId, number: 2 }, 'Событие · Позиция 2'],
+            ['gap_fill', { bin: 1 }, 'Длина ответа в символах · 11–30'],
+            ['numerical_fill_in_blank', { bin: 0 }, '[-12.000001, 0)']
+        ]
+        for (const [type, key, expected] of cases) {
+            const data = distributionPage(query, type, key)
+            data.excluded = [{ reason: 'legacy_unrecognized_answer', count: 2 }]
+            const report = getDashboard(data)
+            assert.match(report.messages[0], /Не распознаны.*2/)
+            const table = getTable(data, query)
+            const [row] = table.rows
+            assert.equal(row.label, expected)
+            assert.ok(row.note)
+            assert.equal(row.readings[0].query.selection, key)
+            const values = row.cells.map(cell => cell.value)
+            assert.ok(values.includes('50,00 %'))
+            const totals = table.total.cells[0].value
+            assert.match(totals, /Отвечено — 4.*Пропущено — 1/)
+            if (type === 'multiple_response') {
+                assert.deepEqual(values, ['—', '—', '2 шт.', '50,00 %'])
+            }
+            if (type === 'numerical_fill_in_blank') {
+                const text = table.total.cells[0].value.replaceAll(/\s/g, '')
+                assert.match(text, /9007199254740993,000001/)
+            }
+            if (type === 'gap_fill') {
+                assert.match(table.total.cells[0].value, /Верно — 3.*Неверно — 1/)
+            }
+            if (type === 'order') {
+                assert.equal(values[2], '1,75')
+            }
+        }
+    })
+
+
+test('Сортировка и страницы меняют запрос, выбор столбцов остаётся местным',
+    async t => {
+        const app = await mountAnalytics(t)
+        await resolve(app.pending, overview(app.body))
+        const loading = queueReplies(app, 1)
+        await app.call('selectReport', 'employees')
+        const count = metric('participants', 6)
+        const percent = rate('passed_rate', 25, 1, 4)
+        const metrics = [count, percent, metric('current'), metric('invalidated')]
+        const items = Array.from({ length: 50 }, () => ({
+            ...group({ id: crypto.randomUUID() }, count), metrics
+        }))
+        const fields = { total: 51, items, totals: metrics }
+        const page = analyticsPage(app.body, fields)
+        await resolve(loading, page)
+        const currentTable = () => {
+            const { data, applied, mode } = app.model
+            return getTable(data, applied, mode)
+        }
+        const table = currentTable()
+        const calls = app.calls.length
+        const first = table.rows[0]
+        await app.call('selectRow', first.key)
+        await app.call('showColumns', 'Результаты')
+        const changed = currentTable()
+        assert.equal(changed.selector.value, 'Результаты')
+        assert.equal(changed.headers[1].field, 'current')
+        assert.equal(getCurrentRow(changed, app.model.selected).key, first.key)
+        assert.equal(getCurrentRow(changed, 'total'), changed.total)
+        assert.equal(app.calls.length, calls)
+        const pager = getProtocolPage(changed.request)
+        assert.equal(pager.range, ' · 1–50')
+        const next = queueReplies(app, 1)
+        await app.call('page', pager.next)
+        assert.equal(app.body.offset, 50)
+        assert.equal(app.body.limit, 50)
+        assert.equal(app.model.selected, undefined)
+        assert.equal(currentTable(), null)
+        const lastPage = { ...page, items: [items[0]] }
+        await resolve(next, lastPage)
+        const end = currentTable()
+        assert.equal(end.selector.value, 'Результаты')
+        assert.equal(getProtocolPage(end.request).previous, 0n)
+        const sorted = queueReplies(app, 1)
+        await app.call('sortBy', end.headers[1].next)
+        assert.equal(app.body.offset, 0)
+        assert.deepEqual(app.body.sort, { field: 'current', direction: 'desc' })
+        await resolve(sorted, page)
+        const ordered = currentTable()
+        assert.equal(ordered.headers[1].aria, 'descending')
+        assert.equal(ordered.headers[1].next.direction, 'asc')
+        assert.match(ordered.sort, /Действующие по убыванию/)
+        const refresh = queueReplies(app, 1)
+        await app.call('sortBy', ordered.headers[1].next)
+        await resolve(refresh, page)
+        const ascending = currentTable()
+        assert.equal(ascending.headers[1].aria, 'ascending')
+        const stale = queueReplies(app, 1)
+        await app.call('page', 50n)
+        const removed = analyticsPage(app.body, { totals: metrics })
+        await resolve(stale, removed)
+        assert.ok(currentTable().missing)
+        const reload = queueReplies(app, 1)
+        await app.call('page', 0)
+        await resolve(reload, removed)
+        assert.equal(currentTable().missing, false)
+    })
+
+test('Enter открывает строку один раз, в том числе при вложенной кнопке', () => {
+    const target = {}
+    let opened = 0
+    let prevented = false
+    const open = () => opened++
+    const preventDefault = () => {
+        prevented = true
+    }
+    const event = { target, currentTarget: target, preventDefault }
+    handleRowKey({ ...event, key: 'Escape' }, open)
+    handleRowKey({ ...event, target: {}, key: 'Enter' }, open)
+    assert.equal(opened, 0)
+    handleRowKey({ ...event, key: 'Enter' }, open)
+    assert.equal(opened, 1)
+    assert.equal(prevented, true)
+})
+
+test('Фильтр правильности снимает сортировку по скрытой сложности', async t => {
+    const app = await mountAnalytics(t)
+    const initial = overview(app.body)
+    await resolve(app.pending, initial)
+    const waiting = queueReplies(app, 2)
+    await app.call('selectReport', 'questions')
+    await app.call('sortBy', { field: 'difficulty', direction: 'desc' })
+    const item = metric('sample_size', 18)
+    const selection = { question_id: questionId, question_revision: 1 }
+    const data = tablePage(app.body, [item], selection)
+    await resolve(waiting, data)
+    const draft = {
+        correctness: ['correct'], min_sample: '10',
+        difficulty: { min: '0', max: '50,5' }
+    }
+    const fields = getControls({ ...app.model.draft, filters: draft }, true)
+    assert.ok(fields.some(field => field.name === 'difficulty' && field.range))
+    await app.call('edit', { filters: draft })
+    const loading = queueReplies(app, 1)
+    await app.call('apply')
+    assert.equal(app.body.sort, undefined)
+    assert.deepEqual(app.body.filters.difficulty, { min: 0, max: 50.5 })
+    assert.equal(app.body.filters.min_sample, 10)
+    const text = describeFilters(app.body.filters, {}, 'questions')
+    assert.ok(text.includes('Сложность, % от 0 до 50.5'))
+    assert.ok(text.includes('Минимум оценённых ответов — 10'))
+    const report = tablePage(app.body, [item], selection)
+    await resolve(loading, report)
+    const table = getTable(app.model.data, app.model.applied)
+    assert.equal(table.headers.length, 2)
+    assert.equal(table.headers[1].id, 'sample_size')
+})
+
+test('История отправок доступна по редакции и по типу события', async t => {
+    const app = await mountAnalytics(t)
+    const first = queueReplies(app, 1)
+    const filters = { question_types: ['gap_fill', 'order'] }
+    await app.call('selectReport', 'questions', { filters })
+    await resolve(app.pending, {})
+    const key = { question_id: questionId, question_revision: 3 }
+    const data = tablePage(app.body, [metric('issued')], key)
+    await resolve(first, data)
+    const [, action] = getQuestionActions('questions', data.items[0])
+    const second = queueReplies(app, 1)
+    await app.call('selectReport', action.report, action.patch)
+    assert.equal(app.body.filters.question_revision, 3)
+    const metrics = [metric('submitted'), metric('cleared'), metric('legacy')]
+    const events = tablePage(app.body, metrics, key, { incomplete: true })
+    events.excluded = [{ reason: 'legacy_incomplete_history', count: 7 }]
+    await resolve(second, events)
+    const table = getTable(app.model.data, app.model.applied)
+    const messages = getDashboard(app.model.data).messages
+    assert.match(messages[0], /неполной историей.*7/)
+    assert.match(table.rows[0].note, /Неполные/)
+    assert.deepEqual(table.headers.map(item => item.label), [
+        'Редакция вопроса', 'Отправки', 'Очистки', 'Перенесено'
+    ])
+    const next = queueReplies(app, 1)
+    await app.call('edit', {
+        group_by: 'event_type', filters: { ...app.body.filters,
+            event_types: ['submitted'] }
+    })
+    await app.call('apply')
+    assert.equal(app.body.group_by, 'event_type')
+    assert.deepEqual(app.body.filters.event_types, ['submitted'])
+    const typed = tablePage(app.body, metrics, { value: 'submitted' })
+    await resolve(next, typed)
+    const back = getQuestionActions('events')[0]
+    const returning = queueReplies(app, 1)
+    await app.call('selectReport', back.report)
+    assert.deepEqual(app.body.filters, filters)
+    await resolve(returning, data)
+    const [distribution] = getQuestionActions('questions', data.items[0])
+    const final = queueReplies(app, 1)
+    await app.call('selectReport', distribution.report, distribution.patch)
+    assert.equal(app.body.filters.question_types, undefined)
+    assert.deepEqual(app.body.filters.question_ids, [questionId])
+    const reply = distributionPage(app.body, 'gap_fill', { bin: 1 })
+    await resolve(final, reply)
+    assert.equal(app.model.error, undefined)
+})
+
+test('Сведения для подписей проверяются до передачи в JSX', async t => {
+    const query = reportQuery('publications')
+    const data = publicationPage(query)
+    data.items[0].test_code = {}
+    t.mock.method(globalThis, 'fetch', () => response(data))
+    await assert.rejects(readAnalytics(query), /прочитать ответ аналитики/)
+})
+
+test('Границы распределения сохраняют точность и типы вопросов', async t => {
+    const app = await mountAnalytics(t)
+    const pending = queueReplies(app, 1)
+    const filters = { question_ids: [questionId], question_revision: 1 }
+    await app.call('selectReport', 'distribution', { filters })
+    await resolve(app.pending, {})
+    const kind = 'numerical_fill_in_blank'
+    const page = distributionPage(app.body, kind, { bin: 0 })
+    page.totals.push({ ...metric('min_value', 0), unit: 'number' })
+    await resolve(pending, page)
+    const fields = getControls(app.model.draft, true, app.model.data)
+    assert.ok(fields.some(item => item.name === 'numeric_bounds'))
+    assert.ok(!fields.some(item => item.name === 'question_types'))
+    const invalid = { ...filters, numeric_bounds: '3  2' }
+    await app.call('edit', { filters: invalid })
+    await app.call('apply')
+    assert.equal(app.model.issue.field, 'filters.numeric_bounds')
+    const bounds = '-1 0  0,000001'
+    const change = changeFilter(app.model.draft, 'numeric_bounds', bounds)
+    await app.call('edit', change)
+    const reading = queueReplies(app, 1)
+    await app.call('apply')
+    assert.deepEqual(app.body.filters.numeric_bounds, [-1, 0, 0.000001])
+    assert.deepEqual(app.body.filters.question_types, [kind])
+    const titles = describeFilters(app.body.filters, {}, 'distribution')
+    assert.ok(titles.some(title => title.endsWith('-1 0 0.000001')))
+    const updated = { ...page, filters: app.body.filters }
+    await resolve(reading, updated)
+    const back = queueReplies(app, 1)
+    await app.call('selectReport', 'questions')
+    assert.deepEqual(app.body.filters, {})
+    await resolve(back, analyticsPage(app.body))
 })

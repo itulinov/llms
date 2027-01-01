@@ -11,6 +11,7 @@ import {
     readAnalyticsDetails,
     readAnalyticsOptions
 } from './analyticsApi.js'
+import { getFilterQuery } from './Filters/helpers.js'
 import { changeAnalyticsReport, getAnalyticsDraft } from './helpers.js'
 
 function initialState(userId) {
@@ -74,11 +75,19 @@ function withReport(state, source, draft, notice) {
         const old = state.applied
         const sameColumns = applied.report === old.report &&
             applied.group_by === old.group_by && applied.metric === old.metric
-        if (sameColumns && old.sort) {
+        // При отборе по исходу или состоянию API может скрыть долю.
+        const field = old.sort?.field
+        const ratio = field?.includes('_rate') || field === 'difficulty'
+        const sameFilters = old.period.basis === applied.period.basis &&
+            JSON.stringify(old.filters) === JSON.stringify(applied.filters)
+        if (sameColumns && old.sort && (!ratio || sameFilters)) {
             applied.sort = old.sort
         }
+        const mode = sameColumns ? state.mode : undefined
         const appliedChoices = source.choices
-        return { userId: state.userId, draft, applied, appliedChoices, notice }
+        return {
+            userId: state.userId, draft, applied, appliedChoices, notice, mode
+        }
     } catch (issue) {
         return { ...state, issue }
     }
@@ -88,6 +97,10 @@ function switchReport(state, report, patch) {
     const removed = new Set()
     const source = changeAnalyticsReport(state.applied, report, removed)
     const draft = changeAnalyticsReport(state.draft, report, removed)
+    const numeric = state.applied.filters.numeric_bounds
+    if (numeric && !state.draft.filters.question_types) {
+        delete source.filters.question_types
+    }
     const notice = removed.size
         ? 'Несовместимые фильтры и настройки периода сброшены.' : undefined
     const { filters, ...settings } = patch
@@ -156,7 +169,10 @@ export function useTestAnalytics(params = {}) {
     }
 
     function apply() {
-        change(current => withReport(current, current.draft, current.draft))
+        change(current => {
+            const source = getFilterQuery(current.draft)
+            return withReport(current, source, current.draft)
+        })
     }
 
     function selectReport(report, patch = {}) {
@@ -171,8 +187,18 @@ export function useTestAnalytics(params = {}) {
     function changePage(fields) {
         change(current => {
             const next = { ...current.applied, ...fields }
-            return { ...current, applied: next, detail: undefined }
+            return {
+                ...current, applied: next, detail: undefined, selected: undefined
+            }
         })
+    }
+
+    function selectRow(selected) {
+        change(current => ({ ...current, selected }))
+    }
+
+    function showColumns(mode) {
+        change(current => ({ ...current, mode }))
     }
 
     function openDetails(params) {
@@ -209,6 +235,7 @@ export function useTestAnalytics(params = {}) {
 
     return {
         ...main, draft, applied, issue, notice, details, options,
+        mode: state.mode, selected: state.selected, selectRow, showColumns,
         appliedChoices: state.appliedChoices,
         edit, apply, reset, selectReport, page, sortBy, retry, refresh,
         openDetails, pageDetails, sortDetails, retryDetails, closeDetails,

@@ -2,6 +2,7 @@ import { getStatusLabels } from '../../TestAssignments/AssignmentCard/helpers.js
 import { getOutcomeLabels } from '../../TestResults/helpers.js'
 import { getTestNumberText } from '../../Tests/numbers.js'
 import { getReportLabels } from '../Filters/fields.js'
+import { getMetricLabels } from '../Metric/labels.js'
 import { getReading, formatAmount } from '../Metric/helpers.js'
 
 function getColors() {
@@ -61,7 +62,7 @@ export function getPointLabel(group, point) {
     return parts.join(' · ')
 }
 
-function describePoint(row) {
+function describePoint(row, labels) {
     const { point, ratio, basis, metric, sample } = row
     const notes = [ratio, basis]
     if (point.future) {
@@ -91,7 +92,7 @@ function describePoint(row) {
     ]
     for (const item of point.metrics) {
         if (item !== metric && others.includes(item.id)) {
-            const extra = getReading(item)
+            const extra = getReading(item, null, null, labels)
             notes.push(extra.name + ' — ' + extra.value)
         }
     }
@@ -102,19 +103,20 @@ function describePoint(row) {
 function getRows(series, line = 0) {
     const { points, group_by, metric } = series
     const rows = []
+    const labels = getMetricLabels()
     for (const [index, point] of points.entries()) {
         const item = point.metrics.find(entry => entry.id === metric)
         if (!item) {
             continue
         }
-        const reading = getReading(item, group_by, point.selection)
+        const reading = getReading(item, group_by, point.selection, labels)
         const label = getPointLabel(group_by, point)
         const key = line + '-' + index
         const color = getColorByGroup(group_by, point.selection, line)
         const raw = getTestNumberText(item.value)
         const number = item.value == null ? null : Number(raw)
         const row = { ...reading, key, point, label, color, number, index, line }
-        row.description = describePoint(row)
+        row.description = describePoint(row, labels)
         const amount = row.name + ' — ' + row.value
         row.hint = amount + ' · ' + label + ' · ' + row.description
         rows.push(row)

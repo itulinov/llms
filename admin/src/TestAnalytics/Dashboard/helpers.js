@@ -1,10 +1,10 @@
 import { getCharts } from '../Charts/helpers.js'
-import { getOptionPage } from '../Filters/helpers.js'
 import { describePeriod } from '../Filters/period.js'
 import { formatAmount, getCards, getReading } from '../Metric/helpers.js'
 
 function getMessages(data) {
-    const messages = [...data.warnings]
+    const warnings = new Set(data.warnings)
+    const messages = [...warnings]
     if (data.future) {
         messages.push('Выбранный период ещё не наступил.')
         return messages
@@ -17,38 +17,36 @@ function getMessages(data) {
     }
     const reasons = {
         cancelled: 'Отменены', diagnostic: 'Без оценки успешности',
-        invalidated: 'Аннулированы', outside_percent_bounds: 'Вне диапазонов'
+        invalidated: 'Аннулированы', outside_percent_bounds: 'Вне диапазонов',
+        unknown_issuance: 'Неизвестная история выдачи',
+        no_deadline: 'Без срока', future_deadline: 'Срок ещё не наступил',
+        not_opened: 'Не открыты', ungraded: 'Без оценки',
+        skipped: 'Пропуски', missing_score: 'Баллы неизвестны',
+        missing_answer_time: 'Неизвестно время ответа',
+        legacy_missing_sections: 'Попытки без итогов разделов до переноса',
+        legacy_unrecognized_answer: 'Не распознаны ответы до переноса',
+        legacy_incomplete_history: 'Выдачи с неполной историей до переноса'
     }
-    if (data.report === 'summary') {
-        for (const item of data.excluded) {
-            const reason = reasons[item.reason]
-            if (reason) {
-                const count = formatAmount(item.count)
-                messages.push(reason + ' — ' + count)
-            }
-        }
+    for (const item of data.excluded) {
+        const reason = reasons[item.reason] ?? item.reason
+        const count = formatAmount(item.count)
+        messages.push(reason + ' — ' + count)
     }
     return messages
 }
 
-export function getDashboard(data, applied) {
+export function getDashboard(data) {
     if (!data) {
         return null
     }
     const cards = getCards(data)
     const charts = getCharts(data)
     const messages = getMessages(data)
-    if (!cards.length && !charts.length && !messages.length &&
-        data.report !== 'distribution') {
-        return null
-    }
-    if (!charts.some(chart => chart.rows.length)) {
+    const expected = charts.length || data.report === 'distribution'
+    if (expected && !charts.some(chart => chart.rows.length)) {
         messages.push('Нет данных для диаграмм.')
     }
-    const paged = charts.length && !data.interval &&
-        (data.total || applied.offset)
-    const page = paged ? getOptionPage(applied, data) : null
-    return { cards, charts, messages, page }
+    return { cards, charts, messages }
 }
 
 export function getSelection(row, details) {

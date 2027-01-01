@@ -1,13 +1,13 @@
 import React from "react"
 import Button from '../../../Button'
-import Input from '../../../Input'
+import Criterion from './Criterion'
 import Choice from '../Choice'
 import Multiple from './Multiple'
 import { changeFilter, getOptionsQuery, getValueByField } from '../helpers'
 import styles from './FilterField.module.css'
 
 export default function FilterField({ field, analytics }) {
-    const { name, label, title, value } = field
+    const { name, label, title } = field
     const { edit, draft, searchOptions } = analytics
 
     function update(key, input) {
@@ -41,12 +41,5 @@ export default function FilterField({ field, analytics }) {
         return <Choice field={field} update={update} />
     }
 
-    const change = event => update(name, event.target.value)
-    const id = value[0] ?? ''
-    return (
-        <label className={styles.operation}>
-            {label}
-            <Input name={name} value={id} onChange={change} />
-        </label>
-    )
+    return <Criterion field={field} update={update} />
 }

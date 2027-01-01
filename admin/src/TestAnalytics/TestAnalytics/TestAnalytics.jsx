@@ -24,6 +24,9 @@ export default function TestAnalytics({ model }) {
     if (value === 'distribution') {
         labels.distribution = 'Распределение ответов'
     }
+    if (value === 'events') {
+        labels.events = 'История отправок'
+    }
     const field = { label: 'Отчёт', name: 'report', value, labels }
     const navigate = (name, value) => selectReport(value)
     const ready = !busy

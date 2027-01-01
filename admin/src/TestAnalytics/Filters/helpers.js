@@ -1,3 +1,4 @@
+import { getQuestionTypes } from '../../Questions/answers.js'
 import { getTestNumberText } from '../../Tests/numbers.js'
 import { analyticsCount } from '../helpers.js'
 import { getFieldsByReport, getLookups, getStaffLabels } from './fields.js'
@@ -157,6 +158,20 @@ export function describeFilters(filters, choices = {}, report = 'summary') {
             return 'Вопросы — ' + value.join(', ')
         }
         const field = fields[name]
+        if (name === 'numeric_bounds' || name === 'percent_bounds') {
+            const numbers = value.map(getTestNumberText)
+            return field.label + ' — ' + numbers.join(' ')
+        }
+        if (field?.range) {
+            const min = getTestNumberText(value.min)
+            const max = getTestNumberText(value.max)
+            const lower = min ? ' от ' + min : ''
+            const upper = max ? ' до ' + max : ''
+            return field.label + lower + upper
+        }
+        if (name === 'min_sample') {
+            return field.label + ' — ' + getTestNumberText(value)
+        }
         const values = Array.isArray(value) ? value : [value]
         const texts = values.map(id => {
             const row = choices[name]?.find(item => item.id === id)
@@ -169,8 +184,19 @@ export function describeFilters(filters, choices = {}, report = 'summary') {
     })
 }
 
-export function getControls(draft, expanded) {
+export function getControls(draft, expanded, data) {
     const fields = getFieldsByReport(draft.report)
+    if (draft.report !== 'summary' && draft.group_by !== 'percent_bin' &&
+        !draft.filters.percent_bounds) {
+        delete fields.percent_bounds
+    }
+    if (draft.report === 'distribution') {
+        delete fields.question_types
+        const numeric = data?.totals.some(item => item.id === 'min_value')
+        if (!numeric && !draft.filters.numeric_bounds) {
+            delete fields.numeric_bounds
+        }
+    }
     const basic = ['test_ids', 'test_version_ids']
     const names = expanded ? Object.keys(fields) : basic
     const invalidated = draft.period.basis === 'invalidated_at'
@@ -196,4 +222,22 @@ export function getValueByField(field, value) {
     }
 
     return value
+}
+
+// Пока поле редактируется, сохраняем пробелы и десятичную запятую.
+// При отправке каждый литерал проходит общую проверку точных границ.
+export function getFilterQuery(draft) {
+    const filters = { ...draft.filters }
+    for (const name of ['numeric_bounds', 'percent_bounds']) {
+        const input = filters[name]
+        if (typeof input === 'string') {
+            const text = input.trim()
+            filters[name] = text.split(/\s+/)
+        }
+    }
+    if (filters.numeric_bounds && !filters.question_types) {
+        const types = getQuestionTypes()
+        filters.question_types = [types.numerical]
+    }
+    return { ...draft, filters }
 }

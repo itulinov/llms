@@ -1,3 +1,4 @@
+import { getQuestionTypeLabels } from '../../Questions/helpers.js'
 import {
     getAvailabilityLabels,
     getSourceLabels,
@@ -34,6 +35,19 @@ function restrict(labels, keys) {
     return result
 }
 
+export function getGroupLabels() {
+    return {
+        status: 'Статус', availability: 'Доступность',
+        source_type: 'Источник', issuance: 'Выдача',
+        outcome: 'Результат', validity: 'Действительность',
+        grade: 'Оценка', max_score: 'Максимальный балл',
+        percent_bin: 'Процент', duration_bin: 'Длительность',
+        attempt_number: 'Номер попытки', attempt_count: 'Число попыток',
+        finish_reason: 'Причина завершения', question: 'Редакция вопроса',
+        placement: 'Размещение', event_type: 'Тип события'
+    }
+}
+
 export function getReportFields(draft) {
     const { report, period, group_by, attempt_scope, interval, metric } = draft
     const rules = getRulesByReport(report)
@@ -52,16 +66,7 @@ export function getReportFields(draft) {
         })
     }
     if (rules.groups.length > 1) {
-        const groups = {
-            status: 'Статус', availability: 'Доступность',
-            source_type: 'Источник', issuance: 'Выдача',
-            outcome: 'Результат', validity: 'Действительность',
-            grade: 'Оценка', max_score: 'Максимальный балл',
-            percent_bin: 'Процент', duration_bin: 'Длительность',
-            attempt_number: 'Номер попытки', attempt_count: 'Число попыток',
-            finish_reason: 'Причина завершения', question: 'Редакция вопроса',
-            placement: 'Размещение', event_type: 'Тип события'
-        }
+        const groups = getGroupLabels()
         const allowed = restrict(groups, rules.groups)
         fields.push({
             name: 'group_by', label: 'Группировка', labels: allowed,
@@ -162,6 +167,21 @@ export function getFieldsByReport(report) {
     list('correctness', 'Правильность ответа', {
         correct: 'Верный', incorrect: 'Неверный', ungraded: 'Без оценки'
     })
+    const types = getQuestionTypeLabels()
+    list('question_types', 'Тип вопроса', types)
+    if (filters.numeric_bounds) {
+        fields.numeric_bounds = { label: 'Границы чисел через пробел' }
+    }
+    if (filters.percent_bounds) {
+        fields.percent_bounds = { label: 'Границы процентов через пробел' }
+    }
+    list('event_types', 'Тип события', {
+        submitted: 'Отправка', cleared: 'Очистка', legacy: 'Перенос'
+    })
+    if (filters.min_sample) {
+        fields.min_sample = { label: 'Минимум оценённых ответов' }
+        fields.difficulty = { label: 'Сложность, %', range: true }
+    }
     const flags = {
         started: 'Был первый запуск', active: 'Активная попытка',
         open: 'Открытое назначение', unfinished: 'Не завершено',

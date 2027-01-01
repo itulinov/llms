@@ -116,3 +116,61 @@ export function dashboard(query) {
     )
     return data
 }
+
+export function tablePage(query, metrics, selection, fields = {}) {
+    const item = group(selection, metrics[0])
+    Object.assign(item, fields, { metrics })
+    return analyticsPage(query, { items: [item], total: 1, totals: metrics })
+}
+
+export function publicationPage(query) {
+    const results = metric('results', 8)
+    const subjects = metric('participants', 5)
+    const score = rate('passed_rate', 75, 6, 8)
+    const delta = metric('passed_rate_change', 2.75)
+    delta.unit = 'percentage_points'
+    const elapsed = metric('average_duration_change', null)
+    elapsed.unit = 'seconds'
+    const values = [results, subjects, score, delta, elapsed]
+    const row = {
+        label: 'Меры длины', version: 5, previous_version: 3,
+        test_id: questionId, test_code: 'Д-42',
+        published_at: '2026-12-12T22:34:00.123456Z',
+        result_policy: 'best', passing_mode: 'points',
+        min_possible_score: 7.1234, max_possible_score: 12,
+        limited_comparability: true
+    }
+    const data = tablePage(query, values, { id: testId }, row)
+    data.totals = [metric('results', 29), metric('participants', 7)]
+    return data
+}
+
+export function distributionPage(query, type, selection) {
+    const labels = {
+        multiple_choice: 'Единица', multiple_response: '3',
+        match_item: 'Левая', order: 'Событие',
+        gap_fill: '11–30', numerical_fill_in_blank: '[-12.000001, 0)'
+    }
+    const bin = selection.bin != null ||
+        selection.number != null && !selection.id
+    const amount = metric(bin ? 'bin_count' : 'choices', 2)
+    const ratio = rate(bin ? 'bin_rate' : 'choice_rate', 50, 2, 4)
+    const values = [amount, ratio]
+    if (type === 'order') {
+        values.push({ ...metric('average_position', 1.75), unit: 'position' })
+    }
+    const fields = { label: labels[type], question_type: type }
+    if (type === 'match_item') {
+        fields.right_label = 'Правая'
+    }
+    const data = tablePage(query, values, selection, fields)
+    data.totals = [metric('answered', 4), metric('skipped', 1)]
+    if (type === 'numerical_fill_in_blank') {
+        const value = JSON.rawJSON('9007199254740993.000001')
+        data.totals.push({ ...metric('max_value', value), unit: 'number' })
+    }
+    if (type === 'gap_fill') {
+        data.totals.push(metric('correct', 3), metric('incorrect', 1))
+    }
+    return data
+}

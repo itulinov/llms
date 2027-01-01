@@ -16,7 +16,3 @@
     background: white;
     border: 1px solid #bac8db;
 }
-
-.operation {
-    composes: date from '../Period/Period.module.css';
-}

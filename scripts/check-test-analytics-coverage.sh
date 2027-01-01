@@ -17,7 +17,9 @@ shared_server=(
 client=(
     admin/src/TestAnalytics/{analyticsApi,analyticsResponse,helpers,useTestAnalytics}.js
     admin/src/TestAnalytics/Filters/{fields,helpers,period}.js
-    admin/src/TestAnalytics/Metric/helpers.js
+    admin/src/TestAnalytics/Metric/{helpers,labels}.js
+    admin/src/TestAnalytics/Reports/{columns,groups,helpers}.js
+    admin/src/TestAnalytics/{Questions,Distribution,Periods}/helpers.js
     admin/src/TestAnalytics/Dashboard/helpers.js
     admin/src/TestAnalytics/Charts/{helpers,geometry}.js
 )
@@ -26,6 +28,8 @@ shared_client=(
     admin/src/TestAssignments/AssignmentCard/helpers.js admin/src/TestResults/helpers.js
     admin/src/{App/useCardSession,structure-api}.js
     admin/src/TestAssignments/{dates,validation}.js
+    admin/src/Questions/{answers,helpers}.js
+    admin/src/TestResults/ResultCard/Protocol/helpers.js
     admin/src/Tests/{numbers,testResponse}.js
 )
 

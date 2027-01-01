@@ -10,7 +10,7 @@ export default function Filters({ model }) {
     const { state, updateState, analytics } = model
     const { draft, refresh, reset, apply, options, issue } = analytics
     const expanded = Boolean(state.filtersOpen)
-    const fields = getControls(draft, expanded)
+    const fields = getControls(draft, expanded, analytics.data)
     const toggle = () => updateState({ filtersOpen: !expanded })
     const title = expanded ? 'Скрыть дополнительные фильтры' :
         'Дополнительные фильтры'
