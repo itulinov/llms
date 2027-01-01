@@ -241,7 +241,7 @@ func (w *analyticsWhere) questions(f analyticsFilters) {
 	}
 }
 
-// Источник даёт одну строку на назначение либо на запуск для attempts.
+// Источник даёт одну строку на назначение либо на запуск для attempts и sections.
 // В обоих случаях фильтры вопросов сохраняют исходную кратность.
 func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 	f := in.Filters
@@ -254,6 +254,14 @@ func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 	case analyticsResults:
 		source = resultSourceAt("@at")
 		w.results(f, in.AttemptScope)
+	case analyticsSections:
+		source = resultSourceAt("@at") + " JOIN test_assignment_attempts run ON run.assignment_id=v.id AND run.status='completed'"
+		if in.AttemptScope == "credited" {
+			w.add("run.id=v.credited_attempt_id")
+		}
+		w.scores(f)
+		w.attemptSettings(f)
+		w.attempts(f)
 	case analyticsAttempts:
 		source = " FROM v_test_assignments v JOIN test_assignment_attempts run ON run.assignment_id=v.id"
 		w.attemptSettings(f)
@@ -327,7 +335,7 @@ func (in analyticsRequest) basis() string {
 	if in.Period.Basis != "event" {
 		return in.Period.Basis
 	}
-	if in.Report == analyticsResults || in.Report == analyticsAttempts {
+	if in.Report == analyticsResults || in.Report == analyticsAttempts || in.Report == analyticsSections {
 		return "finished_at"
 	}
 	return "assigned_at"

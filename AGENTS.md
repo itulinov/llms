@@ -128,6 +128,15 @@ Corporate LMS — разрабатываемая корпоративная си
 `attempt_started_at` или `attempt_finished_at`. Фильтры `due_at` и `has_due`
 проверяют `effective_due_at` самого запуска. Для `average_change` сравниваются
 первая и последняя завершённые попытки за всю историю выбранного назначения.
+Отчёт `sections` группирует сохранённые итоги по `test_version_id` и `section_id`.
+По умолчанию он учитывает засчитанные попытки. Для всех завершённых попыток
+окончательных результатов передай `attempt_scope=all_completed`. При
+`period.basis=event` применяется дата завершения назначения. Фильтр по вопросу
+выбирает разделы с совпадением, а `issued` и `answered` учитывают всю выдачу
+каждого выбранного раздела. Раздел без порога исключается из успешности,
+неоткрытый при тайм-ауте — из длительности. В `excluded` причина
+`legacy_missing_sections` показывает число попыток, закрытых до 013 без итогов
+разделов. Для `sections` группировка по интервалам и `percent_bounds` недоступны.
 Отчёты `employees`, `organizations`, `subdivisions`, `positions`, `tests`
 и `publications` объединяют показатели выдачи и итогов по UUID. Отбор
 по результату влияет на показатели знаний. Получатели неотменённых
@@ -292,6 +301,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_analytics_periods_test.go`, `api/test_analytics_summary_test.go` | `TestAnalyticsCalendar` проверяет встроенные зоны. В `TestPostgresSessions/TestAnalytics` группы `Periods` и `Summary` сверяют календарь с PostgreSQL, два основания периода, сравнения, гистограммы и итоги отчётов |
 | `api/test_analytics_attempts.go` | `attemptSource` отбирает запуски и присоединяет итоговый зачёт через `resultSourceAt`. В `attemptComparisonsSQL` для группы и общего итога отдельно отбираются уникальные назначения. Формулы `attemptHistorySQL` используются и в кадровых группировках |
 | `api/test_analytics_attempts_test.go` | `TestPostgresSessions/TestAnalytics/Attempts` сверяет отчёт с историей Admin и сводкой, проверяет продление, повторную выборку, предварительный и окончательный зачёт, отмену, аннулирование и распределения |
+| `api/test_analytics_sections.go` | `checkSections` читает по одному снимку публикации на версию и проверяет каждую попытку через `resultAttempt.sections`. В том же снимке БД `sectionReport` связывает итоги, время и фактическую выдачу по UUID и считает группы и общий итог через `GROUPING SETS` |
+| `api/test_analytics_sections_test.go` | `TestPostgresSessions/TestAnalytics/Sections` проверяет пороги и `require_all_sections`, тайм-аут, нулевую длительность, перестановку итогов, фильтры, аннулирование, повреждения и переход с 012. Для регрессии выполняй и `TestPostgresSessions/TestResults/Sections` |
 | `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go`, `api/test_analytics_security_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` и `Security` проверяют снимок, фильтры, страницы, отмену, доступ и неизменность истории |
 | `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |

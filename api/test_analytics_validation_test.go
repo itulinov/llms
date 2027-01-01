@@ -202,6 +202,7 @@ func TestAnalyticsFilterErrors(t *testing.T) {
 		{"results", `"validity":"deleted"`, "validity"},
 		{"results", `"statuses":["completed"]`, "statuses"},
 		{"results", `"difficulty":{"min":1}`, "difficulty"},
+		{"sections", `"percent_bounds":[0,50,100]`, "percent_bounds"},
 		{"questions", `"min_sample":0`, "min_sample"},
 		{"questions", `"question_revision":2`, "question_revision"},
 		{"questions", `"question_revision":0`, "question_revision"},
@@ -318,6 +319,8 @@ func TestAnalyticsReportMatrix(t *testing.T) {
 		{`"report":"results","group_by":"percent_bin","sort":{"field":"duration_count","direction":"asc"}`, "sort.field"},
 		{`"report":"results","group_by":"max_score","sort":{"field":"max_score","direction":"desc"}`, ""},
 		{`"report":"results","sort":{"field":"passed_rate","direction":"asc"},"filters":{"outcomes":["failed"]}`, "sort.field"},
+		{`"report":"sections","sort":{"field":"percent_rate","direction":"asc"}`, "sort.field"},
+		{`"report":"sections","sort":{"field":"answered_rate","direction":"asc"},"filters":{"skipped":false}`, "sort.field"},
 	} {
 		parseAnalytics(t, "report", analyticsBody(tc.fields), tc.bad)
 	}

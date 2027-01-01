@@ -309,16 +309,22 @@ var (
 		"can_continue", "waiting_next_attempt", "can_start_next_attempt", "window_closed", "overdue_unstarted", "after_due",
 		"soft_continuations", "pending_expiration", "missed_deadline", "missed_deadline_rate", "completed_after_due",
 	}
-	scoreMetrics = []analyticsMetricID{
+	pointMetrics = []analyticsMetricID{
 		"passed", "failed", "diagnostic", "passed_rate", "failed_rate", "diagnostic_rate",
 		"average_percent", "min_percent", "max_percent", "median_percent", "average_score", "average_max_score",
-		"min_score", "max_score", "weighted_percent", "percent_count", "percent_rate",
-		"average_duration", "median_duration", "p90_duration", "min_duration", "max_duration", "total_duration",
-		"duration_count", "duration_rate",
+		"min_score", "max_score", "weighted_percent",
 	}
+	durationMetrics = []analyticsMetricID{
+		"average_duration", "median_duration", "p90_duration", "min_duration", "max_duration", "total_duration",
+	}
+	scoreMetrics = slices.Concat(pointMetrics, []analyticsMetricID{"percent_count", "percent_rate"},
+		durationMetrics, []analyticsMetricID{"duration_count", "duration_rate"})
 	resultMetrics = slices.Concat(scoreMetrics, []analyticsMetricID{
 		"results", "participants", "current", "expired_results", "invalidated", "invalidated_rate",
 		"graded", "grade_rate", "ungraded", "attempts_duration", "calendar_duration",
+	})
+	sectionMetrics = slices.Concat(pointMetrics, durationMetrics, []analyticsMetricID{
+		"sections", "opened", "not_opened", "issued", "answered", "answered_rate",
 	})
 	attemptMetrics = []analyticsMetricID{
 		"launches", "active_attempts", "completed_attempts", "cancelled_attempts", "retries", "retried_assignments",
@@ -370,8 +376,7 @@ func (report analyticsReport) rules() (analyticsRules, bool) {
 		return analyticsRules{observations | filterPercentBounds | filterAttemptDue, slices.Concat(resultBases, []string{"attempt_started_at", "attempt_finished_at"}),
 			[]string{"attempt_number", "attempt_count", "finish_reason", "percent_bin", "duration_bin"}, slices.Concat(attemptMetrics, scoreMetrics)}, true
 	case analyticsSections:
-		return analyticsRules{observations | filterPercentBounds, resultBases, []string{"section"},
-			slices.Concat(scoreMetrics, []analyticsMetricID{"sections", "opened", "not_opened", "issued", "answered", "answered_rate"})}, true
+		return analyticsRules{observations, resultBases, []string{"section"}, sectionMetrics}, true
 	case analyticsQuestions:
 		return analyticsRules{observations | filterDifficulty, resultBases, []string{"question", "placement"}, questionMetrics}, true
 	case analyticsDistribution:

@@ -152,7 +152,7 @@ func resultReportSQL(in analyticsRequest, at time.Time) (string, pgx.NamedArgs, 
 	return measuresPageSQL(in, sql, w.args)
 }
 
-func measuresPageSQL(in analyticsRequest, sql string, args pgx.NamedArgs) (string, pgx.NamedArgs, error) {
+func measureFields(in analyticsRequest) map[string]string {
 	rules, _ := in.Report.rules()
 	fields := map[string]string{}
 	for _, id := range rules.metrics {
@@ -163,7 +163,11 @@ func measuresPageSQL(in analyticsRequest, sql string, args pgx.NamedArgs) (strin
 	// В группировке по максимуму вариант сортируется по возможному
 	// максимуму, а не по наибольшему набранному баллу внутри группы.
 	fields[in.GroupBy] = "key"
-	order, err := analyticsOrder(in.Sort, "key", fields)
+	return fields
+}
+
+func measuresPageSQL(in analyticsRequest, sql string, args pgx.NamedArgs) (string, pgx.NamedArgs, error) {
+	order, err := analyticsOrder(in.Sort, "key", measureFields(in))
 	if err != nil {
 		return "", nil, err
 	}
@@ -188,6 +192,7 @@ var resultRatios = map[analyticsMetricID]struct{ numerator, denominator analytic
 	"percent_rate":     {"percent_count", "all_percents"},
 	"duration_rate":    {"duration_count", "all_durations"},
 	"weighted_percent": {"sum_score", "sum_max_score"},
+	"answered_rate":    {"answered", "issued"},
 }
 
 func (v resultMeasures) count(id analyticsMetricID) int64 {
@@ -200,6 +205,8 @@ func (v resultMeasures) indicators(in analyticsRequest, overall bool) []analytic
 	ids := resultMetrics
 	if in.Report == analyticsAttempts {
 		ids = scoreMetrics
+	} else if in.Report == analyticsSections {
+		ids = sectionMetrics
 	}
 	metrics := make([]analyticsMetric, 0, len(ids))
 	for _, id := range ids {
@@ -231,6 +238,9 @@ func (v resultMeasures) indicators(in analyticsRequest, overall bool) []analytic
 			switch id {
 			case "weighted_percent":
 				m.SampleSize = total
+			case "answered_rate":
+				total = v.count("issued")
+				m.SampleSize = total
 			case "invalidated_rate":
 				total = v.count("completed")
 				m.SampleSize = total
@@ -261,7 +271,7 @@ func (v resultMeasures) explain(in analyticsRequest, out *analyticsResponse[anal
 	if in.GroupBy == "grade" && !in.metricAvailable("grade_rate") {
 		out.Warnings = append(out.Warnings, "Доли оценок скрыты из-за отбора по оценке.")
 	}
-	if !in.metricAvailable("invalidated_rate") {
+	if in.Report != analyticsSections && !in.metricAvailable("invalidated_rate") {
 		out.Warnings = append(out.Warnings, "Доля аннулирований недоступна при отборе по дате аннулирования.")
 	}
 	if in.Report == analyticsAttempts {
@@ -279,6 +289,12 @@ func (v resultMeasures) explain(in analyticsRequest, out *analyticsResponse[anal
 	}
 	if in.metricAvailable("passed_rate") {
 		add("diagnostic", v.count("diagnostic"))
+	}
+	if in.Report == analyticsSections {
+		add("not_opened", v.count("not_opened"))
+		if !in.metricAvailable("answered_rate") {
+			out.Warnings = append(out.Warnings, "Доля ответов скрыта из-за отбора по состоянию ответа.")
+		}
 	}
 	if in.GroupBy == "grade" && in.metricAvailable("grade_rate") {
 		add("ungraded", v.count("ungraded"))
