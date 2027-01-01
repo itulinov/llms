@@ -19,6 +19,7 @@ shared_server=(
 client=(
     admin/src/TestAnalytics/{analyticsApi,analyticsResponse,helpers,useTestAnalytics}.js
     admin/src/TestAnalytics/{Details/helpers,useAnalyticsDetails}.js
+    admin/src/TestAnalytics/{exportApi,Export/helpers,Export/useAnalyticsExport}.js
     admin/src/TestAnalytics/Filters/{fields,helpers,period}.js
     admin/src/TestAnalytics/Metric/{helpers,labels}.js
     admin/src/TestAnalytics/Reports/{columns,groups,helpers}.js

@@ -12,6 +12,7 @@ import {
     readAnalyticsOptions
 } from './analyticsApi.js'
 import { useAnalyticsDetails } from './useAnalyticsDetails.js'
+import { useAnalyticsExport } from './Export/useAnalyticsExport.js'
 import { getFilterQuery } from './Filters/helpers.js'
 import { changeAnalyticsReport, getAnalyticsDraft } from './helpers.js'
 
@@ -141,6 +142,7 @@ export function useTestAnalytics(params = {}) {
     const main = useQuery(readAnalytics, applied, unauthorized, settings)
     const optionsRequest = active ? lookup : null
     const request = useQuery(readAnalyticsDetails, detail, unauthorized, settings)
+    const exporter = useAnalyticsExport(main, request, unauthorized)
     const detailActions = useAnalyticsDetails({
         state, request, change, repeat
     })
@@ -221,7 +223,8 @@ export function useTestAnalytics(params = {}) {
     }
 
     return {
-        ...main, ...detailActions, draft, applied, issue, notice, options,
+        ...main, ...detailActions, ...exporter, draft, applied, issue, notice,
+        options,
         mode: state.mode, selected: state.selected, selectRow, showColumns,
         appliedChoices: state.appliedChoices,
         edit, apply, reset, selectReport, page, sortBy, retry, refresh,

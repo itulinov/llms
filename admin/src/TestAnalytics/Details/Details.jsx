@@ -24,6 +24,7 @@ export default function Details({ analytics }) {
     ) : <p>{empty}</p>
     const available = !missing
     const stable = !changed && available
+    const unavailable = details.busy || analytics.busy || !analytics.data
 
     return (
         <section className={styles.root} aria-label="Исходные записи">
@@ -31,6 +32,10 @@ export default function Details({ analytics }) {
             <p role="status">
                 <b hidden={stable}>Данные обновились. </b>{generated}
             </p>
+            <Button type="button" aria-haspopup="dialog"
+                disabled={unavailable} onClick={analytics.openExport}>
+                Экспорт детализации
+            </Button>
             {controls}
             <Button type="button" hidden={available} onClick={first}>
                 К первой странице

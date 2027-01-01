@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { structureApi } from '../admin/src/structure-api.js'
+import {
+    useExportDialog
+} from '../admin/src/TestAnalytics/Export/useAnalyticsExport.js'
+import {
+    getExportChoices,
+    getExportSettings
+} from '../admin/src/TestAnalytics/Export/helpers.js'
+import { readExport } from '../admin/src/TestAnalytics/exportApi.js'
 import {
     getDetailOrder,
     getDetailRow,
@@ -2191,3 +2200,498 @@ test('После исчезновения строки и закрытия ок�
         await app.logout()
         assert.equal(fallback.focus.mock.callCount(), 1)
     })
+
+function exportFile(format = 'csv', report = 'summary', extra = {}) {
+    const types = {
+        csv: 'text/csv; charset=utf-8',
+        xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        pdf: 'application/pdf'
+    }
+    const dates = '_20261201T000000Z_20261231T000000Z_20270101T120000Z'
+    const name = report + dates + '.' + format
+    const headers = {
+        'Content-Type': types[format],
+        'Content-Disposition': 'attachment; filename="' + name + '"',
+        ...extra
+    }
+    const bytes = new Uint8Array([239, 187, 191, 0, 255])
+    const reply = new Response(bytes, { headers })
+    return { reply, bytes, name }
+}
+
+test('Экспорт читает три бинарных формата и сохраняет серверное имя', async t => {
+    const query = periodQuery()
+    const sort = { field: 'results', direction: 'desc' }
+    query.sort = sort
+    query.offset = 50
+    query.limit = 5
+    query.filters = {
+        collaborator_ids: [testId], percent_bounds: [0, '10.000001', 100]
+    }
+    const fetch = t.mock.method(globalThis, 'fetch')
+    for (const format of ['csv', 'xlsx', 'pdf']) {
+        const { reply, bytes, name } = exportFile(format, query.report)
+        fetch.mock.mockImplementationOnce(() => reply)
+        const file = await readExport({ query, format })
+        assert.equal(file.name, name)
+        const content = await file.blob.bytes()
+        assert.deepEqual(content, bytes)
+        const call = fetch.mock.calls.at(-1)
+        const [path, options] = call.arguments
+        assert.equal(path, '/api/admin/test-analytics/export')
+        assert.equal(options.method, 'POST')
+        const body = JSON.parse(options.body)
+        assert.equal(body.format, format)
+        assert.equal(body.include_personal_data, false)
+        assert.equal(body.group_by, 'outcome')
+        assert.deepEqual(body.filters.collaborator_ids, [testId])
+        assert.deepEqual(body.sort, sort)
+        assert.match(options.body, /10\.000001/)
+        assert.ok(!('limit' in body || 'offset' in body))
+        assert.equal(query.offset, 50)
+    }
+})
+
+test('Передача персональных данных требует явного согласия', async t => {
+    const fetch = t.mock.method(globalThis, 'fetch')
+    const staff = periodQuery('employees')
+    const format = 'pdf'
+    const detail = {
+        ...periodQuery('summary'), group_by: 'status', metric: 'assigned',
+        detail_part: 'records', selection: { value: 'assigned' }
+    }
+    for (const query of [staff, detail]) {
+        for (const confirmed of [undefined, false, 'true']) {
+            const exportRequest = readExport({ query, format, confirmed })
+            const field = 'include_personal_data'
+            await assert.rejects(exportRequest, { field })
+        }
+    }
+    const query = periodQuery()
+    const request = readExport({ query, format: 'html' })
+    await assert.rejects(request, { field: 'format' })
+    assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('Вместо файла не скачиваются JSON, HTML, чужой формат и обрыв', async t => {
+    const query = periodQuery('summary')
+    const fetch = t.mock.method(globalThis, 'fetch')
+    const problems = [
+        response({ error: 'test_analytics_export_busy' }),
+        new Response('<html>', { headers: { 'Content-Type': 'text/html' } }),
+        exportFile('pdf').reply,
+        new Response(null, { status: 204 }),
+        new Response('', { headers: { 'Content-Type': 'text/csv' } }),
+        exportFile('csv', 'summary', { 'Content-Length': '10' }).reply,
+        exportFile('csv', 'summary', { 'Content-Length': '33554433' }).reply
+    ]
+    for (const reply of problems) {
+        fetch.mock.mockImplementationOnce(() => reply)
+        const request = readExport({ query, format: 'csv' })
+        await assert.rejects(request, /файл|ответ|объём/i)
+    }
+    const header = { 'Content-Disposition': 'attachment; filename="../x.html"' }
+    const { reply } = exportFile('csv', 'summary', header)
+    fetch.mock.mockImplementationOnce(() => reply)
+    const file = await readExport({ query, format: 'csv' })
+    assert.equal(file.name, 'summary.csv')
+})
+
+test('Экспорт сохраняет HTTP-статус, поле и текст ошибки API', async t => {
+    const fetch = t.mock.method(globalThis, 'fetch')
+    for (const status of [400, 413, 422, 429, 503]) {
+        const message = 'Ошибка формирования ' + status
+        const code = 'test_analytics_validation_failed'
+        const field = 'period.to'
+        const reply = response({ error: code, field, message }, status)
+        fetch.mock.mockImplementationOnce(() => reply)
+        const query = periodQuery()
+        const request = readExport({ query, format: 'xlsx' })
+        await assert.rejects(request, { status, message, code, field })
+    }
+})
+
+function mockDownloads(t) {
+    const links = []
+    const files = []
+    const revoked = []
+    document.createElement = tag => {
+        assert.equal(tag, 'a')
+        return { click() { links.push([this.href, this.download]) } }
+    }
+    t.mock.method(URL, 'createObjectURL', file => {
+        files.push(file)
+        return 'blob:test-' + files.length
+    })
+    t.mock.method(URL, 'revokeObjectURL', url => revoked.push(url))
+    return { links, files, revoked }
+}
+
+async function showExport(t) {
+    const app = await mountAnalytics(t)
+    const log = mockDownloads(t)
+    const data = overview(app.body)
+    await resolve(app.pending, data)
+    await app.call('openExport')
+    const update = (key, value) => {
+        return act(() => app.model.exportDialog.update(key, value))
+    }
+    const submit = () => {
+        const event = { preventDefault() {} }
+        return act(() => app.model.exportDialog.submit(event))
+    }
+    return { app, log, update, submit }
+}
+
+test('Выгрузка берёт все страницы из применённого отчёта, каждый раз заново',
+    async t => {
+        const { app, log, update, submit } = await showExport(t)
+        const draft = { collaborator_ids: [testId] }
+        const initial = app.body
+        await app.call('edit', { filters: draft })
+        const choices = app.model.exportDialog.choices
+        assert.equal(choices.labels.summary, 'Обзор')
+        assert.equal(choices.labels.dynamics, 'Динамика')
+        assert.equal(choices.labels.employees, 'Сотрудники')
+        assert.equal(choices.labels.distribution, undefined)
+        for (const format of ['csv', 'pdf', 'xlsx']) {
+            await update('format', format)
+            const file = exportFile(format)
+            app.replies.push(file.reply)
+            await submit()
+            const body = { ...initial, format, include_personal_data: false }
+            assert.deepEqual(app.body, body)
+            assert.equal(app.model.exportDialog.busy, false)
+            assert.match(app.model.exportDialog.status, /Скачивание/)
+            const link = log.links.at(-1)
+            assert.deepEqual(link, ['blob:test-' + log.links.length, file.name])
+        }
+        assert.deepEqual(app.model.draft.filters, draft)
+        assert.equal(log.files.length, 3)
+        await new Promise(resolve => setTimeout(resolve, 5))
+        const urls = ['blob:test-1', 'blob:test-2', 'blob:test-3']
+        assert.deepEqual(log.revoked, urls)
+        await act(app.model.exportDialog.close)
+        assert.equal(app.model.exportDialog, null)
+    })
+
+test('Выбор типа не меняет экран, согласие относится к одному документу',
+    async t => {
+        const { app, log, update, submit } = await showExport(t)
+        await update('target', 'employees')
+        await submit()
+        assert.equal(app.calls.length, 1)
+        await update('confirmed', true)
+        await update('format', 'pdf')
+        await submit()
+        assert.equal(app.calls.length, 1)
+        await update('confirmed', true)
+        const file = exportFile('pdf', 'employees')
+        app.replies.push(file.reply)
+        await submit()
+        assert.equal(app.body.report, 'employees')
+        assert.equal(app.body.include_personal_data, true)
+        assert.equal(app.model.applied.report, 'summary')
+        assert.equal(app.model.exportDialog.confirmed, false)
+        await submit()
+        assert.equal(log.files.length, 1)
+        assert.equal(app.calls.length, 2)
+        await update('target', 'dynamics')
+        const next = exportFile('pdf', 'dynamics')
+        app.replies.push(next.reply)
+        await submit()
+        assert.equal(app.body.report, 'dynamics')
+        assert.equal(app.body.metric, 'assigned')
+        assert.equal(app.body.include_personal_data, false)
+    })
+
+test('Детализация сохраняет часть доли, сравнение и сортировку', async t => {
+    const { app, update, submit } = await showExport(t)
+    await act(app.model.exportDialog.close)
+    const waiting = queueReplies(app, 3)
+    const params = {
+        metric: 'passed_rate', detail_part: 'denominator',
+        comparison_side: 'previous', group_by: 'interval',
+        selection: { from: app.body.period.from, to: app.body.period.to }
+    }
+    await app.call('openDetails', params)
+    const sort = { field: 'value', direction: 'asc' }
+    await app.call('sortDetails', sort)
+    await app.call('pageDetails', 50)
+    const ratio = rate('passed_rate', 100, 1, 1)
+    const data = analyticsPage(app.body, { metric: ratio })
+    await resolve(waiting, data)
+    await app.call('openExport')
+    const settings = getExportSettings(app.model.exportDialog)
+    assert.equal(settings.required, true)
+    assert.match(settings.description, /Знаменатель.*предыдущая/)
+    await submit()
+    assert.equal(app.calls.length, 4)
+    await update('confirmed', true)
+    await update('target', 'report')
+    assert.equal(app.model.exportDialog.confirmed, false)
+    assert.equal(app.model.exportDialog.query, app.model.applied)
+    await update('target', 'detail')
+    await update('confirmed', true)
+    const file = exportFile()
+    app.replies.push(file.reply)
+    await submit()
+    assert.equal(app.body.include_personal_data, true)
+    assert.equal(app.body.offset, undefined)
+    assert.equal(app.body.limit, undefined)
+    assert.deepEqual(app.body.sort, sort)
+    const entries = Object.entries(params)
+    for (const [field, value] of entries) {
+        assert.deepEqual(app.body[field], value)
+    }
+    await app.call('closeDetails')
+    assert.equal(app.model.exportDialog, null)
+})
+
+test('Отмена исключает позднее скачивание и допускает новый запуск', async t => {
+    const { app, log, submit, update } = await showExport(t)
+    const pending = queueReplies(app, 1)
+    await submit()
+    const old = app.calls.at(-1)
+    assert.equal(app.model.exportDialog.busy, true)
+    await update('format', 'pdf')
+    await submit()
+    await app.call('openExport')
+    assert.equal(app.calls.length, 2)
+    assert.equal(app.model.exportDialog.format, 'csv')
+    await act(app.model.exportDialog.cancel)
+    assert.ok(old.signal.aborted)
+    assert.match(app.model.exportDialog.status, /отменена/)
+    const second = queueReplies(app, 1)
+    await submit()
+    const stale = exportFile()
+    await act(async () => pending.resolve(stale.reply))
+    assert.equal(app.model.exportDialog.busy, true)
+    assert.equal(log.files.length, 0)
+    const fresh = exportFile()
+    await act(async () => second.resolve(fresh.reply))
+    assert.equal(log.links.length, 1)
+    assert.equal(app.model.exportDialog.busy, false)
+})
+
+test('При смене экрана, запроса и сессии старый экспорт отменяется', async t => {
+    const { app, log, submit } = await showExport(t)
+    const pending = queueReplies(app, 4)
+    await submit()
+    const first = app.calls.at(-1)
+    await act(app.model.exportDialog.close)
+    assert.ok(first.signal.aborted)
+    await app.call('openExport')
+    await submit()
+    const second = app.calls.at(-1)
+    await app.show(false)
+    assert.ok(second.signal.aborted)
+    assert.equal(app.model.exportDialog, null)
+    await app.show(true)
+    await app.call('openExport')
+    await submit()
+    const third = app.calls.at(-1)
+    await app.call('refresh')
+    assert.ok(third.signal.aborted)
+    assert.equal(app.model.exportDialog, null)
+    const fresh = overview(app.body)
+    await resolve(pending, fresh)
+    await app.call('openExport')
+    const old = queueReplies(app, 1)
+    await submit()
+    const request = app.calls.at(-1)
+    await app.logout()
+    assert.ok(request.signal.aborted)
+    const current = queueReplies(app, 1)
+    await app.login('other')
+    const data = overview(app.body)
+    await resolve(current, data)
+    const file = exportFile()
+    await act(async () => old.resolve(file.reply))
+    assert.equal(log.files.length, 0)
+    assert.equal(app.model.exportDialog, null)
+    assert.equal(app.log.unauthorized, 0)
+})
+
+test('Отзыв сессии во время формирования очищает отчёт и закрывает экспорт',
+    async t => {
+        const { app, log, submit } = await showExport(t)
+        const failure = response({}, 401)
+        app.replies.push(failure)
+        await submit()
+        assert.equal(app.log.unauthorized, 1)
+        assert.equal(app.model.exportDialog, null)
+        assert.equal(app.model.data, undefined)
+        assert.equal(log.files.length, 0)
+        await app.call('openExport')
+        assert.equal(app.model.exportDialog, null)
+    })
+
+test('Лимиты, тайм-аут и потеря связи допускают повтор без скачивания ошибки',
+    async t => {
+        const { app, log, submit } = await showExport(t)
+        const code = 'test_analytics_timeout'
+        const cases = [
+            [response({}, 422), /Сузьте/],
+            [response({}, 429), /Дождитесь/],
+            [response({ error: code }, 503), /Время/],
+            [new TypeError('network'), /связь/],
+            [new DOMException('', 'AbortError'), /Время/],
+            [response({ message: 'Нет группы' }, 404), /Нет группы/]
+        ]
+        for (const [reply, text] of cases) {
+            app.replies.push(reply)
+            await submit()
+            assert.match(app.model.exportDialog.error, text)
+            assert.equal(app.model.exportDialog.busy, false)
+            assert.equal(log.links.length, 0)
+        }
+        const file = exportFile()
+        app.replies.push(file.reply)
+        await submit()
+        assert.equal(app.model.exportDialog.error, undefined)
+        assert.equal(log.links.length, 1)
+    })
+
+test('Тайм-аут экспорта охватывает чтение тела и независим от обычного GET',
+    async t => {
+        t.mock.timers.enable({ apis: ['setTimeout'] })
+        const signals = []
+        t.mock.method(globalThis, 'fetch', async (path, options) => {
+            const { signal } = options
+            signals.push(signal)
+            function wait() {
+                return new Promise((resolve, reject) => {
+                    const aborted = () => reject(signal.reason)
+                    signal.addEventListener('abort', aborted, { once: true })
+                })
+            }
+            const headers = new Headers()
+            return { ok: true, status: 200, headers, blob: wait, json: wait }
+        })
+        const query = periodQuery()
+        const file = readExport({ query, format: 'xlsx' })
+        const normal = structureApi('health')
+        const custom = structureApi('health', 'GET', null, null, { timeout: 50 })
+        await Promise.resolve()
+        const aborted = { name: 'AbortError' }
+        t.mock.timers.tick(50)
+        await assert.rejects(custom, aborted)
+        assert.ok(!signals[1].aborted)
+        t.mock.timers.tick(9950)
+        await assert.rejects(normal, aborted)
+        t.mock.timers.tick(109999)
+        assert.ok(!signals[0].aborted)
+        t.mock.timers.tick(1)
+        await assert.rejects(file, aborted)
+    })
+
+test('Доступны только типы отчёта с сохранением применённых ограничений', () => {
+    const base = periodQuery('attempts')
+    base.filters = { question_ids: [questionId], collaborator_ids: [testId] }
+    const applied = prepareAnalytics(base)
+    const choices = getExportChoices(applied)
+    assert.equal(choices.labels.assignments, undefined)
+    assert.equal(choices.labels.summary, undefined)
+    assert.equal(choices.queries.attempts, applied)
+    assert.equal(choices.queries.questions.attempt_scope, 'all_completed')
+    assert.deepEqual(choices.queries.questions.filters, applied.filters)
+    const query = choices.queries.questions
+    const view = getExportSettings({
+        choices, target: 'questions', query, format: 'pdf'
+    })
+    assert.ok(view.personal && !view.required)
+    assert.match(view.limit, /200 страниц/)
+    assert.match(view.settings, /Все завершённые/)
+    const report = periodQuery('distribution')
+    report.filters = {
+        question_ids: [questionId], question_revision: '9223372036854775807'
+    }
+    const distribution = prepareAnalytics(report)
+    const local = getExportChoices(distribution)
+    assert.deepEqual(local.labels, { distribution: 'Распределение ответов' })
+    const dialog = { choices: local, query: distribution, format: 'csv' }
+    const specific = getExportSettings(dialog)
+    assert.match(specific.description, /Все строки/)
+    assert.equal(specific.personal, false)
+})
+
+test('В фильтрах сводки UUID сотрудников включаются по отдельному согласию',
+    async t => {
+        const { app, update, submit } = await showExport(t)
+        await act(app.model.exportDialog.close)
+        const filters = { collaborator_ids: [testId] }
+        await app.call('edit', { filters })
+        const pending = queueReplies(app, 1)
+        await app.call('apply')
+        const data = overview(app.body)
+        await resolve(pending, data)
+        await app.call('openExport')
+        const settings = getExportSettings(app.model.exportDialog)
+        assert.ok(settings.personal && !settings.required)
+        assert.match(settings.description, /Итоги/)
+        await update('confirmed', true)
+        for (const confirmed of [true, false]) {
+            const file = exportFile()
+            app.replies.push(file.reply)
+            await submit()
+            assert.equal(app.body.include_personal_data, confirmed)
+            assert.deepEqual(app.body.filters, filters)
+        }
+    })
+
+test('Отмена во время чтения файла не создаёт ссылку для скачивания', async t => {
+    const { app, log, submit } = await showExport(t)
+    const body = Promise.withResolvers()
+    const file = exportFile()
+    const blob = await file.reply.blob()
+    const headers = file.reply.headers
+    const read = t.mock.fn(() => body.promise)
+    app.replies.push({ status: 200, ok: true, headers, blob: read })
+    await submit()
+    assert.equal(read.mock.callCount(), 1)
+    await act(app.model.exportDialog.cancel)
+    await act(async () => body.resolve(blob))
+    assert.equal(log.files.length, 0)
+    assert.match(app.model.exportDialog.status, /отменена/)
+})
+
+test('Ссылка освобождается и при отказе браузера начать скачивание', async t => {
+    const { app, log, submit } = await showExport(t)
+    function click() {
+        throw new Error('Браузер не начал загрузку')
+    }
+    document.createElement = () => ({ click })
+    const file = exportFile()
+    app.replies.push(file.reply)
+    await submit()
+    await new Promise(resolve => setTimeout(resolve, 5))
+    assert.match(app.model.exportDialog.error, /Браузер/)
+    assert.deepEqual(log.revoked, ['blob:test-1'])
+})
+
+test('После закрытия экспорта фокус возвращается к вызвавшей кнопке', async t => {
+    const origin = { isConnected: true, focus: t.mock.fn() }
+    const modal = { showModal: t.mock.fn(), close: t.mock.fn() }
+    globalThis.requestAnimationFrame = fn => fn()
+    t.after(() => delete globalThis.requestAnimationFrame)
+    function useModel({ initialId }) {
+        const dialog = initialId ? { origin } : null
+        const ref = useExportDialog(dialog)
+        ref.current = modal
+        return ref
+    }
+    const app = await openAdminCard(t, { admin: 'first', initialId: 0, useModel })
+    document.body = {}
+    document.activeElement = document.body
+    await app.show(1)
+    await app.show(2)
+    await app.show(0)
+    assert.equal(modal.showModal.mock.callCount(), 1)
+    assert.equal(modal.close.mock.callCount(), 1)
+    assert.equal(origin.focus.mock.callCount(), 1)
+    await app.show(1)
+    document.activeElement = {}
+    await app.show(0)
+    assert.equal(origin.focus.mock.callCount(), 1)
+})

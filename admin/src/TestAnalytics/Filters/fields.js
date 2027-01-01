@@ -7,14 +7,21 @@ import {
 import { getOutcomeLabels, getValidityLabels } from '../../TestResults/helpers.js'
 import { getRulesByReport } from '../helpers.js'
 
-export function getReportLabels() {
-    return {
+export function getReportLabels(active) {
+    const labels = {
         summary: 'Обзор', assignments: 'Назначения', results: 'Результаты',
         tests: 'Тесты', publications: 'Публикации', employees: 'Сотрудники',
         organizations: 'Организации', subdivisions: 'Подразделения',
         positions: 'Должности', attempts: 'Попытки', sections: 'Разделы',
         questions: 'Вопросы', dynamics: 'Динамика'
     }
+    if (active === 'distribution') {
+        labels.distribution = 'Распределение ответов'
+    }
+    if (active === 'events') {
+        labels.events = 'История отправок'
+    }
+    return labels
 }
 
 export function getBasisLabels() {

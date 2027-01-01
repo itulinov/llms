@@ -17,6 +17,7 @@ export default function Filters({ model }) {
     const name = options.query?.name
     const picker = name ? <Picker name={name} analytics={analytics} /> : null
     const valid = !issue
+    const unavailable = analytics.busy || !analytics.data
 
     function submit(event) {
         event.preventDefault()
@@ -38,6 +39,10 @@ export default function Filters({ model }) {
                     <Button type="button" onClick={refresh}>Обновить</Button>
                     <Button type="button" aria-expanded={expanded}
                         onClick={toggle}>{title}</Button>
+                    <Button type="button" aria-haspopup="dialog"
+                        disabled={unavailable} onClick={analytics.openExport}>
+                        Экспорт
+                    </Button>
                     <span role="alert" hidden={valid}>{issue?.message}</span>
                 </div>
             </form>

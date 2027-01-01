@@ -1,6 +1,7 @@
 import React from "react"
 import Button from '../../Button'
 import Dashboard from '../Dashboard'
+import Export from '../Export'
 import Filters from '../Filters'
 import Choice from '../Filters/Choice'
 import { getReportLabels } from '../Filters/fields'
@@ -19,14 +20,8 @@ export default function TestAnalytics({ model }) {
         scroll.current[entity] = { top: event.currentTarget.scrollTop }
     }
 
-    const labels = getReportLabels()
     const value = applied.report
-    if (value === 'distribution') {
-        labels.distribution = 'Распределение ответов'
-    }
-    if (value === 'events') {
-        labels.events = 'История отправок'
-    }
+    const labels = getReportLabels(value)
     const field = { label: 'Отчёт', name: 'report', value, labels }
     const navigate = (name, value) => selectReport(value)
     const openRecord = model.openAnalyticsRecord
@@ -51,6 +46,7 @@ export default function TestAnalytics({ model }) {
                 <Button onClick={retry}>Повторить</Button>
             </div>
             <Dashboard analytics={dashboard} />
+            <Export dialog={analytics.exportDialog} />
         </section>
     )
 }

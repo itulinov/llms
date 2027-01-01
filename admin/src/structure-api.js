@@ -39,7 +39,8 @@ export async function structureApi(path, method = 'GET', body, signal, options) 
     const requestSignal = signal
         ? AbortSignal.any([signal, controller.signal])
         : controller.signal
-    const timer = setTimeout(() => controller.abort(), 10000)
+    const timeout = options?.timeout ?? 10000
+    const timer = setTimeout(() => controller.abort(), timeout)
     try {
         const response = await fetch('/api/admin/' + path, {
             method,
@@ -47,11 +48,22 @@ export async function structureApi(path, method = 'GET', body, signal, options) 
             headers,
             body: body ? JSON.stringify(body) : undefined
         })
-        if (response.status === 204) {
+        if (response.status === 204 && !options?.binary) {
             return null
         }
         let data = null
         try {
+            if (response.ok && options?.binary) {
+                const length = response.headers.get('Content-Length')
+                const oversized = Number(length) > options.maxBytes
+                if (response.status !== 200 || oversized) {
+                    await response.body?.cancel()
+                    throw new Error('Недопустимый размер или статус файла.')
+                }
+                const blob = await response.blob()
+                requestSignal.throwIfAborted()
+                return { blob, headers: response.headers }
+            }
             if (response.ok && options?.parse) {
                 const text = await response.text()
                 data = options.parse(text, response.headers)
