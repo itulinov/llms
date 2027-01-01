@@ -372,7 +372,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_analytics_events_test.go` | `TestPostgresSessions/TestAnalytics/Events` сверяет историю с протоколом при лимите 1, повторе команды, очистке, смене попытки и переносе с 012. Для регрессии выполни также `TestPostgresSessions/TestResults/Events` |
 | `api/test_analytics_details.go`, `api/test_analytics_detail_sources.go` | `detailPage` вызывает `buildReport` и повторно использует SQL до группировки в том же снимке. `selectionSQL` ограничивает группу после расчёта знаменателей. Ранги переходов вычисляются по сохранённым строкам протокола и событий только для запрошенной страницы |
 | `api/test_analytics_details_test.go` | `TestPostgresSessions/TestAnalytics/Details` сверяет числители, знаменатели, исходные наблюдения, сравнения и страницы с отчётами и API результатов. В `Sparse` проверяется позиция 101 в неполном протоколе с 012. Для регрессии выполни `TestPostgresSessions/TestResults/Read`, `Protocol` и `Events` |
-| `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go`, `api/test_analytics_security_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` и `Security` проверяют снимок, фильтры, страницы, отмену, доступ и неизменность истории |
+| `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` проверяет снимок, фильтры и страницы |
+| `api/test_analytics_security_test.go`, `api/test_analytics_concurrency_test.go` | В `TestAnalytics/Security` проверяются права на четыре маршрута и сохранность семи таблиц. В `Concurrency` трассировщик pgx приостанавливает чтение между запросами, пока другое соединение фиксирует изменения. Время отчёта сверяется с `pg_stat_activity.xact_start`. В `Locks` проверяются команды Portal при открытом отчёте и отмена SQL с повторным чтением |
 | `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
@@ -1782,6 +1783,8 @@ go test -race -count=1 -v -run '^TestPostgresSessions$/^Attempts$' .
 go test -race -count=1 -v -run '^TestPostgresSessions$/^TestAssignments$' .
 go test -race -count=1 -v -run '^TestPostgresSessions$/^PortalPlayer$' .
 go test -race -count=1 -v -run '^TestPostgresSessions$/^TestResults$' .
+go test -race -count=1 -v -run '^TestPostgresSessions$/^TestAnalytics$' .
+go test -race -count=10 -v -run '^TestPostgresSessions$/^TestAnalytics$/^(Security|Concurrency|Locks)$' .
 go test -race -count=10 -v -run '^TestPostgresSessions$/^TestResults$/^(Concurrency|Locks|Rollback)$' .
 go test -race -count=10 -v -run '^TestPostgresSessions$/^TestAssignments$/^(Concurrency|Locks|Rollback)$' .
 go test -race -count=10 -v -run '^TestPostgresSessions$/^Attempts$/^(Concurrency|Locks|Timeouts)$|^TestPreview.*Concurrent$' .

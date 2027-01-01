@@ -58,46 +58,53 @@ func TestAnalyticsCancelledWait(t *testing.T) {
 	}
 }
 
+// Сверяем полные строки вместе с документами, таймерами, редакциями,
+// журналами команд и операций. Включаем и публикации без назначений.
+func analyticsHistory(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
+	t.Helper()
+	var state string
+	err := pool.QueryRow(ctx, `SELECT jsonb_build_array(
+		(SELECT jsonb_agg(v ORDER BY id) FROM test_versions v),
+		(SELECT jsonb_agg(o ORDER BY id) FROM test_assignment_operations o),
+		`+assignmentHistorySQL+`)::text`).Scan(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
 func testAnalyticsSecurity(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	c, db := resultClients(t, ctx, pool)
 	p, _ := completedResult(t, db)
-	admin := c.questionAdmin
+	again := assignmentReassignInput{Revision: p.out.Revision, assignmentVersion: p.version}
+	next := assignmentAccepted(t, assignmentPost(t, db.admin, "/"+p.id+"/reassign", p.id, again)(ctx))
+	active := *p
+	active.open(t, next.AssignmentID)
+	active.send(t, attemptCommand{action: startAttempt})
+	admin := analyticsClient{c.questionAdmin, ctx}
 	admin.handler = analyticsHandler(pool, pgAuthStore{pool})
-	body := builderJSON(t, analyticsReportRequest(analyticsResults))
-	history := assignmentRaces{ctx: ctx, pool: pool}
-	before := history.history(t)
+	before := analyticsHistory(t, ctx, pool)
 
-	for _, tc := range []struct {
-		name, origin, contentType string
-		cookie                    *http.Cookie
-		status                    int
+	summary := analyticsReportRequest(analyticsSummary)
+	summary.Interval = "year"
+	details := analyticsReportRequest(analyticsEvents)
+	details.Metric, details.DetailPart = "submitted", "records"
+	body := builderJSON(t, analyticsReportRequest(analyticsResults))
+	routes := []struct {
+		path string
+		body []byte
 	}{
-		{"Anonymous", questionOrigin, "application/json", nil, 401},
-		{"Portal", questionOrigin, "application/json", p.client.cookie, 401},
-		{"PortalToken", questionOrigin, "application/json", &http.Cookie{Name: "lms_session", Value: p.client.cookie.Value}, 401},
-		{"Origin", "https://other.invalid", "application/json", admin.cookie, 403},
-		{"ContentType", questionOrigin, "text/plain", admin.cookie, 415},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequestWithContext(ctx, "POST", analyticsReportPath, strings.NewReader(string(body)))
-			r.Header.Set("Content-Type", tc.contentType)
-			r.Header.Set("Origin", tc.origin)
-			if tc.cookie != nil {
-				r.AddCookie(tc.cookie)
-			}
-			w := httptest.NewRecorder()
-			admin.handler.ServeHTTP(w, r)
-			checkPlayError(t, w, tc.status, map[string]string{"error": http.StatusText(tc.status)})
+		{analyticsReportPath, body},
+		{analyticsSummaryPath, builderJSON(t, summary)},
+		{analyticsOptionsPath, builderJSON(t, analyticsRequest{Report: analyticsEmployees})},
+		{analyticsDetailsPath, builderJSON(t, details)},
+	}
+	for _, route := range routes {
+		t.Run(strings.TrimPrefix(route.path, testAnalyticsPath+"/"), func(t *testing.T) {
+			checkAnalyticsAccess(t, ctx, pool, admin.questionAdmin, p.client.cookie, route.path, route.body)
 		})
 	}
-	denied := analyticsHandler(pool, &fakeStore{u: user{Role: "employee"}})
-	checkPlayError(t, questionRequest(denied, "POST", analyticsReportPath, string(body)), 403, map[string]string{"error": "Forbidden"})
-	if w := admin.request(ctx, "GET", analyticsReportPath, nil); w.Code != 405 {
-		t.Fatalf("чтение разрешено методом GET: HTTP %d", w.Code)
-	}
-	if w := admin.request(ctx, "POST", "/portal/test-analytics/report", body); w.Code != 404 {
-		t.Fatalf("маршрут аналитики доступен в Portal: HTTP %d", w.Code)
-	}
+
 	for _, tc := range []struct{ fields, field string }{
 		{`"report":"results","filters":{"statuses":["completed"]}`, "filters.statuses"},
 		{`"report":"results","sort":{"field":"grade DESC, 1","direction":"asc"}`, "sort.field"},
@@ -119,9 +126,90 @@ func testAnalyticsSecurity(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			t.Fatalf("посторонние данные в отчёте: %s", out.Body)
 		}
 	}
-	p.exec(t, "DELETE FROM auth_sessions WHERE account_id=(SELECT id FROM accounts WHERE login=$1)", admin.login)
-	checkPlayError(t, admin.request(ctx, "POST", analyticsReportPath, body), 401, map[string]string{"error": "Unauthorized"})
-	if before != history.history(t) {
-		t.Fatal("чтение аналитики изменило назначения, попытки, ответы или журнал операций")
+	t.Run("History", func(t *testing.T) {
+		for _, report := range []analyticsReport{analyticsAssignments, analyticsTests, analyticsPublications,
+			analyticsEmployees, analyticsOrganizations, analyticsSubdivisions, analyticsPositions} {
+			admin.page(t, analyticsReportRequest(report), 2)
+		}
+		admin.page(t, analyticsReportRequest(analyticsAttempts), 3)
+		admin.page(t, analyticsReportRequest(analyticsSections), 1)
+		questions := admin.page(t, analyticsReportRequest(analyticsQuestions), 1)
+		if len(questions.Items) != 1 {
+			t.Fatal("в засчитанной попытке ожидался один вопрос")
+		}
+		dist := analyticsReportRequest(analyticsDistribution)
+		dist.Filters.QuestionIDs = []string{questions.Items[0].Selection.QuestionID}
+		dist.Filters.QuestionRevision = questions.Items[0].Selection.QuestionRevision
+		admin.page(t, dist, 1)
+		admin.page(t, analyticsReportRequest(analyticsEvents), 1)
+		dynamics := analyticsReportRequest(analyticsDynamics)
+		dynamics.Interval, dynamics.Metric = "year", "completed"
+		admin.calendar(t, dynamics)
+	})
+	// При деактивации токен остаётся в БД. После восстановления той же
+	// учётной записи отдельно проверяем отзыв действующей сессии.
+	checkSession := func(t *testing.T, allowed bool) {
+		t.Helper()
+		for _, route := range routes {
+			w := admin.request(ctx, "POST", route.path, route.body)
+			if !allowed {
+				checkPlayError(t, w, 401, map[string]string{"error": "Unauthorized"})
+			} else if w.Code != 200 {
+				t.Fatalf("%s: HTTP %d %s", route.path, w.Code, w.Body)
+			}
+		}
+	}
+	t.Run("Deactivated", func(t *testing.T) {
+		p.exec(t, "UPDATE accounts SET is_active=false WHERE login=$1", admin.login)
+		checkSession(t, false)
+		p.exec(t, "UPDATE accounts SET is_active=true WHERE login=$1", admin.login)
+		checkSession(t, true)
+	})
+	t.Run("Revoked", func(t *testing.T) {
+		p.exec(t, "DELETE FROM auth_sessions WHERE account_id=(SELECT id FROM accounts WHERE login=$1)", admin.login)
+		checkSession(t, false)
+	})
+	if before != analyticsHistory(t, ctx, pool) {
+		t.Fatal("чтение аналитики изменило публикации, назначения, историю прохождения или журнал операций")
+	}
+}
+
+func checkAnalyticsAccess(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admin questionAdmin, portal *http.Cookie, path string, body []byte) {
+	t.Helper()
+	if w := admin.request(ctx, "POST", path, body); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("запрос администратора: HTTP %d %s", w.Code, w.Body)
+	}
+	for _, tc := range []struct {
+		name, origin, contentType string
+		cookie                    *http.Cookie
+		status                    int
+	}{
+		{"Anonymous", questionOrigin, "application/json", nil, 401},
+		{"Portal", questionOrigin, "application/json", portal, 401},
+		{"PortalToken", questionOrigin, "application/json", &http.Cookie{Name: admin.cookie.Name, Value: portal.Value}, 401},
+		{"Origin", "https://other.invalid", "application/json", admin.cookie, 403},
+		{"ContentType", questionOrigin, "text/plain", admin.cookie, 415},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(ctx, "POST", path, strings.NewReader(string(body)))
+			r.Header.Set("Content-Type", tc.contentType)
+			r.Header.Set("Origin", tc.origin)
+			if tc.cookie != nil {
+				r.AddCookie(tc.cookie)
+			}
+			w := httptest.NewRecorder()
+			admin.handler.ServeHTTP(w, r)
+			checkPlayError(t, w, tc.status, map[string]string{"error": http.StatusText(tc.status)})
+		})
+	}
+	// Ограничение accounts.role допускает только admin, поэтому другую
+	// роль подставляем на границе authStore перед настоящим RequireRole.
+	denied := analyticsHandler(pool, &fakeStore{u: user{Role: "employee"}})
+	checkPlayError(t, questionRequest(denied, "POST", path, string(body)), 403, map[string]string{"error": "Forbidden"})
+	if w := admin.request(ctx, "GET", path, nil); w.Code != 405 {
+		t.Fatalf("чтение разрешено методом GET: HTTP %d", w.Code)
+	}
+	if w := admin.request(ctx, "POST", strings.Replace(path, "/admin/", "/portal/", 1), body); w.Code != 404 {
+		t.Fatalf("маршрут аналитики доступен в Portal: HTTP %d", w.Code)
 	}
 }

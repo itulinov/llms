@@ -54,6 +54,8 @@ func testPostgresAnalytics(t *testing.T, raw string) {
 		t.Run("Legacy", withDB(newEmptyTestDatabase, testAnalyticsLegacyDetails))
 	})
 	t.Run("Security", withDB(newTestDatabase, testAnalyticsSecurity))
+	t.Run("Concurrency", withDB(newTestDatabase, testAnalyticsConcurrency))
+	t.Run("Locks", withDB(newTestDatabase, testAnalyticsLocks))
 }
 
 // Сравниваем в обе стороны, включая кратность строк и NULL. Эталон строится
