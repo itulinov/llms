@@ -90,10 +90,6 @@ func (h analyticsExporter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		code = writeAnalyticsError(w, problem)
 		return
 	}
-	if in.Format != "csv" {
-		code = writeAnalyticsError(w, unsupportedAnalytics("format"))
-		return
-	}
 	token, err := h.auth.token(req)
 	if err != nil {
 		code = "unauthorized"
@@ -107,7 +103,20 @@ func (h analyticsExporter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	defer releaseExport(session)
 
-	e.writer = newAnalyticsCSV(&file)
+	var contentType string
+	switch in.Format {
+	case "csv":
+		e.writer = newAnalyticsCSV(&file)
+		contentType = "text/csv; charset=utf-8"
+	case "xlsx":
+		book := newAnalyticsXLSX(&file, in)
+		defer book.close()
+		e.writer = book
+		contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	default:
+		code = writeAnalyticsError(w, unsupportedAnalytics("format"))
+		return
+	}
 	err = h.reader.snapshot(ctx, h.timeout, e.build)
 	if err == nil {
 		err = e.writer.finish(ctx)
@@ -143,10 +152,10 @@ func (h analyticsExporter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if controller.SetWriteDeadline(deadline) == nil {
 		defer controller.SetWriteDeadline(time.Time{})
 	}
-	name := fmt.Sprintf("%s_%s_%s_%s.csv", in.Report, in.Period.From.UTC().Format("20060102T150405Z"),
-		in.Period.To.UTC().Format("20060102T150405Z"), e.at.Format("20060102T150405Z"))
+	name := fmt.Sprintf("%s_%s_%s_%s.%s", in.Report, in.Period.From.UTC().Format("20060102T150405Z"),
+		in.Period.To.UTC().Format("20060102T150405Z"), e.at.Format("20060102T150405Z"), in.Format)
 	header := w.Header()
-	header.Set("Content-Type", "text/csv; charset=utf-8")
+	header.Set("Content-Type", contentType)
 	header.Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	header.Set("Content-Length", strconv.Itoa(file.data.Len()))
 	header.Set("Cache-Control", "no-store")
@@ -230,19 +239,27 @@ var exportTitles = map[analyticsReport]string{
 	analyticsDistribution: "Распределение ответов", analyticsEvents: "История отправок", analyticsDynamics: "Динамика",
 }
 
+func (in analyticsRequest) exportMetricColumns() []exportColumn {
+	columns := []exportColumn{
+		{"row_type", exportText}, {"key", exportText}, {"text", exportText},
+		{"value", exportNumber}, {"unit", exportText}, {"basis", exportText},
+		{"metric_sample_size", exportNumber}, {"numerator", exportNumber},
+		{"denominator", exportNumber}, {"sum", exportNumber}, {"metric_excluded", exportNumber},
+	}
+	if in.Report == analyticsSummary || in.Report == analyticsDynamics {
+		for _, key := range []string{"previous", "absolute", "relative", "percentage_points", "cumulative"} {
+			columns = append(columns, exportColumn{key, exportNumber})
+		}
+	}
+	return columns
+}
+
 func (in analyticsRequest) exportColumns() []exportColumn {
-	var columns []exportColumn
+	columns := in.exportMetricColumns()
 	add := func(kind exportKind, names ...string) {
 		for _, name := range names {
 			columns = append(columns, exportColumn{name, kind})
 		}
-	}
-	add(exportText, "row_type", "key", "text")
-	add(exportNumber, "value")
-	add(exportText, "unit", "basis")
-	add(exportNumber, "metric_sample_size", "numerator", "denominator", "sum", "metric_excluded")
-	if in.Report == analyticsSummary || in.Report == analyticsDynamics {
-		add(exportNumber, "previous", "absolute", "relative", "percentage_points", "cumulative")
 	}
 	if in.DetailPart != "" {
 		add(exportText, "assignment_id", "result_id", "collaborator_id", "test_id", "test_version_id", "operation_id", "attempt_id", "section_id", "item_id")
