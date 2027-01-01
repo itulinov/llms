@@ -99,7 +99,15 @@ Corporate LMS — разрабатываемая корпоративная си
 доступны разрешённые сводки попыток, итоги разделов и разбор засчитанной
 попытки. Для скрытого и аннулированного итога остаётся только сообщение.
 Возврат к списку открывает исходную страницу и восстанавливает фокус
-на кнопке назначения. Импорт WebSoft HCM ещё не реализован.
+на кнопке назначения.
+
+На этапе 20 в Admin доступен `POST /admin/test-analytics/report`.
+Для `assignments` можно получить количество назначений по `status`,
+`source_type` или `issuance`. Для `results` доступно количество окончательных
+результатов по `outcome`, `validity` или `grade`. По умолчанию аннулированные
+результаты исключены. Период полуоткрытый, параметры передаются в теле JSON.
+Сводка, детализация, справочники аналитики и экспорт пока не подключены.
+Импорт WebSoft HCM ещё не реализован.
 
 ## Структура
 
@@ -209,7 +217,9 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_portal_results_test.go` | `TestPostgresSessions/TestResults/Portal` проверяет 64 сочетания флагов показа, доступ по сессии, зачёт, страницы, исторические попытки и аннулирование |
 | `api/test_results_integration_test.go` | Регистрация подгрупп `TestPostgresSessions/TestResults` с отдельными БД и `postgresTestContext`. В `Security` проверяются права, отзыв одной сессии, чтение карточки и истории в Admin до и после фиксации, сохранность данных и представлений. `README` воспроизводит примеры результатов через HTTP и PostgreSQL, включая `Invalidate` и `Hidden` |
 | `api/test_results_concurrency_test.go` | В `TestResults/Concurrency`, `Locks` и `Rollback` проверяются конкурирующие аннулирования, завершение, повторная выдача, чтение Portal, отзыв сессии, откат и потеря HTTP-подтверждения после `COMMIT` |
-| `api/test_analytics_data.go`, `api/test_analytics_validation.go` | Контракты аналитики и проверка параметров через `readAnalyticsRequest`. Для пяти точных POST-путей в `auth.go` действует предел 64 КиБ. Обработчики пока не зарегистрированы |
+| `api/test_analytics_data.go`, `api/test_analytics_validation.go` | Контракты аналитики и проверка параметров через `readAnalyticsRequest`. Для пяти точных POST-путей в `auth.go` действует предел 64 КиБ |
+| `api/test_analytics.go`, `api/test_analytics_query.go` | `registerTestAnalytics` использует административную сессию и `pgAssignmentStore`. В `analyticsReader.read` один снимок `REPEATABLE READ READ ONLY` и одно время PostgreSQL. Для результатов используй `resultSourceAt` с параметром времени. Связанные попытки и вопросы отбирай через вложенные `EXISTS` |
+| `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go`, `api/test_analytics_security_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` и `Security` проверяют снимок, фильтры, страницы, отмену, доступ и неизменность истории |
 | `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |

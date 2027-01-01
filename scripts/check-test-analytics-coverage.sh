@@ -2,10 +2,11 @@
 # До появления клиента аналитики проверяется отдельный порог Go.
 set -euo pipefail
 
-server=(test_analytics_data test_analytics_validation)
+server=(test_analytics test_analytics_data test_analytics_query test_analytics_validation)
 shared_server=(
-    auth employees questions question_data test_data test_validation
+    main auth employees questions question_data test_data test_validation
     test_assignment_data test_assignment_validation test_attempt_data
+    test_assignment_store test_results_read
 )
 client=()
 shared_client=()
