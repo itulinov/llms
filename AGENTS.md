@@ -116,7 +116,23 @@ Corporate LMS — разрабатываемая корпоративная си
 Для отдельного отчёта по аннулированным укажи `filters.validity=invalidated`.
 Доля аннулирований рассчитывается до отбора по действительности.
 Период полуоткрытый, параметры передаются в теле JSON.
-Сводка, детализация, справочники аналитики и экспорт пока не подключены.
+Отчёты `employees`, `organizations`, `subdivisions`, `positions`, `tests`
+и `publications` объединяют показатели выдачи и итогов по UUID. Отбор
+по результату влияет на показатели знаний. Получатели неотменённых
+назначений остаются в знаменателе `participant_rate` по дате выдачи.
+У кадровой группы `staff_source` указывает источник названия. До запуска
+приоритет у текущих сведений, среди снимков выбирается последний
+по `started_at` и UUID назначения. Отсутствующая связь даёт отдельную
+группу с `selection.missing=true`.
+Для сравнения выпусков одного теста используй `previous_version`
+и `limited_comparability`. Сравнение идёт в порядке номеров выбранных
+версий до сортировки и пагинации. У публикации без результатов
+разницы средних и успешности равны `null`. Поля `min_possible_score`
+и `max_possible_score` задают диапазон максимальных баллов вариантов.
+Для исторического поиска есть `POST /admin/test-analytics/options`.
+Передай `report` из шести группировок выше либо `sections` или `questions`.
+Доступны `q`, общие `filters`, `limit` и `offset`. Период необязателен.
+Сводка, детализация и экспорт пока не подключены.
 Импорт WebSoft HCM ещё не реализован.
 
 ## Структура
@@ -233,6 +249,9 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_analytics_assignments_test.go` | `TestPostgresSessions/TestAnalytics/Assignments` сверяет состояния с Admin, проверяет сроки до и после запуска, продление, повторную выдачу, исключения из долей, страницы и неизменность истории |
 | `api/test_analytics_results.go` | `resultReportSQL` берёт показатели зачёта из `resultSourceAt` и считает итоги по исходным наблюдениям через `GROUPING SETS`. В секундах выдаются `total_duration` по зачёту, `attempts_duration` по всем завершённым попыткам, `calendar_duration` от первого запуска до окончательного завершения. Диагностика определяется по `is_passed IS NULL` |
 | `api/test_analytics_results_test.go` | `TestPostgresSessions/TestAnalytics/Results` проверяет правила зачёта, «Меры длины», точность баллов и времени, гистограммы, границу `valid_until` и аннулирование без операции до 015 |
+| `api/test_analytics_groups.go` | `groupReportSQL` считает уникальных сотрудников по исходным назначениям и результатам. `comparePublications` читает снимки страницы и предыдущих версий одним запросом. Границы баллов вычисляются через `pointRanges` |
+| `api/test_analytics_options.go` | Варианты фильтров из `v_test_assignments` и `test_versions`. Поиск предшествует выбору последнего совпавшего названия. Редакции вопроса различаются по UUID и `revision` |
+| `api/test_analytics_groups_test.go` | `TestPostgresSessions/TestAnalytics/Groups` и `Options` проверяют кадровые изменения, уникальные итоги, сравнение и восстановление публикаций, исторический поиск и страницы |
 | `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go`, `api/test_analytics_security_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` и `Security` проверяют снимок, фильтры, страницы, отмену, доступ и неизменность истории |
 | `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |

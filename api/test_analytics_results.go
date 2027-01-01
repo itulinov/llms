@@ -56,7 +56,9 @@ const resultObservationsSQL = `
 		FROM cohort c JOIN test_assignment_attempts p ON p.assignment_id=c.id
 		WHERE c.included AND c.attempts_started>1 AND p.status='completed'
 		GROUP BY p.assignment_id
-	), observations AS (
+	)`
+
+const resultAggregateSQL = `, observations AS (
 		SELECT c.key, c.validity='invalidated' AS revoked, selected.*
 		FROM cohort c LEFT JOIN retries r ON r.assignment_id=c.id
 		LEFT JOIN LATERAL (
@@ -107,10 +109,17 @@ const resultRatesSQL = `
 			trim_scale(100.0*g.percent_count/nullif(t.percent_count,0)) AS percent_rate,
 			trim_scale(100.0*g.duration_count/nullif(t.duration_count,0)) AS duration_rate
 		FROM grouped g CROSS JOIN grouped t WHERE t.overall=1
-	), page AS (
+	)`
+
+const resultPageSQL = `, page AS (
 		SELECT * FROM metrics WHERE overall=1
 		UNION ALL
 		(SELECT * FROM metrics WHERE overall=0 ORDER BY `
+
+const resultCohortColumns = `v.id, v.collaborator_id, v.test_version_id, v.attempts_started,
+			p.is_passed, p.grade, p.score, p.max_score, p.score_percent, state.validity, state.duration_seconds,
+			extract(epoch FROM v.finished_at-v.started_at) AS calendar_seconds,
+			CASE WHEN @validity::text='' THEN v.invalidated_at IS NULL ELSE state.validity=@validity END AS included`
 
 func resultReportSQL(in analyticsRequest, at time.Time) (string, pgx.NamedArgs, error) {
 	w := analyticsWhere{args: pgx.NamedArgs{
@@ -144,11 +153,8 @@ func resultReportSQL(in analyticsRequest, at time.Time) (string, pgx.NamedArgs, 
 			GROUP BY GROUPING SETS ((key), ()) HAVING grouping(key)=1 OR key IS NOT NULL`
 	}
 	sql := `WITH cohort AS (
-		SELECT ` + key + ` AS key, v.id, v.collaborator_id, v.test_version_id, v.attempts_started,
-			p.is_passed, p.grade, p.score, p.max_score, p.score_percent, state.validity, state.duration_seconds,
-			extract(epoch FROM v.finished_at-v.started_at) AS calendar_seconds,
-			CASE WHEN @validity::text='' THEN v.invalidated_at IS NULL ELSE state.validity=@validity END AS included` +
-		source + resultObservationsSQL + group + resultRatesSQL + order + ` LIMIT @limit OFFSET @offset)
+		SELECT ` + key + ` AS key, ` + resultCohortColumns +
+		source + resultObservationsSQL + resultAggregateSQL + group + resultRatesSQL + resultPageSQL + order + ` LIMIT @limit OFFSET @offset)
 	)
 	SELECT overall=1, key::text AS label, (SELECT count(*) FROM metrics WHERE overall=0),
 		to_jsonb(page)-'key'-'overall'

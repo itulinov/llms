@@ -476,6 +476,9 @@ func (id analyticsMetricID) isRatio() bool {
 // Фильтрация числителя не должна превращать долю в безусловные 100%.
 func (in *analyticsRequest) metricAvailable(id analyticsMetricID) bool {
 	f := &in.Filters
+	if in.grouped() && (id == "attempt_count" || id == "finish_reason_rate") {
+		return false
+	}
 	if in.Report == analyticsDistribution && len(f.QuestionTypes) == 1 {
 		kind := questionType(f.QuestionTypes[0])
 		switch id {
@@ -527,7 +530,7 @@ func (in *analyticsRequest) metricAvailable(id analyticsMetricID) bool {
 // Для распределений числитель определяется ключом строки отчёта.
 // Детализация знаменателя может запрашиваться и без выбранного диапазона.
 func (in *analyticsRequest) metricColumn(id analyticsMetricID) bool {
-	if in.Report == analyticsResults {
+	if in.Report == analyticsResults || in.grouped() {
 		switch id {
 		case "percent_count", "percent_rate":
 			return in.GroupBy == "percent_bin"

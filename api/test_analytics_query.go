@@ -142,7 +142,7 @@ func (w *analyticsWhere) common(f analyticsFilters) {
 	w.ids("orgs", "v.org_id", f.OrgIDs, slices.Contains(f.Missing, "org_id"))
 	w.ids("subdivisions", "v.subdivision_id", f.SubdivisionIDs, slices.Contains(f.Missing, "subdivision_id"))
 	w.ids("positions", "v.position_id", f.PositionIDs, slices.Contains(f.Missing, "position_id"))
-	w.list("staff", "CASE WHEN v.started_at IS NULL THEN 'current' ELSE 'snapshot' END", f.StaffSources)
+	w.list("staff", staffSourceSQL, f.StaffSources)
 	w.list("sources", "v.source_type", f.SourceTypes)
 	w.list("methods", "v.creation_method", f.CreationMethods)
 	w.ids("operations", "a.creation_operation_id", f.CreationOperationIDs, false)
@@ -254,6 +254,11 @@ func (w *analyticsWhere) source(in analyticsRequest, basis string) (string, erro
 	}
 	if len(f.DeadlinePolicies)+len(f.ResultPolicies)+len(f.QuestionTypes) > 0 {
 		source += " JOIN test_versions pub ON pub.id=v.test_version_id"
+	}
+	if basis == "event" && in.Report == analyticsAssignments {
+		w.args["period_from"], w.args["period_to"] = in.Period.From, in.Period.To
+		w.add(groupEventSQL)
+		return source + " WHERE " + w.sql(), nil
 	}
 	date := map[string]string{"assigned_at": "v.assigned_at", "finished_at": "v.finished_at",
 		"due_at": "v.due_at", "invalidated_at": "v.invalidated_at"}[basis]

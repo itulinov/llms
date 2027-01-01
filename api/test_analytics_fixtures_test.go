@@ -260,7 +260,7 @@ func testAnalyticsScores(t *testing.T, db portalPlayDB) []string {
 
 // Примеры 5 и 13. Смена основной должности между запуском и завершением.
 // После повторной выдачи участник входит в обе группы, но в общий итог один раз.
-func testAnalyticsTransfer(t *testing.T, db portalPlayDB) {
+func testAnalyticsTransfer(t *testing.T, db portalPlayDB) string {
 	p := db.player(t, analyticsSingle(t))
 	f := p.portalReadFixture
 	org := f.insert(t, "INSERT INTO orgs(name) VALUES ('Производство')")
@@ -311,6 +311,7 @@ func testAnalyticsTransfer(t *testing.T, db portalPlayDB) {
 		AND count(*) FILTER (WHERE subdivision_id=$2 AND is_passed)=1
 		AND count(*) FILTER (WHERE subdivision_id=$3 AND is_passed)=1
 		AND 100.0*count(*) FILTER (WHERE is_passed)/count(is_passed)=20 FROM results`, f.testID, a, b)
+	return f.testID
 }
 
 // Примеры 6, 7 и 9. Сравниваем одни и те же сроки до и после обработки.

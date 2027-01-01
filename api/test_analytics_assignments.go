@@ -55,7 +55,7 @@ func (s analyticsSnapshot) assignmentAvailability(ctx context.Context, source st
 // таймере попытки до этого срока задолженности ещё нет. Между попытками
 // окончательная граница запуска может наступить раньше при require_full_time.
 const assignmentCountsSQL = `
-		count(*) AS assigned, count(DISTINCT collaborator_id) AS recipients,
+		count(id) AS assigned, count(DISTINCT collaborator_id) AS recipients,
 		count(*) FILTER (WHERE issuance='primary') AS "primary",
 		count(*) FILTER (WHERE issuance='repeat') AS reassigned,
 		count(*) FILTER (WHERE issuance='unknown') AS unknown_issuance,
@@ -66,9 +66,9 @@ const assignmentCountsSQL = `
 		count(*) FILTER (WHERE status='in_progress' AND active) AS active,
 		count(*) FILTER (WHERE status='in_progress' AND NOT active) AS between_attempts,
 		count(*) FILTER (WHERE status='in_progress') AS in_progress,
-		count(*) FILTER (WHERE status='completed') AS completed,
+		count(*) FILTER (WHERE completion) AS completed,
 		count(*) FILTER (WHERE status='cancelled') AS cancelled,
-		count(*) FILTER (WHERE status='expired') AS expired,
+		count(*) FILTER (WHERE expiration) AS expired,
 		count(*) FILTER (WHERE status IN ('assigned','in_progress')) AS open,
 		count(*) FILTER (WHERE status IN ('assigned','in_progress','expired')) AS unfinished,
 		count(*) FILTER (WHERE availability='waiting_start') AS waiting_start,
@@ -88,7 +88,7 @@ const assignmentCountsSQL = `
 		count(*) FILTER (WHERE status<>'cancelled' AND deadline<=@at) AS due_count,
 		count(*) FILTER (WHERE status<>'cancelled' AND deadline IS NULL) AS no_deadline,
 		count(*) FILTER (WHERE status<>'cancelled' AND deadline>@at) AS future_deadline,
-		count(*) FILTER (WHERE status='completed' AND finished_at>deadline) AS completed_after_due`
+		count(*) FILTER (WHERE completion AND finished_at>deadline) AS completed_after_due`
 
 var assignmentRates = map[analyticsMetricID]struct{ numerator, denominator analyticsMetricID }{
 	"started_rate":         {"started_kept", "kept"},
@@ -99,12 +99,7 @@ var assignmentRates = map[analyticsMetricID]struct{ numerator, denominator analy
 	"missed_deadline_rate": {"missed_known", "due_count"},
 }
 
-func assignmentReportSQL(in analyticsRequest, source string) (string, error) {
-	key := map[string]string{"status": "status", "source_type": "source_type", "issuance": "issuance", "availability": "availability"}[in.GroupBy]
-	if key == "" {
-		return "", unsupportedAnalytics("group_by")
-	}
-	fields := map[string]string{in.GroupBy: "key"}
+func assignmentRatesSQL(in analyticsRequest, fields map[string]string, prefix string) string {
 	rates := ""
 	for _, id := range assignmentMetrics {
 		if !in.metricAvailable(id) {
@@ -113,30 +108,46 @@ func assignmentReportSQL(in analyticsRequest, source string) (string, error) {
 		field := pgx.Identifier{string(id)}.Sanitize()
 		if r, ok := assignmentRates[id]; ok {
 			fields[string(id)] = field
-			rates += ", trim_scale(100.0*" + string(r.numerator) + "/nullif(" + string(r.denominator) + ",0)) AS " + field
+			rates += ", trim_scale(100.0*" + prefix + string(r.numerator) + "/nullif(" + prefix + string(r.denominator) + ",0)) AS " + field
 		} else {
 			fields[string(id)] = "(sizes)." + field
 		}
 	}
+	return rates
+}
+
+func assignmentStatesSQL(source, extra string) string {
+	return `WITH selected AS (
+		SELECT v.id, v.collaborator_id, v.source_type, v.status, v.started_at, v.finished_at,
+			v.active_attempt_id IS NOT NULL AS active, ` + analyticsIssuanceSQL + ` AS issuance,
+			CASE WHEN op.action='bulk_create' THEN a.creation_operation_id END AS bulk_id,
+			CASE WHEN v.started_at IS NULL THEN v.due_at ELSE v.effective_due_at END AS deadline,
+			(` + analyticsOverdueSQL + `) AS overdue, (` + analyticsAfterDueSQL + `) AS after_due` + extra + source + `
+	), states AS (
+		SELECT selected.*, soft, coalesce(state, CASE WHEN status='expired' THEN 'window_closed' ELSE status END) AS availability
+		FROM selected LEFT JOIN unnest(@open_ids::uuid[], @states::text[], @soft::boolean[]) progress(id,state,soft) USING(id)
+	), filtered AS (
+		SELECT states.*, overdue OR after_due AND availability='window_closed' AS missed FROM states
+		WHERE @availability::text[] IS NULL OR availability=ANY(@availability::text[])
+	)`
+}
+
+func assignmentReportSQL(in analyticsRequest, source string) (string, error) {
+	key := map[string]string{"status": "status", "source_type": "source_type", "issuance": "issuance", "availability": "availability"}[in.GroupBy]
+	if key == "" {
+		return "", unsupportedAnalytics("group_by")
+	}
+	fields := map[string]string{in.GroupBy: "key"}
+	rates := assignmentRatesSQL(in, fields, "")
 	order, err := analyticsOrder(in.Sort, "key", fields)
 	if err != nil {
 		return "", err
 	}
 	// GROUPING SETS считает общий итог по исходным строкам. Сотрудник
 	// и операция могут одновременно присутствовать в нескольких группах.
-	return `WITH selected AS (
-		SELECT v.id, v.collaborator_id, v.source_type, v.status, v.started_at, v.finished_at,
-			v.active_attempt_id IS NOT NULL AS active, ` + analyticsIssuanceSQL + ` AS issuance,
-			CASE WHEN op.action='bulk_create' THEN a.creation_operation_id END AS bulk_id,
-			CASE WHEN v.started_at IS NULL THEN v.due_at ELSE v.effective_due_at END AS deadline,
-			(` + analyticsOverdueSQL + `) AS overdue, (` + analyticsAfterDueSQL + `) AS after_due` + source + `
-	), states AS (
-		SELECT selected.*, soft, coalesce(state, CASE WHEN status='expired' THEN 'window_closed' ELSE status END) AS availability
-		FROM selected LEFT JOIN unnest(@open_ids::uuid[], @states::text[], @soft::boolean[]) progress(id,state,soft) USING(id)
-	), counts AS (
+	return assignmentStatesSQL(source, "") + `, counts AS (
 		SELECT ` + key + ` AS key, ` + assignmentCountsSQL + `
-		FROM (SELECT states.*, overdue OR after_due AND availability='window_closed' AS missed FROM states) observations
-		WHERE @availability::text[] IS NULL OR availability=ANY(@availability::text[])
+		FROM (SELECT filtered.*,status='completed' AS completion,status='expired' AS expiration FROM filtered) observations
 		GROUP BY GROUPING SETS ((` + key + `), ())
 	), samples AS (
 		SELECT counts.*, assigned-cancelled AS kept, assigned-unknown_issuance AS known FROM counts
@@ -204,6 +215,14 @@ func (v assignmentObservations) indicators(in analyticsRequest, basis string) []
 			continue
 		}
 		m := analyticsMetric{ID: id, Basis: basis}
+		if in.grouped() && in.Period.Basis == "event" {
+			switch id {
+			case "completed", "completed_after_due":
+				m.Basis = "finished_at"
+			case "expired":
+				m.Basis = "due_at"
+			}
+		}
 		if r, ok := assignmentRates[id]; ok {
 			m.Unit, m.DetailParts = "percent", []string{"numerator", "denominator"}
 			m.Value, m.SampleSize = v.rates[id], v.counts[r.denominator]

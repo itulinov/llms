@@ -173,10 +173,23 @@ type analyticsExclusion struct {
 	Count  int64  `json:"count"`
 }
 
+// У кадровой группы staff_source относится к показанному названию.
+// Номер предыдущей версии отсутствует только в начале ряда публикаций теста.
 type analyticsGroup struct {
-	Selection analyticsSelection `json:"selection"`
-	Label     string             `json:"label"`
-	Metrics   []analyticsMetric  `json:"metrics"`
+	StaffSource          string             `json:"staff_source,omitempty"`
+	TestID               string             `json:"test_id,omitempty"`
+	TestCode             string             `json:"test_code,omitempty"`
+	Version              int                `json:"version,omitempty"`
+	PublishedAt          *time.Time         `json:"published_at,omitempty"`
+	ResultPolicy         string             `json:"result_policy,omitempty"`
+	PassingMode          string             `json:"passing_mode,omitempty"`
+	MinPossibleScore     testNumber         `json:"min_possible_score,omitempty"`
+	MaxPossibleScore     testNumber         `json:"max_possible_score,omitempty"`
+	PreviousVersion      int                `json:"previous_version,omitempty"`
+	LimitedComparability bool               `json:"limited_comparability,omitempty"`
+	Selection            analyticsSelection `json:"selection"`
+	Label                string             `json:"label"`
+	Metrics              []analyticsMetric  `json:"metrics"`
 }
 
 type analyticsSeries struct {
@@ -185,9 +198,14 @@ type analyticsSeries struct {
 }
 
 type analyticsOption struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Revision int64  `json:"revision,omitempty"`
+	StaffSource string     `json:"staff_source,omitempty"`
+	TestID      string     `json:"test_id,omitempty"`
+	TestCode    string     `json:"test_code,omitempty"`
+	Version     int        `json:"version,omitempty"`
+	PublishedAt *time.Time `json:"published_at,omitempty"`
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Revision    int64      `json:"revision,omitempty"`
 }
 
 // Для перехода к протоколу достаточно идентификаторов и позиции.
@@ -290,10 +308,12 @@ var (
 		"retry_passed", "retry_passed_rate", "submitted", "timeout", "deadline", "finish_reason_rate",
 		"average_change", "improved", "worsened", "unchanged",
 	}
-	groupMetrics = slices.Concat(assignmentMetrics, resultMetrics, attemptMetrics, []analyticsMetricID{
+	publicationChanges = []analyticsMetricID{"results_change", "passed_rate_change", "average_percent_change", "average_duration_change"}
+	groupExtraMetrics  = slices.Concat(attemptMetrics, []analyticsMetricID{
 		"completed_recipients", "passed_participants", "open_recipients", "overdue_recipients",
 		"results_per_participant", "participant_rate",
 	})
+	groupMetrics    = slices.Concat(assignmentMetrics, resultMetrics, groupExtraMetrics)
 	questionMetrics = []analyticsMetricID{
 		"issued", "opened", "answered", "skipped", "opened_skipped", "not_opened", "correct", "incorrect", "ungraded",
 		"answered_rate", "correct_total_rate", "correct_answered_rate", "correct_graded_rate", "difficulty", "sample_size",
@@ -325,7 +345,7 @@ func (report analyticsReport) rules() (analyticsRules, bool) {
 	case analyticsTests, analyticsPublications, analyticsEmployees, analyticsOrganizations, analyticsSubdivisions, analyticsPositions:
 		metrics := groupMetrics
 		if report == analyticsPublications {
-			metrics = slices.Concat(metrics, []analyticsMetricID{"results_change", "passed_rate_change", "average_percent_change", "average_duration_change"})
+			metrics = slices.Concat(metrics, publicationChanges)
 		}
 		return analyticsRules{filterAssignments | observations, cohortBases, []string{string(report)}, metrics}, true
 	case analyticsAttempts:

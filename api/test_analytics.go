@@ -14,6 +14,7 @@ import (
 
 func registerTestAnalytics(mux *http.ServeMux, auth *authService, store pgAssignmentStore) {
 	reader := newAnalyticsReader(store)
+	mux.Handle("POST "+analyticsOptionsPath, auth.RequireAuth(RequireRole("admin", http.HandlerFunc(reader.options))))
 	mux.Handle("POST "+analyticsReportPath, auth.RequireAuth(RequireRole("admin", http.HandlerFunc(reader.report))))
 }
 
@@ -80,6 +81,8 @@ func (r analyticsReader) report(w http.ResponseWriter, req *http.Request) {
 			return s.assignmentReport(ctx, in, &out)
 		case analyticsResults:
 			return s.resultReport(ctx, in, &out)
+		case analyticsTests, analyticsPublications, analyticsEmployees, analyticsOrganizations, analyticsSubdivisions, analyticsPositions:
+			return s.groupReport(ctx, in, &out)
 		default:
 			return unsupportedAnalytics("report")
 		}
