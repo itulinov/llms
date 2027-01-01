@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -41,6 +42,7 @@ type issuedPlacement struct {
 	Revision    int64         `json:"question_revision"`
 	Points      int64         `json:"points"`
 	Invalidated int64         `json:"invalidated"`
+	Included    bool          `json:"included"`
 	Historical  []attemptData `json:"historical"`
 }
 
@@ -54,6 +56,7 @@ type questionLabel struct {
 	version             int
 	kind                questionType
 	content             *string
+	item                *variantItem
 }
 
 type questionCatalog struct {
@@ -61,8 +64,9 @@ type questionCatalog struct {
 	invalidated int64
 }
 
-func (s analyticsSnapshot) questionLabels(ctx context.Context, source string, args pgx.NamedArgs, types []string) (questionCatalog, error) {
+func (s analyticsSnapshot) questionLabels(ctx context.Context, source string, args pgx.NamedArgs, in analyticsRequest) (questionCatalog, error) {
 	catalog := questionCatalog{labels: []questionLabel{}}
+	types := in.Filters.QuestionTypes
 	args["typed"] = len(types) > 0
 	rows, err := s.tx.Query(ctx, questionPlacementsSQL+source+questionPublicationsSQL, args)
 	if err != nil {
@@ -121,21 +125,41 @@ func (s analyticsSnapshot) questionLabels(ctx context.Context, source string, ar
 				}
 				catalog.invalidated += p.Invalidated
 			}
-			catalog.labels = append(catalog.labels, questionLabel{
+			if !p.Included {
+				continue
+			}
+			label := questionLabel{
 				VersionID: pub.ID, ItemID: p.ItemID, Title: q.Title, testID: pub.TestID,
 				sectionName: sections[p.SectionID], version: pub.Version, kind: q.Type, content: q.Content,
-			})
+			}
+			if in.Report == analyticsDistribution {
+				// У одной редакции могут различаться баллы и лимиты размещений.
+				// Сам набор ответов храним один раз, не удерживая массивы разделов.
+				if len(catalog.labels) > 0 {
+					first := catalog.labels[0].item.source.Question
+					if first.Type != q.Type || !reflect.DeepEqual(first.Data, q.Data) {
+						return catalog, errResultData
+					}
+					q = first
+				}
+				src := snapshotItem{QuestionID: p.Question, QuestionRevision: p.Revision, Question: q,
+					snapshotAnswerAttempts: item.source.snapshotAnswerAttempts}
+				label.item = &variantItem{source: &src, maxPoints: item.maxPoints}
+			}
+			catalog.labels = append(catalog.labels, label)
 		}
 	}
 	return catalog, rows.Err()
 }
 
-// Документы ответов не раскрываем. События нужны только для последней очистки.
-const questionIssuesSQL = `WITH labels AS MATERIALIZED (
+const questionLabelsSQL = `WITH labels AS MATERIALIZED (
 	SELECT (label->>'version_id')::uuid AS version_id, (label->>'item_id')::uuid AS item_id,
 		label->>'title' AS name, n
 	FROM jsonb_array_elements(@labels::jsonb) WITH ORDINALITY AS l(label,n)
-), issues AS (
+)`
+
+// Документы ответов не раскрываем. События нужны только для последней очистки.
+const questionIssuesSQL = questionLabelsSQL + `, issues AS (
 	SELECT v.test_version_id, b.section_id, b.item_id, b.question_id, b.question_revision,
 		b.max_score, b.score, b.is_correct, b.started_at IS NOT NULL AS opened,
 		b.answer IS NOT NULL AS answered, b.time_expired, run.current_position IS NULL AS historical,
@@ -298,7 +322,7 @@ func (s analyticsSnapshot) questionReport(ctx context.Context, in analyticsReque
 	if err != nil {
 		return err
 	}
-	catalog, err := s.questionLabels(ctx, source, w.args, in.Filters.QuestionTypes)
+	catalog, err := s.questionLabels(ctx, source, w.args, in)
 	if err != nil {
 		return err
 	}

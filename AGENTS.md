@@ -150,6 +150,21 @@ Corporate LMS — разрабатываемая корпоративная си
 в строке есть `small_sample`. На возможные пробелы в данных указывает `incomplete`.
 Среднее время до последнего ответа измеряется в секундах. Взвешенный процент
 учитывает только выдачи с известным баллом, включая нулевой.
+Для `report=distribution` передай один UUID в `filters.question_ids`
+и `filters.question_revision`. Отбор попыток и основание периода такие же,
+как у `questions`. В `totals` показатель `answered` считает распознанные
+ответы, `skipped` включает очистки. В `excluded` причина
+`legacy_unrecognized_answer` показывает число нераспознанных старых ответов.
+В `selection` вариант определяется по `id`, количество выбранных вариантов
+по `number`, позиция элемента ранжирования по паре `id` и `number` от единицы.
+Для соответствий используй `left_id` и `right_id` с подписями `label`
+и `right_label`. Для текста доступны только итоги правильности и диапазоны
+длины в символах Unicode. Номер диапазона `bin` начинается с нуля.
+Числовая гистограмма автоматически строит десять равных интервалов или
+один при совпадении значений. Для своих границ передай `filters.numeric_bounds`
+и `filters.question_types=["numerical_fill_in_blank"]`. Нижняя граница
+включена, верхняя включена только у последнего внутреннего интервала.
+Значения ниже и выше границ попадают в две отдельные группы.
 Отчёты `employees`, `organizations`, `subdivisions`, `positions`, `tests`
 и `publications` объединяют показатели выдачи и итогов по UUID. Отбор
 по результату влияет на показатели знаний. Получатели неотменённых
@@ -318,6 +333,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_analytics_sections_test.go` | `TestPostgresSessions/TestAnalytics/Sections` проверяет пороги и `require_all_sections`, тайм-аут, нулевую длительность, перестановку итогов, фильтры, аннулирование, повреждения и переход с 012. Для регрессии выполняй и `TestPostgresSessions/TestResults/Sections` |
 | `api/test_analytics_questions.go` | `questionLabels` читает публикации одним запросом и сверяет уникальные размещения через `legacyProtocolItems` и `matchesQuestion`. В том же снимке БД `questionReport` считает показатели по колонкам выдачи. Для последней очистки используется общее с протоколом выражение `answerClearedSQL` |
 | `api/test_analytics_questions_test.go` | `TestPostgresSessions/TestAnalytics/Questions` сверяет группы с `v_test_question_statistics`, проверяет смену выборки, таймеры, очистки, редакции, аннулирование и сочетание попыток, закрытых до и после миграции 013 |
+| `api/test_analytics_distribution.go` | `distributionReport` проверяет текущие ответы через `restoreIssuedQuestion` и `restoreAnswer`. Для закрытых до 013 попыток использует `restoreLegacyOrder` и `readLegacyAnswer`. Матрицы хранят только ненулевые счётчики. PostgreSQL рассчитывает границы, среднее и дискретную медиану по числам в миллионных долях |
+| `api/test_analytics_distribution_test.go` | `TestPostgresSessions/TestAnalytics/Distribution` проверяет шесть типов ответов, публикации, очистку, повреждения и перенос с 012. Для регрессии выполни также `TestPostgresSessions/TestResults/Protocol` и `TestGrading` |
 | `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go`, `api/test_analytics_security_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` и `Security` проверяют снимок, фильтры, страницы, отмену, доступ и неизменность истории |
 | `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |

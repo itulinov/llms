@@ -244,7 +244,7 @@ func (w *analyticsWhere) questions(f analyticsFilters) {
 }
 
 // Источник даёт одну строку на назначение, запуск (attempts, sections)
-// или фактически выданный вопрос (questions).
+// или фактически выданный вопрос (questions, distribution).
 func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 	f := in.Filters
 	w.common(f)
@@ -256,14 +256,14 @@ func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 	case analyticsResults:
 		source = resultSourceAt("@at")
 		w.results(f, in.AttemptScope)
-	case analyticsSections, analyticsQuestions:
+	case analyticsSections, analyticsQuestions, analyticsDistribution:
 		source = resultSourceAt("@at") + " JOIN test_assignment_attempts run ON run.assignment_id=v.id AND run.status='completed'"
 		if in.AttemptScope == "credited" {
 			w.add("run.id=v.credited_attempt_id")
 		}
 		w.scores(f)
 		w.attemptSettings(f)
-		if in.Report == analyticsQuestions {
+		if in.Report != analyticsSections {
 			source += " JOIN test_assignment_answers b ON b.assignment_id=v.id AND b.attempt_id=run.id"
 			w.runFilters(f)
 			// Тип проверяем пакетно по размещениям выбранных публикаций.
@@ -345,7 +345,8 @@ func (in analyticsRequest) basis() string {
 	if in.Period.Basis != "event" {
 		return in.Period.Basis
 	}
-	if in.Report == analyticsResults || in.Report == analyticsAttempts || in.Report == analyticsSections || in.Report == analyticsQuestions {
+	switch in.Report {
+	case analyticsResults, analyticsAttempts, analyticsSections, analyticsQuestions, analyticsDistribution:
 		return "finished_at"
 	}
 	return "assigned_at"

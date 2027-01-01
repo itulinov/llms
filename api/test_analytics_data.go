@@ -209,6 +209,7 @@ type analyticsGroup struct {
 	Incomplete           bool               `json:"incomplete,omitempty"`
 	Selection            analyticsSelection `json:"selection"`
 	Label                string             `json:"label"`
+	RightLabel           string             `json:"right_label,omitempty"`
 	Metrics              []analyticsMetric  `json:"metrics"`
 }
 

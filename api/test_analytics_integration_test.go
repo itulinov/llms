@@ -37,6 +37,10 @@ func testPostgresAnalytics(t *testing.T, raw string) {
 		t.Run("Report", withDB(newTestDatabase, testAnalyticsQuestions))
 		t.Run("Legacy", withDB(newEmptyTestDatabase, testAnalyticsLegacyQuestions))
 	})
+	t.Run("Distribution", func(t *testing.T) {
+		t.Run("Report", withDB(newTestDatabase, testAnalyticsDistribution))
+		t.Run("Legacy", withDB(newEmptyTestDatabase, testAnalyticsLegacyDistribution))
+	})
 	t.Run("Security", withDB(newTestDatabase, testAnalyticsSecurity))
 }
 

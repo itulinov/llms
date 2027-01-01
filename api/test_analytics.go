@@ -90,6 +90,8 @@ func (r analyticsReader) report(w http.ResponseWriter, req *http.Request) {
 			return s.sectionReport(ctx, in, &out)
 		case analyticsQuestions:
 			return s.questionReport(ctx, in, &out)
+		case analyticsDistribution:
+			return s.distributionReport(ctx, in, &out)
 		case analyticsTests, analyticsPublications, analyticsEmployees, analyticsOrganizations, analyticsSubdivisions, analyticsPositions:
 			return s.groupReport(ctx, in, &out)
 		default:
