@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -171,12 +170,8 @@ func (w *analyticsWhere) assignments(f analyticsFilters) {
 }
 
 func (w *analyticsWhere) results(f analyticsFilters, scope string) {
-	if f.Validity == "" {
-		w.add("v.invalidated_at IS NULL")
-	} else {
-		w.args["validity"] = f.Validity
-		w.add("state.validity=@validity")
-	}
+	// Действительность проверяется в отчёте после общих ограничений.
+	// Для доли аннулирований нужны все подходящие завершения.
 	w.list("outcomes", "state.outcome", f.Outcomes)
 	w.anyOf("grades", "p.grade", f.Grades, "::text[]", slices.Contains(f.Missing, "grade"))
 	w.list("result_policies", resultPolicySQL, f.ResultPolicies)
@@ -295,49 +290,12 @@ func analyticsOrder(sort *analyticsSort, key string, fields map[string]string) (
 	return order, nil
 }
 
-func analyticsReportSQL(in analyticsRequest, at time.Time) (string, pgx.NamedArgs, error) {
-	f := in.Filters
-	var key string
-	switch in.Report {
-	case analyticsResults:
-		if len(f.PercentBounds) != 0 {
-			return "", nil, unsupportedAnalytics("filters.percent_bounds")
-		}
-		key = map[string]string{"outcome": "state.outcome", "validity": "state.validity", "grade": "p.grade"}[in.GroupBy]
-	default:
-		return "", nil, unsupportedAnalytics("report")
+func (in analyticsRequest) basis() string {
+	if in.Period.Basis != "event" {
+		return in.Period.Basis
 	}
-	if key == "" {
-		return "", nil, unsupportedAnalytics("group_by")
+	if in.Report == analyticsResults {
+		return "finished_at"
 	}
-	id, basis := analyticsCount(in.Report, in.Period.Basis)
-	order, err := analyticsOrder(in.Sort, "key", map[string]string{in.GroupBy: "key", string(id): "n"})
-	if err != nil {
-		return "", nil, err
-	}
-	w := analyticsWhere{args: pgx.NamedArgs{"at": at, "limit": in.Limit, "offset": in.Offset}}
-	source, err := w.source(in, basis)
-	if err != nil {
-		return "", nil, err
-	}
-	sql := `WITH buckets AS (
-		SELECT ` + key + ` AS key, count(*) AS n` + source + ` GROUP BY 1
-	), page AS (
-		SELECT key, n FROM buckets ORDER BY ` + order + ` LIMIT @limit OFFSET @offset
-	)
-	SELECT count(*), coalesce(sum(n),0)::bigint,
-		(SELECT coalesce(jsonb_agg(page ORDER BY ` + order + `), '[]'::jsonb) FROM page)
-	FROM buckets`
-	return sql, w.args, nil
-}
-
-func analyticsCount(report analyticsReport, basis string) (analyticsMetricID, string) {
-	id, event := analyticsMetricID("assigned"), "assigned_at"
-	if report == analyticsResults {
-		id, event = "results", "finished_at"
-	}
-	if basis == "event" {
-		basis = event
-	}
-	return id, basis
+	return "assigned_at"
 }

@@ -326,7 +326,7 @@ func TestAnalyticsSQLParameters(t *testing.T) {
 	const grade = "Оценка' OR true --"
 	in.Filters = analyticsFilters{Grades: []string{grade}, OrgIDs: []string{answerID1},
 		Score: &analyticsRange{Max: analyticsPtr(testNumber("99999999999999.9999"))}}
-	sql, args, err := analyticsReportSQL(in, time.Now())
+	sql, args, err := resultReportSQL(in, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestAnalyticsSQLParameters(t *testing.T) {
 	}
 	for _, sort := range []analyticsSort{{"results", "desc; SELECT 1"}, {"p.grade", "asc"}} {
 		in.Sort = &sort
-		if _, _, err := analyticsReportSQL(in, time.Now()); err == nil {
+		if _, _, err := resultReportSQL(in, time.Now()); err == nil {
 			t.Fatalf("применена сортировка %+v", sort)
 		}
 	}

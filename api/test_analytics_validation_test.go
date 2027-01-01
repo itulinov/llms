@@ -314,6 +314,9 @@ func TestAnalyticsReportMatrix(t *testing.T) {
 		{`"report":"results","sort":{"field":"passed","direction":"desc nulls first"}`, "sort.direction"},
 		{`"report":"results","sort":{"field":"score::text","direction":"asc"}`, "sort.field"},
 		{`"report":"results","sort":{"field":"difficulty","direction":"asc"}`, "sort.field"},
+		{`"report":"results","sort":{"field":"grade_rate","direction":"asc"}`, "sort.field"},
+		{`"report":"results","group_by":"percent_bin","sort":{"field":"duration_count","direction":"asc"}`, "sort.field"},
+		{`"report":"results","group_by":"max_score","sort":{"field":"max_score","direction":"desc"}`, ""},
 		{`"report":"results","sort":{"field":"passed_rate","direction":"asc"},"filters":{"outcomes":["failed"]}`, "sort.field"},
 	} {
 		parseAnalytics(t, "report", analyticsBody(tc.fields), tc.bad)
@@ -359,6 +362,8 @@ func TestAnalyticsDetailKeys(t *testing.T) {
 		{`"report":"attempts","metric":"launches"`, `"number":2`, ""},
 		{`"report":"attempts","metric":"launches"`, `"number":0`, "selection.number"},
 		{`"report":"organizations","metric":"assigned","filters":{"org_ids":["` + answerID1 + `"]}`, `"missing":true`, "selection.missing"},
+		{`"report":"results","group_by":"max_score","metric":"results"`, `"max_score":99999999999999.9999`, ""},
+		{`"report":"results","group_by":"max_score","metric":"results"`, `"max_score":0`, "selection.max_score"},
 		{`"report":"results","group_by":"grade","metric":"results"`, `"value":"А"`, ""},
 		{`"report":"results","group_by":"grade","metric":"results"`, `"value":"  "`, "selection.value"},
 		{`"report":"results","group_by":"grade","metric":"results"`, `"missing":true`, ""},

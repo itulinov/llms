@@ -321,7 +321,7 @@ func (report analyticsReport) rules() (analyticsRules, bool) {
 			[]string{"status", "availability", "source_type", "issuance"}, assignmentMetrics}, true
 	case analyticsResults:
 		return analyticsRules{observations | filterPercentBounds, resultBases,
-			[]string{"outcome", "validity", "grade", "percent_bin", "duration_bin"}, resultMetrics}, true
+			[]string{"outcome", "validity", "grade", "max_score", "percent_bin", "duration_bin"}, resultMetrics}, true
 	case analyticsTests, analyticsPublications, analyticsEmployees, analyticsOrganizations, analyticsSubdivisions, analyticsPositions:
 		metrics := groupMetrics
 		if report == analyticsPublications {

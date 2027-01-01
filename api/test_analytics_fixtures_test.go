@@ -219,7 +219,8 @@ func testAnalyticsEvents(t *testing.T, db portalPlayDB, c resultReader) {
 
 // Примеры 4, 8 и 15. Одного верного ответа в каждой из трёх публикаций
 // достаточно, чтобы получить 8/10, 10/20 и 7,4999/10 без правки итогов.
-func testAnalyticsScores(t *testing.T, db portalPlayDB) {
+func testAnalyticsScores(t *testing.T, db portalPlayDB) []string {
+	var ids []string
 	f := newPortalReader(t, db.ctx, db.pool)
 	for i, points := range [][]testNumber{{"8", "1", "1"}, {"10", "5", "5"}, {"7.4999", "1.5", "1.0001"}} {
 		s := storedSnapshot(t, 1)
@@ -233,6 +234,7 @@ func testAnalyticsScores(t *testing.T, db portalPlayDB) {
 			item.Points, item.EffectivePoints, item.PointsSource = &cost, questionPoints(cost), "test"
 		}
 		v := f.publish(t, s, i+1)
+		ids = append(ids, v.ID)
 		startResultPlayer(t, f, v, f.now).send(t, finishStep(rightChoice))
 	}
 	checkAttemptRows(t, db.ctx, db.pool, `SELECT count(*)=2 AND avg(p.score_percent)=65
@@ -253,6 +255,7 @@ func testAnalyticsScores(t *testing.T, db portalPlayDB) {
 	checkAttemptRows(t, db.ctx, db.pool, `SELECT count(*)=3 AND count(*) FILTER (WHERE is_diagnostic)=3
 		AND count(is_passed)=0 AND 100.0*count(*) FILTER (WHERE is_passed)/nullif(count(is_passed),0) IS NULL
 		FROM v_test_results WHERE test_version_id=$1`, v.ID)
+	return append(ids, v.ID)
 }
 
 // Примеры 5 и 13. Смена основной должности между запуском и завершением.

@@ -148,7 +148,7 @@ func assignmentReportSQL(in analyticsRequest, source string) (string, error) {
 }
 
 func (s analyticsSnapshot) assignmentReport(ctx context.Context, in analyticsRequest, out *analyticsResponse[analyticsGroup]) error {
-	_, basis := analyticsCount(in.Report, in.Period.Basis)
+	basis := in.basis()
 	w := analyticsWhere{args: pgx.NamedArgs{"at": s.at}}
 	source, err := w.source(in, basis)
 	if err != nil {

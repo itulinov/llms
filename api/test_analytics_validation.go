@@ -524,6 +524,22 @@ func (in *analyticsRequest) metricAvailable(id analyticsMetricID) bool {
 	return true
 }
 
+// Для распределений числитель определяется ключом строки отчёта.
+// Детализация знаменателя может запрашиваться и без выбранного диапазона.
+func (in *analyticsRequest) metricColumn(id analyticsMetricID) bool {
+	if in.Report == analyticsResults {
+		switch id {
+		case "percent_count", "percent_rate":
+			return in.GroupBy == "percent_bin"
+		case "duration_count", "duration_rate":
+			return in.GroupBy == "duration_bin"
+		case "grade_rate":
+			return in.GroupBy == "grade" && in.metricAvailable(id)
+		}
+	}
+	return in.metricAvailable(id)
+}
+
 func (in *analyticsRequest) canSort(field string, rules analyticsRules, details bool) bool {
 	if !details {
 		switch field {
@@ -539,7 +555,7 @@ func (in *analyticsRequest) canSort(field string, rules analyticsRules, details 
 		if in.Report == analyticsDynamics && field != in.GroupBy && id != in.Metric {
 			return false
 		}
-		return field == in.GroupBy || slices.Contains(rules.metrics, id) && in.metricAvailable(id)
+		return field == in.GroupBy || slices.Contains(rules.metrics, id) && in.metricColumn(id)
 	}
 	switch field {
 	case "value", "assigned_at":
@@ -615,6 +631,13 @@ func (in *analyticsRequest) readSelection(o analyticsFields) {
 			o.reject("to", "Конец интервала вне периода")
 		}
 		s.From, s.To = &from, &to
+	case "max_score":
+		o.readRequired("max_score", &s.MaxScore)
+		if s.MaxScore != nil {
+			if n, ok := testPassingPoints(*s.MaxScore); !ok || n <= 0 {
+				o.reject("max_score", "Укажите положительный максимальный балл")
+			}
+		}
 	case "percent_bin", "duration_bin":
 		count := 6
 		if in.GroupBy == "percent_bin" {

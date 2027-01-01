@@ -75,14 +75,14 @@ func (r analyticsReader) report(w http.ResponseWriter, req *http.Request) {
 			Timezone: in.Timezone, GroupBy: in.GroupBy, AttemptScope: in.AttemptScope,
 			Items: []analyticsGroup{}, Warnings: []string{}, Excluded: []analyticsExclusion{},
 		}
-		if in.Report == analyticsAssignments {
+		switch in.Report {
+		case analyticsAssignments:
 			return s.assignmentReport(ctx, in, &out)
+		case analyticsResults:
+			return s.resultReport(ctx, in, &out)
+		default:
+			return unsupportedAnalytics("report")
 		}
-		sql, args, err := analyticsReportSQL(in, s.at)
-		if err != nil {
-			return err
-		}
-		return s.countGroups(ctx, sql, args, &out)
 	})
 	if err != nil {
 		writeAnalyticsError(w, err)
@@ -94,34 +94,6 @@ func (r analyticsReader) report(w http.ResponseWriter, req *http.Request) {
 func analyticsInteger(n int64) *testNumber {
 	value := testNumber(strconv.FormatInt(n, 10))
 	return &value
-}
-
-// Из БД в обычную страницу попадают только ключи групп и числа. Даже при
-// пустой странице итог относится ко всей отфильтрованной совокупности.
-func (s analyticsSnapshot) countGroups(ctx context.Context, sql string, args pgx.NamedArgs, out *analyticsResponse[analyticsGroup]) error {
-	var page []struct {
-		Key *string `json:"key"`
-		N   int64   `json:"n"`
-	}
-	var total int64
-	if err := s.tx.QueryRow(ctx, sql, args).Scan(&out.Total, &total, &page); err != nil {
-		return err
-	}
-	id, basis := analyticsCount(out.Report, out.Period.Basis)
-	count := func(n int64) []analyticsMetric {
-		return []analyticsMetric{{ID: id, Unit: "count", Value: analyticsInteger(n), SampleSize: n, Basis: basis, DetailParts: []string{"records"}}}
-	}
-	out.Totals = count(total)
-	for _, row := range page {
-		group := analyticsGroup{Metrics: count(row.N)}
-		if row.Key == nil {
-			group.Selection.Missing, group.Label = true, "Нет данных"
-		} else {
-			group.Selection.Value, group.Label = *row.Key, *row.Key
-		}
-		out.Items = append(out.Items, group)
-	}
-	return nil
 }
 
 func writeAnalyticsError(w http.ResponseWriter, err error) {
