@@ -149,7 +149,11 @@ func testPostgresResultAttempts(t *testing.T, ctx context.Context, pool *pgxpool
 
 func prepareLegacyResults(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
-	sql := prepareAttemptUpgrade(t, ctx, pool)
+	migrateLegacyResults(t, ctx, pool, prepareAttemptUpgrade(t, ctx, pool))
+}
+
+func migrateLegacyResults(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql []byte) {
+	t.Helper()
 	if applied, err := migrateAttempts(ctx, pool, string(sql)); err != nil || !applied {
 		t.Fatalf("переход на 013 с активной попыткой: %v", err)
 	}

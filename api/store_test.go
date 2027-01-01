@@ -301,6 +301,7 @@ func TestPostgresSessions(t *testing.T) {
 		})
 	})
 	t.Run("TestResults", func(t *testing.T) { testPostgresResults(t, raw) })
+	t.Run("TestAnalytics", func(t *testing.T) { testPostgresAnalytics(t, raw) })
 }
 
 // Выполняется только как дочерний процесс интеграционного теста.
