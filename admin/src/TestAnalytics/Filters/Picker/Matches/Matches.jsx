@@ -1,6 +1,6 @@
 import React from "react"
 import Button from '../../../../Button'
-import { getOptionPage } from '../../helpers'
+import { getOptionEntry, getOptionKey, getOptionPage } from '../../helpers'
 import Option from './Option'
 import styles from './Matches.module.css'
 
@@ -26,10 +26,12 @@ export default function Matches({ rows, setRows, analytics }) {
     const forward = () => searchOptions({ ...query, offset: next })
     const first = previous === null
     const last = next === null
-    const selected = rows.map(row => row.id)
+    const selected = rows.map(getOptionKey)
+    const optionsList = data.items.map(getOptionEntry)
 
     function toggle(row, checked) {
-        const updated = checked ? [...rows, row] :
+        const keep = row.revision ? [] : rows
+        const updated = checked ? [...keep, row] :
             rows.filter(item => item.id !== row.id)
         setRows(updated)
     }
@@ -37,8 +39,8 @@ export default function Matches({ rows, setRows, analytics }) {
     return (
         <>
             <div className={styles.list}>
-                {data.items.map(row => (
-                    <Option key={row.id} row={row}
+                {optionsList.map(({ key, row }) => (
+                    <Option key={key} row={row}
                         selected={selected} toggle={toggle} />
                 ))}
             </div>

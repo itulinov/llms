@@ -459,6 +459,38 @@ async function observe(page, path, action) {
     return { body: response.request().postDataJSON(), data: await response.json() }
 }
 
+async function filterIssuedQuestion(page, filters, test) {
+    const pick = name => button(filters, 'Выбрать · ' + name).click()
+    const dialog = page.getByRole('dialog')
+    const confirm = () => button(dialog, 'Выбрать').click()
+    const boxes = dialog.getByRole('checkbox')
+    await pick('Разделы')
+    await boxes.check()
+    await confirm()
+    await pick('Вопрос и редакция')
+    await button(dialog, 'Далее').click()
+    await dialog.getByText(/Задание 51.*Редакция/).waitFor()
+    await boxes.check()
+    await confirm()
+    const placement = filters.getByLabel('UUID размещений через пробел')
+    await placement.fill(test.item.id)
+    const apply = () => button(filters, 'Применить').click()
+    const { body, data } = await observe(page, 'report', apply)
+    assert.equal(data.total, 1)
+    assert.equal(body.filters.section_ids.length, 1)
+    assert.deepEqual(body.filters.item_ids, [test.item.id])
+    assert.deepEqual(body.filters.question_ids, [test.item.question_id])
+    assert.equal(data.items[0].selection.question_revision,
+        body.filters.question_revision)
+    check(data, { issued: 1, answered: 1 })
+    for (const name of ['Разделы', 'Вопрос и редакция']) {
+        await pick(name)
+        await button(dialog, 'Очистить').click()
+        await confirm()
+    }
+    assert.equal(await placement.inputValue(), '')
+}
+
 async function openReport({ page, person }, test) {
     await button(page, 'Тестирование').click()
     const root = page.getByRole('region', { name: 'Аналитика тестирования' })
@@ -478,6 +510,7 @@ async function openReport({ page, person }, test) {
     const staff = page.getByRole('dialog', { name: 'Сотрудники' })
     await staff.getByRole('checkbox', { name: /Соколова/ }).check()
     await button(staff, 'Выбрать').click()
+    await filterIssuedQuestion(page, filters, test)
     await observe(page, 'report', () => button(filters, 'Применить').click())
     const first = await observe(page, 'report', () => button(table, 'Редакция вопроса').click())
     assert.deepEqual(first.body.filters, { ...byTest(test), collaborator_ids: [person.id] })

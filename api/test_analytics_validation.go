@@ -148,7 +148,7 @@ func (in *analyticsRequest) read(o analyticsFields, path string) {
 	details := path == analyticsDetailsPath || export && hasPart
 	if details && in.Report == analyticsSummary {
 		in.GroupBy = o.choice("group_by", "", "interval", "status", "outcome", "percent_bin", "duration_bin", "attempt_number", "tests", "publications", "organizations", "subdivisions")
-		rules.metrics = slices.Concat(rules.metrics, []analyticsMetricID{"passed", "percent_count", "percent_rate", "duration_count", "duration_rate"})
+		rules.metrics = slices.Concat(rules.metrics, summaryChartMetrics)
 	}
 	if details || in.Report == analyticsDynamics {
 		o.readRequired("metric", &in.Metric)

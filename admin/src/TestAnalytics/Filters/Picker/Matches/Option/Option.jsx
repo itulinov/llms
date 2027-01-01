@@ -1,11 +1,12 @@
 import React from "react"
 import Input from '../../../../../Input'
-import { getOptionTitle } from '../../../helpers'
+import { getOptionKey, getOptionTitle } from '../../../helpers'
 import styles from './Option.module.css'
 
 export default function Option({ row, selected, toggle }) {
     const title = getOptionTitle(row)
-    const checked = selected.includes(row.id)
+    const key = getOptionKey(row)
+    const checked = selected.includes(key)
     const disabled = !checked && selected.length >= 100
     const change = event => toggle(row, event.target.checked)
 

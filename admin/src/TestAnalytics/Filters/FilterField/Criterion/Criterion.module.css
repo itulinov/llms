@@ -17,3 +17,12 @@
     align-items: center;
     gap: 4px;
 }
+
+.dates {
+    composes: range;
+    flex-direction: column;
+}
+
+.dates input {
+    flex: 1;
+}

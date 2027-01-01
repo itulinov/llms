@@ -119,6 +119,19 @@ func testAnalyticsDetailDistribution(t *testing.T, ctx context.Context, pool *pg
 		{q.Left[0].ID, q.Right[1].ID}, {q.Left[1].ID, q.Right[0].ID},
 	}}))))
 	p.send(t, finishStep(answerIDs("ordered_ids", answerID2, answerID1)))
+	t.Run("QuestionScore", func(t *testing.T) {
+		// У всех шести ответов одна попытка. Её балл не задаёт порядок вопросов.
+		in := analyticsGrouped(analyticsQuestions, p.testID)
+		in.Limit = 1
+		for _, direction := range []string{"asc", "desc"} {
+			in.Sort = &analyticsSort{"score", direction}
+			page := c.details(t, in, "average_score", "records")
+			if page.Total != 6 || len(page.Items) != 1 || page.Items[0].Value == nil ||
+				(*page.Items[0].Value == "0") != (direction == "asc") {
+				t.Fatalf("сортировка ответов по баллу %s: %s", direction, builderJSON(t, page.Items))
+			}
+		}
+	})
 	for _, section := range s.Sections {
 		for _, item := range section.Items {
 			t.Run(string(item.Question.Type), func(t *testing.T) {
@@ -148,6 +161,7 @@ func testAnalyticsDetailPeriods(t *testing.T, ctx context.Context, pool *pgxpool
 	admin, _ := resultClients(t, ctx, pool)
 	c := analyticsClient{admin.questionAdmin, ctx}
 	c.handler = analyticsHandler(pool, pgAuthStore{pool})
+	t.Run("Values", func(t *testing.T) { testAnalyticsPeriodValues(t, c, pool) })
 	f := newPortalReader(t, ctx, pool)
 	start := f.now.Truncate(24 * time.Hour).Add(-48 * time.Hour)
 	v := f.publish(t, analyticsSingle(t), 1)
@@ -350,5 +364,85 @@ func testAnalyticsSparseDetails(t *testing.T, ctx context.Context, pool *pgxpool
 	a := c.details(t, in, "issued", "records").Items[0]
 	if a.Position != 101 || *a.QuestionOffset != 0 || admin.questions(t, a.AssignmentID, a.AttemptID, "", 1, 1)[0].ItemID != a.ItemID {
 		t.Fatal(a)
+	}
+}
+
+func TestAnalyticsClosedPoint(t *testing.T) {
+	in := calendarRequest(analyticsDynamics, "event", "2024-12-31T00:00:00Z", "2025-01-02T00:00:00Z")
+	in.GroupBy, in.Metric = "interval", "assigned"
+	midnight := in.Period.From.Add(24 * time.Hour)
+	before, err := in.calendar(midnight.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := in.calendar(midnight.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Selection = &before.points[0].Selection
+	series := []analyticsSeries{{GroupBy: in.GroupBy, Metric: in.Metric, Points: after.points}}
+	point, key := in.selectedPoint(series)
+	if point == nil || key != 1 || point.Partial || !point.Selection.To.Equal(midnight) {
+		t.Fatalf("точка не найдена после полуночи: %v, %d", point, key)
+	}
+	in.Selection.To = after.points[1].Selection.To
+	if point, _ := in.selectedPoint(series); point != nil {
+		t.Fatal("граница из следующего интервала принята")
+	}
+}
+
+func testAnalyticsPeriodValues(t *testing.T, c analyticsClient, pool *pgxpool.Pool) {
+	f := newPortalReader(t, c.ctx, pool)
+	v := f.publish(t, analyticsSingle(t), 1)
+	in := calendarRequest(analyticsSummary, "event", "2024-04-01T00:00:00Z", "2024-04-02T00:00:00Z")
+	in.Filters.TestIDs = []string{f.testID}
+	for i, answer := range []string{wrongChoice, rightChoice} {
+		p := startResultPlayer(t, f, v, in.Period.From.Add(time.Duration(i)*time.Hour))
+		p.now = p.now.Add(time.Duration(2+2*i) * time.Second)
+		p.send(t, finishStep(answer))
+	}
+	for _, tc := range []struct{ field, metric, group, min, max string }{
+		{"score", "percent", "percent_bin", "0", "100"},
+		{"score_percent", "percent", "percent_bin", "0", "100"},
+		{"duration_seconds", "duration", "duration_bin", "2", "4"},
+	} {
+		for direction, expected := range map[string]string{"asc": tc.min, "desc": tc.max} {
+			req := in
+			req.Sort = &analyticsSort{tc.field, direction}
+			for _, report := range []analyticsReport{analyticsDynamics, analyticsSummary} {
+				req.Report = report
+				out := c.details(t, req, analyticsMetricID("average_"+tc.metric), "records")
+				if len(out.Items) != 2 || *out.Items[0].Value != testNumber(expected) {
+					t.Errorf("%s %s %s: %s", report, tc.field, direction, builderJSON(t, out.Items))
+				}
+			}
+			req.GroupBy = tc.group
+			req.Selection = &analyticsSelection{Bin: analyticsPtr(0)}
+			req.Metric, req.DetailPart = analyticsMetricID(tc.metric+"_rate"), "denominator"
+			req.Format, req.IncludePersonalData = "csv", true
+			file := readAnalyticsCSV(t, c.request(c.ctx, "POST", analyticsExportPath, builderJSON(t, req)))
+			if len(file.data) != 2 || file.data[0]["value"] != expected {
+				t.Errorf("CSV %s %s: %v", tc.field, direction, file.data)
+			}
+			req.Format, req.IncludePersonalData = "", false
+			for _, part := range []string{"records", "numerator", "denominator"} {
+				metric := req.Metric
+				if part == "records" {
+					metric = analyticsMetricID(tc.metric + "_count")
+				}
+				got := c.details(t, req, metric, part)
+				results := req
+				results.Report, results.Interval = analyticsResults, ""
+				want := c.details(t, results, metric, part)
+				if len(got.Items) != len(want.Items) || len(got.Items) == 0 {
+					t.Fatalf("%s %s: %d записей вместо %d", metric, part, len(got.Items), len(want.Items))
+				}
+				for i, row := range want.Items {
+					if got.Items[i].AssignmentID != row.AssignmentID || *got.Items[i].Value != *row.Value {
+						t.Errorf("%s %s: разные значения сводки и отчёта для %s", metric, part, row.AssignmentID)
+					}
+				}
+			}
+		}
 	}
 }

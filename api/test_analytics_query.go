@@ -309,13 +309,19 @@ func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 }
 
 func (w *analyticsWhere) source(in analyticsRequest, basis string) (string, error) {
+	// В групповых отчётах исходная выборка назначений включает также
+	// запуски в выбранном периоде, даже если выдача состоялась раньше.
+	events := assignmentEventSQL
+	if in.grouped() {
+		in.Report, events = analyticsAssignments, groupEventSQL
+	}
 	source, err := w.base(in)
 	if err != nil {
 		return "", err
 	}
 	if basis == "event" && in.Report == analyticsAssignments {
 		w.args["period_from"], w.args["period_to"] = in.Period.From, in.Period.To
-		w.add(groupEventSQL)
+		w.add(events)
 		return source + " WHERE " + w.sql(), nil
 	}
 	date := map[string]string{"assigned_at": "v.assigned_at", "finished_at": "v.finished_at",

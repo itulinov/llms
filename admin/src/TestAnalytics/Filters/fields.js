@@ -107,6 +107,8 @@ export function getLookups() {
     return {
         test_ids: { label: 'Тесты', report: 'tests' },
         test_version_ids: { label: 'Публикации', report: 'publications' },
+        section_ids: { label: 'Разделы', report: 'sections' },
+        question_ids: { label: 'Вопрос и редакция', report: 'questions' },
         org_ids: { label: 'Организации', report: 'organizations' },
         subdivision_ids: { label: 'Подразделения', report: 'subdivisions' },
         position_ids: { label: 'Должности', report: 'positions' },
@@ -120,7 +122,13 @@ export function getStaffLabels() {
 
 export function getFieldsByReport(report) {
     const { filters } = getRulesByReport(report)
-    const fields = getLookups()
+    const lookups = getLookups()
+    const fields = {}
+    for (const [name, lookup] of Object.entries(lookups)) {
+        if (filters[name]) {
+            fields[name] = lookup
+        }
+    }
     function list(name, label, labels) {
         if (filters[name]) {
             fields[name] = { label, labels, multiple: true }
@@ -185,6 +193,25 @@ export function getFieldsByReport(report) {
     list('event_types', 'Тип события', {
         submitted: 'Отправка', cleared: 'Очистка', legacy: 'Перенос'
     })
+    if (filters.available_from) {
+        fields.available_from = { label: 'Дата открытия', dates: true }
+    }
+    if (filters.due_at) {
+        fields.due_at = { label: 'Срок завершения', dates: true }
+    }
+    if (filters.grades) {
+        fields.grades = { label: 'Оценка по шкале' }
+        fields.score = { label: 'Набранные баллы', range: true }
+        fields.percent = { label: 'Результат, %', range: true }
+        fields.duration_seconds = { label: 'Длительность, с', range: true }
+        fields.attempt_count = { label: 'Количество попыток', range: true }
+    }
+    if (filters.attempt_number) {
+        fields.attempt_number = { label: 'Номер попытки', range: true }
+    }
+    if (filters.item_ids) {
+        fields.item_ids = { label: 'UUID размещений через пробел' }
+    }
     if (filters.min_sample) {
         fields.min_sample = { label: 'Минимум оценённых ответов' }
         fields.difficulty = { label: 'Сложность, %', range: true }

@@ -16,9 +16,27 @@ export function getCalendar(query) {
     const clock = dayFormatter(query.timezone)
     const start = Date.parse(query.period.from)
     const end = Date.parse(query.period.to)
-    const from = dayAt(clock, start)
-    const to = dayAt(clock, end - 1)
+    const from = query.period.from ? dayAt(clock, start) : ''
+    const to = query.period.to ? dayAt(clock, end - 1) : ''
     return { from, to }
+}
+
+// При переводе часов с 00:01 на 23:01 местная дата временно
+// возвращается назад. Проверяем полночь с прежним смещением зоны.
+function firstMidnight(clock, target, found) {
+    const { timeZone } = clock.resolvedOptions()
+    const time = new Intl.DateTimeFormat('en-GB', {
+        timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
+        second: '2-digit'
+    })
+    function localStamp(at) {
+        const date = dayAt(clock, at)
+        const hours = time.format(at)
+        return Date.parse(date + 'T' + hours + 'Z')
+    }
+    const before = found - 43200000
+    const earlier = target + before - localStamp(before)
+    return earlier < found && localStamp(earlier) === target ? earlier : found
 }
 
 // Ищем первый момент местной даты. У полуночи может быть два вхождения
@@ -45,12 +63,35 @@ function boundary(clock, day, end) {
             high = middle
         }
     }
-    const selected = end ? low - 1 : low
+    const first = firstMidnight(clock, target, low)
+    const selected = end ? first - 1 : first
     if (dayAt(clock, selected) !== day) {
         return ''
     }
-    const instant = new Date(low)
+    const instant = new Date(first)
     return instant.toISOString()
+}
+
+// Дополнительные ограничения допускают одну границу. Уже подготовленные
+// метки с временем не переводим повторно при обновлении запроса.
+export function dateLimits(range, timezone) {
+    const clock = dayFormatter(timezone)
+    const limits = {}
+    for (const key of ['from', 'to']) {
+        const date = range[key]
+        if (date !== undefined) {
+            limits[key] = date.length === 10
+                ? boundary(clock, date, key === 'to') : date
+        }
+    }
+    return limits
+}
+
+export function describeDates(period, timezone) {
+    const { from, to } = getCalendar({ period, timezone })
+    const start = from ? ' с ' + displayDay(from) : ''
+    const end = to ? ' по ' + displayDay(to) : ''
+    return start + end
 }
 
 export function editCalendar(draft, patch) {

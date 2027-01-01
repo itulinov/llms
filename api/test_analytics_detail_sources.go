@@ -309,6 +309,9 @@ func (q *analyticsDetailQuery) periodRecords(in analyticsRequest) detailRows {
 			r.where += " AND key=@point_key"
 		}
 		switch id {
+		case "percent_count", "percent_rate", "duration_count", "duration_rate":
+			r.from += " JOIN scores c USING(id)"
+			r.scoreRecords(id, den)
 		case "passed_rate", "passed":
 			r.where += " AND is_passed IS NOT NULL"
 			if id == "passed" || !den {

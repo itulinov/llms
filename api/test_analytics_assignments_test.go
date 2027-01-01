@@ -102,6 +102,7 @@ func testAnalyticsAssignments(t *testing.T, ctx context.Context, pool *pgxpool.P
 			t.Fatal("неизвестная доля отсортирована как ноль")
 		}
 	})
+	t.Run("Events", func(t *testing.T) { testAssignmentEventPeriod(t, client, pool) })
 	t.Run("Deadlines", func(t *testing.T) { testAssignmentDeadlinesReport(t, db, client) })
 	t.Run("Versions", func(t *testing.T) { testAssignmentReportVersions(t, db, client) })
 	t.Run("Empty", func(t *testing.T) {
@@ -363,4 +364,43 @@ func testAssignmentReportVersions(t *testing.T, db portalPlayDB, c analyticsClie
 	w := c.request(db.ctx, "POST", analyticsReportPath, builderJSON(t, in))
 	checkQuestionHTTPError(t, w, 500, analyticsInvalidData, "")
 	bad.checkUnstarted(t, db.ctx, db.pool)
+}
+
+func testAssignmentEventPeriod(t *testing.T, c analyticsClient, pool *pgxpool.Pool) {
+	f := newPortalReader(t, c.ctx, pool)
+	v := f.publish(t, analyticsSingle(t), 1)
+	in := assignmentReport(f.testID)
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	in.Period = &analyticsPeriod{"event", start, start.AddDate(0, 1, 0)}
+	for i := 0; i < 6; i++ {
+		// Четыре выдачи в декабре, две в январе. Все завершения в январе.
+		at := start.Add(time.Duration(i) * 15 * time.Minute)
+		startResultPlayer(t, f, v, at).send(t, finishStep(rightChoice))
+	}
+	expired := analyticsPeer(t, f, 0).assign(t, v, start.Add(-time.Hour))
+	expired.setWindow(t, c.ctx, pool, start.Add(-time.Hour), start, nil)
+	if _, err := (pgAttemptStore{pool: pool}).state(c.ctx, expired.owner, expired.id); err != nil {
+		t.Fatal(err)
+	}
+	page := c.page(t, in, 2)
+	checkAnalyticsCounts(t, page.Totals, map[analyticsMetricID]int{"completed": 6, "expired": 1, "recipients": 1, "started": 2})
+	for id, basis := range map[analyticsMetricID]string{"assigned": "assigned_at", "completed": "finished_at", "expired": "due_at"} {
+		if findAnalyticsMetric(t, page.Totals, id).Basis != basis {
+			t.Errorf("неверное основание для %s", id)
+		}
+	}
+	for _, group := range page.Items {
+		in.Selection = &group.Selection
+		for id, count := range map[analyticsMetricID]int64{"completed": 6, "expired": 1} {
+			d := c.details(t, in, id, "records")
+			if group.Selection.Value != string(id) {
+				count = 0
+			}
+			if d.Total != count || *d.Metric.Value != *analyticsInteger(count) {
+				t.Errorf("группа %s, %s: ожидалось %d, получено %d", group.Selection.Value, id, count, d.Total)
+			}
+		}
+	}
+	in.Selection, in.Period.Basis = nil, "assigned_at"
+	checkAnalyticsCounts(t, c.page(t, in, 2).Totals, map[analyticsMetricID]int{"completed": 2, "expired": 0})
 }

@@ -16,9 +16,11 @@ func (in analyticsRequest) grouped() bool {
 
 // При группировке по событию выдача и завершение одного назначения могут
 // попасть в разные периоды. Этот предикат ограничивает чтение их объединением.
-const groupEventSQL = `(v.assigned_at>=@period_from AND v.assigned_at<@period_to
+const assignmentEventSQL = `(v.assigned_at>=@period_from AND v.assigned_at<@period_to
 	OR v.status='completed' AND v.finished_at>=@period_from AND v.finished_at<@period_to
-	OR v.status='expired' AND v.due_at>=@period_from AND v.due_at<@period_to
+	OR v.status='expired' AND v.due_at>=@period_from AND v.due_at<@period_to)`
+
+const groupEventSQL = `(` + assignmentEventSQL + `
 	OR EXISTS (SELECT FROM test_assignment_attempts run WHERE run.assignment_id=v.id
 		AND run.started_at>=@period_from AND run.started_at<@period_to))`
 
@@ -26,7 +28,7 @@ const groupEventSQL = `(v.assigned_at>=@period_from AND v.assigned_at<@period_to
 // оставляем и выпуски без наблюдений. Ограничение по UUID версий действует
 // до lag(), а порядок и размер страницы не влияют на выбор предшественника.
 func groupDimensionSQL(report analyticsReport) (extra, facts string) {
-	extra = ", v.test_id, v.test_version_id, v.assigned_at, v.due_at, v.credited_attempt_id, v.attempts_started"
+	extra = ", v.test_id, v.test_version_id, v.credited_attempt_id, v.attempts_started"
 	if dim, staff := analyticsStaff[report]; staff {
 		extra += ", " + dim.id + " AS key, " + dim.name + " AS name, " + staffSourceSQL + " AS staff_source"
 		return extra, `, facts AS (SELECT * FROM filtered), labels AS (
@@ -60,18 +62,7 @@ func groupDimensionSQL(report analyticsReport) (extra, facts string) {
 // при нескольких попытках, вопросах и событиях. Фильтры результата действуют
 // только на показатели знаний. Знаменатель охвата включает всех получателей
 // неотменённых назначений независимо от наличия подходящего зачёта.
-var groupCountsSQL = `, observed AS (
-		SELECT f.key,f.id AS source_id,issued.*, done AS completion, expired AS expiration,
-			CASE WHEN done THEN f.collaborator_id END AS completed_by, f.finished_at, f.deadline
-		FROM facts f
-		CROSS JOIN LATERAL (SELECT
-			f.status='completed' AND (NOT @event OR f.finished_at>=@period_from AND f.finished_at<@period_to) AS done,
-			f.status='expired' AND (NOT @event OR f.due_at>=@period_from AND f.due_at<@period_to) AS expired
-		) events
-		LEFT JOIN LATERAL (SELECT f.id,f.collaborator_id,f.status,f.source_type,f.issuance,f.bulk_id,
-			f.active,f.started_at,f.availability,f.overdue,f.after_due,f.soft,f.missed
-		) issued ON NOT @event OR f.assigned_at>=@period_from AND f.assigned_at<@period_to
-), counts AS (
+var groupCountsSQL = assignmentObservedSQL + `, counts AS (
 	SELECT key, grouping(key) AS overall, ` + assignmentCountsSQL + `,
 		count(DISTINCT collaborator_id) FILTER (WHERE status<>'cancelled') AS kept_recipients,
 		count(DISTINCT completed_by) AS completed_recipients,
@@ -196,7 +187,7 @@ func (s analyticsSnapshot) groupReport(ctx context.Context, in analyticsRequest,
 		"availability": in.Filters.Availability, "limit": in.Limit, "offset": in.Offset}
 	assignments, results := in, in
 	assignments.Report, results.Report = analyticsAssignments, analyticsResults
-	source, err := (&analyticsWhere{args: args}).source(assignments, in.Period.Basis)
+	source, err := (&analyticsWhere{args: args}).source(in, in.Period.Basis)
 	if err != nil {
 		return err
 	}

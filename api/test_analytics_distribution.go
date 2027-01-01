@@ -518,7 +518,6 @@ func (x *distributionDetails) observe(d *answerDistribution, id pgtype.UUID, a *
 	}
 	d.add(a, correct)
 	include := a != nil
-	value := int64(1)
 	switch x.in.Metric {
 	case "skipped":
 		include = a == nil
@@ -530,11 +529,11 @@ func (x *distributionDetails) observe(d *answerDistribution, id pgtype.UUID, a *
 		include = include && correct == nil
 	case "average_choices":
 		if include {
-			value = int64(len(a.OptionIDs))
+			x.values = append(x.values, int64(len(a.OptionIDs)))
 		}
 	case "average_position":
 		if include && d.kind == questionOrder && x.cell >= 0 && x.cell < d.choices {
-			value = d.positions[x.cell/d.width] - position
+			x.values = append(x.values, d.positions[x.cell/d.width]-position)
 		}
 	case "choices", "choice_rate", "bin_count", "bin_rate":
 		if d.kind != questionNumerical && (!x.in.Metric.isRatio() || x.in.DetailPart == "numerator") {
@@ -543,7 +542,6 @@ func (x *distributionDetails) observe(d *answerDistribution, id pgtype.UUID, a *
 	}
 	if include {
 		x.ids = append(x.ids, id)
-		x.values = append(x.values, value)
 	}
 }
 
@@ -566,9 +564,13 @@ func (x *distributionDetails) finish(d *answerDistribution, out *analyticsRespon
 			out.Items = []analyticsGroup{g}
 		}
 	}
-	args := pgx.NamedArgs{"ids": x.ids, "observations": x.values}
-	sql := `WITH answers AS (SELECT id AS answer_id,v AS observation
-        FROM unnest(@ids::uuid[],@observations::bigint[]) a(id,v)`
+	args := pgx.NamedArgs{"ids": x.ids}
+	sql := `WITH answers AS (SELECT id AS answer_id,1 AS observation FROM unnest(@ids::uuid[]) a(id)`
+	if len(x.values) > 0 {
+		args["observations"] = x.values
+		sql = `WITH answers AS (SELECT id AS answer_id,v AS observation
+            FROM unnest(@ids::uuid[],@observations::bigint[]) a(id,v)`
+	}
 	if d.kind == questionNumerical && in.Metric != "skipped" && in.Metric != "answered" {
 		args["observations"] = d.numbers
 		sql = `WITH answers AS (SELECT id AS answer_id,v*0.000001 AS observation

@@ -37,10 +37,10 @@
 - `docs/plans/completed/20261229-llms-13-api-admin-test-publication-preview.md`
 - `docs/plans/completed/20261229-llms-14-api-admin-question-bank-preview.md`
 - `docs/plans/completed/20261230-llms-15-api-admin-test-builder-extension.md`
-- `docs/plans/completed/20261230-llms-16-``test-assignment`-attempts-and-answers.md
-- `docs/plans/completed/20261230-llms-17-``test-assignment`-management.md
+- `docs/plans/completed/20261230-llms-16-test-assignment-attempts-and-answers.md`
+- `docs/plans/completed/20261230-llms-17-test-assignment-management.md`
 - `docs/plans/completed/20261231-llms-18-portal-test-player.md`
-- `docs/plans/completed/20261231-llms-19-``test-results`-and-protocols.md
+- `docs/plans/completed/20261231-llms-19-test-results-and-protocols.md`
 - `AGENTS.md`
 - `admin/AGENTS.md`
 - `skills/react_skill/SKILL.md`
@@ -2741,7 +2741,7 @@ POST позволяет передавать составные фильтры �
 - `admin/src/AdminWorkspace/helpers.js`
 - `admin/src/AdminWorkspace/useAdminWorkspace.js`
 - `admin/src/AdminWorkspace/WorkspaceContent/WorkspaceContent.jsx`
-- `tests/``test-results`.test.mjs
+- `tests/test-results.test.mjs`
 - `tests/test-analytics.test.mjs`
 - `tests/workspace-browser.mjs`
 - `tests/questions-browser.mjs`
@@ -2822,7 +2822,7 @@ POST позволяет передавать составные фильтры �
 - `admin/src/TestResults/useTestResult.js`
 - `admin/src/TestResults/useResultDetails.js`
 - `admin/src/TestResults/ResultCard/Protocol/`
-- `tests/``test-results`.test.mjs
+- `tests/test-results.test.mjs`
 - `tests/test-analytics.test.mjs`
 - `scripts/check-test-analytics-coverage.sh`
 
@@ -3030,8 +3030,8 @@ POST позволяет передавать составные фильтры �
 - `tests/admin-browser-server.mjs`
 - `tests/test-analytics-fixtures.mjs`
 - `tests/workspace-browser.mjs`
-- `tests/``test-results`-browser.mjs
-- `tests/``test-assignment`s-browser.mjs
+- `tests/test-results-browser.mjs`
+- `tests/test-assignments-browser.mjs`
 
 - [x] Подготовить Firefox-стенд с управляемыми ответами API и календарными значениями.
 - [x] Проверить навигацию, сводную панель, все отчёты и независимость состояния справочников.
@@ -3051,7 +3051,7 @@ POST позволяет передавать составные фильтры �
 
 - `tests/admin-e2e.mjs`
 - `tests/test-e2e-helpers.mjs`
-- `tests/``test-results`-e2e.mjs
+- `tests/test-results-e2e.mjs`
 - `tests/test-player-e2e.mjs`
 
 - [x] Подготовить `runAdminE2E` с `withPortal`, двумя Nginx, Go API, Firefox и временной PostgreSQL.

@@ -366,7 +366,8 @@ var (
 		"skipped_rate", "not_opened_rate", "time_expired", "time_expired_rate", "cleared", "average_score",
 		"weighted_percent", "average_answer_duration",
 	}
-	dynamicsMetrics = []analyticsMetricID{
+	summaryChartMetrics = []analyticsMetricID{"passed", "percent_count", "percent_rate", "duration_count", "duration_rate"}
+	dynamicsMetrics     = []analyticsMetricID{
 		"assigned", "launches", "completed", "passed_rate", "average_percent", "average_duration", "retries", "expired",
 		"invalidated", "participants",
 	}

@@ -1,3 +1,4 @@
+import { dateLimits, describeDates } from './period.js'
 import { getQuestionTypes } from '../../Questions/answers.js'
 import { getTestNumberText } from '../../Tests/numbers.js'
 import { analyticsCount } from '../helpers.js'
@@ -15,8 +16,12 @@ export function getOptionsQuery(draft, name, q, offset = 0) {
     const source = draft.filters
     const filters = {}
     const staff = getStaffFields()
-    if (name === 'test_version_ids' && source.test_ids) {
+    const content = name === 'question_ids' || name === 'section_ids'
+    if ((name === 'test_version_ids' || content) && source.test_ids) {
         filters.test_ids = source.test_ids
+    }
+    if (content && source.test_version_ids) {
+        filters.test_version_ids = source.test_version_ids
     }
     if (staff.includes(name)) {
         if (source.staff_sources) {
@@ -42,9 +47,41 @@ export function getOptionsQuery(draft, name, q, offset = 0) {
     return { report, filters, q, offset, limit: 50 }
 }
 
+export function getOptionKey(row) {
+    if (row.revision) {
+        return row.id + '/' + getTestNumberText(row.revision)
+    }
+    return row.id
+}
+
+export function getOptionEntry(row) {
+    const key = getOptionKey(row)
+    return { key, row }
+}
+
+export function getSelectedRows(draft, name) {
+    const ids = draft.filters[name]
+    if (!ids) {
+        return []
+    }
+    const rows = draft.choices?.[name] ?? []
+    if (name !== 'question_ids') {
+        return rows
+    }
+    const id = ids[0]
+    const revision = draft.filters.question_revision
+    const selected = { id, name: id, revision }
+    const key = getOptionKey(selected)
+    return [rows.find(row => getOptionKey(row) === key) ?? selected]
+}
+
 export function getOptionTitle(row) {
     const staff = getStaffLabels()
     const fields = [row.name]
+    if (row.revision) {
+        const revision = getTestNumberText(row.revision)
+        fields.push('Редакция ' + revision)
+    }
     if (row.test_code) {
         fields.push(row.test_code)
     }
@@ -127,6 +164,13 @@ export function changeSelection(draft, name, rows) {
     const choices = { ...draft.choices }
     const fields = { filters, choices }
     setRows(fields, name, rows)
+    if (name === 'question_ids') {
+        if (rows.length) {
+            filters.question_revision = rows[0].revision
+        } else {
+            delete filters.question_revision
+        }
+    }
     const ids = filters[name]
     if (sameList(ids, draft.filters[name])) {
         return fields
@@ -142,12 +186,22 @@ export function changeSelection(draft, name, rows) {
     }
     if (name === 'test_ids' || name === 'test_version_ids') {
         delete filters.section_ids
+        delete choices.section_ids
+        if (draft.report !== 'distribution') {
+            delete filters.question_ids
+            delete filters.question_revision
+            delete choices.question_ids
+        }
+    }
+    if (['test_ids', 'test_version_ids', 'section_ids'].includes(name)) {
         delete filters.item_ids
     }
     return fields
 }
 
-export function describeFilters(filters, choices = {}, report = 'summary') {
+export function describeFilters(
+    filters, choices = {}, report = 'summary', timezone = 'UTC'
+) {
     const fields = getFieldsByReport(report)
     const entries = Object.entries(filters)
     return entries.map(([name, value]) => {
@@ -161,6 +215,9 @@ export function describeFilters(filters, choices = {}, report = 'summary') {
         if (name === 'numeric_bounds' || name === 'percent_bounds') {
             const numbers = value.map(getTestNumberText)
             return field.label + ' — ' + numbers.join(' ')
+        }
+        if (field?.dates) {
+            return field.label + describeDates(value, timezone)
         }
         if (field?.range) {
             const min = getTestNumberText(value.min)
@@ -192,6 +249,7 @@ export function getControls(draft, expanded, data) {
     }
     if (draft.report === 'distribution') {
         delete fields.question_types
+        delete fields.question_ids
         const numeric = data?.totals.some(item => item.id === 'min_value')
         if (!numeric && !draft.filters.numeric_bounds) {
             delete fields.numeric_bounds
@@ -204,7 +262,7 @@ export function getControls(draft, expanded, data) {
         const field = fields[name]
         const fallback = invalidated && name === 'validity' ? 'invalidated' : ''
         const value = draft.filters[name] ?? fallback
-        const selected = draft.choices?.[name] ?? []
+        const selected = getSelectedRows(draft, name)
         const titles = selected.map(getOptionTitle)
         const title = titles.join(', ')
         return { ...field, value, name, title }
@@ -214,6 +272,10 @@ export function getControls(draft, expanded, data) {
 export function getValueByField(field, value) {
     if (field.flag && value !== '') {
         return value === 'true'
+    }
+
+    if (field.name === 'grades') {
+        return value ? [value] : []
     }
 
     if (field.name === 'creation_operation_ids') {
@@ -228,7 +290,12 @@ export function getValueByField(field, value) {
 // При отправке каждый литерал проходит общую проверку точных границ.
 export function getFilterQuery(draft) {
     const filters = { ...draft.filters }
-    for (const name of ['numeric_bounds', 'percent_bounds']) {
+    for (const name of ['available_from', 'due_at']) {
+        if (filters[name]) {
+            filters[name] = dateLimits(filters[name], draft.timezone)
+        }
+    }
+    for (const name of ['numeric_bounds', 'percent_bounds', 'item_ids']) {
         const input = filters[name]
         if (typeof input === 'string') {
             const text = input.trim()

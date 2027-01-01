@@ -60,6 +60,8 @@ import {
     changeSelection,
     describeFilters,
     getControls,
+    getFilterQuery,
+    getSelectedRows,
     getValueByField,
     getOptionPage,
     getOptionsQuery,
@@ -2907,4 +2909,86 @@ test('После закрытия экспорта фокус возвращае
     document.activeElement = {}
     await app.show(0)
     assert.equal(origin.focus.mock.callCount(), 1)
+})
+
+test('Первую полночь учитывают обе границы соседних суток', () => {
+    const draft = getAnalyticsDraft()
+    const timezone = 'America/St_Johns'
+    const before = editCalendar(draft, {
+        from: '2010-11-06', to: '2010-11-06', timezone
+    })
+    const after = editCalendar(draft, {
+        from: '2010-11-07', to: '2010-11-07', timezone
+    })
+    assert.equal(before.period.to, '2010-11-07T02:30:00.000Z')
+    assert.equal(after.period.from, before.period.to)
+    assert.equal(after.period.to, '2010-11-08T03:30:00.000Z')
+})
+
+test('Нулевая граница совпадает с нормализованным ответом Go', async t => {
+    const query = periodQuery('distribution')
+    const filters = {
+        question_ids: [questionId], question_revision: 1,
+        question_types: ['numerical_fill_in_blank']
+    }
+    t.mock.method(globalThis, 'fetch', async (url, request) => {
+        const body = parseTestJSON(request.body)
+        const normalized = { ...filters, numeric_bounds: [0, 1] }
+        assert.deepEqual(body.filters, normalized)
+        return response(analyticsPage(body, { filters: normalized }))
+    })
+    for (const zero of ['-0', '-0,000000']) {
+        query.filters = { ...filters, numeric_bounds: [zero, '1'] }
+        const data = await readAnalytics(query)
+        assert.equal(data.filters.numeric_bounds[0], 0)
+    }
+})
+
+test('Фильтры дат ограничиваются местными сутками и допускают одну границу',
+    () => {
+        const draft = periodQuery('assignments')
+        draft.timezone = 'America/St_Johns'
+        draft.filters = {
+            available_from: { to: '2010-11-06' },
+            due_at: { from: '2010-11-07', to: '2010-11-07' }
+        }
+        const prepared = getFilterQuery(draft)
+        const { filters } = prepareAnalytics(prepared)
+        const from = '2010-11-07T02:30:00.000Z'
+        const to = '2010-11-08T03:30:00.000Z'
+        assert.deepEqual(filters.due_at, { from, to })
+        assert.equal(filters.available_from.to, from)
+        const labels = describeFilters(filters, {}, draft.report, draft.timezone)
+        assert.match(labels[0], /по 06.11.2010/)
+        assert.match(labels[1], /с 07.11.2010 по 07.11.2010/)
+        assert.equal(draft.filters.due_at.from, '2010-11-07')
+    })
+
+test('Выбор редакции и раздела учитывает публикацию и сброс родителей', () => {
+    const draft = periodQuery('results')
+    draft.filters = { test_ids: [testId], test_version_ids: [results.version] }
+    const revision = JSON.rawJSON('9223372036854775807')
+    const row = { id: questionId, name: 'Город', revision }
+    const section = { id: results.section, name: 'География' }
+    const part = changeSelection(draft, 'section_ids', [section])
+    for (const name of ['section_ids', 'question_ids']) {
+        const search = getOptionsQuery(part, name, 'Архив')
+        assert.deepEqual(search.filters, draft.filters)
+    }
+    const question = changeSelection(part, 'question_ids', [row])
+    const selected = getSelectedRows(question, 'question_ids')
+    assert.deepEqual(selected, [row])
+    assert.match(getOptionTitle(row), /Редакция 9223372036854775807/)
+    const previous = { ...row, revision: 2 }
+    const old = changeSelection(question, 'question_ids', [previous])
+    assert.equal(old.filters.question_revision, 2)
+    const selection = changeFilter(old, 'item_ids', testId + ' ' + questionId)
+    const query = getFilterQuery({ ...draft, ...selection })
+    const { filters } = prepareAnalytics(query)
+    assert.deepEqual(filters.item_ids, [questionId, testId])
+    assert.deepEqual(filters.section_ids, [section.id])
+    assert.equal(filters.question_revision, 2)
+    const clear = changeSelection(selection, 'test_version_ids', [])
+    assert.deepEqual(clear.filters, { test_ids: [testId] })
+    assert.deepEqual(clear.choices, {})
 })

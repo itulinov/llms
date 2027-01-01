@@ -314,7 +314,7 @@ func (in analyticsRequest) exportColumns() []exportColumn {
 		ids = []analyticsMetricID{in.Metric}
 	}
 	if in.Report == analyticsSummary {
-		ids = slices.Concat(ids, []analyticsMetricID{"passed", "percent_count", "percent_rate", "duration_count", "duration_rate"})
+		ids = slices.Concat(ids, summaryChartMetrics)
 	}
 	for _, id := range ids {
 		if in.metricColumn(id) {

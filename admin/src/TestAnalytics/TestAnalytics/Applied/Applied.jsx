@@ -7,7 +7,7 @@ import styles from './Applied.module.css'
 export default function Applied({ analytics }) {
     const { applied, appliedChoices, data } = analytics
     const { report, filters, timezone } = applied
-    const active = describeFilters(filters, appliedChoices, report)
+    const active = describeFilters(filters, appliedChoices, report, timezone)
     const { range, generated } = describePeriod(applied, data?.server_time)
     const fields = getReportFields(applied)
     const parts = fields.map(field => field.labels[field.value])

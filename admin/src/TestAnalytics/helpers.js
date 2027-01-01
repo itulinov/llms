@@ -71,6 +71,10 @@ function decimal(value, field) {
     if (!/^-?(0|[1-9]\d*)(\.\d+)?$/.test(literal)) {
         invalid(field, 'Укажите число без округления.')
     }
+    // Числовые границы Go возвращает без знака у нуля.
+    if (/^-0(?:\.0{1,6})?$/.test(literal)) {
+        return 0
+    }
     return parseTestJSON(literal)
 }
 

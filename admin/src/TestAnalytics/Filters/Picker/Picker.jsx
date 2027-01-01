@@ -1,7 +1,7 @@
 import React from "react"
 import Button from '../../../Button'
 import Input from '../../../Input'
-import { changeSelection } from '../helpers'
+import { changeSelection, getSelectedRows } from '../helpers'
 import { getLookups } from '../fields'
 import Matches from './Matches'
 import styles from './Picker.module.css'
@@ -9,7 +9,9 @@ import styles from './Picker.module.css'
 export default function Picker({ name, analytics }) {
     const { draft, edit, options, searchOptions } = analytics
     const dialog = React.useRef(null)
-    const [rows, setRows] = React.useState(draft.choices?.[name] ?? [])
+    const initial = () => getSelectedRows(draft, name)
+    const [rows, setRows] = React.useState(initial)
+    const limit = name === 'question_ids' ? 1 : 100
     const lookups = getLookups()
     const title = lookups[name].label
     const cancel = () => searchOptions(null)
@@ -43,7 +45,7 @@ export default function Picker({ name, analytics }) {
             </form>
             <Matches rows={rows} setRows={setRows} analytics={analytics} />
             <footer>
-                <span>Выбрано {rows.length} из 100</span>
+                <span>Выбрано {rows.length} из {limit}</span>
                 <Button type="button" onClick={clear} disabled={empty}>
                     Очистить
                 </Button>

@@ -121,7 +121,10 @@ function pageOf(query, rows, fields) {
 function options(query) {
     const catalog = {
         tests, publications: [publication], organizations: [archive],
-        employees: people
+        employees: people, sections: [{ id: section, name: 'Основы' }],
+        questions: [1, 2].map(revision => ({
+            id: question.question_id, name: 'Разряд', revision
+        }))
     }
     const rows = catalog[query.report].filter(row => row.name.includes(query.q))
     return pageOf(query, rows, { totals: [] })
@@ -1032,4 +1035,74 @@ test('Firefox — истечение сессии при экспорте и в�
         await button(filters, 'Экспорт').click()
         assert.ok(!await dialog.getByRole('checkbox').isChecked())
         assert.ok(await button(dialog, 'Скачать').isDisabled())
+    })
+
+test('Firefox — сроки, баллы и ответ на редакцию вопроса во второй попытке',
+    async t => {
+        const { page, filters, applied, last, select, ready } = await open(t)
+        await select('tests')
+        await button(filters, 'Дополнительные фильтры').click()
+        const picker = page.getByRole('dialog')
+        const choose = name => button(filters, 'Выбрать · ' + name).click()
+        const confirm = () => button(picker, 'Выбрать').click()
+        const boxes = picker.getByRole('checkbox')
+        await choose('Тесты')
+        await boxes.first().check()
+        await confirm()
+        await choose('Публикации')
+        await boxes.check()
+        await confirm()
+        const parents = { test_ids: [testId], test_version_ids: [version] }
+        await choose('Разделы')
+        await boxes.check()
+        assert.deepEqual(last('options').filters, parents)
+        await confirm()
+        await choose('Вопрос и редакция')
+        await picker.getByText(/Разряд.*Редакция 2/).waitFor()
+        assert.deepEqual(last('options').filters, parents)
+        await boxes.first().check()
+        await boxes.last().check()
+        assert.equal(await boxes.first().isChecked(), false)
+        await confirm()
+        const group = name => filters.getByRole('group', { name, exact: true })
+        await label(group('Дата открытия'), 'От').fill('2026-12-04')
+        await label(group('Срок завершения'), 'По').fill('2026-12-17')
+        await label(group('Набранные баллы'), 'От').fill('2,5')
+        await label(group('Результат, %'), 'До').fill('80')
+        await label(group('Длительность, с'), 'От').fill('0')
+        await label(group('Количество попыток'), 'До').fill('4')
+        await label(group('Номер попытки'), 'От').fill('2')
+        await label(group('Номер попытки'), 'До').fill('2')
+        await label(filters, 'Оценка по шкале').fill('Хорошо')
+        const items = label(filters, 'UUID размещений через пробел')
+        await items.fill(question.item_id)
+        await label(filters, 'Попытки').selectOption('all_completed')
+        const lists = filters.locator('summary')
+        await lists.filter({ hasText: 'Правильность' }).click()
+        await label(filters, 'Неверный').check()
+        await applied.getByText('Активные фильтры (0)').waitFor()
+        await button(filters, 'Применить').click()
+        await ready()
+        const query = last('report')
+        assert.equal(query.attempt_scope, 'all_completed')
+        assert.deepEqual(query.filters, {
+            ...parents, section_ids: [section], item_ids: [question.item_id],
+            question_ids: [question.question_id], question_revision: 2,
+            available_from: { from: '2026-12-03T21:00:00.000Z' },
+            due_at: { to: '2026-12-17T21:00:00.000Z' },
+            score: { min: 2.5 }, percent: { max: 80 },
+            duration_seconds: { min: 0 },
+            attempt_count: { max: 4 }, attempt_number: { min: 2, max: 2 },
+            grades: ['Хорошо'], correctness: ['incorrect']
+        })
+        await applied.getByText('Срок завершения по 17.12.2026').waitFor()
+        await applied.getByText('Номер попытки от 2 до 2').waitFor()
+        await choose('Вопрос и редакция')
+        assert.equal(await boxes.last().isChecked(), true)
+        await button(picker, 'Очистить').click()
+        await confirm()
+        await button(filters, 'Применить').click()
+        await ready()
+        assert.equal(last('report').filters.question_revision, undefined)
+        assert.equal(last('report').filters.question_ids, undefined)
     })

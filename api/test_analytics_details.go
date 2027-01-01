@@ -144,8 +144,9 @@ func (in analyticsRequest) selectedPoint(series []analyticsSeries) (*analyticsGr
 			g := &line.Points[i]
 			k := g.Selection
 			if s.From != nil {
-				// Правая граница текущей точки движется вместе с server_time.
-				if k.From.Equal(*s.From) && (k.To.Equal(*s.To) || g.Partial && !s.To.After(*k.To)) {
+				// Точка могла закрыться после построения диаграммы. Разрешаем
+				// прежний конец только внутри того же интервала.
+				if k.From.Equal(*s.From) && !s.To.After(*k.To) {
 					return g, i + 1
 				}
 			} else if s.Other && g.Other || s.Bin != nil && k.Bin != nil && *s.Bin == *k.Bin || !g.Other && *s == k {
@@ -171,11 +172,18 @@ func orSQL(expr, fallback string) string {
 	return fallback
 }
 
-func detailSortColumn(expr, column, fallback string) string {
+// Строка назначения не содержит ссылку на попытку. Читаем её зачёт
+// только для выбранного ключа сортировки, без соединения всей выборки
+// с таблицей попыток и без изменения уровня перехода в протокол.
+func (in analyticsRequest) detailSortColumn(field, expr, column, attempt string) string {
+	if in.Sort == nil || in.Sort.Field != field {
+		return "NULL::numeric"
+	}
 	if expr != "" {
 		return column
 	}
-	return fallback
+	return "CASE WHEN p.id IS NOT NULL THEN " + attempt + " WHEN a.status='completed' THEN (SELECT " +
+		attempt + " FROM test_assignment_attempts p WHERE p.id=a.credited_attempt_id) END"
 }
 
 func (r detailRows) sql() string {
@@ -232,9 +240,9 @@ func (s analyticsSnapshot) readDetailRows(ctx context.Context, in analyticsReque
             CASE WHEN a.status='completed' THEN a.id END AS result_id,
             coalesce(p.started_at,a.started_at) AS started_at,coalesce(p.finished_at,a.finished_at) AS finished_at,
             p.attempt_number,b.position,b.section_position,b.item_id,
-            ` + detailSortColumn(r.score, "c.points", "p.score") + ` AS points,
-            ` + detailSortColumn(r.percent, "c.percent", "p.score_percent") + ` AS percent,
-            ` + detailSortColumn(r.duration, "c.seconds", "extract(epoch FROM p.finished_at-p.started_at)") + ` AS seconds
+            ` + in.detailSortColumn("score", r.score, "c.points", "p.score") + ` AS points,
+            ` + in.detailSortColumn("score_percent", r.percent, "c.percent", "p.score_percent") + ` AS percent,
+            ` + in.detailSortColumn("duration_seconds", r.duration, "c.seconds", "extract(epoch FROM p.finished_at-p.started_at)") + ` AS seconds
         FROM contributions c
         LEFT JOIN test_assignment_answers b ON b.id=c.bid
         JOIN test_assignments a ON a.id=coalesce(c.aid,b.assignment_id)

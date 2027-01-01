@@ -132,7 +132,7 @@ const assignmentAvailabilitySQL = `coalesce(state, CASE WHEN status='expired' TH
 
 func assignmentStatesSQL(source, extra string) string {
 	return `WITH selected AS (
-		SELECT v.id, v.collaborator_id, v.source_type, v.status, v.started_at, v.finished_at,
+		SELECT v.id, v.collaborator_id, v.source_type, v.status, v.started_at, v.finished_at, v.assigned_at, v.due_at,
 			v.active_attempt_id IS NOT NULL AS active, ` + analyticsIssuanceSQL + ` AS issuance,
 			CASE WHEN op.action='bulk_create' THEN a.creation_operation_id END AS bulk_id,
 			CASE WHEN v.started_at IS NULL THEN v.due_at ELSE v.effective_due_at END AS deadline,
@@ -145,6 +145,21 @@ func assignmentStatesSQL(source, extra string) string {
 		WHERE @availability::text[] IS NULL OR availability=ANY(@availability::text[])
 	)`
 }
+
+// Учитываем выдачу, завершение и истечение по собственным датам. Поля
+// issued отсутствуют у назначений, выданных до выбранного периода.
+const assignmentObservedSQL = `, observed AS (
+		SELECT f.key,f.id AS source_id,issued.*, done AS completion, expired AS expiration,
+			CASE WHEN done THEN f.collaborator_id END AS completed_by, f.finished_at, f.deadline
+		FROM facts f
+		CROSS JOIN LATERAL (SELECT
+			f.status='completed' AND (NOT @event OR f.finished_at>=@period_from AND f.finished_at<@period_to) AS done,
+			f.status='expired' AND (NOT @event OR f.due_at>=@period_from AND f.due_at<@period_to) AS expired
+		) events
+		LEFT JOIN LATERAL (SELECT f.id,f.collaborator_id,f.status,f.source_type,f.issuance,f.bulk_id,
+			f.active,f.started_at,f.availability,f.overdue,f.after_due,f.soft,f.missed
+		) issued ON NOT @event OR f.assigned_at>=@period_from AND f.assigned_at<@period_to
+)`
 
 func assignmentReportSQL(in analyticsRequest, source string, args pgx.NamedArgs) (string, error) {
 	key := map[string]string{"status": "status", "source_type": "source_type", "issuance": "issuance", "availability": "availability"}[in.GroupBy]
@@ -159,10 +174,9 @@ func assignmentReportSQL(in analyticsRequest, source string, args pgx.NamedArgs)
 	}
 	// GROUPING SETS считает общий итог по исходным строкам. Сотрудник
 	// и операция могут одновременно присутствовать в нескольких группах.
-	prefix := assignmentStatesSQL(source, "") + `, observed AS (
-        SELECT filtered.*,id AS source_id,status='completed' AS completion,status='expired' AS expiration,
-            ` + key + ` AS key FROM filtered
-    )`
+	prefix := assignmentStatesSQL(source, "") + `, facts AS (
+		SELECT filtered.*, ` + key + ` AS key FROM filtered
+	)` + assignmentObservedSQL
 	in.detailQuery.source(prefix, args)
 	return prefix + `, counts AS (
         SELECT key, ` + assignmentCountsSQL + `
@@ -178,8 +192,8 @@ func assignmentReportSQL(in analyticsRequest, source string, args pgx.NamedArgs)
 
 func (s analyticsSnapshot) assignmentReport(ctx context.Context, in analyticsRequest, out *analyticsResponse[analyticsGroup]) error {
 	basis := in.basis()
-	w := analyticsWhere{args: pgx.NamedArgs{"at": s.at}}
-	source, err := w.source(in, basis)
+	w := analyticsWhere{args: pgx.NamedArgs{"at": s.at, "event": in.Period.Basis == "event"}}
+	source, err := w.source(in, in.Period.Basis)
 	if err != nil {
 		return err
 	}
@@ -233,7 +247,7 @@ func (v assignmentObservations) indicators(in analyticsRequest, basis string) []
 			continue
 		}
 		m := analyticsMetric{ID: id, Basis: basis}
-		if in.grouped() && in.Period.Basis == "event" {
+		if in.Period.Basis == "event" {
 			switch id {
 			case "completed", "completed_after_due":
 				m.Basis = "finished_at"
