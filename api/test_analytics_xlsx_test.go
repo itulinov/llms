@@ -4,13 +4,17 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xuri/excelize/v2"
@@ -413,23 +417,115 @@ func checkExcelCleanup(t *testing.T, dir string) {
 	}
 }
 
+func xlsxWithSpill(t *testing.T, in analyticsRequest) *analyticsXLSX {
+	t.Helper()
+	x := newAnalyticsXLSX(&exportBuffer{limit: 32 << 20}, in)
+	t.Cleanup(x.close)
+	if err := x.header(in.exportColumns()); err != nil {
+		t.Fatal(err)
+	}
+	row := exportRow{"row_type": "data", "label": strings.Repeat("Ж", 32767)}
+	for range 260 {
+		if err := x.row(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkExcelSpill(t, x.dir)
+	return x
+}
+
+// Приостанавливаем упаковку после начала записи ZIP, пока на диске ещё
+// лежит XML. После отмены имитируем задержку перед выходом из обработчика.
+type pausedXLSX struct {
+	context.Context
+	file            *exportBuffer
+	writing, resume chan struct{}
+}
+
+func (p *pausedXLSX) Err() error {
+	if p.file.data.Len() > 0 && p.Context.Err() == nil {
+		close(p.writing)
+		<-p.resume
+	}
+	return p.Context.Err()
+}
+
+func TestAnalyticsXLSXShutdown(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	x := xlsxWithSpill(t, analyticsReportRequest(analyticsEmployees))
+	exports := exportRegistry{sessions: make(map[[sha256.Size]byte]bool)}
+	ctx, cancel := context.WithCancel(t.Context())
+	pause := &pausedXLSX{ctx, x.file, make(chan struct{}), make(chan struct{})}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session := sha256.Sum256([]byte("first"))
+		if !exports.reserve(session) {
+			t.Error("выгрузка отклонена до остановки")
+			return
+		}
+		defer exports.release(session)
+		defer x.close()
+		if err := x.finish(pause); err != context.Canceled {
+			t.Errorf("ожидалась отмена при упаковке, получено %v", err)
+		}
+	}))
+	defer server.Close()
+	defer close(pause.resume)
+	defer cancel()
+	disconnected := make(chan struct{})
+	go func() {
+		defer close(disconnected)
+		if resp, err := server.Client().Get(server.URL); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	select {
+	case <-pause.writing:
+	case <-disconnected:
+		t.Fatal("обработчик завершился до упаковки")
+	case <-time.After(10 * time.Second):
+		t.Fatal("упаковка не началась")
+	}
+	shutdown, expire := context.WithCancel(t.Context())
+	expire()
+	stopped := make(chan struct{})
+	go func() {
+		shutdownAPI(shutdown, server.Config, cancel, &exports)
+		close(stopped)
+	}()
+	select {
+	case <-disconnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("соединение не закрыто по истечении срока остановки")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("после истечения срока остановки запрос не отменён")
+	}
+	second := sha256.Sum256([]byte("second"))
+	if exports.reserve(second) {
+		exports.release(second)
+		t.Fatal("при остановке принята новая выгрузка")
+	}
+	select {
+	case <-stopped:
+		t.Fatal("API завершился до очистки XML")
+	default:
+	}
+	pause.resume <- struct{}{}
+	select {
+	case <-stopped:
+		checkExcelCleanup(t, dir)
+	case <-time.After(5 * time.Second):
+		t.Fatal("остановка не завершилась после очистки")
+	}
+}
+
 func TestAnalyticsXLSXFailure(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
 	in := analyticsReportRequest(analyticsQuestions)
 	t.Run("Cancel", func(t *testing.T) {
-		x := newAnalyticsXLSX(&exportBuffer{limit: 32 << 20}, in)
-		defer x.close()
-		if err := x.header(in.exportColumns()); err != nil {
-			t.Fatal(err)
-		}
-		row := exportRow{"row_type": "data", "label": strings.Repeat("Ж", 32767)}
-		for range 260 {
-			if err := x.row(row); err != nil {
-				t.Fatal(err)
-			}
-		}
-		checkExcelSpill(t, x.dir)
+		x := xlsxWithSpill(t, in)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		if err := x.finish(ctx); err != context.Canceled || x.file.data.Len() != 0 {

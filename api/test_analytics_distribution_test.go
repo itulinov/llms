@@ -137,12 +137,13 @@ func testAnalyticsDistribution(t *testing.T, ctx context.Context, pool *pgxpool.
 	t.Run("Match", func(t *testing.T) {
 		page := report(t, second[1], 4)
 		pairs := second[1].Question.Data.Answers
+		right := []string{pairs[1].(*matchAnswer).Right.ID, pairs[0].(*matchAnswer).Right.ID}
 		for i, g := range page.Items {
-			if g.Selection.LeftID != pairs[i/2].(*matchAnswer).Left.ID || g.Selection.RightID != pairs[i%2].(*matchAnswer).Right.ID ||
+			if g.Selection.LeftID != pairs[i/2].(*matchAnswer).Left.ID || g.Selection.RightID != right[i%2] ||
 				g.RightLabel != "Россия" || g.Label != pairs[i/2].(*matchAnswer).Left.Text {
 				t.Fatal("подмена UUID одноимённых элементов", g)
 			}
-			checkAnalyticsRate(t, g.Metrics, "choice_rate", []int{0, 8, 8, 0}[i], 8, []string{"0", "100", "100", "0"}[i])
+			checkAnalyticsRate(t, g.Metrics, "choice_rate", []int{8, 0, 0, 8}[i], 8, []string{"100", "0", "0", "100"}[i])
 		}
 		in := distributionRequest(f.testID, second[1])
 		in.Filters.Correctness = []string{"correct"}
@@ -150,22 +151,22 @@ func testAnalyticsDistribution(t *testing.T, ctx context.Context, pool *pgxpool.
 		checkAnalyticsCounts(t, filtered.Totals, map[analyticsMetricID]int{"skipped": 0})
 		in.Sort, in.Limit, in.Offset = &analyticsSort{"choices", "desc"}, 2, 1
 		got := c.page(t, in, 8)
-		if got.Total != 4 || !reflect.DeepEqual(got.Items, []analyticsGroup{filtered.Items[2], filtered.Items[0]}) {
+		if got.Total != 4 || !reflect.DeepEqual(got.Items, []analyticsGroup{filtered.Items[3], filtered.Items[1]}) {
 			t.Fatal("неверная страница матрицы", got.Items)
 		}
 	})
 	t.Run("Order", func(t *testing.T) {
 		page := report(t, second[2], 4)
 		for i, g := range page.Items {
-			if g.Selection.ID != []string{answerID1, answerID2}[i/2] || g.Selection.Number != i%2+1 {
+			if g.Selection.ID != []string{answerID2, answerID1}[i/2] || g.Selection.Number != i%2+1 {
 				t.Fatal("неверная позиция элемента", g)
 			}
-			checkAnalyticsRate(t, g.Metrics, "choice_rate", []int{6, 2, 2, 6}[i], 8, []string{"75", "25", "25", "75"}[i])
-			checkResultValues(t, g.Metrics, 8, "position", map[analyticsMetricID]string{"average_position": []string{"1.25", "1.75"}[i/2]})
+			checkAnalyticsRate(t, g.Metrics, "choice_rate", []int{2, 6, 6, 2}[i], 8, []string{"25", "75", "75", "25"}[i])
+			checkResultValues(t, g.Metrics, 8, "position", map[analyticsMetricID]string{"average_position": []string{"1.75", "1.25"}[i/2]})
 		}
 		in := distributionRequest(f.testID, second[2])
 		in.Sort, in.Limit, in.Offset = &analyticsSort{"average_position", "desc"}, 1, 1
-		if !reflect.DeepEqual(c.page(t, in, 8).Items, page.Items[3:]) {
+		if !reflect.DeepEqual(c.page(t, in, 8).Items, page.Items[1:2]) {
 			t.Fatal("неверная сортировка по средней позиции")
 		}
 	})
@@ -223,9 +224,60 @@ func testAnalyticsDistribution(t *testing.T, ctx context.Context, pool *pgxpool.
 		t.Fatal("изменена история ответов")
 	}
 	t.Run("Publications", func(t *testing.T) { testDistributionPublications(t, c, db) })
+	t.Run("MatrixPrivacy", func(t *testing.T) { testDistributionMatrixPrivacy(t, c, db) })
 	t.Run("Boundaries", func(t *testing.T) { testDistributionBoundaries(t, c, db) })
 	t.Run("Clear", func(t *testing.T) { testDistributionClear(t, c, db) })
 	t.Run("Corrupt", func(t *testing.T) { testDistributionCorrupt(t, c, db) })
+}
+
+// В двух редакциях одинаковые UUID и подписи, но другие правильные пары
+// и порядок. При пропусках ответы сотрудников не влияют на сравнение.
+func testDistributionMatrixPrivacy(t *testing.T, c analyticsClient, db portalPlayDB) {
+	f := newPortalReader(t, db.ctx, db.pool)
+	s := storedSnapshot(t, 1)
+	items := s.Sections[1].Items[1:]
+	pairs := items[0].Question.Data.Answers
+	first, second := pairs[0].(*matchAnswer), pairs[1].(*matchAnswer)
+	second.Right.Text = "Франция"
+	order := items[1].Question.Data.Answers
+	type matrix struct {
+		rows []analyticsGroup
+		csv  []map[string]string
+	}
+	original := make(map[questionType]matrix)
+	for version := 1; version <= 2; version++ {
+		if version == 2 {
+			s.Test.Revision++
+			for i := range items {
+				items[i].QuestionRevision++
+				items[i].Question.Revision++
+			}
+			first.Left, second.Left = second.Left, first.Left
+			slices.Reverse(order)
+			for i, answer := range order {
+				answer.(*orderAnswer).CorrectOrder = i + 1
+			}
+		}
+		v := f.publish(t, s, version)
+		p := startResultPlayer(t, f, v, f.now)
+		p.send(t, sectionStep("null"))
+		p.send(t, finishStep("null"))
+		for _, item := range items {
+			in := distributionRequest(f.testID, item)
+			rows := c.page(t, in, 0).Items
+			in.Format = "csv"
+			csv := readAnalyticsCSV(t, c.request(c.ctx, "POST", analyticsExportPath, builderJSON(t, in))).data
+			if len(rows) != 4 || len(csv) != 4 {
+				t.Fatalf("%s: неполная матрица пропущенных ответов", item.Question.Type)
+			}
+			got := matrix{rows, csv}
+			if version == 1 {
+				original[item.Question.Type] = got
+			} else if !reflect.DeepEqual(original[item.Question.Type], got) {
+				t.Errorf("%s: порядок строк отчёта или CSV зависит от эталона", item.Question.Type)
+			}
+		}
+	}
 }
 
 func testDistributionBoundaries(t *testing.T, c analyticsClient, db portalPlayDB) {

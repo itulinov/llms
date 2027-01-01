@@ -26,25 +26,39 @@ var (
 
 // Общий предел на процесс, в том числе при нескольких обработчиках.
 // Храним только отпечатки действующих запросов, без токенов и ФИО.
-var activeExports = struct {
+var activeExports = exportRegistry{sessions: make(map[[sha256.Size]byte]bool)}
+
+type exportRegistry struct {
 	sync.Mutex
 	sessions map[[sha256.Size]byte]bool
-}{sessions: make(map[[sha256.Size]byte]bool)}
+	stopping bool
+	running  sync.WaitGroup
+}
 
-func reserveExport(session [sha256.Size]byte) bool {
-	activeExports.Lock()
-	defer activeExports.Unlock()
-	if len(activeExports.sessions) >= 2 || activeExports.sessions[session] {
+func (r *exportRegistry) reserve(session [sha256.Size]byte) bool {
+	r.Lock()
+	defer r.Unlock()
+	if r.stopping || len(r.sessions) >= 2 || r.sessions[session] {
 		return false
 	}
-	activeExports.sessions[session] = true
+	r.sessions[session] = true
+	r.running.Add(1)
 	return true
 }
 
-func releaseExport(session [sha256.Size]byte) {
-	activeExports.Lock()
-	delete(activeExports.sessions, session)
-	activeExports.Unlock()
+func (r *exportRegistry) release(session [sha256.Size]byte) {
+	r.Lock()
+	delete(r.sessions, session)
+	r.Unlock()
+	r.running.Done()
+}
+
+// После выхода из блокировки ни один обработчик уже не вызовет Add,
+// даже если в момент остановки он ещё читал тело запроса.
+func (r *exportRegistry) stopAccepting() {
+	r.Lock()
+	r.stopping = true
+	r.Unlock()
 }
 
 type analyticsExporter struct {
@@ -97,11 +111,11 @@ func (h analyticsExporter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	session := sha256.Sum256(token)
-	if !reserveExport(session) {
+	if !activeExports.reserve(session) {
 		code = writeAnalyticsError(w, errExportBusy)
 		return
 	}
-	defer releaseExport(session)
+	defer activeExports.release(session)
 
 	var contentType string
 	switch in.Format {

@@ -95,7 +95,8 @@ func (s analyticsSnapshot) distributionReport(ctx context.Context, in analyticsR
 	return nil
 }
 
-// Подписи и оси берём из публикации. Это не порядок выдачи сотруднику.
+// Подписи берём из публикации. Порядок пар и ранжирования в ней задаёт
+// эталон, поэтому каждую ось матрицы упорядочиваем независимо по UUID.
 // В каждом ответе UUID проверяются отдельно по его собственному размещению.
 func (d *answerDistribution) init(item variantItem) {
 	d.kind = item.source.Question.Type
@@ -123,8 +124,14 @@ func (d *answerDistribution) init(item variantItem) {
 	d.choices = len(d.options) * d.width
 	d.index = make(map[string]int)
 	for _, axis := range [][]textAnswer{d.options, d.right} {
+		for i := range axis {
+			axis[i].ID = strings.ToLower(axis[i].ID)
+		}
+		if d.kind == questionMatchItem || d.kind == questionOrder {
+			slices.SortFunc(axis, func(a, b textAnswer) int { return cmp.Compare(a.ID, b.ID) })
+		}
 		for i, option := range axis {
-			d.index[strings.ToLower(option.ID)] = i
+			d.index[option.ID] = i
 		}
 	}
 }
@@ -368,12 +375,11 @@ func (d *answerDistribution) group(i int) analyticsGroup {
 	option := d.options[row]
 	g.Metrics = []analyticsMetric{d.count("choices", n), d.mean("choice_rate", "percent", n)}
 	g.Label = option.Text
-	id := strings.ToLower(option.ID)
 	if d.kind == questionMatchItem {
-		g.Selection.LeftID, g.Selection.RightID = id, strings.ToLower(d.right[col].ID)
+		g.Selection.LeftID, g.Selection.RightID = option.ID, d.right[col].ID
 		g.RightLabel = d.right[col].Text
 	} else {
-		g.Selection.ID = id
+		g.Selection.ID = option.ID
 		if d.kind == questionOrder {
 			g.Selection.Number = col + 1
 			g.Metrics = append(g.Metrics, d.mean("average_position", "position", d.positions[row]))
@@ -382,7 +388,7 @@ func (d *answerDistribution) group(i int) analyticsGroup {
 	return g
 }
 
-// Порядок без сортировки следует осям публикации или границам гистограммы.
+// Порядок без сортировки следует осям отчёта или границам гистограммы.
 // Знаменатель один для всех ячеек, поэтому для долей достаточно сравнить
 // целые количества, а для средней позиции — суммы позиций до округления.
 func (d *answerDistribution) page(in analyticsRequest) []int {
