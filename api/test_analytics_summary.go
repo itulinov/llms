@@ -16,11 +16,26 @@ func summaryBins(in analyticsRequest, args pgx.NamedArgs) string {
 
 // Ряд статусов описывает выдачи, ряд номеров — завершённые попытки,
 // остальные ряды — учтённые результаты. После первых десяти запусков
-// пересчитываем общую успешность по оставшимся попыткам.
+// пересчитываем общую успешность по оставшимся попыткам. Для рангов
+// и подписей сначала сворачиваем одинаковые кадровые группы публикации.
+// Последний снимок среди них остаётся кандидатом на название группы.
 const summaryMembersSQL = `, included AS (
 	SELECT f.*,r.is_passed,r.outcome,r.percent_bin,r.duration_bin
 	FROM filtered f JOIN scores r USING(id)
 	WHERE r.included AND (NOT @event OR f.finished_at>=@period_from AND f.finished_at<@period_to)
+), cohorts AS (
+	SELECT DISTINCT ON (test_version_id,org_id,subdivision_id)
+		id,started_at,test_id,test_version_id,version,org_id,org_name,subdivision_id,subdivision_name,
+		count(*) OVER (PARTITION BY test_version_id,org_id,subdivision_id) AS size
+	FROM included ORDER BY test_version_id,org_id,subdivision_id,started_at DESC,id DESC
+), names AS (
+	SELECT dim,key,id,started_at,size,name,publication,release
+	FROM cohorts CROSS JOIN LATERAL (VALUES
+		('tests',test_id::text,NULL,test_version_id,version),
+		('publications',test_version_id::text,NULL,test_version_id,NULL),
+		('organizations',org_id::text,org_name,NULL,NULL),
+		('subdivisions',subdivision_id::text,subdivision_name,NULL,NULL)
+	) dims(dim,key,name,publication,release) WHERE key IS NOT NULL
 ), categories AS (
 	SELECT 'status' AS dim,status AS key,id,collaborator_id,NULL::boolean AS is_passed,NULL::uuid AS pid
 	FROM filtered WHERE assigned_at>=@period_from AND assigned_at<@period_to
@@ -36,9 +51,8 @@ const summaryMembersSQL = `, included AS (
 		i.id,i.collaborator_id,p.is_passed,p.id
 	FROM included i JOIN test_assignment_attempts p ON p.assignment_id=i.id AND p.status='completed'
 ), ranks AS (
-	SELECT dim,key,row_number() OVER (PARTITION BY dim ORDER BY count(*) DESC,key) AS rank
-	FROM categories WHERE dim IN ('tests','publications','organizations','subdivisions') AND key<>''
-	GROUP BY dim,key
+	SELECT dim,key,row_number() OVER (PARTITION BY dim ORDER BY sum(size) DESC,key) AS rank
+	FROM names GROUP BY dim,key
 ), members AS (
 	SELECT dim,CASE WHEN rank>@top THEN 'other' ELSE key END AS key,id,collaborator_id,is_passed,pid
 	FROM categories LEFT JOIN ranks USING(dim,key)
@@ -54,12 +68,8 @@ const summaryChartsSQL = summaryMembersSQL + `, groups AS (
 		sum(count(id)) OVER (PARTITION BY dim) AS total
 	FROM members GROUP BY dim,key
 ), labels AS (
-	SELECT DISTINCT ON (dim,key) dim,key,
-		CASE dim WHEN 'organizations' THEN i.org_name WHEN 'subdivisions' THEN i.subdivision_name END AS name,
-		CASE WHEN dim IN ('tests','publications') THEN i.test_version_id END AS publication
-	FROM members JOIN included i USING(id)
-	WHERE dim IN ('tests','publications','organizations','subdivisions') AND key NOT IN ('','other')
-	ORDER BY dim,key,CASE WHEN dim='tests' THEN i.version END DESC,i.started_at DESC,id DESC
+	SELECT DISTINCT ON (dim,key) dim,key,name,publication
+	FROM names ORDER BY dim,key,release DESC,started_at DESC,id DESC
 )
 SELECT dim,key,coalesce(l.name,pub.data #>> '{test,name}',''),coalesce(pub.test_id::text,''),coalesce(pub.version,0),
 	n,participants,passed,evaluated,total,

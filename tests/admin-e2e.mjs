@@ -6,7 +6,6 @@ import { isIPv4 } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { firefox } from '../admin/node_modules/playwright/index.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const database = 'llms_admin_' + randomUUID().replaceAll('-', '')
@@ -55,17 +54,17 @@ function checkStand() {
     const network = project + '_default'
     const host = db.NetworkSettings.Networks[network]?.IPAddress
     assert.ok(isIPv4(host), 'Нет адреса db в тестовой сети')
-    return { url, host, network }
+    return { url, host, network, config: db.HostConfig }
 }
 
-function postgres(url) {
+function postgres(url, databaseName) {
     const connection = {
         PGHOST: url.hostname, PGPORT: url.port, PGSSLMODE: 'disable',
         PGUSER: decodeURIComponent(url.username),
         PGPASSWORD: decodeURIComponent(url.password),
         PGCONNECT_TIMEOUT: '5'
     }
-    function sql(input, name = database) {
+    function sql(input, name = databaseName) {
         const env = { PATH: process.env.PATH, ...connection, PGDATABASE: name }
         return run('psql', ['-XAtqw', '-v', 'ON_ERROR_STOP=1'], {
             input, env, timeout: 30000
@@ -76,11 +75,11 @@ function postgres(url) {
         current_setting('server_version_num')::int / 10000, rolcreatedb OR rolsuper
         FROM pg_roles WHERE rolname = current_user`, 'postgres')
     assert.equal(service, 'postgres|17|t')
-    sql('CREATE DATABASE ' + database, 'postgres')
-    cleanup.push(() => sql('DROP DATABASE ' + database + ' WITH (FORCE)', 'postgres'))
-    assert.equal(sql('SELECT current_database()'), database)
+    sql('CREATE DATABASE ' + databaseName, 'postgres')
+    cleanup.push(() => sql('DROP DATABASE ' + databaseName + ' WITH (FORCE)', 'postgres'))
+    assert.equal(sql('SELECT current_database()'), databaseName)
     const child = new URL(url)
-    child.pathname = '/' + database
+    child.pathname = '/' + databaseName
     return { connection, sql, testURL: child.href }
 }
 
@@ -208,6 +207,7 @@ export function button(scope, name) {
 }
 
 async function runBrowser({ origin, portal, restartAPI }, { sql, testURL }, scenario) {
+    const { firefox } = await import('../admin/node_modules/playwright/index.mjs')
     const browser = await firefox.launch()
     const errors = []
     async function loginAt(url, login, password, action) {
@@ -258,18 +258,32 @@ function dispose() {
     }
 }
 
-export async function runAdminE2E(scenario, { withPortal = false } = {}) {
+async function withPostgres(name, scenario) {
     process.once('SIGINT', () => process.exit(130))
     process.once('SIGTERM', () => process.exit(143))
     process.once('exit', dispose)
     try {
         const stand = checkStand()
-        const db = postgres(stand.url)
+        const db = postgres(stand.url, name)
+        await scenario(stand, db)
+    } finally {
+        dispose()
+    }
+}
+
+export async function runAdminE2E(scenario, { withPortal = false } = {}) {
+    await withPostgres(database, async (stand, db) => {
         const services = await startServices(stand, db.connection, db.sql, withPortal)
         bootstrap(db.testURL, db.sql)
         console.log('Готовы Nginx, Go API и временная БД PostgreSQL 17', database)
         await runBrowser(services, db, scenario)
-    } finally {
-        dispose()
-    }
+    })
+}
+
+export async function runAnalyticsLoad(scenario) {
+    const name = 'llms_load_' + randomUUID().replaceAll('-', '')
+    await withPostgres(name, async (stand, db) => {
+        db.sql(readFileSync(join(root, 'postgres/schema.sql')))
+        await scenario(db.testURL, stand.config)
+    })
 }

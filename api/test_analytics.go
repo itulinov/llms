@@ -57,8 +57,13 @@ func (r analyticsReader) snapshot(ctx context.Context, statementTimeout time.Dur
 	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	err := pgx.BeginTxFunc(ctx, r.store.pool, opts, func(tx pgx.Tx) error {
 		var at time.Time
+		// У разных периодов и наборов UUID сильно различается число строк.
+		// Общий план после прогрева занижает его для кадровых группировок.
+		// Обе настройки действуют только до конца этой транзакции.
 		if err := tx.QueryRow(ctx, `SELECT transaction_timestamp(),
-			set_config('statement_timeout', $1, true)`, strconv.FormatInt(statementTimeout.Milliseconds(), 10)).Scan(&at, nil); err != nil {
+			set_config('statement_timeout', $1, true),
+			set_config('plan_cache_mode', 'force_custom_plan', true)`,
+			strconv.FormatInt(statementTimeout.Milliseconds(), 10)).Scan(&at, nil, nil); err != nil {
 			return err
 		}
 		return run(ctx, analyticsSnapshot{tx: tx, at: at.UTC()})

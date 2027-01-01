@@ -179,7 +179,9 @@ func (s analyticsSnapshot) periodSource(ctx context.Context, in analyticsRequest
 		w.add(date)
 		return base + " WHERE " + w.sql(), nil
 	}
-	issued, err := source(analyticsAssignments)
+	// Временные ряды не используют источник выдачи и массовую операцию.
+	// base добавляет связи с журналом только при фильтре по нему.
+	issued, err := source(in.Report)
 	if err != nil {
 		return "", err
 	}
@@ -192,13 +194,22 @@ func (s analyticsSnapshot) periodSource(ctx context.Context, in analyticsRequest
 			return "", err
 		}
 	}
-	extra := ", v.assigned_at,v.due_at,v.invalidated_at"
+	extra := ""
 	columns := ""
 	if in.Report == analyticsSummary {
-		extra += ", v.test_id,v.test_version_id,v.version,v.org_id,v.org_name,v.subdivision_id,v.subdivision_name"
+		extra = ", v.started_at,v.test_id,v.test_version_id,v.version,v.org_id,v.org_name,v.subdivision_id,v.subdivision_name"
 		columns = summaryBins(in, args)
 	}
-	return assignmentStatesSQL(issued, extra) + `, scores AS (
+	// filtered читается несколько раз. Не материализуем в нём лишние
+	// столбцы и не соединяем с вычисленными состояниями без отбора.
+	filtered := `SELECT v.id,v.collaborator_id,v.status,v.assigned_at,v.finished_at,v.due_at,v.invalidated_at,
+			(` + analyticsOverdueSQL + `) AS overdue` + extra + issued
+	if len(in.Filters.Availability) > 0 {
+		filtered = `SELECT selected.* FROM (` + filtered + `) selected
+			LEFT JOIN unnest(@open_ids::uuid[], @states::text[]) progress(id,state) USING(id)
+			WHERE ` + assignmentAvailabilitySQL + `=ANY(@availability::text[])`
+	}
+	return "WITH filtered AS (" + filtered + `), scores AS (
 		SELECT ` + resultCohortColumns + columns + results + `
 	)`, nil
 }

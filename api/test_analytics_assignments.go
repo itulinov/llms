@@ -128,6 +128,8 @@ func assignmentRatesSQL(in analyticsRequest, fields map[string]string, prefix st
 	return rates
 }
 
+const assignmentAvailabilitySQL = `coalesce(state, CASE WHEN status='expired' THEN 'window_closed' ELSE status END)`
+
 func assignmentStatesSQL(source, extra string) string {
 	return `WITH selected AS (
 		SELECT v.id, v.collaborator_id, v.source_type, v.status, v.started_at, v.finished_at,
@@ -136,7 +138,7 @@ func assignmentStatesSQL(source, extra string) string {
 			CASE WHEN v.started_at IS NULL THEN v.due_at ELSE v.effective_due_at END AS deadline,
 			(` + analyticsOverdueSQL + `) AS overdue, (` + analyticsAfterDueSQL + `) AS after_due` + extra + source + `
 	), states AS (
-		SELECT selected.*, soft, coalesce(state, CASE WHEN status='expired' THEN 'window_closed' ELSE status END) AS availability
+		SELECT selected.*, soft, ` + assignmentAvailabilitySQL + ` AS availability
 		FROM selected LEFT JOIN unnest(@open_ids::uuid[], @states::text[], @soft::boolean[]) progress(id,state,soft) USING(id)
 	), filtered AS (
 		SELECT states.*, overdue OR after_due AND availability='window_closed' AS missed FROM states

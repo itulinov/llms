@@ -103,6 +103,7 @@ func testAnalyticsSnapshot(t *testing.T, db portalPlayDB, c analyticsClient) {
 		var ok bool
 		if err := s.tx.QueryRow(ctx, `SELECT current_setting('transaction_read_only')='on'
 			AND current_setting('transaction_isolation')='repeatable read'
+			AND current_setting('plan_cache_mode')='force_custom_plan'
 			AND current_setting('statement_timeout')<>'0' AND transaction_timestamp()=$1`, s.at).Scan(&ok); err != nil || !ok {
 			t.Fatalf("снимок: %v, %v", ok, err)
 		}

@@ -15,12 +15,14 @@ const questionIncludedSQL = `CASE WHEN @validity::text='' THEN v.invalidated_at 
 // Считаем исключённые выдачи до отбора по действительности. Для них
 // публикация нужна только при фильтрации по историческому типу вопроса.
 // Закрытые до 013 и продолженные попытки могут содержать одно размещение.
+// CASE исключает документы новых попыток из ключа сортировки DISTINCT,
+// а FILTER не даёт NULL попасть в массив исторических документов.
 const questionPlacementsSQL = `WITH placements AS (
 	SELECT v.test_version_id, b.section_id, b.item_id, b.question_id,
 		b.question_revision, (b.max_score*10000)::bigint AS points,
 		count(*) FILTER (WHERE v.invalidated_at IS NOT NULL) AS invalidated,
 		bool_or(` + questionIncludedSQL + `) AS included,
-		jsonb_agg(DISTINCT run.data) FILTER (WHERE run.current_position IS NULL AND
+		jsonb_agg(DISTINCT CASE WHEN run.current_position IS NULL THEN run.data END) FILTER (WHERE run.current_position IS NULL AND
 			` + questionIncludedSQL + `) AS historical`
 
 const questionPublicationsSQL = `

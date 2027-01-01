@@ -251,21 +251,27 @@ func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 	w.common(f)
 	var source string
 	switch in.Report {
-	case analyticsAssignments:
+	case analyticsAssignments, analyticsSummary, analyticsDynamics:
 		source = " FROM v_test_assignments v"
 		w.assignments(f)
 	case analyticsResults:
 		source = resultSourceAt("@at")
 		w.results(f, in.AttemptScope)
 	case analyticsSections, analyticsQuestions, analyticsDistribution, analyticsEvents:
-		source = resultSourceAt("@at") + " JOIN test_assignment_attempts run ON run.assignment_id=v.id AND run.status='completed'"
+		source = resultSourceAt("@at")
 		if in.AttemptScope == "credited" {
-			w.add("run.id=v.credited_attempt_id")
+			// Зачёт p уже выбран по составному FK назначения. Повторный
+			// JOIN по двум зависимым UUID занижал оценку до одной строки.
+			source += " CROSS JOIN LATERAL (SELECT p.*) run"
+		} else {
+			source += " JOIN test_assignment_attempts run ON run.assignment_id=v.id AND run.status='completed'"
 		}
 		w.scores(f)
 		w.attemptSettings(f)
 		if in.Report != analyticsSections {
-			source += " JOIN test_assignment_answers b ON b.assignment_id=v.id AND b.attempt_id=run.id"
+			// UUID попытки уникален, принадлежность тому же назначению
+			// обеспечивает FK (assignment_id, attempt_id).
+			source += " JOIN test_assignment_answers b ON b.attempt_id=run.id"
 			w.runFilters(f)
 			// Тип проверяем пакетно по размещениям выбранных публикаций.
 			f.QuestionTypes = nil
@@ -418,7 +424,7 @@ func (s analyticsSnapshot) groupPages(ctx context.Context, sql string, args pgx.
 		defer rows.Close()
 		return read(rows)
 	}
-	return exportPages(ctx, s.tx, sql, args, func(rows pgx.Rows) error {
+	return exportPages(ctx, s.tx, sql, args, exportBatchSize, func(rows pgx.Rows) error {
 		if err := read(rows); err != nil {
 			return err
 		}
@@ -428,14 +434,14 @@ func (s analyticsSnapshot) groupPages(ctx context.Context, sql string, args pgx.
 
 // При превышении лимита или ошибке записи достаточно закрыть текущую
 // порцию. Остальные строки курсора не передаются из PostgreSQL в API.
-func exportPages(ctx context.Context, tx pgx.Tx, sql string, args pgx.NamedArgs, read func(pgx.Rows) error) error {
+func exportPages(ctx context.Context, tx pgx.Tx, sql string, args pgx.NamedArgs, batch int, read func(pgx.Rows) error) error {
 	if _, err := tx.Exec(ctx, "DECLARE export_rows NO SCROLL CURSOR FOR "+sql, args); err != nil {
 		return err
 	}
 	for {
 		// Один и тот же FETCH возвращает разные столбцы для разных
 		// отчётов. Описание результата нельзя кэшировать между курсорами.
-		rows, err := tx.Query(ctx, "FETCH FORWARD "+strconv.Itoa(exportBatchSize)+" FROM export_rows", pgx.QueryExecModeExec)
+		rows, err := tx.Query(ctx, "FETCH FORWARD "+strconv.Itoa(batch)+" FROM export_rows", pgx.QueryExecModeExec)
 		if err != nil {
 			return err
 		}
@@ -444,7 +450,7 @@ func exportPages(ctx context.Context, tx pgx.Tx, sql string, args pgx.NamedArgs,
 		if err != nil {
 			return err
 		}
-		if rows.CommandTag().RowsAffected() < exportBatchSize {
+		if rows.CommandTag().RowsAffected() < int64(batch) {
 			return nil
 		}
 	}
@@ -461,7 +467,10 @@ func (e *analyticsExport) records(ctx context.Context, tx pgx.Tx, prefix string,
 			coalesce(sid::text,''),coalesce(item_id::text,''),coalesce(position,0),coalesce(section_position,0),
 			coalesce(seq,0),coalesce(staff_label,''),coalesce(staff_source,''),trim_scale(val)::text
 		FROM (` + page + `) d ORDER BY ` + order
-	return exportPages(ctx, tx, query, args, func(rows pgx.Rows) error {
+	// Детализация передаёт строки сразу в документ. Можно сократить
+	// число FETCH без накопления групп и публикаций в памяти.
+	const recordBatchSize = 1024
+	return exportPages(ctx, tx, query, args, recordBatchSize, func(rows pgx.Rows) error {
 		for rows.Next() {
 			var r analyticsRecord
 			var sum *testNumber

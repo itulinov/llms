@@ -77,6 +77,13 @@ func testAnalyticsSummary(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 			!slices.Contains(page.Excluded, analyticsExclusion{"cancelled", 1}) {
 			t.Error("нет причин исключения")
 		}
+		// Журнал подключается только при отборе по операции. У двух
+		// получателей одной массовой выдачи запущена лишь одна попытка.
+		bulk := in
+		bulk.Filters.CreationActions = []string{"bulk_create"}
+		checkAnalyticsCounts(t, client.calendar(t, bulk).Totals, map[analyticsMetricID]int{"assigned": 2, "launches": 1})
+		bulk.Report, bulk.Metric = analyticsDynamics, "assigned"
+		checkAnalyticsCounts(t, client.calendar(t, bulk).Totals, map[analyticsMetricID]int{"assigned": 2})
 		in.Filters.Availability = []string{"waiting_next_attempt"}
 		page = client.calendar(t, in)
 		checkAnalyticsCounts(t, page.Totals, map[analyticsMetricID]int{"assigned": 1, "completed": 0, "results": 0, "launches": 1})
