@@ -209,8 +209,14 @@ func (s analyticsSnapshot) periodSource(ctx context.Context, in analyticsRequest
 			LEFT JOIN unnest(@open_ids::uuid[], @states::text[]) progress(id,state) USING(id)
 			WHERE ` + assignmentAvailabilitySQL + `=ANY(@availability::text[])`
 	}
+	// Фильтр legacy действует на каждый запуск в динамике и в ряду
+	// успешности по номерам попыток, включая детализацию обоих рядов.
+	run := analyticsWhere{args: args}
+	run.runFilters(in.Filters)
 	return "WITH filtered AS (" + filtered + `), scores AS (
 		SELECT ` + resultCohortColumns + columns + results + `
+	), runs AS NOT MATERIALIZED (
+		SELECT run.* FROM test_assignment_attempts run WHERE ` + orSQL(run.sql(), "true") + `
 	)`, nil
 }
 
@@ -235,7 +241,7 @@ const periodEventsSQL = `, events AS (
 	UNION ALL
 	SELECT f.id,p.id,f.collaborator_id,f.status,false,CASE WHEN p.attempt_number>1 THEN 'retry' ELSE 'launch' END,
 		CASE WHEN @event THEN p.started_at ELSE f.assigned_at END,false,false,NULL,NULL,NULL
-	FROM filtered f JOIN test_assignment_attempts p ON p.assignment_id=f.id AND f.include_launches
+	FROM filtered f JOIN runs p ON p.assignment_id=f.id AND f.include_launches
 ), numbered AS (
 	SELECT e.*,width_bucket(stamp,@starts::timestamptz[]) AS bucket
 	FROM events e WHERE stamp>=@period_from AND stamp<@period_to

@@ -118,6 +118,19 @@ func testAnalyticsCSV(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 			}
 		})
 	}
+	t.Run("FilteredLaunches", func(t *testing.T) {
+		in := analyticsGrouped(analyticsTests, p.testID)
+		in.Filters.AttemptNumber = &analyticsRange{Min: analyticsPtr(testNumber("2"))}
+		out := export(t, in)
+		if out.totals["launches"] != "1" || len(out.data) != 1 || out.data[0]["retries"] != "1" {
+			t.Fatal("выгрузка по тесту не учитывает номер запуска")
+		}
+		in.Metric, in.DetailPart, in.IncludePersonalData = "launches", "records", true
+		out = export(t, in)
+		if len(out.data) != 1 || out.data[0]["attempt_number"] != "2" || out.data[0]["assignment_id"] != p.id {
+			t.Fatal("выгрузка детализации содержит посторонние запуски")
+		}
+	})
 	t.Run("SelectedMetric", func(t *testing.T) {
 		in := analyticsGrouped(analyticsAttempts, p.testID)
 		in.Metric, in.DetailPart, in.IncludePersonalData = "average_change", "records", true

@@ -367,4 +367,20 @@ func testLegacyResultReport(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	in.Filters.Validity = ""
 	in.Filters.Percent = &analyticsRange{Min: analyticsPtr(testNumber("25")), Max: analyticsPtr(testNumber("25"))}
 	checkAnalyticsRate(t, c.page(t, in, 0).Totals, "invalidated_rate", 1, 1, "100")
+
+	// Миграция перенесла также активный запуск, отмену после запуска
+	// и попытку аннулированного результата. Все пять видны в оперативных данных.
+	for _, tc := range []struct {
+		legacy   bool
+		launches int
+	}{{true, 5}, {false, 0}} {
+		req := analyticsReportRequest(analyticsTests)
+		req.Filters.Legacy = &tc.legacy
+		counts := map[analyticsMetricID]int{"launches": tc.launches, "assigned": 8}
+		checkAnalyticsCounts(t, c.page(t, req, 8).Totals, counts)
+		req.Report, req.Interval = analyticsSummary, "year"
+		checkAnalyticsCounts(t, c.calendar(t, req).Totals, counts)
+		req.Report, req.Metric = analyticsDynamics, "launches"
+		checkAnalyticsCounts(t, c.calendar(t, req).Totals, map[analyticsMetricID]int{"launches": tc.launches})
+	}
 }

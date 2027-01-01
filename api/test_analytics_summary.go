@@ -49,7 +49,7 @@ const summaryMembersSQL = `, included AS (
 	UNION ALL
 	SELECT 'attempt_number',CASE WHEN p.attempt_number>@top THEN 'other' ELSE p.attempt_number::text END,
 		i.id,i.collaborator_id,p.is_passed,p.id
-	FROM included i JOIN test_assignment_attempts p ON p.assignment_id=i.id AND p.status='completed'
+	FROM included i JOIN runs p ON p.assignment_id=i.id AND p.status='completed'
 ), ranks AS (
 	SELECT dim,key,row_number() OVER (PARTITION BY dim ORDER BY sum(size) DESC,key) AS rank
 	FROM names GROUP BY dim,key

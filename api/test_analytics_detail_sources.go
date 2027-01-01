@@ -163,14 +163,11 @@ func (q *analyticsDetailQuery) assignmentRecords(in analyticsRequest) detailRows
 func (q *analyticsDetailQuery) attemptRecords(in analyticsRequest, condition string) detailRows {
 	id, den := in.Metric, in.DetailPart != "numerator"
 	if in.grouped() {
-		// Отбор запусков совпадает с groupAttemptsSQL.
 		// Для итоговых показателей требуется подходящий зачёт назначения.
 		q.prefix += `, candidates AS (
-            SELECT p.*,f.key,f.attempts_started,p.id=f.credited_attempt_id AS is_credited,
-                NOT @event OR p.started_at>=@period_from AND p.started_at<@period_to AS launched,
-                p.status='completed' AND r.included AS included,r.is_passed AS final_pass
-            FROM facts f JOIN test_assignment_attempts p ON p.assignment_id=f.id AND f.include_launches
-            LEFT JOIN results r ON r.id=f.id
+            SELECT p.*,p.id=p.credited_attempt_id AS is_credited,
+                p.matches_run AND p.status='completed' AND r.included AS included,r.is_passed AS final_pass
+            FROM runs p LEFT JOIN results r ON r.id=p.assignment_id
         )`
 	}
 	r := detailRows{from: "candidates c", assignment: "c.assignment_id", attempt: "c.id", where: condition}

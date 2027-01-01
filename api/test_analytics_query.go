@@ -215,6 +215,15 @@ func (run *analyticsWhere) attempts(f analyticsFilters) {
 	}
 }
 
+// Зачёт определён только для завершённых попыток итогового назначения.
+// При отборе запусков проверяем и саму попытку, и выданные именно в ней вопросы.
+func (run *analyticsWhere) launches(f analyticsFilters) {
+	run.attempts(f)
+	if f.Credited != nil {
+		run.add("v.status='completed' AND run.status='completed'")
+	}
+}
+
 func (w *analyticsWhere) results(f analyticsFilters, scope string) {
 	// Даже в режиме всех попыток баллы результата относятся к зачёту p.
 	w.scores(f)
@@ -298,12 +307,9 @@ func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 	case analyticsAttempts:
 		source = " FROM v_test_assignments v JOIN test_assignment_attempts run ON run.assignment_id=v.id"
 		w.attemptSettings(f)
-		w.attempts(f)
+		w.launches(f)
 		w.dates("due", "run.effective_due_at", f.DueAt)
 		w.flag("has_due", "run.effective_due_at IS NOT NULL", f.HasDue)
-		if f.Credited != nil {
-			w.add("v.status='completed' AND run.status='completed'")
-		}
 	default:
 		return "", unsupportedAnalytics("report")
 	}

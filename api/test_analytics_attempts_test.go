@@ -168,22 +168,34 @@ func testLaunchFilters(t *testing.T, c analyticsClient, db portalPlayDB) {
 	second.send(t, finishStep(rightChoice))
 
 	for _, tc := range []struct {
-		name, basis, assignment string
-		filters                 analyticsFilters
-		launches                int
+		name, basis, assignment    string
+		filters                    analyticsFilters
+		launches, retries, results int
 	}{
-		{"NoRetry", "assigned_at", first.id, analyticsFilters{HasRetry: analyticsPtr(false)}, 1},
-		{"Count", "event", second.id, analyticsFilters{AttemptCount: &analyticsRange{Min: analyticsPtr(testNumber("2"))}}, 2},
-		{"Policy", "event", first.id, analyticsFilters{ResultPolicies: []string{"best"}}, 1},
+		{"NoRetry", "assigned_at", first.id, analyticsFilters{HasRetry: analyticsPtr(false)}, 1, 0, 1},
+		{"Count", "event", second.id, analyticsFilters{AttemptCount: &analyticsRange{Min: analyticsPtr(testNumber("2"))}}, 2, 1, 1},
+		{"Policy", "event", first.id, analyticsFilters{ResultPolicies: []string{"best"}}, 1, 0, 1},
+		{"Legacy", "event", "", analyticsFilters{Legacy: analyticsPtr(true)}, 0, 0, 0},
+		{"Modern", "assigned_at", "", analyticsFilters{Legacy: analyticsPtr(false)}, 3, 1, 2},
+		{"Number", "assigned_at", second.id, analyticsFilters{AttemptNumber: &analyticsRange{Min: analyticsPtr(testNumber("2"))}}, 1, 1, 1},
+		{"Reason", "event", "", analyticsFilters{FinishReasons: []string{"timeout"}}, 0, 0, 0},
+		{"Credited", "event", "", analyticsFilters{Credited: analyticsPtr(true)}, 2, 1, 2},
+		{"SameRun", "event", "", analyticsFilters{
+			AttemptNumber: &analyticsRange{Min: analyticsPtr(testNumber("2"))}, Correctness: []string{"incorrect"},
+		}, 0, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := analyticsReportRequest(analyticsAttempts)
 			in.Period = &analyticsPeriod{tc.basis, f.now.Add(-2 * time.Hour), f.now.Add(time.Hour)}
 			in.Filters = tc.filters
 			in.Filters.TestIDs = []string{f.testID}
-			counts := map[analyticsMetricID]int{"launches": tc.launches, "retries": tc.launches - 1}
+			counts := map[analyticsMetricID]int{"launches": tc.launches, "retries": tc.retries}
 			checkAnalyticsCounts(t, c.page(t, in, tc.launches).Totals, counts)
 			for _, report := range []analyticsReport{analyticsTests, analyticsSummary, analyticsDynamics} {
+				rules, _ := report.rules()
+				if rules.filters&filterAttempts == 0 && (tc.filters.AttemptNumber != nil || tc.filters.Credited != nil || len(tc.filters.FinishReasons) > 0) {
+					continue
+				}
 				t.Run(string(report), func(t *testing.T) {
 					req := in
 					req.Report = report
@@ -191,10 +203,16 @@ func testLaunchFilters(t *testing.T, c analyticsClient, db portalPlayDB) {
 					case analyticsTests:
 						page := c.page(t, req, 2)
 						checkAnalyticsCounts(t, page.Items[0].Metrics, counts)
+						checkAnalyticsCounts(t, page.Totals, map[analyticsMetricID]int{
+							"results": tc.results, "completed_attempts": tc.launches, "retried_assignments": tc.retries,
+						})
+						if tc.filters.AttemptNumber != nil && tc.results > 0 {
+							checkResultValues(t, page.Totals, 1, "percentage_points", map[analyticsMetricID]string{"average_change": "100"})
+						}
 					case analyticsSummary:
 						page := c.calendar(t, req)
 						checkAnalyticsCounts(t, page.Totals, counts)
-						checkAnalyticsCounts(t, page.Totals, map[analyticsMetricID]int{"assigned": 2, "results": 1})
+						checkAnalyticsCounts(t, page.Totals, map[analyticsMetricID]int{"assigned": 2, "results": tc.results})
 					case analyticsDynamics:
 						for metric, n := range counts {
 							req.Metric = metric
@@ -206,9 +224,13 @@ func testLaunchFilters(t *testing.T, c analyticsClient, db portalPlayDB) {
 						t.Fatalf("ожидалось %d запусков, получено %d", tc.launches, d.Total)
 					}
 					for _, row := range d.Items {
-						if row.AssignmentID != tc.assignment {
+						if tc.assignment != "" && row.AssignmentID != tc.assignment {
 							t.Fatal("в детализации запусков осталось исключённое назначение")
 						}
+					}
+					if retries := c.details(t, req, "retries", "records"); retries.Total != int64(tc.retries) || len(retries.Items) != tc.retries ||
+						tc.retries > 0 && (retries.Items[0].AssignmentID != second.id || retries.Items[0].AttemptNumber != 2) {
+						t.Fatal("детализация повторов расходится с отбором запусков")
 					}
 				})
 			}

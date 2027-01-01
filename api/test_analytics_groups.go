@@ -75,9 +75,32 @@ var groupCountsSQL = assignmentObservedSQL + `, counts AS (
 ), results AS (
 	SELECT ` + resultCohortColumns
 
-// Попытки сворачиваются до их соединения с результатами. Для времени и
-// изменения процента используем всю историю завершённого назначения.
+// Отбор запусков общий для счётчиков и детализации. Для длительности
+// и сравнения первой и последней попыток оставляем всю историю назначения.
+func groupRunsSQL(f analyticsFilters, args pgx.NamedArgs) string {
+	w := analyticsWhere{args: args}
+	w.launches(f)
+	publication := ""
+	if len(f.QuestionTypes) > 0 {
+		publication = " JOIN test_versions pub ON pub.id=v.test_version_id"
+	}
+	// При отборе по вопросу один EXISTS обслуживает все счётчики попыток.
+	materialize := "NOT MATERIALIZED"
+	if len(w.terms) > 0 {
+		materialize = "MATERIALIZED"
+	}
+	return `
+), history_runs AS ` + materialize + ` (
+	SELECT run.assignment_id,run.id,run.status,run.attempt_number,run.is_passed,run.finish_reason,
+		run.started_at,run.finished_at,run.score_percent,v.key,v.credited_attempt_id,v.attempts_started,
+		` + orSQL(w.sql(), "true") + ` AS matches_run
+	FROM facts v JOIN test_assignment_attempts run ON run.assignment_id=v.id AND v.include_launches` + publication
+}
+
 const groupAttemptsSQL = `
+), runs AS NOT MATERIALIZED (
+	SELECT *, matches_run AND (NOT @event OR started_at>=@period_from AND started_at<@period_to) AS launched
+	FROM history_runs
 ), cohort AS (
 	SELECT f.key, f.id AS assignment_id, r.* FROM facts f LEFT JOIN results r ON r.id=f.id
 ), retries AS (
@@ -87,27 +110,23 @@ const groupAttemptsSQL = `
 		count(*) FILTER (WHERE launched AND p.status='completed') AS completed_attempts,
 		count(*) FILTER (WHERE launched AND p.status='cancelled') AS cancelled_attempts,
 		count(*) FILTER (WHERE launched AND p.attempt_number>1) AS retries,
-		count(*) FILTER (WHERE p.status='completed' AND p.id<>p.credited_attempt_id) AS uncredited,
-		count(*) FILTER (WHERE p.finish_reason='submitted') AS submitted,
-		count(*) FILTER (WHERE p.finish_reason='timeout') AS timeout,
-		count(*) FILTER (WHERE p.finish_reason='deadline') AS deadline,
+		count(*) FILTER (WHERE matches_run AND p.id=p.credited_attempt_id) AS credited,
+		count(*) FILTER (WHERE matches_run AND p.status='completed' AND p.id<>p.credited_attempt_id) AS uncredited,
+		count(*) FILTER (WHERE matches_run AND p.finish_reason='submitted') AS submitted,
+		count(*) FILTER (WHERE matches_run AND p.finish_reason='timeout') AS timeout,
+		count(*) FILTER (WHERE matches_run AND p.finish_reason='deadline') AS deadline,
 		bool_or(p.is_passed) FILTER (WHERE p.attempt_number=1) AS first_pass,
 		max(p.score_percent) FILTER (WHERE p.attempt_number=p.attempts_started)
 			- max(p.score_percent) FILTER (WHERE p.attempt_number=1) AS change,
 		sum(extract(epoch FROM p.finished_at-p.started_at)) FILTER (WHERE p.status='completed') AS seconds
-	FROM (
-		SELECT run.assignment_id,run.id,run.status,run.attempt_number,run.is_passed,run.finish_reason,
-			run.started_at,run.finished_at,run.score_percent,f.credited_attempt_id,f.attempts_started,
-			NOT @event OR run.started_at>=@period_from AND run.started_at<@period_to AS launched
-		FROM facts f JOIN test_assignment_attempts run ON run.assignment_id=f.id AND f.include_launches
-	) p GROUP BY p.assignment_id
+	FROM runs p GROUP BY p.assignment_id
 ), attempts AS (
 	SELECT key, grouping(key) AS overall,
 		coalesce(sum(launches),0) AS launches,coalesce(sum(active_attempts),0) AS active_attempts,
 		coalesce(sum(completed_attempts),0) AS completed_attempts,coalesce(sum(cancelled_attempts),0) AS cancelled_attempts,
 		coalesce(sum(retries),0) AS retries,count(*) FILTER (WHERE retries>0) AS retried_assignments,
 		count(DISTINCT c.collaborator_id) FILTER (WHERE included AND is_passed) AS passed_participants,
-		count(*) FILTER (WHERE included) AS credited,
+		coalesce(sum(credited) FILTER (WHERE included),0) AS credited,
 		coalesce(sum(uncredited) FILTER (WHERE included),0) AS uncredited,
 		coalesce(sum(submitted) FILTER (WHERE included),0) AS submitted,
 		coalesce(sum(timeout) FILTER (WHERE included),0) AS timeout,
@@ -162,7 +181,7 @@ func groupReportSQL(in analyticsRequest, source, resultSource string, args pgx.N
 	// Один ключ для соединения: UUID, «0» для отсутствующей связи, «1» для
 	// общего итога без подписи. При отдельном сравнении overall PostgreSQL
 	// занижает число групп и может перебирать все подписи для каждой строки.
-	prefix := assignmentStatesSQL(source, extra) + facts + groupCountsSQL + resultSource + groupAttemptsSQL
+	prefix := assignmentStatesSQL(source, extra) + facts + groupCountsSQL + resultSource + groupRunsSQL(in.Filters, args) + groupAttemptsSQL
 	in.detailQuery.source(prefix, args)
 	return prefix + resultAggregateSQL + " GROUP BY GROUPING SETS ((key),())" + resultRatesSQL + `, combined AS (
 		SELECT m.*, s AS sizes, l.name,l.staff_source,l.test_id,l.test_code,l.version,l.published_at,

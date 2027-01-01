@@ -110,11 +110,20 @@ func testAnalyticsGroups(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 		p := db.readmePlayer(t, false)
 		in := analyticsGrouped(analyticsEmployees, p.testID)
 		in.AttemptScope = "all_completed"
+		checkAnalyticsCounts(t, client.page(t, in, 1).Totals, map[analyticsMetricID]int{
+			"launches": 2, "retries": 1, "credited": 1, "uncredited": 1, "submitted": 2,
+		})
 		in.Filters.Credited = analyticsPtr(false)
 		in.Filters.QuestionTypes = []string{string(questionGapFill)}
 		page := client.page(t, in, 1)
-		checkAnalyticsCounts(t, page.Totals, map[analyticsMetricID]int{"results": 1, "launches": 2, "retries": 1, "retried_assignments": 1,
-			"credited": 1, "uncredited": 1, "first_passed": 1, "worsened": 1, "submitted": 2})
+		checkAnalyticsCounts(t, page.Totals, map[analyticsMetricID]int{"results": 1, "launches": 1, "retries": 1, "retried_assignments": 1,
+			"credited": 0, "uncredited": 1, "first_passed": 1, "worsened": 1, "submitted": 1})
+		for _, id := range []analyticsMetricID{"launches", "uncredited", "submitted"} {
+			d := client.details(t, in, id, "records")
+			if d.Total != 1 || len(d.Items) != 1 || d.Items[0].AttemptNumber != 2 {
+				t.Fatalf("%s: в детализации должна остаться только вторая, незасчитанная попытка", id)
+			}
+		}
 		checkAnalyticsRate(t, page.Totals, "retried_rate", 1, 1, "100")
 		checkResultValues(t, page.Totals, 1, "seconds", map[analyticsMetricID]string{"total_duration": "5", "attempts_duration": "10", "calendar_duration": "70"})
 		checkResultValues(t, page.Totals, 1, "percentage_points", map[analyticsMetricID]string{"average_change": "-100"})
