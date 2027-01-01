@@ -237,6 +237,11 @@ Corporate LMS — разрабатываемая корпоративная си
 из 50 записей. Если указан `protocol_section_id`, передай его как `section_id`
 в запрос протокола. В `section_offset` всегда доступно смещение вопроса
 внутри его раздела. Полные ответы и решения читай через API результатов.
+В Admin для запросов сводки, отчётов, детализации и исторического поиска
+используй клиент `TestAnalytics`. Хук `useTestAnalytics` читает идентификатор
+администратора из `CardSession`. По умолчанию он открывает обзор за последние
+30 календарных дней в местной зоне. Для отключения загрузки передай
+`enabled: false`. Навигация рабочей области пока не подключена.
 Экспорт пока не подключён.
 Импорт WebSoft HCM ещё не реализован.
 
@@ -286,6 +291,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `admin/src/TestResults/ResultCard/Protocol/`, `Protocol/Question/`, `Protocol/AnswerHistory/` | Выданные вопросы по разделам, разбор с форматированием из предпросмотра, история выбранного вопроса в порядке `sequence_number`. Отображается сохранённая оценка без повторной проверки на клиенте |
 | `admin/src/TestResults/ResultCard/Actions/`, `Invalidation/`, `Invalidation/Recovery/` | Подтверждение с обязательной причиной, обработка конфликтов и повтор запроса. После подтверждения обновляются справочники результатов и назначений |
 | `admin/src/TestResults/ResultCard/History/`, `admin/src/TestAssignments/AssignmentCard/AssignmentHistory/` | Общий журнал операций с точной принятой редакцией аннулирования. Сведения `legacy_invalidation` хранятся вне строк списка и не меняют смещение страниц |
+| `admin/src/TestAnalytics/analyticsApi.js`, `helpers.js` | Подготовка четырёх POST через `structureApi`, допустимые фильтры, группировки и период. Для точных границ передавай десятичный текст, для больших смещений доступен `BigInt` |
+| `admin/src/TestAnalytics/analyticsResponse.js`, `useTestAnalytics.js` | Сверка параметров и страниц после `parseTestJSON`, отдельные `draft` и `applied`, отмена и повтор запросов отчёта, детализации и поиска. При выходе ответы и фильтры очищаются |
 | `admin/src/App/useCardSession.js` | Снимки черновиков вопросов, тестов, назначений и незавершённых аннулирований при истечении сессии |
 | `admin/src/main.jsx` | Точка входа React, StrictMode, подключение CSS |
 | `admin/src/**/*.module.css` | Стили и адаптивность компонентов админки |
@@ -398,7 +405,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/check-test-assignment-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для управления назначениями тестов |
 | `scripts/check-test-player-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для проигрывателя Portal |
 | `scripts/check-test-result-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для результатов и протоколов Admin и Portal |
-| `scripts/check-test-analytics-coverage.sh` | Из корня с `AUTH_TEST_DATABASE_URL` запусти `./scripts/check-test-analytics-coverage.sh` для проверки порога 80% операторов Go в производственных `api/test_analytics*.go` |
+| `scripts/check-test-analytics-coverage.sh` | С `AUTH_TEST_DATABASE_URL` проверяет отдельно 80% операторов Go в производственных `api/test_analytics*.go` и 80% строк JavaScript в `admin/src/TestAnalytics/` без `index.js` |
+| `tests/test-analytics.test.mjs`, `tests/test-analytics-fixtures.mjs` | `node --test tests/test-analytics.test.mjs` проверяет запросы, точные значения, выборку и переходы между отчётами, конкурирующие чтения и смену администратора |
 | `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из восьми модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра, назначений, проигрывателя и результатов прямо из README через `readmeExamples()` |
 | `tests/test-assignments.test.mjs` | Контракты README в Admin и Portal, модель карточки, выбор получателей, обработка конфликтов и повторов |
@@ -1848,15 +1856,16 @@ node --test --test-name-pattern=README tests/test-results.test.mjs
 (cd api && go test -race -count=1 -v -run '^TestPostgresSessions$/^TestResults$/^README$' .)
 ```
 
-После `npm run build` в `admin/` запусти из корня восемь наборов `node --test`
+После `npm run build` в `admin/` запусти из корня девять наборов `node --test`
 для `auth`, `questions`, `test-builder`, `test-publication`, `test-preview`,
-`test-assignments`, `test-player` и `test-results`.
+`test-assignments`, `test-player`, `test-results` и `test-analytics`.
 Выполни `./tests/coverage.sh`, `./scripts/check-question-coverage.sh`,
 `./scripts/check-test-builder-coverage.sh`, `./scripts/check-test-publication-coverage.sh`,
 `./scripts/check-test-attempt-coverage.sh`, `./scripts/check-test-assignment-coverage.sh`,
-`./scripts/check-test-player-coverage.sh` и `./scripts/check-test-result-coverage.sh`.
+`./scripts/check-test-player-coverage.sh`, `./scripts/check-test-result-coverage.sh`
+и `./scripts/check-test-analytics-coverage.sh`.
 Порог каждого модуля — 80% операторов Go до округления.
-Для банка, конструктора, публикаций, назначений, проигрывателя и результатов
+Для банка, конструктора, публикаций, назначений, проигрывателя, результатов и аналитики
 отдельно требуется 80% строк JavaScript по LCOV до округления.
 В основной состав проигрывателя входят три производственных
 файла `api/test_portal_player*.go` и все `portal/test-player/*.js`. Общие файлы

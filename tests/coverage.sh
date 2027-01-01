@@ -127,7 +127,7 @@ report_files() (
 
 source_files() {
     find api -maxdepth 1 -name 'test*.go' ! -name '*_test.go'
-    find admin/src/Tests admin/src/TestAssignments admin/src/TestResults -name '*.js' ! -name index.js
+    find admin/src/Tests admin/src/TestAssignments admin/src/TestResults admin/src/TestAnalytics -name '*.js' ! -name index.js
     find portal -name 'self-assignment*.js'
     find portal/test-player portal/test-results -name '*.js'
 }
@@ -177,7 +177,11 @@ result_files() {
     find portal/test-results -name '*.js'
 }
 diff -u <(result_files | sort) <(sort <<<"$result")
-diff -u <(find api -maxdepth 1 -name 'test_analytics*.go' ! -name '*_test.go' | sort) <(sort <<<"$analytics")
+analytics_files() {
+    find api -maxdepth 1 -name 'test_analytics*.go' ! -name '*_test.go'
+    find admin/src/TestAnalytics -name '*.js' ! -name index.js
+}
+diff -u <(analytics_files | sort) <(sort <<<"$analytics")
 
 # Общие файлы обязательны в профиле, даже если скрипт меняет состав отчёта.
 check_shared_files() (
@@ -197,7 +201,9 @@ check_shared_files test-player \
     api/test_attempt_{command,state,store}.go portal/{app,self-assignment}.js
 check_shared_files test-analytics \
     api/{auth,employees,questions,question_data,test_data,test_validation}.go \
-    api/{test_assignment_data,test_assignment_validation,test_attempt_data}.go
+    api/{test_assignment_data,test_assignment_validation,test_attempt_data}.go \
+    admin/src/{App/useCardSession,structure-api}.js \
+    admin/src/TestAssignments/{dates,validation}.js admin/src/Tests/{numbers,testResponse}.js
 check_shared_files test-result \
     api/{main,auth,portal,search,test_result,test_player_data,test_portal_player_data}.go \
     api/test_assignment_{data,history,operation,store}.go api/test_attempt_{data,state,store,variant}.go \
@@ -265,7 +271,7 @@ check_client_profile() (
 check_profiles() (
     source "scripts/check-$1-coverage.sh"
     check_server_profile "$2"
-    if [[ $1 == test-attempt || $1 == test-analytics ]]; then
+    if [[ $1 == test-attempt ]]; then
         (( ${#client[@]} == 0 && ${#shared_client[@]} == 0 ))
     else
         check_client_profile "$2"

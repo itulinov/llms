@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# До появления клиента аналитики проверяется отдельный порог Go.
+# Общие средства чтения и проверки Admin не входят в порог аналитики.
 set -euo pipefail
 
 server=(
@@ -14,11 +14,17 @@ shared_server=(
     test_assignment_store test_assignment_read test_attempt_assignment test_player_data test_results_read
     test_results_attempts test_results_protocol test_results_events test_attempt_variant test_versions test_snapshot test_grading test_variant
 )
-client=()
-shared_client=()
+client=(
+    admin/src/TestAnalytics/{analyticsApi,analyticsResponse,helpers,useTestAnalytics}.js
+)
+shared_client=(
+    admin/src/{App/useCardSession,structure-api}.js
+    admin/src/TestAssignments/{dates,validation}.js
+    admin/src/Tests/{numbers,testResponse}.js
+)
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     cd "$(dirname "$0")/.."
     source scripts/testing-coverage.sh
-    check_server_coverage "Аналитика тестирования"
+    check_module_coverage "Аналитика тестирования" tests/test-analytics.test.mjs
 fi
