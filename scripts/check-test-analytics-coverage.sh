@@ -16,8 +16,11 @@ shared_server=(
 )
 client=(
     admin/src/TestAnalytics/{analyticsApi,analyticsResponse,helpers,useTestAnalytics}.js
+    admin/src/TestAnalytics/Filters/{fields,helpers,period}.js
 )
 shared_client=(
+    admin/src/AdminWorkspace/{helpers,useAdminWorkspace}.js admin/src/useInfiniteList.js
+    admin/src/TestAssignments/AssignmentCard/helpers.js admin/src/TestResults/helpers.js
     admin/src/{App/useCardSession,structure-api}.js
     admin/src/TestAssignments/{dates,validation}.js
     admin/src/Tests/{numbers,testResponse}.js

@@ -233,7 +233,7 @@ test('README: Portal читает зачёт, историю, разбор и т
 test('Вложенная запись результата обновляет результаты и назначения', () => {
     const entity = 'test-results'
     assert.deepEqual(getSectionEntities().tests, [
-        'questions', 'tests', 'test-assignments', entity
+        'questions', 'tests', 'test-assignments', entity, 'test-analytics'
     ])
     const results = {
         q: 'Петров', filters: { validity: 'current' }, selected: id,

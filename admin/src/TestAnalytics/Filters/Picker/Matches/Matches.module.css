@@ -1,0 +1,27 @@
+.list {
+    max-height: 44dvh;
+    overflow: auto;
+    margin: 12px 0;
+    border-block: 1px solid #d5deef;
+}
+
+.list:empty {
+    border: 0;
+}
+
+.pages, .error {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: 12px 0;
+}
+
+.pages span {
+    margin-right: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.message {
+    color: #536884;
+}

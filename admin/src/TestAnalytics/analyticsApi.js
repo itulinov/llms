@@ -47,6 +47,11 @@ function setReport(body, query, rules, details) {
     }
     if (rules.scope) {
         body.attempt_scope = query.attempt_scope ?? rules.scope
+        const credited = body.attempt_scope === 'credited'
+        if (credited && body.filters.credited === false) {
+            const hint = 'Для незасчитанных попыток выберите все завершённые.'
+            invalid('filters.credited', hint)
+        }
     }
     if (details || rules.dynamics) {
         if (!query.metric) {
@@ -89,7 +94,15 @@ export function prepareAnalytics(query, mode = 'report') {
         body.period = { ...period }
         body.timezone = timezone
         if (period.basis === 'invalidated_at' && !options) {
+            if (filters.validity && filters.validity !== 'invalidated') {
+                const hint = 'По дате аннулирования доступны только ' +
+                    'аннулированные результаты.'
+                invalid('filters.validity', hint)
+            }
             filters.validity ??= 'invalidated'
+        }
+        if (period.basis === 'due_at' && filters.has_due === false) {
+            invalid('filters.has_due', 'Выберите назначения со сроком.')
         }
     }
     if (options) {

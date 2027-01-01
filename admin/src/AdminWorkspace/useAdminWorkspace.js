@@ -1,4 +1,5 @@
 import { getAssignmentColumns } from '../TestAssignments/helpers.js'
+import { useTestAnalytics } from '../TestAnalytics/useTestAnalytics.js'
 import { getResultColumns } from '../TestResults/helpers.js'
 import { getResultPageInfo } from '../TestResults/resultResponse.js'
 import { useInfiniteList } from '../useInfiniteList.js'
@@ -23,7 +24,8 @@ const entities = {
     questions: 'База вопросов',
     tests: 'Тесты',
     'test-assignments': 'Назначения',
-    'test-results': 'Результаты'
+    'test-results': 'Результаты',
+    'test-analytics': 'Аналитика'
 }
 const sections = [
     ['structure', null, 'Персонал'],
@@ -127,6 +129,12 @@ export function useAdminWorkspace(props) {
     const state = states[entity]
     const selected = state?.selected
     const path = getListPath(entity, state)
+    const isAnalytics = entity === 'test-analytics'
+    const analytics = useTestAnalytics({
+        enabled: isAnalytics,
+        revision: states['test-analytics'].revision,
+        onUnauthorized
+    })
     const results = entity === 'test-results'
     const hasFilters = results || entity === 'test-assignments'
     const precise = results || entity === 'tests'
@@ -140,7 +148,7 @@ export function useAdminWorkspace(props) {
     })
 
     useEffect(() => {
-        if (!entity || result.busy || result.error) {
+        if (!path || result.busy || result.error) {
             return
         }
         const hasRow = id => result.items.some(row => row.id === id)
@@ -152,7 +160,7 @@ export function useAdminWorkspace(props) {
         if (!editor && sameList && source.id && !hasRow(source.id)) {
             focusAfterRemoval(source.element, fallbackFocus.current)
         }
-    }, [editor, entity, selected, result.items, result.busy, result.error])
+    }, [editor, entity, path, selected, result.items, result.busy, result.error])
 
     function setEntity(id) {
         setLastEntity(previous => ({ ...previous, [section]: id }))
@@ -179,8 +187,20 @@ export function useAdminWorkspace(props) {
     }
 
     function openBulk(event) {
+        if (entity !== 'test-assignments') {
+            return
+        }
         origin.current = { element: event.currentTarget, entity }
         setEditor({ entity, bulk: true })
+    }
+
+    function openAnalyticsRecord(target, id, event) {
+        const allowed = target === 'test-assignments' || target === 'test-results'
+        if (!isAnalytics || !allowed || !id || editor) {
+            return
+        }
+        origin.current = { element: event.currentTarget, entity }
+        setEditor({ entity: target, id })
     }
 
     function filterOperation(operation_id) {
@@ -192,7 +212,7 @@ export function useAdminWorkspace(props) {
     }
 
     function open(id, event) {
-        if (results && !id) {
+        if (!path || results && !id) {
             return
         }
         origin.current = { element: event.currentTarget, id, entity }
@@ -243,12 +263,15 @@ export function useAdminWorkspace(props) {
         entities: currentEntities,
         entity,
         hasFilters,
-        readOnly: results,
+        readOnly: results || isAnalytics,
+        isAnalytics,
+        analytics,
         scroll,
         setEntity,
         fallbackFocus,
         open,
         openBulk,
+        openAnalyticsRecord,
         filterOperation,
         updateState,
         onUnauthorized,

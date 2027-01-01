@@ -1,0 +1,183 @@
+import {
+    getAvailabilityLabels,
+    getSourceLabels,
+    getStatusLabels
+} from '../../TestAssignments/AssignmentCard/helpers.js'
+import { getOutcomeLabels, getValidityLabels } from '../../TestResults/helpers.js'
+import { getRulesByReport } from '../helpers.js'
+
+export function getReportLabels() {
+    return {
+        summary: 'Обзор', assignments: 'Назначения', results: 'Результаты',
+        tests: 'Тесты', publications: 'Публикации', employees: 'Сотрудники',
+        organizations: 'Организации', subdivisions: 'Подразделения',
+        positions: 'Должности', attempts: 'Попытки', sections: 'Разделы',
+        questions: 'Вопросы', dynamics: 'Динамика'
+    }
+}
+
+export function getBasisLabels() {
+    return {
+        assigned_at: 'По дате назначения', event: 'По дате события',
+        finished_at: 'По дате завершения', due_at: 'По сроку назначения',
+        invalidated_at: 'По дате аннулирования',
+        attempt_started_at: 'По началу попытки',
+        attempt_finished_at: 'По завершению попытки'
+    }
+}
+
+function restrict(labels, keys) {
+    const result = {}
+    for (const key of keys) {
+        result[key] = labels[key]
+    }
+    return result
+}
+
+export function getReportFields(draft) {
+    const { report, period, group_by, attempt_scope, interval, metric } = draft
+    const rules = getRulesByReport(report)
+    const bases = getBasisLabels()
+    const labels = restrict(bases, rules.bases)
+    const fields = [
+        { name: 'basis', label: 'Основание периода', labels, value: period.basis }
+    ]
+    if (rules.summary || rules.dynamics) {
+        fields.push({
+            name: 'interval', label: 'Шаг времени', value: interval ?? 'day',
+            labels: {
+                day: 'День', week: 'Неделя', month: 'Месяц',
+                quarter: 'Квартал', year: 'Год'
+            }
+        })
+    }
+    if (rules.groups.length > 1) {
+        const groups = {
+            status: 'Статус', availability: 'Доступность',
+            source_type: 'Источник', issuance: 'Выдача',
+            outcome: 'Результат', validity: 'Действительность',
+            grade: 'Оценка', max_score: 'Максимальный балл',
+            percent_bin: 'Процент', duration_bin: 'Длительность',
+            attempt_number: 'Номер попытки', attempt_count: 'Число попыток',
+            finish_reason: 'Причина завершения', question: 'Редакция вопроса',
+            placement: 'Размещение', event_type: 'Тип события'
+        }
+        const allowed = restrict(groups, rules.groups)
+        fields.push({
+            name: 'group_by', label: 'Группировка', labels: allowed,
+            value: group_by ?? rules.groups[0]
+        })
+    }
+    if (rules.scope) {
+        fields.push({
+            name: 'attempt_scope', label: 'Попытки',
+            value: attempt_scope ?? rules.scope,
+            labels: { credited: 'Засчитанные', all_completed: 'Все завершённые' }
+        })
+    }
+    if (rules.dynamics) {
+        fields.push({
+            name: 'metric', label: 'Показатель', value: metric ?? 'assigned',
+            labels: {
+                assigned: 'Назначения', launches: 'Запуски',
+                completed: 'Завершения', passed_rate: 'Успешность',
+                average_percent: 'Средний процент',
+                average_duration: 'Средняя длительность',
+                retries: 'Повторные запуски', expired: 'Истёкшие назначения',
+                invalidated: 'Аннулирования', participants: 'Участники'
+            }
+        })
+    }
+    return fields
+}
+
+export function getLookups() {
+    return {
+        test_ids: { label: 'Тесты', report: 'tests' },
+        test_version_ids: { label: 'Публикации', report: 'publications' },
+        org_ids: { label: 'Организации', report: 'organizations' },
+        subdivision_ids: { label: 'Подразделения', report: 'subdivisions' },
+        position_ids: { label: 'Должности', report: 'positions' },
+        collaborator_ids: { label: 'Сотрудники', report: 'employees' }
+    }
+}
+
+export function getStaffLabels() {
+    return { current: 'Текущие сведения', snapshot: 'Исторический снимок' }
+}
+
+export function getFieldsByReport(report) {
+    const { filters } = getRulesByReport(report)
+    const fields = getLookups()
+    function list(name, label, labels) {
+        if (filters[name]) {
+            fields[name] = { label, labels, multiple: true }
+        }
+    }
+    const missing = {
+        org_id: 'Организация', subdivision_id: 'Подразделение',
+        position_id: 'Должность'
+    }
+    if (filters.grades) {
+        missing.grade = 'Оценка'
+    }
+    const staff = getStaffLabels()
+    const sources = getSourceLabels()
+    const statuses = getStatusLabels()
+    const availability = getAvailabilityLabels()
+    const outcomes = getOutcomeLabels()
+    list('staff_sources', 'Кадровые данные', staff)
+    list('missing', 'Нет данных', missing)
+    list('statuses', 'Статус назначения', statuses)
+    list('availability', 'Доступность', availability)
+    list('outcomes', 'Результат прохождения', outcomes)
+    if (filters.validity) {
+        const validity = getValidityLabels()
+        const labels = { '': 'Действующие и истёкшие', ...validity }
+        fields.validity = { label: 'Состояние результата', labels }
+    }
+    list('issuance', 'Выдача', {
+        primary: 'Первичная', repeat: 'Повторная', unknown: 'Не определена'
+    })
+    list('source_types', 'Источник назначения', sources)
+    list('creation_methods', 'Способ создания', {
+        manual: 'Вручную', automatic: 'Автоматически',
+        self: 'Самостоятельно', api: 'API'
+    })
+    list('creation_actions', 'Операция создания', {
+        create: 'Индивидуальная', bulk_create: 'Массовая',
+        reassign: 'Повторная', self_assign: 'Самостоятельная'
+    })
+    fields.creation_operation_ids = { label: 'UUID операции' }
+    list('deadline_policies', 'Политика срока', {
+        hard: 'Строгий срок', soft: 'Мягкий срок',
+        require_full_time: 'Требуется полное время'
+    })
+    list('result_policies', 'Правило зачёта', {
+        best: 'Лучшая попытка', last: 'Последняя попытка'
+    })
+    list('finish_reasons', 'Причина завершения', {
+        submitted: 'Отправка', timeout: 'Время вышло', deadline: 'Срок истёк'
+    })
+    list('correctness', 'Правильность ответа', {
+        correct: 'Верный', incorrect: 'Неверный', ungraded: 'Без оценки'
+    })
+    const flags = {
+        started: 'Был первый запуск', active: 'Активная попытка',
+        open: 'Открытое назначение', unfinished: 'Не завершено',
+        overdue_unstarted: 'Просрочено без запуска',
+        after_due: 'Продолжение после срока', has_due: 'Есть срок',
+        has_retry: 'Был повторный запуск', legacy: 'Перенесённые данные',
+        credited: 'Попытка засчитана', skipped: 'Вопрос пропущен',
+        not_opened: 'Вопрос не открыт', cleared: 'Ответ очищен',
+        time_expired: 'Таймер вопроса истёк'
+    }
+    const labels = { '': 'Все', true: 'Да', false: 'Нет' }
+    const names = Object.keys(flags)
+    for (const name of names) {
+        if (filters[name]) {
+            fields[name] = { label: flags[name], labels, flag: true }
+        }
+    }
+    return fields
+}

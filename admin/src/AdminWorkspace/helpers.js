@@ -8,12 +8,15 @@ export function getSectionEntities() {
             'subdivisions',
             'orgs'
         ],
-        tests: ['questions', 'tests', 'test-assignments', 'test-results']
+        tests: [
+            'questions', 'tests', 'test-assignments',
+            'test-results', 'test-analytics'
+        ]
     }
 }
 
 export function getListPath(entity, state) {
-    if (!entity) {
+    if (!entity || entity === 'test-analytics') {
         return null
     }
     const query = new URLSearchParams(state.filters)
@@ -27,14 +30,22 @@ function getAffectedByEntity(entity) {
     const { structure } = getSectionEntities()
     // До первого запуска в списке видны актуальные кадровые сведения.
     if (entity === 'collaborators' || entity === 'accounts') {
-        return [...structure, 'test-assignments']
+        return [...structure, 'test-assignments', 'test-analytics']
     }
 
     if (entity === 'tests' || entity === 'test-results') {
-        return [entity, 'test-assignments']
+        return [entity, 'test-assignments', 'test-analytics']
     }
 
-    return structure.includes(entity) ? structure : [entity]
+    if (entity === 'test-assignments') {
+        return [entity, 'test-analytics']
+    }
+
+    if (structure.includes(entity)) {
+        return [...structure, 'test-analytics']
+    }
+
+    return [entity]
 }
 
 export function getStatesAfterSave(states, entity) {

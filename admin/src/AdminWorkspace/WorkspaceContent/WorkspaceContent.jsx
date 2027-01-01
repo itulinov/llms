@@ -1,12 +1,15 @@
 import React from "react"
 import Button from '../../Button'
 import RecordList from './RecordList'
+import TestAnalytics from '../../TestAnalytics/TestAnalytics'
 import styles from './WorkspaceContent.module.css'
 
 export default function WorkspaceContent({ model, authError, onUnauthorized }) {
     const { entity, sectionTitle } = model
     const className = entity ? styles.structure : styles.root
-    const content = entity ? (
+    const content = model.isAnalytics ? (
+        <TestAnalytics model={model} />
+    ) : entity ? (
         <RecordList model={model} />
     ) : (
         <section>

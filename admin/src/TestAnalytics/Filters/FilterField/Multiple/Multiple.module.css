@@ -1,0 +1,35 @@
+.root {
+    min-width: 0;
+    align-self: start;
+}
+
+.root summary {
+    cursor: pointer;
+    color: #536884;
+}
+
+.root summary span {
+    display: block;
+    box-sizing: border-box;
+    background: white;
+    color: #202b3b;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    margin-top: 4px;
+    height: 28px;
+    padding: 4px 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.root label {
+    display: block;
+    padding: 3px 4px;
+    cursor: pointer;
+}
+
+.root input[type='checkbox'] {
+    margin: 0 6px 0 0;
+    vertical-align: middle;
+}

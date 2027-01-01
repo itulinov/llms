@@ -2,6 +2,35 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { act } from '../admin/node_modules/react/index.js'
 import {
+    changeFilter,
+    changeSelection,
+    describeFilters,
+    getControls,
+    getValueByField,
+    getOptionPage,
+    getOptionsQuery,
+    getOptionTitle
+} from '../admin/src/TestAnalytics/Filters/helpers.js'
+import {
+    describePeriod,
+    editCalendar,
+    getCalendar,
+    getTimezones
+} from '../admin/src/TestAnalytics/Filters/period.js'
+import {
+    getFieldsByReport,
+    getReportFields,
+    getReportLabels
+} from '../admin/src/TestAnalytics/Filters/fields.js'
+import { openAdminCard } from './admin-card-helpers.mjs'
+import {
+    useAdminWorkspace
+} from '../admin/src/AdminWorkspace/useAdminWorkspace.js'
+import {
+    getListPath,
+    getStatesAfterSave
+} from '../admin/src/AdminWorkspace/helpers.js'
+import {
     getTestNumberText,
     parseTestJSON
 } from '../admin/src/Tests/numbers.js'
@@ -657,4 +686,302 @@ test('Одновременные правки применяются вмест�
         assert.deepEqual(app.body.filters, filters)
         assert.equal(app.body.sort, undefined)
         assert.equal(app.calls.length, 4)
+    })
+
+test('Аналитика не открывает редактор и не запрашивает список', async t => {
+    const pending = Promise.withResolvers()
+    const app = await openAdminCard(t, {
+        useModel: useAdminWorkspace, admin: 'first', first: pending.promise
+    })
+    const key = 'test-analytics'
+    assert.equal(getListPath(key), null)
+    await app.call('setSection', 'tests')
+    await app.call('params', { q: 'Вопрос' })
+    await app.call('setEntity', 'test-results')
+    const filters = { validity: 'expired' }
+    await app.call('params', { filters })
+    assert.equal(app.calls.length, 0)
+    await app.call('setEntity', key)
+    await app.call('open', null, {})
+    await app.call('open', testId, {})
+    assert.equal(app.card().editor, null)
+    assert.deepEqual(app.calls.map(row => row.method + ' ' + row.path), [
+        'POST /api/admin/test-analytics/summary'
+    ])
+    const query = JSON.parse(app.calls[0].body)
+    const summary = overview(query)
+    await resolve(pending, summary)
+    const draft = { test_ids: [testId] }
+    await act(() => app.card().analytics.edit({ filters: draft }))
+    await app.call('setEntity', 'test-results')
+    assert.deepEqual(app.card().state.filters, filters)
+    await app.call('refreshLists', 'questions')
+    await app.call('setEntity', key)
+    assert.equal(app.calls.length, 1)
+    assert.deepEqual(app.card().analytics.data.totals, summary.totals)
+    await app.call('setEntity', 'questions')
+    assert.equal(app.card().state.q, 'Вопрос')
+    for (const entity of ['tests', 'test-assignments', 'collaborators']) {
+        await app.call('refreshLists', entity)
+    }
+    assert.equal(app.calls.length, 1)
+    const updated = overview(query, 2)
+    const reply = response(updated)
+    app.replies.push(reply)
+    await app.call('setEntity', key)
+    assert.equal(app.calls.length, 2)
+    assert.deepEqual(app.card().analytics.data.totals, updated.totals)
+    assert.deepEqual(app.card().analytics.draft.filters, draft)
+    assert.deepEqual(app.card().analytics.applied.filters, {})
+    const next = Promise.withResolvers()
+    app.replies.push(next.promise)
+    await app.call('refreshLists', 'test-results')
+    assert.equal(app.calls.length, 3)
+    await app.call('setSection', 'structure')
+    assert.ok(app.calls[2].signal.aborted)
+    await resolve(next, summary)
+    assert.equal(app.card().analytics.data, undefined)
+})
+
+test('Изменение кадровых связей и тестирования обновляет только зависимые списки',
+    () => {
+        const key = 'test-analytics'
+        const state = { revision: 3, selected: 'metric' }
+        const lists = { [key]: state, questions: { revision: 1 } }
+        for (const name of [
+            'orgs', 'positions', 'subdivisions', 'collaborators',
+            'tests', 'test-results', 'test-assignments'
+        ]) {
+            const next = getStatesAfterSave(lists, name)
+            assert.deepEqual(next[key], { ...state, revision: 4 })
+            assert.equal(next.questions, lists.questions)
+        }
+        assert.equal(getStatesAfterSave(lists, 'questions')[key], state)
+    })
+
+test('Включительная дата окончания и смена зоны сохраняют местные даты', () => {
+    const draft = getAnalyticsDraft()
+    const dates = { from: '2026-03-29', to: '2026-03-29' }
+    const day = editCalendar(draft, { ...dates, timezone: 'Europe/Berlin' })
+    assert.deepEqual(day.period, {
+        basis: 'assigned_at',
+        from: '2026-03-28T23:00:00.000Z',
+        to: '2026-03-29T22:00:00.000Z'
+    })
+    const utc = editCalendar(day, { timezone: 'UTC' })
+    assert.equal(utc.period.from, '2026-03-29T00:00:00.000Z')
+    assert.equal(utc.period.to, '2026-03-30T00:00:00.000Z')
+    const sent = prepareAnalytics(day)
+    assert.deepEqual(getCalendar(sent), dates)
+    const at = '2026-03-29T22:30:00Z'
+    const berlin = describePeriod(sent, at)
+    assert.equal(berlin.range, '29.03.2026 — 29.03.2026')
+    assert.match(berlin.generated, /30.03.2026.*00:30:00/)
+    const before = describePeriod(utc, at)
+    assert.match(before.generated, /29.03.2026.*22:30:00/)
+    for (const to of ['', '2026-03-28', '2026-02-30']) {
+        const invalid = editCalendar(day, { to })
+        assert.throws(() => prepareAnalytics(invalid), { field: 'period.to' })
+    }
+    const autumn = editCalendar(day, {
+        from: '2026-11-01', to: '2026-11-01', timezone: 'America/Havana'
+    })
+    assert.equal(autumn.period.from, '2026-11-01T04:00:00.000Z')
+    assert.equal(autumn.period.to, '2026-11-02T05:00:00.000Z')
+    const samoa = editCalendar(day, {
+        from: '2011-12-29', to: '2011-12-29', timezone: 'Pacific/Apia'
+    })
+    assert.equal(samoa.period.to, '2011-12-30T10:00:00.000Z')
+})
+
+test('Поиск публикаций учитывает тесты и сохраняет совместимые версии', () => {
+    const draft = getAnalyticsDraft()
+    const first = { id: testId, name: 'Закрытый тест' }
+    const second = { id: questionId, name: 'Второй' }
+    const selected = changeSelection(draft, 'test_ids', [first, second])
+    const name = 'test_version_ids'
+    const query = getOptionsQuery(selected, name, '  Архив  ', 50n)
+    const body = prepareAnalytics(query, 'options')
+    assert.deepEqual(body, {
+        report: 'publications', q: 'Архив', limit: 50, offset: 50,
+        filters: { test_ids: [questionId, testId] }
+    })
+    const a = { ...first, test_id: testId, version: 1 }
+    const b = { ...second, test_id: questionId, version: 2 }
+    const versions = changeSelection(selected, name, [a, b])
+    const changed = changeSelection(versions, 'test_ids', [second])
+    assert.deepEqual(changed.filters[name], [b.id])
+    assert.deepEqual(versions.filters[name], [a.id, b.id])
+    assert.deepEqual(changed.choices[name], [b])
+    assert.match(getOptionTitle(b), /Второй.*2/)
+    const allTests = changeSelection(changed, 'test_ids', [])
+    assert.deepEqual(allTests.filters, { [name]: [b.id] })
+    const other = changeSelection(allTests, 'test_ids', [first])
+    assert.deepEqual(other.filters, { test_ids: [testId] })
+    assert.equal(other.choices[name], undefined)
+    const search = getOptionsQuery(versions, 'test_ids', '')
+    assert.deepEqual(search.filters, {})
+    assert.deepEqual(draft.filters, {})
+})
+
+test('Кадровые справочники ограничены родителями и отличают отсутствие связи',
+    () => {
+        const draft = getAnalyticsDraft()
+        const company = { id: testId, name: 'Завод', staff_source: 'snapshot' }
+        const org = changeSelection(draft, 'org_ids', [company])
+        const units = changeSelection(org, 'subdivision_ids', [company])
+        const staff = changeSelection(units, 'collaborator_ids', [company])
+        const missing = changeFilter(staff, 'missing', ['org_id', 'grade'])
+        assert.deepEqual(missing.filters, {
+            org_ids: [testId], missing: ['org_id', 'grade']
+        })
+        assert.equal(missing.choices.subdivision_ids, undefined)
+        const filters = { ...missing.filters, staff_sources: ['snapshot'] }
+        const query = getOptionsQuery({ filters }, 'subdivision_ids', '')
+        assert.deepEqual(query.filters, {
+            org_ids: [testId], missing: ['org_id'], staff_sources: ['snapshot']
+        })
+        assert.equal(query.report, 'subdivisions')
+        const positions = getOptionsQuery(staff, 'position_ids', 'Архив')
+        assert.deepEqual(positions.filters, units.filters)
+        const same = changeSelection(staff, 'org_ids', [company])
+        assert.deepEqual(same.filters, staff.filters)
+        const cleared = changeSelection(staff, 'org_ids', [])
+        assert.deepEqual(cleared.filters, {})
+        const changed = changeFilter(staff, 'active', false)
+        assert.equal(changed.filters.active, false)
+        const items = describeFilters(changed.filters, staff.choices)
+        assert.equal(items.length, 4)
+        assert.match(items[0], /Завод.*Исторический снимок/)
+        assert.match(items[3], /Нет/)
+        const none = changeFilter(changed, 'active', '')
+        assert.deepEqual(none.filters, staff.filters)
+    })
+
+test('Поля, группировки и подписи учитывают правила выбранного отчёта', () => {
+    const labels = getReportLabels()
+    assert.deepEqual(Object.keys(labels), [
+        'summary', 'assignments', 'results', 'tests', 'publications',
+        'employees', 'organizations', 'subdivisions', 'positions',
+        'attempts', 'sections', 'questions', 'dynamics'
+    ])
+    const zones = getTimezones('Asia/Kolkata')
+    assert.equal(zones['Asia/Kolkata'], 'Asia/Kolkata')
+    assert.equal(zones.UTC, 'UTC')
+    for (const report of Object.keys(labels)) {
+        const draft = periodQuery(report)
+        const fields = getReportFields(draft)
+        for (const field of fields) {
+            assert.ok(field.label)
+            assert.ok(Object.hasOwn(field.labels, field.value))
+        }
+        const filters = getFieldsByReport(report)
+        assert.ok(filters.staff_sources)
+        assert.equal(Boolean(filters.validity), report !== 'assignments')
+        const statuses = ['results', 'attempts', 'sections', 'questions',
+            'dynamics']
+        assert.equal(Boolean(filters.statuses), !statuses.includes(report))
+    }
+    const page = getOptionPage({ offset: 50n, limit: 50 }, { total: 51 })
+    assert.equal(page.next, null)
+    assert.equal(page.previous, 0n)
+    const total = JSON.rawJSON('9007199254740993')
+    const start = getOptionPage({ offset: 0, limit: 50 }, { total })
+    assert.equal(start.next, 50n)
+    assert.equal(start.previous, null)
+    assert.match(start.label, /9007199254740993/)
+})
+
+test('Фильтры сохраняют UUID, явное «нет» и подписи только для показа', () => {
+    const draft = getAnalyticsDraft()
+    const rows = [{ id: testId, name: 'Архив', test_code: 'A-1' }]
+    const chosen = changeSelection(draft, 'test_ids', rows)
+    const selection = { ...draft, ...chosen }
+    const basic = getControls(selection, false)
+    assert.deepEqual(basic.map(field => field.name), [
+        'test_ids', 'test_version_ids'
+    ])
+    assert.equal(basic[0].title, 'Архив · A-1')
+    const more = getControls(selection, true)
+    const active = more.find(field => field.name === 'active')
+    const operation = more.find(field => field.name === 'creation_operation_ids')
+    assert.deepEqual(getValueByField(operation, ' ' + testId), [testId])
+    assert.deepEqual(getValueByField(operation, ' '), [])
+    assert.equal(getValueByField(active, 'false'), false)
+    assert.equal(getValueByField(active, 'true'), true)
+    assert.equal(getValueByField(active, ''), '')
+    const body = prepareAnalytics(selection)
+    assert.equal(body.choices, undefined)
+    assert.deepEqual(body.filters, { test_ids: [testId] })
+    const changed = changeFilter(chosen, 'staff_sources', ['snapshot'])
+    assert.deepEqual(changed.filters.test_ids, [testId])
+})
+
+test('В аналитике открываются только существующие назначения и результаты',
+    async t => {
+        const app = await openAdminCard(t, {
+            useModel: useAdminWorkspace, admin: 'first'
+        })
+        const focus = t.mock.fn()
+        const event = { currentTarget: { isConnected: true, focus } }
+        const name = 'openAnalyticsRecord'
+        await app.call(name, 'test-results', testId, event)
+        assert.equal(app.card().editor, null)
+        await app.call('setSection', 'tests')
+        const wait = Promise.withResolvers()
+        app.replies.push(wait.promise)
+        await app.call('setEntity', 'test-analytics')
+        await app.call(name, 'test-analytics', testId, event)
+        await app.call(name, 'test-assignments', null, event)
+        await app.call('openBulk', event)
+        assert.equal(app.card().editor, null)
+        globalThis.requestAnimationFrame = callback => callback()
+        t.after(() => delete globalThis.requestAnimationFrame)
+        for (const entity of ['test-assignments', 'test-results']) {
+            await app.call(name, entity, testId, event)
+            assert.deepEqual(app.card().editor, { entity, id: testId })
+            await app.call('close')
+        }
+        assert.equal(focus.mock.callCount(), 2)
+        assert.equal(app.calls.length, 1)
+        const query = JSON.parse(app.calls[0].body)
+        const summary = overview(query)
+        await resolve(wait, summary)
+    })
+
+test('Ошибки фильтров видны до отправки и сохраняют применённый отчёт',
+    async t => {
+        const app = await mountAnalytics(t)
+        const initial = overview(app.body)
+        await resolve(app.pending, initial)
+        const pending = Promise.withResolvers()
+        app.replies.push(pending.promise)
+        await app.call('selectReport', 'results')
+        const page = analyticsPage(app.body)
+        await resolve(pending, page)
+        const period = { ...app.body.period, basis: 'invalidated_at' }
+        const filters = { validity: 'current' }
+        await app.call('edit', { period, filters })
+        await app.call('apply')
+        assert.equal(app.model.issue.field, 'filters.validity')
+        await app.call('edit', { filters: { credited: false } })
+        await app.call('apply')
+        assert.equal(app.model.issue.field, 'filters.credited')
+        assert.equal(app.calls.length, 2)
+        assert.equal(app.model.data.report, 'results')
+        assert.equal(app.model.applied.period.basis, 'assigned_at')
+        await app.call('edit', { attempt_scope: 'all_completed' })
+        const draft = app.model.draft
+        const prepared = prepareAnalytics(draft)
+        assert.equal(prepared.filters.validity, 'invalidated')
+        assert.equal(prepared.filters.credited, false)
+        const fields = getControls(draft, true)
+        const validity = fields.find(field => field.name === 'validity')
+        assert.equal(validity.value, 'invalidated')
+        const assignments = periodQuery('assignments')
+        assignments.period.basis = 'due_at'
+        assignments.filters = { has_due: false }
+        assert.throws(() => prepareAnalytics(assignments), {
+            field: 'filters.has_due'
+        })
     })

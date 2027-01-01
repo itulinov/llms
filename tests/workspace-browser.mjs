@@ -1,3 +1,4 @@
+import { analyticsPage, overview } from './test-analytics-fixtures.mjs'
 import {firefox} from '../admin/node_modules/playwright/index.mjs';
 import { getStatesAfterSave } from '../admin/src/AdminWorkspace/helpers.js'
 import { getEditorCallbacks } from '../admin/src/AdminWorkspace/RecordDialog/helpers.js'
@@ -52,6 +53,41 @@ const requests = []
 const questionRequests = []
 const testRequests = []
 const assignmentRequests = []
+const analyticsPath = '/api/admin/test-analytics/'
+const reports = []
+const lookups = []
+const archived = Array.from({ length: 51 }, (_, index) => ({
+    id: crypto.randomUUID(), name: 'Закрытый тест ' + (index + 1)
+}))
+const issue = {
+    id: crypto.randomUUID(), test_id: archived[0].id,
+    name: archived[0].name, version: 4
+}
+const company = {
+    id: crypto.randomUUID(), name: 'Прежнее название', staff_source: 'snapshot'
+}
+function analyticsResponse(request, url) {
+    assert.equal(request.method(), 'POST')
+    assert.equal(url.search, '')
+    const query = request.postDataJSON()
+    if (url.pathname === analyticsPath + 'options') {
+        lookups.push(query)
+        const rows = {
+            tests: archived, publications: [issue], organizations: [company]
+        }
+        const { report, q, offset, limit } = query
+        const matches = rows[report].filter(row => row.name.includes(q))
+        const items = matches.slice(offset, offset + limit)
+        return analyticsPage(query, { items, total: matches.length, totals: [] })
+    }
+    reports.push(query)
+    if (query.report === 'summary') {
+        assert.equal(url.pathname, analyticsPath + 'summary')
+        return overview(query)
+    }
+    assert.equal(url.pathname, analyticsPath + 'report')
+    return analyticsPage(query)
+}
 const resultRequests = []
 const resultPath = '/api/admin/test-results'
 const closedTest = { ...publishedTest(savedTest(), 2), status: 'closed' }
@@ -141,6 +177,9 @@ let failOnce = true
 let passwordChanges = 0
 const mock=async route=>{const r=route.request(),u=new URL(r.url()),path=u.pathname;let data;
 if(path==='/api/auth/me')data={id:'a',login:'admin',role:'admin'};else if(path==='/api/admin/health')data={status:'ok',database:'connected'};
+else if (path.startsWith('/api/admin/test-analytics')) {
+    data = analyticsResponse(r, u)
+}
 else if (path === resultPath) {
     assert.equal(r.method(), 'GET')
     const results = resultPage(u.searchParams)
@@ -506,7 +545,7 @@ const question = id => workspace.locator('[data-record-id="q' + id + '"]')
 await testing.click()
 await question(0).waitFor()
 assert.deepEqual(await testingMenu.getByRole('button').allTextContents(), [
-    'База вопросов', 'Тесты', 'Назначения', 'Результаты'
+    'База вопросов', 'Тесты', 'Назначения', 'Результаты', 'Аналитика'
 ])
 const bankMenu = testingMenu.getByRole('button', { name: 'База вопросов' })
 const testsMenu = testingMenu.getByRole('button', { name: 'Тесты' })
@@ -644,6 +683,118 @@ await resultRow(64).click()
 await tableScroll.evaluate(el => { el.scrollLeft = 143 })
 const resultPosition = await scrollTop()
 assert.ok(resultPosition > 0)
+const analyticsMenu = testingMenu.getByRole('button', { name: 'Аналитика' })
+const generated = workspace.getByText(/Сформировано/)
+const filterPanel = workspace.getByRole('form', { name: 'Фильтры аналитики' })
+const applied = workspace.getByRole('region', { name: 'Применённые фильтры' })
+const optionDialog = page.getByRole('dialog')
+const action = (root, name) => root.getByRole('button', { name, exact: true })
+const choose = name => action(workspace, 'Выбрать · ' + name)
+const confirmSelection = action(optionDialog, 'Выбрать')
+const reportSelect = workspace.getByLabel('Отчёт', { exact: true })
+const reportValidity = filterPanel.getByLabel('Состояние результата')
+async function checkAnalytics() {
+    assert.equal(reports.length, 0)
+    const extra = []
+    function track(request) {
+        const url = new URL(request.url())
+        if (!url.pathname.startsWith(analyticsPath)) {
+            extra.push(url.pathname)
+        }
+    }
+    page.on('request', track)
+    await analyticsMenu.click()
+    await generated.waitFor()
+    assert.equal(await analyticsMenu.getAttribute('aria-current'), 'page')
+    assert.equal(await search.count(), 0)
+    assert.equal(await workspace.getByRole('table').count(), 0)
+    assert.equal(await action(workspace, 'Новая запись').count(), 0)
+    assert.equal(await reportSelect.inputValue(), 'summary')
+    assert.equal(reports.length, 1)
+    assert.equal(lookups.length, 0)
+    const zone = filterPanel.getByLabel('Часовой пояс')
+    await zone.selectOption('Europe/Moscow')
+    await filterPanel.getByLabel('Начало периода').fill('2026-12-01')
+    await filterPanel.getByLabel('Конец периода').fill('2026-12-31')
+    await choose('Тесты').click()
+    const boxes = optionDialog.getByRole('checkbox')
+    await boxes.first().check()
+    await action(optionDialog, 'Далее').click()
+    await optionDialog.getByText('51–51 из 51').waitFor()
+    await boxes.first().check()
+    const historical = optionDialog.getByRole('searchbox')
+    await historical.fill('Закрытый тест 1')
+    await historical.press('Enter')
+    await optionDialog.getByText('1–11 из 11').waitFor()
+    assert.ok(await boxes.first().isChecked())
+    assert.deepEqual(lookups.map(q => q.offset), [0, 50, 0])
+    await confirmSelection.click()
+    await choose('Публикации').click()
+    await boxes.first().check()
+    const ids = [archived[0].id, archived[50].id].sort()
+    assert.deepEqual(lookups.at(-1).filters, { test_ids: ids })
+    await confirmSelection.click()
+    await action(filterPanel, 'Дополнительные фильтры').click()
+    await choose('Организации').click()
+    await optionDialog.getByText(/Прежнее название.*Исторический/).waitFor()
+    await boxes.first().check()
+    await confirmSelection.click()
+    await filterPanel.locator('summary').filter({ hasText: 'Статус' }).click()
+    await filterPanel.getByLabel('Назначен', { exact: true }).check()
+    await filterPanel.getByLabel('В процессе', { exact: true }).check()
+    await reportValidity.selectOption('expired')
+    assert.equal(reports.length, 1)
+    await applied.getByText('Активные фильтры (0)').waitFor()
+    await action(filterPanel, 'Применить').click()
+    await applied.getByText('Активные фильтры (5)').waitFor()
+    await generated.waitFor()
+    assert.deepEqual(reports[1].period, {
+        basis: 'assigned_at',
+        from: '2026-11-30T21:00:00.000Z',
+        to: '2026-12-31T21:00:00.000Z'
+    })
+    assert.deepEqual(reports[1].filters, {
+        test_ids: ids, test_version_ids: [issue.id], org_ids: [company.id],
+        statuses: ['assigned', 'in_progress'], validity: 'expired'
+    })
+    await reportValidity.selectOption('current')
+    await action(filterPanel, 'Обновить').click()
+    await generated.waitFor()
+    assert.deepEqual(reports[2], reports[1])
+    await reportSelect.selectOption('results')
+    await workspace.getByText(/Несовместимые фильтры/).waitFor()
+    await generated.waitFor()
+    assert.equal(reports[3].filters.statuses, undefined)
+    assert.equal(reports[3].filters.validity, 'expired')
+    assert.equal(await reportValidity.inputValue(), 'current')
+    await applied.getByText(/Закрытый тест 1.*Версия 4/).waitFor()
+    await choose('Тесты').click()
+    await boxes.first().uncheck()
+    await confirmSelection.click()
+    assert.equal(await choose('Публикации').textContent(), 'Выбрать')
+    await applied.getByText(/Закрытый тест 1.*Версия 4/).waitFor()
+    await choose('Тесты').click()
+    await boxes.first().waitFor()
+    await page.keyboard.press('Escape')
+    await optionDialog.waitFor({ state: 'hidden' })
+    assert.equal(await choose('Тесты').textContent(), archived[50].name)
+    await bottom()
+    const top = await scrollTop()
+    assert.ok(top > 0)
+    page.off('request', track)
+    assert.deepEqual(extra, [])
+    await resultMenu.click()
+    await resultRow(64).waitFor()
+    assert.equal(await scrollTop(), resultPosition)
+    await analyticsMenu.click()
+    await generated.waitFor()
+    assert.equal(await scrollTop(), top)
+    assert.equal(await reportSelect.inputValue(), 'results')
+    assert.equal(await reportValidity.inputValue(), 'current')
+    assert.equal(reports.length, 4)
+    assert.equal(lookups.length, 7)
+}
+await checkAnalytics()
 await assignmentMenu.click()
 await checkAssignmentState()
 await resultMenu.click()
@@ -877,6 +1028,19 @@ assert.equal(await selectedRows.count(), 0)
 assert.equal(await workspace.locator('tbody tr').count(), 250)
 assert.deepEqual(requests.slice(-5), [0, 50, 100, 150, 200])
 await checkQuestionState()
+// Изменения в скрытой аналитике объединяются в одно обновление.
+assert.equal(reports.length, 4)
+await analyticsMenu.click()
+await generated.waitFor()
+assert.equal(reports.length, 5)
+assert.deepEqual(reports[4], reports[3])
+assert.equal(await reportValidity.inputValue(), 'current')
+await action(filterPanel, 'Сбросить').click()
+await applied.getByText('Активные фильтры (0)').waitFor()
+await generated.waitFor()
+assert.equal(reports[5].report, 'summary')
+assert.deepEqual(reports[5].filters, {})
+assert.equal(await reportValidity.inputValue(), '')
 // После кадровых изменений перечитываем обе страницы с прежним отбором.
 assignmentRows[64].collaborator_fullname = 'Петров Алексей'
 await assignmentMenu.click()
@@ -952,6 +1116,16 @@ const fits = await touch.evaluate(() => {
     return document.documentElement.scrollWidth <= innerWidth
 })
 assert.ok(fits)
+await action(touch, 'Аналитика').tap()
+await touchList.getByText(/Сформировано/).waitFor()
+await action(touchList, 'Дополнительные фильтры').tap()
+const surface = touchList.locator('[data-list-scroll]')
+assert.ok(await surface.evaluate(node => node.scrollWidth <= node.clientWidth))
+await action(touchList, 'Выбрать · Тесты').tap()
+const lookup = touch.getByRole('dialog')
+await lookup.getByRole('checkbox').first().tap()
+assert.ok(await lookup.evaluate(node => node.scrollWidth <= node.clientWidth))
+await action(lookup, 'Выбрать').tap()
 await touchContext.close()
 console.log('PASS Firefox: состояние разделов и таблиц, вложенные карточки, сброс выделения, фокус, Escape и мобильная ширина')
 }finally{await browser?.close();await new Promise(r=>server.close(r))}

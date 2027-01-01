@@ -19,11 +19,13 @@ function initialState(userId) {
     return { userId, draft, applied }
 }
 
-function useQuery(read, query, onUnauthorized) {
+function useQuery(read, query, onUnauthorized, options = {}) {
+    const { enabled = true, revision = 0 } = options
     const [reply, setReply] = useState({})
     const unauthorized = useEffectEvent(onUnauthorized)
+    const current = query === reply.query && revision === reply.revision
     useLayoutEffect(() => {
-        if (!query) {
+        if (!enabled || !query || current) {
             return
         }
         const controller = new AbortController()
@@ -32,7 +34,7 @@ function useQuery(read, query, onUnauthorized) {
             try {
                 const data = await read(query, signal)
                 if (!signal.aborted) {
-                    setReply({ query, data })
+                    setReply({ query, data, revision })
                 }
             } catch (problem) {
                 if (signal.aborted) {
@@ -46,18 +48,20 @@ function useQuery(read, query, onUnauthorized) {
                     problem.name === 'AbortError'
                 const error = offline
                     ? new Error('Не удалось связаться с сервером.') : problem
-                setReply({ query, error })
+                setReply({ query, error, revision })
             }
         }
         load()
         return () => controller.abort()
-    }, [query, read])
+    }, [query, read, revision, enabled, current])
 
     // Удаляем и скрытые данные закрытой детализации или прежней сессии.
-    if (reply.query && reply.query !== query) {
+    if (reply.query && !current) {
         setReply({})
     }
-    const current = query === reply.query
+    if (!enabled) {
+        return { query: null, busy: false }
+    }
     const busy = Boolean(query && !current)
     const data = current ? reply.data : undefined
     const error = current ? reply.error : undefined
@@ -73,7 +77,8 @@ function withReport(state, source, draft, notice) {
         if (sameColumns && old.sort) {
             applied.sort = old.sort
         }
-        return { userId: state.userId, draft, applied, notice }
+        const appliedChoices = source.choices
+        return { userId: state.userId, draft, applied, appliedChoices, notice }
     } catch (issue) {
         return { ...state, issue }
     }
@@ -86,6 +91,9 @@ function switchReport(state, report, patch) {
     const notice = removed.size
         ? 'Несовместимые фильтры и настройки периода сброшены.' : undefined
     const next = { ...source, ...patch }
+    next.choices = state.appliedChoices
+    draft.choices = state.draft.choices
+    draft.calendar = state.draft.calendar
     return withReport(state, next, { ...draft, ...patch }, notice)
 }
 
@@ -99,7 +107,8 @@ function detailQuery(applied, params) {
     }
 }
 
-export function useTestAnalytics({ enabled = true, onUnauthorized } = {}) {
+export function useTestAnalytics(params = {}) {
+    const { enabled = true, onUnauthorized, revision } = params
     const { userId } = useContext(CardSession)
     const [saved, setState] = useState(() => initialState(userId))
     const state = saved.userId === userId ? saved : initialState(userId)
@@ -108,6 +117,9 @@ export function useTestAnalytics({ enabled = true, onUnauthorized } = {}) {
     }
     const { draft, applied, detail, lookup, issue, notice } = state
     const active = enabled && userId && !state.expired
+    if (!enabled && lookup) {
+        setState({ ...state, lookup: undefined })
+    }
 
     function unauthorized() {
         const clean = initialState(userId)
@@ -115,10 +127,11 @@ export function useTestAnalytics({ enabled = true, onUnauthorized } = {}) {
         onUnauthorized?.()
     }
 
-    const main = useQuery(readAnalytics, active ? applied : null, unauthorized)
-    const detailRequest = active ? detail : null
+    // При возврате достаточно готового ответа той же редакции справочников.
+    const settings = { enabled: Boolean(active), revision }
+    const main = useQuery(readAnalytics, applied, unauthorized, settings)
     const optionsRequest = active ? lookup : null
-    const details = useQuery(readAnalyticsDetails, detailRequest, unauthorized)
+    const details = useQuery(readAnalyticsDetails, detail, unauthorized, settings)
     const options = useQuery(readAnalyticsOptions, optionsRequest, unauthorized)
 
     function change(transition) {
@@ -193,6 +206,7 @@ export function useTestAnalytics({ enabled = true, onUnauthorized } = {}) {
 
     return {
         ...main, draft, applied, issue, notice, details, options,
+        appliedChoices: state.appliedChoices,
         edit, apply, reset, selectReport, page, sortBy, retry, refresh,
         openDetails, pageDetails, sortDetails, retryDetails, closeDetails,
         searchOptions, retryOptions

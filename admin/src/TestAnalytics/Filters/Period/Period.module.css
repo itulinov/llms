@@ -1,0 +1,14 @@
+.date {
+    min-width: 0;
+    color: #536884;
+}
+
+.date input {
+    margin-top: 4px;
+    min-width: 0;
+    height: 28px;
+    padding: 4px 6px;
+    border: 1px solid #bac8db;
+    border-radius: 2px;
+    color: #202b3b;
+}
