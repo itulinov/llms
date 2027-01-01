@@ -32,6 +32,40 @@ function getMessageByStatus(status, details) {
     return messages[status] || 'Сервис временно недоступен.'
 }
 
+async function readBinary(response, maxBytes) {
+    const { body, headers } = response
+    const length = headers.get('Content-Length')
+    if (response.status !== 200 || Number(length) > maxBytes) {
+        await body?.cancel()
+        throw new Error('Недопустимый размер или статус файла.')
+    }
+    if (!body || maxBytes === undefined) {
+        return response.blob()
+    }
+
+    // Длина может отсутствовать или относиться к сжатому ответу.
+    const reader = body.getReader()
+    const parts = []
+    let size = 0
+    try {
+        while (true) {
+            const { done, value } = await reader.read()
+            if (done) {
+                const type = headers.get('Content-Type') ?? ''
+                return new Blob(parts, { type })
+            }
+            size += value.byteLength
+            if (size > maxBytes) {
+                await reader.cancel()
+                throw new Error('Превышен допустимый размер файла.')
+            }
+            parts.push(value)
+        }
+    } finally {
+        reader.releaseLock()
+    }
+}
+
 export async function structureApi(path, method = 'GET', body, signal, options) {
     const extra = options?.headers
     const headers = body ? { ...extra, 'Content-Type': 'application/json' } : {}
@@ -54,13 +88,7 @@ export async function structureApi(path, method = 'GET', body, signal, options) 
         let data = null
         try {
             if (response.ok && options?.binary) {
-                const length = response.headers.get('Content-Length')
-                const oversized = Number(length) > options.maxBytes
-                if (response.status !== 200 || oversized) {
-                    await response.body?.cancel()
-                    throw new Error('Недопустимый размер или статус файла.')
-                }
-                const blob = await response.blob()
+                const blob = await readBinary(response, options.maxBytes)
                 requestSignal.throwIfAborted()
                 return { blob, headers: response.headers }
             }

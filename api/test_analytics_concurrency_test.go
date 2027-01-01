@@ -39,6 +39,21 @@ func (p *analyticsPause) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 
 func (*analyticsPause) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// После отмены pgx может уничтожить соединение асинхронно. До конца
+// очистки оно учитывается в AcquiredConns даже после выхода из обработчика.
+func waitForAnalyticsRelease(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for pool.Stat().AcquiredConns() != 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("после отмены остались занятые соединения: %d (%v)", pool.Stat().AcquiredConns(), ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 type analyticsRace struct {
 	analyticsClient
 	pool *pgxpool.Pool
@@ -341,9 +356,7 @@ func testAnalyticsLocks(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 		// pgx отменяет SQL асинхронно. Ждём исчезновения запроса из
 		// очереди PostgreSQL, пока сама блокировка всё ещё удерживается.
 		waitForBlockedRequests(t, check, tx, done, 0)
-		if shared.Stat().AcquiredConns() != 0 {
-			t.Fatal("отменённое чтение удерживает соединение")
-		}
+		waitForAnalyticsRelease(t, check, shared)
 		if err := tx.Rollback(check); err != nil {
 			t.Fatal(err)
 		}

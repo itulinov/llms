@@ -341,8 +341,26 @@ async function open(t, options = {}) {
     })
     page.setDefaultTimeout(6000)
     page.on('pageerror', error => errors.push(error.message))
-    await page.route('**/api/**', async route => {
+    page.on('console', message => {
+        if (message.type() === 'error') {
+            const text = message.text()
+            errors.push(text)
+        }
+    })
+    const origin = 'http://127.0.0.1:' + server.address().port
+    await page.route('**/*', async route => {
         try {
+            const request = route.request()
+            const url = request.url()
+            const target = new URL(url)
+            assert.equal(target.origin, origin)
+            const { pathname } = target
+            if (pathname === '/' || pathname.startsWith('/assets/')) {
+                const method = request.method()
+                assert.equal(method, 'GET')
+                await route.continue()
+                return
+            }
             await serve(route, state)
         } catch (error) {
             errors.push(error.message)
@@ -350,7 +368,7 @@ async function open(t, options = {}) {
         }
     })
     await page.clock.setFixedTime(new Date(now))
-    await page.goto('http://127.0.0.1:' + server.address().port)
+    await page.goto(origin)
     await button(page, 'Тестирование').click()
     const menu = page.getByRole('navigation', { name: 'Меню тестирования' })
     const root = region(page, 'Аналитика тестирования')

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,14 @@ type analyticsRecheck struct {
 	authStore
 	calls  int
 	change func()
+}
+
+// Клиент получил начало документа и закрыл соединение.
+type interruptedExport struct{ http.ResponseWriter }
+
+func (w interruptedExport) Write(data []byte) (int, error) {
+	n, _ := w.ResponseWriter.Write(data[:len(data)/2])
+	return n, io.ErrClosedPipe
 }
 
 func (s *analyticsRecheck) session(ctx context.Context, token []byte) (user, error) {
@@ -143,6 +152,36 @@ func testAnalyticsExportLimits(t *testing.T, ctx context.Context, pool *pgxpool.
 			}
 		}
 	})
+	t.Run("InterruptedTransfer", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("TMPDIR", dir)
+		request := in
+		request.Format = "xlsx"
+		before := analyticsHistory(t, ctx, pool)
+		var logs bytes.Buffer
+		defer log.SetOutput(log.Writer())
+		log.SetOutput(&logs)
+		handler := auth.RequireAuth(RequireRole("admin", defaults))
+		c.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler.ServeHTTP(interruptedExport{w}, r)
+		})
+		w := c.request(ctx, "POST", analyticsExportPath, builderJSON(t, request))
+		if w.Code != 200 || !bytes.HasPrefix(w.Body.Bytes(), []byte("PK")) ||
+			!strings.Contains(logs.String(), "result=transfer_failed") || strings.Contains(logs.String(), "result=ok") {
+			t.Fatal("обрыв при передаче XLSX не зарегистрирован")
+		}
+		checkExcelCleanup(t, dir)
+		if len(defaults.reader.slots) != 0 || pool.Stat().AcquiredConns() != 0 {
+			t.Fatal("после обрыва остались занятые соединения или места чтения")
+		}
+		// Повтор от той же сессии должен сразу занять место выгрузки.
+		if out := readAnalyticsCSV(t, run(ctx, defaults, in)); len(out.data) != 2 {
+			t.Fatal("повтор после обрыва вернул неполный отчёт")
+		}
+		if before != analyticsHistory(t, ctx, pool) {
+			t.Fatal("обрыв или повтор выгрузки изменил исходные данные")
+		}
+	})
 	t.Run("CancelAndBusy", func(t *testing.T) {
 		// Две сессии занимают места на разных обработчиках одного процесса.
 		// Оба запроса приостановлены в настоящих транзакциях перед FETCH.
@@ -191,9 +230,7 @@ func testAnalyticsExportLimits(t *testing.T, ctx context.Context, pool *pgxpool.
 				t.Fatal("экспорт не обработал отмену запроса")
 			}
 		}
-		if reader.Stat().AcquiredConns() != 0 {
-			t.Fatal("соединение не вернулось после отмены")
-		}
+		waitForAnalyticsRelease(t, wait, reader)
 		h := defaults
 		h.maxRows = 2
 		if out := readAnalyticsCSV(t, run(ctx, h, in)); len(out.data) != 2 {

@@ -2356,6 +2356,53 @@ test('Вместо файла не скачиваются JSON, HTML, чужой
     assert.equal(file.name, 'summary.csv')
 })
 
+test('Поток выгрузки прерывается при превышении лимита во время чтения',
+    async t => {
+        const fetch = t.mock.method(globalThis, 'fetch')
+        const options = { binary: true, maxBytes: 4 }
+        const path = 'test-analytics/export'
+        for (const encoded of [false, true]) {
+            const headers = new Headers({ 'Content-Type': 'text/csv' })
+            if (encoded) {
+                headers.set('Content-Encoding', 'gzip')
+                headers.set('Content-Length', '3')
+            }
+            for (const size of [5, 4]) {
+                let cancelled = false
+                let reads = 0
+                const body = new ReadableStream({
+                    pull(controller) {
+                        if (reads === size) {
+                            controller.close()
+                            return
+                        }
+                        reads += 1
+                        const chunk = Uint8Array.of(reads)
+                        controller.enqueue(chunk)
+                    },
+                    cancel() {
+                        cancelled = true
+                    }
+                }, { highWaterMark: 0 })
+                const reply = new Response(body, { headers })
+                fetch.mock.mockImplementationOnce(() => reply)
+                const result = structureApi(path, 'POST', {}, null, options)
+                if (size > options.maxBytes) {
+                    await assert.rejects(result, /ответ/)
+                    assert.ok(cancelled)
+                } else {
+                    const { blob } = await result
+                    const bytes = await blob.bytes()
+                    const expected = Uint8Array.of(1, 2, 3, 4)
+                    assert.deepEqual(bytes, expected)
+                    assert.equal(blob.type, 'text/csv')
+                    assert.equal(cancelled, false)
+                }
+                assert.equal(body.locked, false)
+            }
+        }
+    })
+
 test('Экспорт сохраняет HTTP-статус, поле и текст ошибки API', async t => {
     const fetch = t.mock.method(globalThis, 'fetch')
     for (const status of [400, 413, 422, 429, 503]) {
