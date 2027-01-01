@@ -14,6 +14,7 @@ import (
 
 func registerTestAnalytics(mux *http.ServeMux, auth *authService, store pgAssignmentStore) {
 	reader := newAnalyticsReader(store)
+	mux.Handle("POST "+analyticsDetailsPath, auth.RequireAuth(RequireRole("admin", http.HandlerFunc(reader.details))))
 	mux.Handle("POST "+analyticsSummaryPath, auth.RequireAuth(RequireRole("admin", http.HandlerFunc(reader.report))))
 	mux.Handle("POST "+analyticsOptionsPath, auth.RequireAuth(RequireRole("admin", http.HandlerFunc(reader.options))))
 	mux.Handle("POST "+analyticsReportPath, auth.RequireAuth(RequireRole("admin", http.HandlerFunc(reader.report))))
@@ -69,42 +70,46 @@ func (r analyticsReader) report(w http.ResponseWriter, req *http.Request) {
 	}
 	var out analyticsResponse[analyticsGroup]
 	err := r.read(req.Context(), func(ctx context.Context, s analyticsSnapshot) error {
-		if err := s.validateLinks(ctx, in.Filters); err != nil {
-			return err
-		}
-		out = analyticsResponse[analyticsGroup]{
-			ServerTime: s.at, Report: in.Report, Filters: in.Filters, Period: in.Period,
-			Timezone: in.Timezone, GroupBy: in.GroupBy, AttemptScope: in.AttemptScope,
-			Items: []analyticsGroup{}, Warnings: []string{}, Excluded: []analyticsExclusion{},
-		}
-		switch in.Report {
-		case analyticsSummary, analyticsDynamics:
-			return s.periodReport(ctx, in, &out)
-		case analyticsAssignments:
-			return s.assignmentReport(ctx, in, &out)
-		case analyticsResults:
-			return s.resultReport(ctx, in, &out)
-		case analyticsAttempts:
-			return s.attemptReport(ctx, in, &out)
-		case analyticsSections:
-			return s.sectionReport(ctx, in, &out)
-		case analyticsQuestions:
-			return s.questionReport(ctx, in, &out)
-		case analyticsDistribution:
-			return s.distributionReport(ctx, in, &out)
-		case analyticsEvents:
-			return s.eventReport(ctx, in, &out)
-		case analyticsTests, analyticsPublications, analyticsEmployees, analyticsOrganizations, analyticsSubdivisions, analyticsPositions:
-			return s.groupReport(ctx, in, &out)
-		default:
-			return unsupportedAnalytics("report")
-		}
+		return s.buildReport(ctx, in, &out)
 	})
 	if err != nil {
 		writeAnalyticsError(w, err)
 		return
 	}
 	reply(w, http.StatusOK, out)
+}
+
+func (s analyticsSnapshot) buildReport(ctx context.Context, in analyticsRequest, out *analyticsResponse[analyticsGroup]) error {
+	if err := s.validateLinks(ctx, in.Filters); err != nil {
+		return err
+	}
+	*out = analyticsResponse[analyticsGroup]{
+		ServerTime: s.at, Report: in.Report, Filters: in.Filters, Period: in.Period,
+		Timezone: in.Timezone, GroupBy: in.GroupBy, AttemptScope: in.AttemptScope,
+		Items: []analyticsGroup{}, Warnings: []string{}, Excluded: []analyticsExclusion{},
+	}
+	switch in.Report {
+	case analyticsSummary, analyticsDynamics:
+		return s.periodReport(ctx, in, out)
+	case analyticsAssignments:
+		return s.assignmentReport(ctx, in, out)
+	case analyticsResults:
+		return s.resultReport(ctx, in, out)
+	case analyticsAttempts:
+		return s.attemptReport(ctx, in, out)
+	case analyticsSections:
+		return s.sectionReport(ctx, in, out)
+	case analyticsQuestions:
+		return s.questionReport(ctx, in, out)
+	case analyticsDistribution:
+		return s.distributionReport(ctx, in, out)
+	case analyticsEvents:
+		return s.eventReport(ctx, in, out)
+	case analyticsTests, analyticsPublications, analyticsEmployees, analyticsOrganizations, analyticsSubdivisions, analyticsPositions:
+		return s.groupReport(ctx, in, out)
+	default:
+		return unsupportedAnalytics("report")
+	}
 }
 
 func analyticsInteger(n int64) *testNumber {
@@ -118,6 +123,8 @@ func writeAnalyticsError(w http.ResponseWriter, err error) {
 	var connectErr *pgconn.ConnectError
 	errors.As(err, &dbErr)
 	switch {
+	case errors.Is(err, errAnalyticsSelection):
+		reply(w, http.StatusNotFound, analyticsError{"test_analytics_not_found", "selection", "Группа или связь недоступна в выбранном отчёте"})
 	case errors.As(err, &problem) && problem.Code == analyticsValidationFailed:
 		reply(w, http.StatusBadRequest, problem)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), pgconn.Timeout(err),

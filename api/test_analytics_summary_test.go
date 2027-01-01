@@ -165,6 +165,8 @@ func testAnalyticsSummary(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 		checkAnalyticsCounts(t, rows[10].Metrics, map[analyticsMetricID]int{"participants": 1, "results": 3})
 		checkAnalyticsRate(t, rows[10].Metrics, "passed_rate", 1, 3, "33.3333333333333333")
 		checkAnalyticsCounts(t, page.Totals, map[analyticsMetricID]int{"participants": 1, "results": 33})
+		in.GroupBy, in.Selection = "publications", &rows[10].Selection
+		client.checkDetails(t, in, rows[10].Metrics)
 		if !summarySeries(t, page, "organizations").Points[0].Selection.Missing {
 			t.Error("утрачена группа без организации")
 		}

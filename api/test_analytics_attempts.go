@@ -213,6 +213,9 @@ func (s analyticsSnapshot) attemptReport(ctx context.Context, in analyticsReques
 	if _, ok := args["bins"]; ok {
 		bins = "FULL JOIN generate_series(0,@bins::int-1) bins(key) USING (key)"
 	}
+	if in.detailQuery != nil {
+		in.detailQuery.source(source+", candidates AS (SELECT p.*, "+key+" AS key FROM runs p CROSS JOIN LATERAL (SELECT p.duration_seconds) state)", args)
+	}
 	sql := source + ", observations AS (SELECT " + key + attemptAggregateSQL + bins + attemptComparisonsSQL
 	sql, args, err = measuresPageSQL(in, sql, args)
 	if err != nil {

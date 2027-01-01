@@ -17,15 +17,15 @@ func summaryBins(in analyticsRequest, args pgx.NamedArgs) string {
 // Ряд статусов описывает выдачи, ряд номеров — завершённые попытки,
 // остальные ряды — учтённые результаты. После первых десяти запусков
 // пересчитываем общую успешность по оставшимся попыткам.
-const summaryChartsSQL = `, included AS (
+const summaryMembersSQL = `, included AS (
 	SELECT f.*,r.is_passed,r.outcome,r.percent_bin,r.duration_bin
 	FROM filtered f JOIN scores r USING(id)
 	WHERE r.included AND (NOT @event OR f.finished_at>=@period_from AND f.finished_at<@period_to)
 ), categories AS (
-	SELECT 'status' AS dim,status AS key,id,collaborator_id,NULL::boolean AS is_passed
+	SELECT 'status' AS dim,status AS key,id,collaborator_id,NULL::boolean AS is_passed,NULL::uuid AS pid
 	FROM filtered WHERE assigned_at>=@period_from AND assigned_at<@period_to
 	UNION ALL
-	SELECT dim,key,i.id,i.collaborator_id,i.is_passed FROM included i
+	SELECT dim,key,i.id,i.collaborator_id,i.is_passed,NULL FROM included i
 	CROSS JOIN LATERAL (VALUES
 		('outcome',outcome),('percent_bin',percent_bin::text),('duration_bin',duration_bin::text),
 		('tests',test_id::text),('publications',test_version_id::text),
@@ -33,20 +33,22 @@ const summaryChartsSQL = `, included AS (
 	) dims(dim,key)
 	UNION ALL
 	SELECT 'attempt_number',CASE WHEN p.attempt_number>@top THEN 'other' ELSE p.attempt_number::text END,
-		i.id,i.collaborator_id,p.is_passed
+		i.id,i.collaborator_id,p.is_passed,p.id
 	FROM included i JOIN test_assignment_attempts p ON p.assignment_id=i.id AND p.status='completed'
 ), ranks AS (
 	SELECT dim,key,row_number() OVER (PARTITION BY dim ORDER BY count(*) DESC,key) AS rank
 	FROM categories WHERE dim IN ('tests','publications','organizations','subdivisions') AND key<>''
 	GROUP BY dim,key
 ), members AS (
-	SELECT dim,CASE WHEN rank>@top THEN 'other' ELSE key END AS key,id,collaborator_id,is_passed
+	SELECT dim,CASE WHEN rank>@top THEN 'other' ELSE key END AS key,id,collaborator_id,is_passed,pid
 	FROM categories LEFT JOIN ranks USING(dim,key)
 	UNION ALL
-	SELECT 'percent_bin',n::text,NULL,NULL,NULL FROM generate_series(0,@bins::int-1) n
+	SELECT 'percent_bin',n::text,NULL,NULL,NULL,NULL FROM generate_series(0,@bins::int-1) n
 	UNION ALL
-	SELECT 'duration_bin',n::text,NULL,NULL,NULL FROM generate_series(0,@durations::int-1) n
-), groups AS (
+	SELECT 'duration_bin',n::text,NULL,NULL,NULL,NULL FROM generate_series(0,@durations::int-1) n
+)`
+
+const summaryChartsSQL = summaryMembersSQL + `, groups AS (
 	SELECT dim,key,count(id) AS n,count(DISTINCT collaborator_id) AS participants,
 		count(*) FILTER (WHERE is_passed) AS passed,count(is_passed) AS evaluated,
 		sum(count(id)) OVER (PARTITION BY dim) AS total
@@ -105,7 +107,7 @@ func (s analyticsSnapshot) summaryCharts(ctx context.Context, in analyticsReques
 				continue
 			}
 			if *key == "other" {
-				g.Label, g.Other = "Остальные", true
+				g.Label, g.Other, g.Selection.Other = "Остальные", true, true
 			} else {
 				in.GroupBy = dim
 				g, err = resultGroup(in, key)
@@ -135,7 +137,7 @@ func (s analyticsSnapshot) summaryCharts(ctx context.Context, in analyticsReques
 		default:
 			switch *key {
 			case "other":
-				g.Label, g.Other = "Остальные", true
+				g.Label, g.Other, g.Selection.Other = "Остальные", true, true
 			case "":
 				g.Label, g.Selection.Missing = "Нет данных", true
 			default:

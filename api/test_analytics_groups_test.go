@@ -243,6 +243,14 @@ func testAnalyticsStaff(t *testing.T, db portalPlayDB, c analyticsClient) {
 		if g.Label != tc.current || g.StaffSource != "current" {
 			t.Fatalf("текущее название: %q", g.Label)
 		}
+		req := in
+		req.Sort = &analyticsSort{"started_at", "asc"}
+		req.Selection = &g.Selection
+		rows := c.details(t, req, "assigned", "records").Items
+		if len(rows) != 3 || rows[0].StaffSource != "snapshot" || rows[0].StaffLabel == tc.snapshot ||
+			rows[0].StaffLabel == "" || rows[1].StaffLabel != tc.snapshot || rows[2].StaffSource != "current" || rows[2].StaffLabel != tc.current {
+			t.Fatalf("потеряна история кадровой группы %s", in.Report)
+		}
 		in.Filters.StaffSources = []string{"snapshot"}
 		g = c.page(t, in, 2).Items[0]
 		if g.Label != tc.snapshot || g.StaffSource != "snapshot" {

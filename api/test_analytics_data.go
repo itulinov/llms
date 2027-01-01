@@ -36,6 +36,8 @@ const (
 )
 
 type analyticsRequest struct {
+	detailQuery         *analyticsDetailQuery
+	ComparisonSide      string              `json:"comparison_side,omitempty"`
 	Report              analyticsReport     `json:"report"`
 	Filters             analyticsFilters    `json:"filters"`
 	Period              *analyticsPeriod    `json:"period,omitempty"`
@@ -139,6 +141,7 @@ type analyticsFilters struct {
 // Ключ строки возвращается в детализацию без передачи формул, названий
 // колонок или текстов ответов. Диапазон гистограммы задаётся номером с нуля.
 type analyticsSelection struct {
+	Other            bool        `json:"other,omitempty"`
 	ID               string      `json:"id,omitempty"`
 	Missing          bool        `json:"missing,omitempty"`
 	Value            string      `json:"value,omitempty"`
@@ -164,6 +167,7 @@ type analyticsComparison struct {
 }
 
 type analyticsMetric struct {
+	Sum         *testNumber          `json:"sum,omitempty"`
 	Comparison  *analyticsComparison `json:"comparison,omitempty"`
 	Cumulative  *testNumber          `json:"cumulative,omitempty"`
 	ID          analyticsMetricID    `json:"id"`
@@ -233,23 +237,33 @@ type analyticsOption struct {
 // Для перехода к протоколу достаточно идентификаторов и позиции.
 // Номер отправки ответа и номер запуска относятся к разным сущностям.
 type analyticsRecord struct {
-	AssignmentID    string      `json:"assignment_id,omitempty"`
-	CollaboratorID  string      `json:"collaborator_id,omitempty"`
-	TestID          string      `json:"test_id,omitempty"`
-	AttemptID       string      `json:"attempt_id,omitempty"`
-	AttemptNumber   int         `json:"attempt_number,omitempty"`
-	SectionID       string      `json:"section_id,omitempty"`
-	ItemID          string      `json:"item_id,omitempty"`
-	Position        int         `json:"position,omitempty"`
-	SectionPosition int         `json:"section_position,omitempty"`
-	SequenceNumber  int64       `json:"sequence_number,omitempty"`
-	AttemptOffset   *int        `json:"attempt_offset,omitempty"`
-	QuestionOffset  *int        `json:"question_offset,omitempty"`
-	EventOffset     *int        `json:"event_offset,omitempty"`
-	Value           *testNumber `json:"value"`
+	StaffLabel        string      `json:"staff_label,omitempty"`
+	StaffSource       string      `json:"staff_source,omitempty"`
+	ResultID          string      `json:"result_id,omitempty"`
+	TestVersionID     string      `json:"test_version_id,omitempty"`
+	OperationID       string      `json:"operation_id,omitempty"`
+	ProtocolSectionID string      `json:"protocol_section_id,omitempty"`
+	SectionOffset     *int        `json:"section_offset,omitempty"`
+	AssignmentID      string      `json:"assignment_id,omitempty"`
+	CollaboratorID    string      `json:"collaborator_id,omitempty"`
+	TestID            string      `json:"test_id,omitempty"`
+	AttemptID         string      `json:"attempt_id,omitempty"`
+	AttemptNumber     int         `json:"attempt_number,omitempty"`
+	SectionID         string      `json:"section_id,omitempty"`
+	ItemID            string      `json:"item_id,omitempty"`
+	Position          int         `json:"position,omitempty"`
+	SectionPosition   int         `json:"section_position,omitempty"`
+	SequenceNumber    int64       `json:"sequence_number,omitempty"`
+	AttemptOffset     *int        `json:"attempt_offset,omitempty"`
+	QuestionOffset    *int        `json:"question_offset,omitempty"`
+	EventOffset       *int        `json:"event_offset,omitempty"`
+	Value             *testNumber `json:"value"`
 }
 
 type analyticsResponse[T analyticsGroup | analyticsOption | analyticsRecord] struct {
+	Selection      *analyticsSelection  `json:"selection,omitempty"`
+	DetailPart     string               `json:"detail_part,omitempty"`
+	ComparisonSide string               `json:"comparison_side,omitempty"`
 	PreviousPeriod *analyticsPeriod     `json:"previous_period,omitempty"`
 	ObservedTo     *time.Time           `json:"observed_to,omitempty"`
 	Future         bool                 `json:"future,omitempty"`

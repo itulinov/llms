@@ -18,7 +18,7 @@ const eventIssuesSQL = questionLabelsSQL + `, issues AS (
 // возобновления попытки на одной выдаче возможны и legacy, и submitted.
 const eventObservationsSQL = " AND " + questionIncludedSQL + `
 ), observations AS (
-	SELECT question_id, question_revision, n, ` + questionPlacementSQL + `,
+	SELECT i.id AS answer_id,i.max_score AS issued_max,question_id, question_revision, n, ` + questionPlacementSQL + `,
 		i.is_correct, i.historical OR h.legacy>0 AS incomplete,
 		CASE WHEN 'submitted'=ANY(@event_types::text[]) THEN h.submitted ELSE 0 END AS submitted,
 		CASE WHEN 'cleared'=ANY(@event_types::text[]) THEN h.cleared ELSE 0 END AS cleared,
@@ -55,20 +55,22 @@ const eventQuestionGroupsSQL = `, grouped AS (
 
 // Одна выдача может входить в несколько типов. Итог считаем до разделения,
 // чтобы не потерять вопросы без событий и не удвоить вопросы с очисткой.
-const eventTypeGroupsSQL = `, grouped AS (
-	SELECT NULL::text AS key, 1 AS overall, ` + eventCountsSQL + `
-	FROM observations
-	UNION ALL
-	SELECT kind AS key, 0 AS overall, ` + eventCountsSQL + `
-	FROM (
-		SELECT e.*, i.is_correct, i.incomplete
+const eventRowsSQL = `, event_rows AS (
+		SELECT i.answer_id,i.issued_max,e.*, i.is_correct, i.incomplete
 		FROM observations i CROSS JOIN LATERAL (VALUES
 			('submitted', i.submitted, 0, 0, i.first_correct),
 			('cleared', 0, i.cleared, 0, NULL),
 			('legacy', 0, 0, i.legacy, NULL)
-		) e(kind, submitted, cleared, legacy, first_correct)
+		) e(key, submitted, cleared, legacy, first_correct)
 		WHERE e.submitted>0 OR e.cleared>0 OR e.legacy>0
-	) events GROUP BY kind
+)`
+
+const eventTypeGroupsSQL = eventRowsSQL + `, grouped AS (
+	SELECT NULL::text AS key, 1 AS overall, ` + eventCountsSQL + `
+	FROM observations
+	UNION ALL
+	SELECT key, 0 AS overall, ` + eventCountsSQL + `
+	FROM event_rows GROUP BY key
 )`
 
 const eventMetricsSQL = `, metrics AS (
@@ -98,8 +100,10 @@ func eventPageSQL(in analyticsRequest, source string, args pgx.NamedArgs) (strin
 		groups = eventTypeGroupsSQL
 		fields = `coalesce(key,''), 0, '', 0, '', NULL::text`
 	}
-	return eventIssuesSQL + source + eventObservationsSQL + groups + eventMetricsSQL +
-		resultPageSQL + order + ` LIMIT @limit OFFSET @offset)
+	observations := eventIssuesSQL + source + eventObservationsSQL
+	in.detailQuery.source(observations, args)
+	return observations + groups + eventMetricsSQL +
+		in.metricPageSQL("metrics", args) + order + ` LIMIT @limit OFFSET @offset)
 	)
 	SELECT overall=1, ` + fields + `, (SELECT count(*) FROM metrics WHERE overall=0),
 		to_jsonb(page)-ARRAY['key','overall','label_index','question_id','question_revision',

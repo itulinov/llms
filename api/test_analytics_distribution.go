@@ -4,18 +4,21 @@ import (
 	"cmp"
 	"context"
 	"math/big"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Вся выборка относится к одной редакции. В матрицах храним только
 // встреченные сочетания, индекс ячейки равен row*width+column.
 // У множественного выбора после вариантов идут группы по числу выборов.
 type answerDistribution struct {
+	details             *distributionDetails
 	kind                questionType
 	basis               string
 	options, right      []textAnswer
@@ -51,11 +54,22 @@ func (s analyticsSnapshot) distributionReport(ctx context.Context, in analyticsR
 		if in.Sort != nil && !in.canSort(in.Sort.Field, rules, false) {
 			return unsupportedAnalytics("sort.field")
 		}
+	} else if len(in.Filters.QuestionTypes) == 1 {
+		d.kind = questionType(in.Filters.QuestionTypes[0])
+	}
+	if in.detailQuery != nil {
+		if !in.metricAvailable(in.Metric) {
+			return unsupportedAnalytics("metric")
+		}
+		d.details = &distributionDetails{in: in}
+		if err := d.details.selectCell(&d); err != nil {
+			return err
+		}
+	}
+	if len(catalog.labels) > 0 {
 		if err := d.read(ctx, s.tx, source, w.args, catalog.labels); err != nil {
 			return err
 		}
-	} else if len(in.Filters.QuestionTypes) == 1 {
-		d.kind = questionType(in.Filters.QuestionTypes[0])
 	}
 	if d.kind == questionNumerical {
 		if err := d.histogram(ctx, s.tx, in.Filters.NumericBounds); err != nil {
@@ -64,6 +78,9 @@ func (s analyticsSnapshot) distributionReport(ctx context.Context, in analyticsR
 	}
 	d.summary(out, catalog.invalidated)
 	out.Total = int64(d.choices + len(d.bins))
+	if d.details != nil {
+		return d.details.finish(&d, out)
+	}
 	for _, i := range d.page(in) {
 		out.Items = append(out.Items, d.group(i))
 	}
@@ -109,7 +126,7 @@ func (d *answerDistribution) init(item variantItem) {
 func (d *answerDistribution) read(ctx context.Context, tx pgx.Tx, source string, args pgx.NamedArgs, labels []questionLabel) error {
 	args["labels"] = labels
 	query := questionLabelsSQL + `
-	SELECT n, historical, legacy, ` + attemptQuestionColumns + `
+	SELECT id, n, historical, legacy, ` + attemptQuestionColumns + `
 	FROM (SELECT b.*, v.test_version_id AS version_id, run.current_position IS NULL AS historical,
 		run.data @> '{"legacy":true}' AS legacy` + source + " AND " + questionIncludedSQL + `
 	) AS issued JOIN labels USING(version_id, item_id)`
@@ -120,9 +137,10 @@ func (d *answerDistribution) read(ctx context.Context, tx pgx.Tx, source string,
 	defer rows.Close()
 	for rows.Next() {
 		var row attemptQuestionRecord
+		var id pgtype.UUID
 		var n int
 		var historical, legacy bool
-		if err := rows.Scan(append([]any{&n, &historical, &legacy}, row.scanFields()...)...); err != nil {
+		if err := rows.Scan(append([]any{&id, &n, &historical, &legacy}, row.scanFields()...)...); err != nil {
 			return err
 		}
 		if n < 1 || n > len(labels) {
@@ -154,7 +172,11 @@ func (d *answerDistribution) read(ctx context.Context, tx pgx.Tx, source string,
 				return errResultData
 			}
 		}
-		d.add(grade.answer, row.correct)
+		if d.details == nil {
+			d.add(grade.answer, row.correct)
+		} else {
+			d.details.observe(d, id, grade.answer, row.correct)
+		}
 	}
 	return rows.Err()
 }
@@ -240,6 +262,9 @@ func (d *answerDistribution) histogram(ctx context.Context, tx pgx.Tx, custom []
 	}
 	if err := tx.QueryRow(ctx, distributionNumbersSQL, d.numbers, bounds).Scan(&d.numeric, &edges, &counts); err != nil {
 		return err
+	}
+	if d.details != nil {
+		d.details.edges = edges
 	}
 	add := func(label string, n int64) {
 		d.counts[len(d.bins)] = n
@@ -439,4 +464,118 @@ func (d *answerDistribution) sortCounts(page []int, start, end int, desc bool) {
 			page[i] = filled[k]
 		}
 	}
+}
+
+// Для перехода сохраняем только UUID распознанной выдачи и числовое
+// наблюдение. Тексты, выбранные варианты и решения в страницу не попадают.
+type distributionDetails struct {
+	in     analyticsRequest
+	cell   int
+	ids    []pgtype.UUID
+	values []int64
+	edges  []string
+}
+
+func (x *distributionDetails) selectCell(d *answerDistribution) error {
+	s := x.in.Selection
+	if s == nil {
+		return nil
+	}
+	switch {
+	case s.Bin != nil && (d.kind == questionGapFill || d.kind == questionNumerical):
+		x.cell = *s.Bin
+	case s.Number > 0 && d.kind == questionMultipleResponse && s.ID == "":
+		x.cell = d.choices + s.Number - 1
+	case s.Value != "" && d.kind == questionGapFill && s.Value == string(x.in.Metric):
+		return nil
+	case s.LeftID != "" && d.kind == questionMatchItem:
+		x.cell = d.index[s.LeftID]*d.width + d.index[s.RightID]
+	case s.ID != "" && d.kind == questionOrder:
+		x.cell = d.index[s.ID]*d.width + s.Number - 1
+	case s.ID != "" && (d.kind == questionMultipleChoice || d.kind == questionMultipleResponse):
+		x.cell = d.index[s.ID]
+	default:
+		return errAnalyticsSelection
+	}
+	return nil
+}
+
+// Изменение счётчика ячейки даёт принадлежность ответа без повторной
+// интерпретации пар, позиций, наборов UUID и длины текста.
+func (x *distributionDetails) observe(d *answerDistribution, id pgtype.UUID, a *testAnswer, correct *bool) {
+	before := d.counts[x.cell]
+	var position int64
+	if d.kind == questionOrder && x.cell >= 0 && x.cell < d.choices {
+		position = d.positions[x.cell/d.width]
+	}
+	d.add(a, correct)
+	include := a != nil
+	value := int64(1)
+	switch x.in.Metric {
+	case "skipped":
+		include = a == nil
+	case "correct":
+		include = include && correct != nil && *correct
+	case "incorrect":
+		include = include && correct != nil && !*correct
+	case "ungraded":
+		include = include && correct == nil
+	case "average_choices":
+		if include {
+			value = int64(len(a.OptionIDs))
+		}
+	case "average_position":
+		if include && d.kind == questionOrder && x.cell >= 0 && x.cell < d.choices {
+			value = d.positions[x.cell/d.width] - position
+		}
+	case "choices", "choice_rate", "bin_count", "bin_rate":
+		if d.kind != questionNumerical && (!x.in.Metric.isRatio() || x.in.DetailPart == "numerator") {
+			include = d.counts[x.cell] > before
+		}
+	}
+	if include {
+		x.ids = append(x.ids, id)
+		x.values = append(x.values, value)
+	}
+}
+
+func (x *distributionDetails) finish(d *answerDistribution, out *analyticsResponse[analyticsGroup]) error {
+	in := x.in
+	if s := in.Selection; s != nil {
+		if s.Value != "" {
+			out.Items = []analyticsGroup{{Selection: *s, Metrics: out.Totals}}
+		} else {
+			if x.cell < 0 || x.cell >= d.choices+len(d.bins) {
+				return errAnalyticsSelection
+			}
+			g := d.group(x.cell)
+			if !reflect.DeepEqual(g.Selection, *s) {
+				return errAnalyticsSelection
+			}
+			if in.Metric == "average_choices" && s.Number > 0 {
+				g.Metrics = out.Totals
+			}
+			out.Items = []analyticsGroup{g}
+		}
+	}
+	args := pgx.NamedArgs{"ids": x.ids, "observations": x.values}
+	sql := `WITH answers AS (SELECT id AS answer_id,v AS observation
+        FROM unnest(@ids::uuid[],@observations::bigint[]) a(id,v)`
+	if d.kind == questionNumerical && in.Metric != "skipped" && in.Metric != "answered" {
+		args["observations"] = d.numbers
+		sql = `WITH answers AS (SELECT id AS answer_id,v*0.000001 AS observation
+            FROM unnest(@ids::uuid[],@observations::bigint[]) a(id,v)`
+		if in.Selection != nil && (in.Metric == "bin_count" || in.DetailPart == "numerator") {
+			bin := x.cell
+			if len(in.Filters.NumericBounds) == 0 {
+				bin++
+			}
+			args["bounds"], args["bin"] = x.edges, bin
+			sql += ` CROSS JOIN (SELECT @bounds::text[]::numeric[] AS bounds) e
+                WHERE CASE WHEN v*0.000001=bounds[cardinality(bounds)] THEN cardinality(bounds)-1
+                ELSE width_bucket(v*0.000001,bounds) END=@bin`
+		}
+	}
+	in.detailQuery.source(sql+")", args)
+	return nil
 }

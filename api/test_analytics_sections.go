@@ -90,7 +90,7 @@ func sectionCountsSQL(f analyticsFilters, args pgx.NamedArgs) string {
 // current_position IS NULL допускается только для проверенных closedBefore013.
 // Порядок results не определяет порядок открытия. Длительность отсутствует
 // только у разделов без пары отметок, нулевой интервал остаётся в выборке.
-const sectionMeasuresSQL = `), observations AS (
+const sectionObservationsSQL = `), observations AS (
 	SELECT ARRAY[c.test_version_id,c.section_id] AS key, c.test_version_id, p.id,
 		c.issued, c.answered, part.is_passed, part.score, part.max_score, part.score_percent,
 		extract(epoch FROM times.finished_at-times.started_at) AS duration_seconds
@@ -102,7 +102,9 @@ const sectionMeasuresSQL = `), observations AS (
 		section_id uuid, started_at timestamptz, finished_at timestamptz
 	) ON times.section_id=c.section_id
 	WHERE p.current_position IS NOT NULL
-), grouped AS (
+)`
+
+const sectionMeasuresSQL = `, grouped AS (
 	SELECT key, grouping(key) AS overall, count(*) AS results,
 		count(duration_seconds) AS opened, count(*)-count(duration_seconds) AS not_opened,
 		coalesce(sum(issued),0) AS issued, coalesce(sum(answered),0) AS answered,
@@ -140,7 +142,9 @@ func (s analyticsSnapshot) sectionReport(ctx context.Context, in analyticsReques
 	if err != nil {
 		return err
 	}
-	query := runs + sectionCountsSQL(in.Filters, args) + sectionMeasuresSQL + resultPageSQL + order + ` LIMIT @limit OFFSET @offset)
+	observations := runs + sectionCountsSQL(in.Filters, args) + sectionObservationsSQL
+	in.detailQuery.source(observations, args)
+	query := observations + sectionMeasuresSQL + in.metricPageSQL("metrics", args) + order + ` LIMIT @limit OFFSET @offset)
 	)
 	SELECT overall=1, coalesce(key[1]::text,''), coalesce(key[2]::text,''), coalesce(name,''),
 		coalesce(test_id::text,''), coalesce(version,0), (SELECT count(*) FROM metrics WHERE overall=0),

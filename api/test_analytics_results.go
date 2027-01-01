@@ -118,11 +118,6 @@ const resultRatesSQL = `
 		FROM grouped g CROSS JOIN grouped t WHERE t.overall=1
 	)`
 
-const resultPageSQL = `, page AS (
-		SELECT * FROM metrics WHERE overall=1
-		UNION ALL
-		(SELECT * FROM metrics WHERE overall=0 ORDER BY `
-
 const resultCohortColumns = `v.id, v.collaborator_id, v.test_version_id, v.attempts_started,
 			p.is_passed, p.grade, p.score, p.max_score, p.score_percent, state.validity, state.duration_seconds,
 			extract(epoch FROM v.finished_at-v.started_at) AS calendar_seconds,
@@ -148,7 +143,9 @@ func resultReportSQL(in analyticsRequest, at time.Time) (string, pgx.NamedArgs, 
 	}
 	sql := `WITH cohort AS (
 		SELECT ` + key + ` AS key, ` + resultCohortColumns +
-		source + resultObservationsSQL + resultAggregateSQL + group + resultRatesSQL
+		source + resultObservationsSQL
+	in.detailQuery.source(sql, w.args)
+	sql += resultAggregateSQL + group + resultRatesSQL
 	return measuresPageSQL(in, sql, w.args)
 }
 
@@ -171,7 +168,7 @@ func measuresPageSQL(in analyticsRequest, sql string, args pgx.NamedArgs) (strin
 	if err != nil {
 		return "", nil, err
 	}
-	sql += resultPageSQL + order + ` LIMIT @limit OFFSET @offset)
+	sql += in.metricPageSQL("metrics", args) + order + ` LIMIT @limit OFFSET @offset)
 	)
 	SELECT overall=1, key::text AS label, (SELECT count(*) FROM metrics WHERE overall=0),
 		to_jsonb(page)-'key'-'overall'

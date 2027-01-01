@@ -217,7 +217,27 @@ Corporate LMS — разрабатываемая корпоративная си
 В сериях тестов, публикаций, организаций и подразделений отдельно показаны
 десять крупнейших групп по числу результатов. Для оставшихся записей
 строка «Остальные» с `other=true` пересчитывает успешность и число участников.
-Детализация и экспорт пока не подключены.
+Для детализации отправь на `POST /admin/test-analytics/details` параметры
+отчёта, `metric` и `detail_part`. Для исходных наблюдений укажи `records`,
+для долей — `numerator` или `denominator`. Без `selection` раскрывается
+общий итог. Для строки передай её `selection` и `group_by`, для точки
+из `summary` возьми `group_by` из ряда. Группа «Остальные» возвращает
+`selection.other=true`. Сортировка и страница относятся к исходным строкам.
+В одном снимке API заново рассчитывает `metric` и читает страницу `items`.
+В `total` входит вся выбранная совокупность. Для средних смотри `metric.sum`,
+для взвешенного процента — обе суммы баллов в `numerator` и `denominator`.
+В сравнении периодов и публикаций `comparison_side=previous` раскрывает
+предыдущую совокупность, `current` — текущую. Для изменения процента между
+попытками эти значения выбирают переход к первому и последнему запуску.
+Уникальный участник представлен одной строкой. Для просмотра его назначений
+используй `collaborator_id` в фильтре `collaborator_ids`. В кадровых отчётах
+`staff_label` и `staff_source` относятся к конкретному назначению.
+При наличии `result_id` доступна карточка результата. Для переходов
+используй `attempt_offset`, `question_offset` и `event_offset` со страницей
+из 50 записей. Если указан `protocol_section_id`, передай его как `section_id`
+в запрос протокола. В `section_offset` всегда доступно смещение вопроса
+внутри его раздела. Полные ответы и решения читай через API результатов.
+Экспорт пока не подключён.
 Импорт WebSoft HCM ещё не реализован.
 
 ## Структура
@@ -350,6 +370,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_analytics_distribution_test.go` | `TestPostgresSessions/TestAnalytics/Distribution` проверяет шесть типов ответов, публикации, очистку, повреждения и перенос с 012. Для регрессии выполни также `TestPostgresSessions/TestResults/Protocol` и `TestGrading` |
 | `api/test_analytics_events.go` | `eventReport` использует `questionLabels` и собирает историю по `assignment_answer_id` до группировки. Первую отправку определяет `sequence_number`. В группировке по типу события общий итог считается отдельно по исходным выдачам |
 | `api/test_analytics_events_test.go` | `TestPostgresSessions/TestAnalytics/Events` сверяет историю с протоколом при лимите 1, повторе команды, очистке, смене попытки и переносе с 012. Для регрессии выполни также `TestPostgresSessions/TestResults/Events` |
+| `api/test_analytics_details.go`, `api/test_analytics_detail_sources.go` | `detailPage` вызывает `buildReport` и повторно использует SQL до группировки в том же снимке. `selectionSQL` ограничивает группу после расчёта знаменателей. Ранги переходов вычисляются по сохранённым строкам протокола и событий только для запрошенной страницы |
+| `api/test_analytics_details_test.go` | `TestPostgresSessions/TestAnalytics/Details` сверяет числители, знаменатели, исходные наблюдения, сравнения и страницы с отчётами и API результатов. В `Sparse` проверяется позиция 101 в неполном протоколе с 012. Для регрессии выполни `TestPostgresSessions/TestResults/Read`, `Protocol` и `Events` |
 | `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go`, `api/test_analytics_security_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` и `Security` проверяют снимок, фильтры, страницы, отмену, доступ и неизменность истории |
 | `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |

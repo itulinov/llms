@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"math/big"
 	"slices"
 	"time"
@@ -207,7 +208,7 @@ func (s analyticsSnapshot) periodSource(ctx context.Context, in analyticsRequest
 // Временные границы передаём как timestamptz, без зависимости от TimeZone
 // соединения и установленной в PostgreSQL версии базы часовых поясов.
 const periodEventsSQL = `, events AS (
-	SELECT f.collaborator_id,f.status,f.overdue,e.kind,
+	SELECT f.id AS aid,NULL::uuid AS pid,f.collaborator_id,f.status,f.overdue,e.kind,
 		CASE WHEN @event THEN e.stamp ELSE f.assigned_at END AS stamp,
 		e.kind='completed' AND r.included AS scored,
 		e.kind='completed' AND r.validity='invalidated' AS revoked,
@@ -221,7 +222,7 @@ const periodEventsSQL = `, events AS (
 		('invalidated',CASE WHEN r.id IS NOT NULL THEN f.invalidated_at END)
 	) e(kind,stamp) WHERE e.stamp IS NOT NULL
 	UNION ALL
-	SELECT f.collaborator_id,f.status,false,CASE WHEN p.attempt_number>1 THEN 'retry' ELSE 'launch' END,
+	SELECT f.id,p.id,f.collaborator_id,f.status,false,CASE WHEN p.attempt_number>1 THEN 'retry' ELSE 'launch' END,
 		CASE WHEN @event THEN p.started_at ELSE f.assigned_at END,false,false,NULL,NULL,NULL
 	FROM filtered f JOIN test_assignment_attempts p ON p.assignment_id=f.id
 ), numbered AS (
@@ -393,6 +394,13 @@ func (s analyticsSnapshot) periodReport(ctx context.Context, in analyticsRequest
 		source, err = s.periodSource(ctx, in, args)
 		if err != nil {
 			return err
+		}
+		if in.detailQuery != nil {
+			if in.GroupBy == "" || in.GroupBy == "interval" {
+				in.detailQuery.source(source+periodEventsSQL, maps.Clone(args))
+			} else {
+				in.detailQuery.source(source+summaryMembersSQL, args)
+			}
 		}
 		if err := s.readPeriodMeasures(ctx, source, args, values); err != nil {
 			return err

@@ -146,6 +146,10 @@ func (in *analyticsRequest) read(o analyticsFields, path string) {
 	in.checkFilters(o)
 	_, hasPart := o.fields["detail_part"]
 	details := path == analyticsDetailsPath || export && hasPart
+	if details && in.Report == analyticsSummary {
+		in.GroupBy = o.choice("group_by", "", "interval", "status", "outcome", "percent_bin", "duration_bin", "attempt_number", "tests", "publications", "organizations", "subdivisions")
+		rules.metrics = slices.Concat(rules.metrics, []analyticsMetricID{"passed", "percent_count", "percent_rate", "duration_count", "duration_rate"})
+	}
 	if details || in.Report == analyticsDynamics {
 		o.readRequired("metric", &in.Metric)
 		if !slices.Contains(rules.metrics, in.Metric) || !in.metricAvailable(in.Metric) {
@@ -158,6 +162,14 @@ func (in *analyticsRequest) read(o analyticsFields, path string) {
 			o.reject("detail_part", "Для этого показателя доступны только исходные записи")
 		}
 		o.object("selection", false, in.readSelection)
+		if in.Report == analyticsSummary && in.GroupBy != "" && in.Selection == nil {
+			o.reject("selection", "Выберите точку диаграммы")
+		}
+		if in.Report == analyticsDynamics || in.Report == analyticsSummary && (in.GroupBy == "" || in.GroupBy == "interval") ||
+			in.Report == analyticsPublications && slices.Contains(publicationChanges, in.Metric) ||
+			(in.Report == analyticsAttempts || in.grouped()) && slices.Contains([]analyticsMetricID{"average_change", "improved", "worsened", "unchanged"}, in.Metric) {
+			in.ComparisonSide = o.choice("comparison_side", "", "current", "previous")
+		}
 	}
 	if details || !options && in.Report != analyticsSummary {
 		o.object("sort", false, func(s analyticsFields) {
@@ -596,6 +608,12 @@ func (o analyticsFields) selectedID(key string, allowed []string) string {
 func (in *analyticsRequest) readSelection(o analyticsFields) {
 	s := &analyticsSelection{}
 	in.Selection = s
+	if in.Report == analyticsSummary && slices.Contains([]string{"tests", "publications", "organizations", "subdivisions", "attempt_number"}, in.GroupBy) {
+		o.read("other", &s.Other)
+		if s.Other {
+			return
+		}
+	}
 	f := &in.Filters
 	switch in.GroupBy {
 	case "tests", "publications", "employees", "organizations", "subdivisions", "positions":

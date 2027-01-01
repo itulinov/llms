@@ -60,14 +60,8 @@ func groupDimensionSQL(report analyticsReport) (extra, facts string) {
 // при нескольких попытках, вопросах и событиях. Фильтры результата действуют
 // только на показатели знаний. Знаменатель охвата включает всех получателей
 // неотменённых назначений независимо от наличия подходящего зачёта.
-const groupCountsSQL = `, counts AS (
-	SELECT key, grouping(key) AS overall, ` + assignmentCountsSQL + `,
-		count(DISTINCT collaborator_id) FILTER (WHERE status<>'cancelled') AS kept_recipients,
-		count(DISTINCT completed_by) AS completed_recipients,
-		count(DISTINCT collaborator_id) FILTER (WHERE status IN ('assigned','in_progress')) AS open_recipients,
-		count(DISTINCT collaborator_id) FILTER (WHERE overdue) AS overdue_recipients
-	FROM (
-		SELECT f.key, issued.*, done AS completion, expired AS expiration,
+var groupCountsSQL = `, observed AS (
+		SELECT f.key,f.id AS source_id,issued.*, done AS completion, expired AS expiration,
 			CASE WHEN done THEN f.collaborator_id END AS completed_by, f.finished_at, f.deadline
 		FROM facts f
 		CROSS JOIN LATERAL (SELECT
@@ -77,7 +71,13 @@ const groupCountsSQL = `, counts AS (
 		LEFT JOIN LATERAL (SELECT f.id,f.collaborator_id,f.status,f.source_type,f.issuance,f.bulk_id,
 			f.active,f.started_at,f.availability,f.overdue,f.after_due,f.soft,f.missed
 		) issued ON NOT @event OR f.assigned_at>=@period_from AND f.assigned_at<@period_to
-	) observed
+), counts AS (
+	SELECT key, grouping(key) AS overall, ` + assignmentCountsSQL + `,
+		count(DISTINCT collaborator_id) FILTER (WHERE status<>'cancelled') AS kept_recipients,
+		count(DISTINCT completed_by) AS completed_recipients,
+		count(DISTINCT collaborator_id) FILTER (WHERE status IN ('assigned','in_progress')) AS open_recipients,
+		count(DISTINCT collaborator_id) FILTER (WHERE overdue) AS overdue_recipients
+	FROM observed
 	GROUP BY GROUPING SETS ((key),())
 ), samples AS (
 	SELECT counts.*,assigned-cancelled AS kept,assigned-unknown_issuance AS known FROM counts
@@ -139,7 +139,7 @@ const changesSQL = `,
 		average_percent-lag(average_percent) OVER releases AS average_percent_change,
 		average_duration-lag(average_duration) OVER releases AS average_duration_change`
 
-func groupReportSQL(in analyticsRequest, source, resultSource string) (string, error) {
+func groupReportSQL(in analyticsRequest, source, resultSource string, args pgx.NamedArgs) (string, error) {
 	extra, facts := groupDimensionSQL(in.Report)
 	fields := map[string]string{in.GroupBy: "key", "name": "lower(name)", "version": "version", "published_at": "published_at"}
 	rates := assignmentRatesSQL(in, fields, "s.")
@@ -169,8 +169,9 @@ func groupReportSQL(in analyticsRequest, source, resultSource string) (string, e
 	}
 	// GROUPING отличает итог от «Нет данных». Для соединения двух NULL
 	// используем пустую строку, которая не может совпасть с UUID.
-	return assignmentStatesSQL(source, extra) + facts + groupCountsSQL + resultSource + groupAttemptsSQL +
-		resultAggregateSQL + " GROUP BY GROUPING SETS ((key),())" + resultRatesSQL + `, combined AS (
+	prefix := assignmentStatesSQL(source, extra) + facts + groupCountsSQL + resultSource + groupAttemptsSQL
+	in.detailQuery.source(prefix, args)
+	return prefix + resultAggregateSQL + " GROUP BY GROUPING SETS ((key),())" + resultRatesSQL + `, combined AS (
 		SELECT m.*, s AS sizes, l.name,l.staff_source,l.test_id,l.test_code,l.version,l.published_at,
 			p.launches,p.active_attempts,p.completed_attempts,p.cancelled_attempts,p.retries,p.retried_assignments,
 			p.passed_participants,p.retried_results,p.average_attempts,p.credited,p.uncredited,
@@ -180,10 +181,7 @@ func groupReportSQL(in analyticsRequest, source, resultSource string) (string, e
 		FROM metrics m JOIN samples s ON s.overall=m.overall AND coalesce(s.key::text,'')=coalesce(m.key::text,'')
 		JOIN attempts p ON p.overall=m.overall AND coalesce(p.key::text,'')=coalesce(m.key::text,'')
 		LEFT JOIN labels l ON m.overall=0 AND coalesce(l.key::text,'')=coalesce(m.key::text,'')` + window + `
-	), page AS (
-		SELECT * FROM combined WHERE overall=1
-		UNION ALL
-		(SELECT * FROM combined WHERE overall=0 ORDER BY ` + order + ` LIMIT @limit OFFSET @offset)
+	)` + in.metricPageSQL("combined", args) + order + ` LIMIT @limit OFFSET @offset)
 	)
 	SELECT overall=1,key::text,name,staff_source,test_id::text,test_code,version,published_at,previous_version,previous_id::text,
 		(SELECT count(*) FROM combined WHERE overall=0), to_jsonb(sizes)-'key'-'overall',
@@ -204,7 +202,7 @@ func (s analyticsSnapshot) groupReport(ctx context.Context, in analyticsRequest,
 	if err != nil {
 		return err
 	}
-	sql, err := groupReportSQL(in, source, resultSource)
+	sql, err := groupReportSQL(in, source, resultSource, args)
 	if err != nil {
 		return err
 	}
@@ -260,6 +258,9 @@ func (s analyticsSnapshot) groupReport(ctx context.Context, in analyticsRequest,
 		if previousVersion != nil && prev != nil {
 			g.PreviousVersion = *previousVersion
 			previous[g.Selection.ID] = *prev
+			if in.detailQuery != nil {
+				in.detailQuery.previousVersion = *prev
+			}
 		}
 		out.Items = append(out.Items, g)
 	}

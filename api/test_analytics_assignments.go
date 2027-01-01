@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -54,41 +57,50 @@ func (s analyticsSnapshot) assignmentAvailability(ctx context.Context, source st
 // После запуска учитываем фактический срок назначения. Даже при закрытом
 // таймере попытки до этого срока задолженности ещё нет. Между попытками
 // окончательная граница запуска может наступить раньше при require_full_time.
-const assignmentCountsSQL = `
-		count(id) AS assigned, count(DISTINCT collaborator_id) AS recipients,
-		count(*) FILTER (WHERE issuance='primary') AS "primary",
-		count(*) FILTER (WHERE issuance='repeat') AS reassigned,
-		count(*) FILTER (WHERE issuance='unknown') AS unknown_issuance,
-		count(*) FILTER (WHERE source_type='self') AS self_assigned,
-		count(bulk_id) AS bulk_assigned, count(DISTINCT bulk_id) AS bulk_operations,
-		count(started_at) AS started, count(started_at) FILTER (WHERE status<>'cancelled') AS started_kept,
-		count(*) FILTER (WHERE status='assigned') AS not_started,
-		count(*) FILTER (WHERE status='in_progress' AND active) AS active,
-		count(*) FILTER (WHERE status='in_progress' AND NOT active) AS between_attempts,
-		count(*) FILTER (WHERE status='in_progress') AS in_progress,
-		count(*) FILTER (WHERE completion) AS completed,
-		count(*) FILTER (WHERE status='cancelled') AS cancelled,
-		count(*) FILTER (WHERE expiration) AS expired,
-		count(*) FILTER (WHERE status IN ('assigned','in_progress')) AS open,
-		count(*) FILTER (WHERE status IN ('assigned','in_progress','expired')) AS unfinished,
-		count(*) FILTER (WHERE availability='waiting_start') AS waiting_start,
-		count(*) FILTER (WHERE availability='available') AS can_start,
-		count(*) FILTER (WHERE availability='in_progress') AS can_continue,
-		count(*) FILTER (WHERE availability='waiting_next_attempt') AS waiting_next_attempt,
-		count(*) FILTER (WHERE availability='next_attempt_available') AS can_start_next_attempt,
-		count(*) FILTER (WHERE status IN ('assigned','in_progress') AND NOT active
-			AND availability='window_closed' AND deadline>@at) AS window_closed,
-		count(*) FILTER (WHERE overdue) AS overdue_unstarted,
-		count(*) FILTER (WHERE after_due) AS after_due,
-		count(*) FILTER (WHERE after_due AND soft) AS soft_continuations,
-		count(*) FILTER (WHERE availability='window_closed' AND
-			(status='assigned' AND overdue OR status='in_progress' AND (after_due OR NOT active))) AS pending_expiration,
-		count(*) FILTER (WHERE missed) AS missed_deadline,
-		count(*) FILTER (WHERE missed AND deadline<=@at) AS missed_known,
-		count(*) FILTER (WHERE status<>'cancelled' AND deadline<=@at) AS due_count,
-		count(*) FILTER (WHERE status<>'cancelled' AND deadline IS NULL) AS no_deadline,
-		count(*) FILTER (WHERE status<>'cancelled' AND deadline>@at) AS future_deadline,
-		count(*) FILTER (WHERE completion AND finished_at>deadline) AS completed_after_due`
+var assignmentConditions = map[analyticsMetricID]string{
+	"primary":                "issuance='primary'",
+	"reassigned":             "issuance='repeat'",
+	"unknown_issuance":       "issuance='unknown'",
+	"self_assigned":          "source_type='self'",
+	"not_started":            "status='assigned'",
+	"active":                 "status='in_progress' AND active",
+	"between_attempts":       "status='in_progress' AND NOT active",
+	"in_progress":            "status='in_progress'",
+	"completed":              "completion",
+	"cancelled":              "status='cancelled'",
+	"expired":                "expiration",
+	"open":                   "status IN ('assigned','in_progress')",
+	"unfinished":             "status IN ('assigned','in_progress','expired')",
+	"waiting_start":          "availability='waiting_start'",
+	"can_start":              "availability='available'",
+	"can_continue":           "availability='in_progress'",
+	"waiting_next_attempt":   "availability='waiting_next_attempt'",
+	"can_start_next_attempt": "availability='next_attempt_available'",
+	"window_closed":          "status IN ('assigned','in_progress') AND NOT active AND availability='window_closed' AND deadline>@at",
+	"overdue_unstarted":      "overdue",
+	"after_due":              "after_due",
+	"soft_continuations":     "after_due AND soft",
+	"pending_expiration":     "availability='window_closed' AND (status='assigned' AND overdue OR status='in_progress' AND (after_due OR NOT active))",
+	"missed_deadline":        "missed",
+	"missed_known":           "missed AND deadline<=@at",
+	"due_count":              "status<>'cancelled' AND deadline<=@at",
+	"no_deadline":            "status<>'cancelled' AND deadline IS NULL",
+	"future_deadline":        "status<>'cancelled' AND deadline>@at",
+	"completed_after_due":    "completion AND finished_at>deadline",
+	"started":                "started_at IS NOT NULL",
+	"started_kept":           "started_at IS NOT NULL AND status<>'cancelled'",
+}
+
+// В отчёте и детализации используем одни и те же предикаты. Уникальных
+// сотрудников и операции считаем отдельно по их UUID.
+var assignmentCountsSQL = func() string {
+	columns := []string{"count(id) AS assigned", "count(DISTINCT collaborator_id) AS recipients",
+		"count(bulk_id) AS bulk_assigned", "count(DISTINCT bulk_id) AS bulk_operations"}
+	for _, id := range slices.Sorted(maps.Keys(assignmentConditions)) {
+		columns = append(columns, "count(*) FILTER (WHERE "+assignmentConditions[id]+") AS "+pgx.Identifier{string(id)}.Sanitize())
+	}
+	return strings.Join(columns, ", ")
+}()
 
 var assignmentRates = map[analyticsMetricID]struct{ numerator, denominator analyticsMetricID }{
 	"started_rate":         {"started_kept", "kept"},
@@ -132,7 +144,7 @@ func assignmentStatesSQL(source, extra string) string {
 	)`
 }
 
-func assignmentReportSQL(in analyticsRequest, source string) (string, error) {
+func assignmentReportSQL(in analyticsRequest, source string, args pgx.NamedArgs) (string, error) {
 	key := map[string]string{"status": "status", "source_type": "source_type", "issuance": "issuance", "availability": "availability"}[in.GroupBy]
 	if key == "" {
 		return "", unsupportedAnalytics("group_by")
@@ -145,10 +157,14 @@ func assignmentReportSQL(in analyticsRequest, source string) (string, error) {
 	}
 	// GROUPING SETS считает общий итог по исходным строкам. Сотрудник
 	// и операция могут одновременно присутствовать в нескольких группах.
-	return assignmentStatesSQL(source, "") + `, counts AS (
-		SELECT ` + key + ` AS key, ` + assignmentCountsSQL + `
-		FROM (SELECT filtered.*,status='completed' AS completion,status='expired' AS expiration FROM filtered) observations
-		GROUP BY GROUPING SETS ((` + key + `), ())
+	prefix := assignmentStatesSQL(source, "") + `, observed AS (
+        SELECT filtered.*,id AS source_id,status='completed' AS completion,status='expired' AS expiration,
+            ` + key + ` AS key FROM filtered
+    )`
+	in.detailQuery.source(prefix, args)
+	return prefix + `, counts AS (
+        SELECT key, ` + assignmentCountsSQL + `
+        FROM observed GROUP BY GROUPING SETS ((key), ())
 	), samples AS (
 		SELECT counts.*, assigned-cancelled AS kept, assigned-unknown_issuance AS known FROM counts
 	), metrics AS (
@@ -165,7 +181,7 @@ func (s analyticsSnapshot) assignmentReport(ctx context.Context, in analyticsReq
 	if err != nil {
 		return err
 	}
-	sql, err := assignmentReportSQL(in, source)
+	sql, err := assignmentReportSQL(in, source, w.args)
 	if err != nil {
 		return err
 	}
@@ -192,7 +208,7 @@ func (s analyticsSnapshot) assignmentReport(ctx context.Context, in analyticsReq
 			continue
 		}
 		out.Total++
-		if out.Total > int64(in.Offset) && len(out.Items) < in.Limit {
+		if (in.Selection == nil || *key == in.Selection.Value) && out.Total > int64(in.Offset) && len(out.Items) < in.Limit {
 			out.Items = append(out.Items, analyticsGroup{
 				Selection: analyticsSelection{Value: *key}, Label: *key, Metrics: values.indicators(in, basis),
 			})

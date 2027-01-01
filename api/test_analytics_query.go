@@ -356,3 +356,49 @@ func (in analyticsRequest) basis() string {
 	}
 	return "assigned_at"
 }
+
+// Выбор строки после агрегации сохраняет общий знаменатель, результаты
+// оконных функций и предыдущую публикацию независимо от страницы отчёта.
+func (in analyticsRequest) metricPageSQL(table string, args pgx.NamedArgs) string {
+	return `, page AS (
+		SELECT * FROM ` + table + ` WHERE overall=1
+		UNION ALL
+		(SELECT * FROM ` + table + ` WHERE overall=0 AND ` + in.selectionSQL(args) + ` ORDER BY `
+}
+
+// Выражения ключей одинаковы у исходных наблюдений и агрегатов.
+func (in analyticsRequest) selectionSQL(args pgx.NamedArgs) string {
+	s := in.Selection
+	if s == nil {
+		return "true"
+	}
+	switch in.GroupBy {
+	case "question":
+		args["sel_question"], args["sel_revision"] = s.QuestionID, s.QuestionRevision
+		return "question_id=@sel_question::uuid AND question_revision=@sel_revision"
+	case "placement":
+		args["sel_version"], args["sel_section"], args["sel_item"], args["sel_points"] = s.TestVersionID, s.SectionID, s.ItemID, string(*s.MaxScore)
+		return "version_id=@sel_version::uuid AND section_id=@sel_section::uuid AND item_id=@sel_item::uuid AND possible=@sel_points::text::numeric"
+	case "section":
+		args["sel_version"], args["sel_section"] = s.TestVersionID, s.SectionID
+		return "key=ARRAY[@sel_version::uuid,@sel_section::uuid]"
+	case "percent_bin", "duration_bin":
+		args["sel_bin"] = *s.Bin
+		return "key=@sel_bin"
+	case "attempt_number", "attempt_count":
+		args["sel_number"] = s.Number
+		return "key=@sel_number"
+	case "max_score":
+		args["sel_points"] = string(*s.MaxScore)
+		return "key=@sel_points::text::numeric"
+	}
+	if s.Missing {
+		return "key IS NULL"
+	}
+	if s.ID != "" {
+		args["sel_id"] = s.ID
+		return "key=@sel_id::uuid"
+	}
+	args["sel_value"] = s.Value
+	return "key=@sel_value::text"
+}

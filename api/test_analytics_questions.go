@@ -160,7 +160,7 @@ const questionLabelsSQL = `WITH labels AS MATERIALIZED (
 
 // Документы ответов не раскрываем. События нужны только для последней очистки.
 const questionIssuesSQL = questionLabelsSQL + `, issues AS (
-	SELECT v.test_version_id, b.section_id, b.item_id, b.question_id, b.question_revision,
+	SELECT b.id AS answer_id,v.test_version_id, b.section_id, b.item_id, b.question_id, b.question_revision,
 		b.max_score, b.score, b.is_correct, b.started_at IS NOT NULL AS opened,
 		b.answer IS NOT NULL AS answered, b.time_expired, run.current_position IS NULL AS historical,
 		CASE WHEN b.answer IS NOT NULL THEN extract(epoch FROM b.answered_at-b.started_at) END AS duration,
@@ -173,7 +173,7 @@ const questionPlacementSQL = `CASE WHEN @placement THEN test_version_id END AS v
 
 const questionRowsSQL = " AND " + questionIncludedSQL + `
 ), selected AS (
-	SELECT question_id, question_revision, n, score, max_score, is_correct, opened, answered, time_expired,
+	SELECT answer_id, question_id, question_revision, n, score, max_score, is_correct, opened, answered, time_expired,
 		historical, duration, cleared,
 		` + questionPlacementSQL + `
 	FROM issues i JOIN labels l ON l.version_id=i.test_version_id AND l.item_id=i.item_id
@@ -237,8 +237,9 @@ func questionPageSQL(in analyticsRequest, source string, args pgx.NamedArgs) (st
 	}
 	args["placement"] = in.GroupBy == "placement"
 	args["limit"], args["offset"] = in.Limit, in.Offset
-	return questionIssuesSQL + source + questionRowsSQL + questionSampleSQL(in.Filters, args) +
-		questionMeasuresSQL + resultPageSQL + order + ` LIMIT @limit OFFSET @offset)
+	observations := questionIssuesSQL + source + questionRowsSQL + questionSampleSQL(in.Filters, args)
+	in.detailQuery.source(observations, args)
+	return observations + questionMeasuresSQL + in.metricPageSQL("metrics", args) + order + ` LIMIT @limit OFFSET @offset)
 	)
 	SELECT overall=1, coalesce(label_index,0), coalesce(question_id::text,''), coalesce(question_revision,0),
 		coalesce(section_id::text,''), trim_scale(possible)::text,
