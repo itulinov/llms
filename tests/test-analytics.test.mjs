@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readmeExamples } from './test-publication-fixtures.mjs'
 import { structureApi } from '../admin/src/structure-api.js'
 import {
     useExportDialog
@@ -112,6 +113,112 @@ import {
     response,
     testId
 } from './test-analytics-fixtures.mjs'
+
+test('README. Сводка по «Мерам длины» связывает запуски и зачёт', async t => {
+    const { analytics, publication, attempt, player, result } = readmeExamples()
+    const query = analytics['summary-request']
+    const { card } = result
+    const issued = publication['extended-published']
+    assert.deepEqual(query.filters.test_ids, [issued.test_id])
+    assert.equal(card.test_version_id, issued.id)
+    const final = player.sequence.at(-1)
+    const credited = attempt.result.credited_attempt_number
+    assert.equal(card.id, final.response.assignment_id)
+    assert.equal(card.credited_attempt_number, credited)
+    t.mock.method(globalThis, 'fetch', async (path, request) => {
+        assert.equal(path, '/api/admin/test-analytics/summary')
+        assert.equal(request.method, 'POST')
+        const body = parseTestJSON(request.body)
+        assert.deepEqual(body, query)
+        return response(analytics.summary)
+    })
+    const page = await readAnalytics(query)
+    const [launches, passed] = page.totals
+    const numbers = attempt.history.map(event => event.run_number)
+    const runs = new Set(numbers)
+    const successes = Number(attempt.result.is_passed)
+    assert.equal(launches.value, runs.size)
+    assert.equal(launches.value, card.attempts_started)
+    assert.equal(launches.comparison.relative, null)
+    assert.equal(passed.numerator, successes)
+    assert.equal(passed.denominator, result.list.total)
+    assert.equal(passed.value, 100)
+    const [point] = page.series[0].points
+    assert.equal(point.metrics[0].cumulative, launches.value)
+    assert.equal(point.selection.to, query.period.to)
+})
+
+test('README. Запросы отчётов сохраняют отбор, UUID и точные границы', () => {
+    const { analytics, assignment, result } = readmeExamples()
+    const reports = [
+        'assignments', 'results', 'groups', 'publications', 'attempts',
+        'sections', 'questions', 'distribution', 'events', 'dynamics',
+        'invalidated', 'legacy'
+    ]
+    const names = [
+        ...reports, 'summary-request', 'summary', 'details', 'export',
+        'validation-error'
+    ]
+    const actual = Object.keys(analytics)
+    actual.sort()
+    names.sort()
+    assert.deepEqual(actual, names)
+    for (const name of reports) {
+        const query = analytics[name]
+        const prepared = prepareAnalytics(query)
+        const text = JSON.stringify(prepared)
+        const body = parseTestJSON(text)
+        for (const [key, value] of Object.entries(query)) {
+            assert.deepEqual(body[key], value, name + '.' + key)
+        }
+    }
+    const operation = assignment.created.operation_id
+    const filtersByOperation = analytics.assignments.filters
+    assert.deepEqual(filtersByOperation.creation_operation_ids, [operation])
+    const { score, test_version_ids } = analytics.results.filters
+    const maximum = getTestNumberText(score.max)
+    assert.equal(maximum, '99999999999999.9999')
+    assert.equal(score.min, result.card.score)
+    assert.deepEqual(test_version_ids, [result.card.test_version_id])
+    const invalidated = analytics.invalidated.filters
+    assert.deepEqual(invalidated.test_version_ids, test_version_ids)
+    assert.equal(invalidated.validity, 'invalidated')
+    assert.equal(analytics.legacy.filters.legacy, true)
+    const [row] = result.protocol.items
+    const filters = analytics.distribution.filters
+    assert.deepEqual(filters.question_ids, [row.question_id])
+    assert.equal(filters.question_revision, row.question_revision)
+    assert.deepEqual(analytics.sections.filters.section_ids, [row.section_id])
+    assert.deepEqual(analytics.events.filters.item_ids, [row.item_id])
+})
+
+test('README. Выгрузка числителя сложности требует подтверждения', async t => {
+    const { analytics, result } = readmeExamples()
+    const query = analytics.details
+    const { question_id, question_revision } = result.protocol.items[0]
+    assert.deepEqual(query.selection, { question_id, question_revision })
+    assert.deepEqual(query.filters, analytics.questions.filters)
+    const { limit, offset, ...details } = prepareAnalytics(query, 'details')
+    assert.equal(limit, 50)
+    assert.equal(offset, 0)
+    const { format, include_personal_data, ...body } = analytics.export
+    assert.deepEqual(body, details)
+    assert.equal(include_personal_data, true)
+    const error = analytics['validation-error']
+    const fetch = t.mock.method(globalThis, 'fetch', async (path, request) => {
+        assert.equal(path, '/api/admin/test-analytics/export')
+        assert.equal(request.method, 'POST')
+        const submitted = parseTestJSON(request.body)
+        assert.deepEqual(submitted, analytics.export)
+        const file = exportFile(format, query.report)
+        return file.reply
+    })
+    const unconfirmed = readExport({ query, format })
+    await assert.rejects(unconfirmed, { field: error.field })
+    assert.equal(fetch.mock.calls.length, 0)
+    await readExport({ query, format, confirmed: true })
+    assert.equal(fetch.mock.calls.length, 1)
+})
 
 test('Обзор охватывает 30 местных календарных дней с текущим', () => {
     const now = new Date(2027, 0, 1, 23, 40)

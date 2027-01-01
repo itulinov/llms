@@ -109,13 +109,17 @@ const scoreRatesSQL = `t.percent_count AS all_percents, t.duration_count AS all_
 			trim_scale(100.0*g.percent_count/nullif(t.percent_count,0)) AS percent_rate,
 			trim_scale(100.0*g.duration_count/nullif(t.duration_count,0)) AS duration_rate`
 
+// Выделяем единственную строку итогов один раз. Иначе при вложенном цикле
+// PostgreSQL может заново отбирать её среди всех групп для каждого сотрудника.
 const resultRatesSQL = `
+	), totals AS MATERIALIZED (
+		SELECT graded, percent_count, duration_count, results FROM grouped WHERE overall=1
 	), metrics AS (
 		SELECT g.*, t.graded AS all_graded,
 			trim_scale(100.0*g.invalidated/nullif(g.completed,0)) AS invalidated_rate,
 			CASE WHEN g.key IS NOT NULL THEN trim_scale(100.0*g.graded/nullif(t.graded,0)) END AS grade_rate,
 			` + scoreRatesSQL + `
-		FROM grouped g CROSS JOIN grouped t WHERE t.overall=1
+		FROM grouped g CROSS JOIN totals t
 	)`
 
 const resultCohortColumns = `v.id, v.collaborator_id, v.test_version_id, v.attempts_started,

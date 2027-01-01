@@ -5,7 +5,7 @@ set -euo pipefail
 required_go_groups=(
     TestPostgresSessions/TestAnalytics
     TestPostgresSessions/TestAnalytics/{Fixtures,Legacy,Query,Assignments,Results,Groups,Options,Periods,Summary}
-    TestPostgresSessions/TestAnalytics/{Attempts,Sections,Questions,Distribution,Events,Details,Security,Concurrency,Locks}
+    TestPostgresSessions/TestAnalytics/{Attempts,Sections,Questions,Distribution,Events,Details,Security,Concurrency,Locks,README}
     TestPostgresSessions/TestAnalytics/Export/{CSV,XLSX,PDF,Session,Limits}
 )
 server=(

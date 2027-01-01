@@ -2,6 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +20,10 @@ func testPostgresAnalytics(t *testing.T, raw string) {
 			run(t, ctx, open(t, ctx, raw))
 		}
 	}
+	t.Run("README", func(t *testing.T) {
+		t.Run("Legacy", withDB(newEmptyTestDatabase, testAnalyticsREADMELegacy))
+		t.Run("Reports", withDB(newTestDatabase, testPostgresAnalyticsREADME))
+	})
 	t.Run("Fixtures", withDB(newTestDatabase, testAnalyticsFixtures))
 	t.Run("Legacy", withDB(newEmptyTestDatabase, testAnalyticsLegacy))
 	t.Run("Query", withDB(newTestDatabase, testAnalyticsQuery))
@@ -204,5 +212,180 @@ func testAnalyticsPreview(t *testing.T, ctx context.Context, store pgTestStore, 
 	}
 	if history.history(t) != before {
 		t.Fatal("предпросмотр изменил статистику или историю назначений")
+	}
+}
+
+func testAnalyticsREADMELegacy(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	prepareLegacyResults(t, ctx, pool)
+	c, _ := resultClients(t, ctx, pool)
+	c.handler = analyticsHandler(pool, pgAuthStore{pool})
+	w := c.request(ctx, "POST", analyticsReportPath, analyticsExamples(t)["legacy"])
+	out := questionResult[analyticsResponse[analyticsGroup]](t, w, 200)
+	if out.Total != 0 || !slices.Contains(out.Excluded, analyticsExclusion{"legacy_missing_sections", 2}) ||
+		!slices.Contains(out.Excluded, analyticsExclusion{"invalidated", 1}) {
+		t.Fatal(out.Excluded)
+	}
+}
+
+func testPostgresAnalyticsREADME(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	results, db := resultClients(t, ctx, pool)
+	admin := results.questionAdmin
+	admin.handler = analyticsHandler(pool, pgAuthStore{pool})
+	blocks := analyticsExamples(t)
+	e := readResultExamples(t)
+	p := db.readmePlayer(t, false)
+	card := results.card(t, p.id)
+	t.Run("Assignments", func(t *testing.T) {
+		// Сценарий test-assignment created относится к отдельной операции.
+		other := db.player(t, analyticsSingle(t))
+		create := assignmentCreateInput{CollaboratorID: other.owner, TestID: other.testID, assignmentVersion: other.version}
+		issued := assignmentAccepted(t, assignmentPost(t, db.admin, "", other.testID, create)(ctx))
+		var created assignmentConfirmation
+		if err := json.Unmarshal(readmeTestExamples(t, "test-assignment", "created")["created"], &created); err != nil {
+			t.Fatal(err)
+		}
+		raw := strings.ReplaceAll(string(blocks["assignments"]), created.OperationID, issued.OperationID)
+		w := admin.request(ctx, "POST", analyticsReportPath, []byte(raw))
+		a := questionResult[analyticsResponse[analyticsGroup]](t, w, 200)
+		if len(a.Items) != 1 || a.Items[0].Selection.Value != "assigned" {
+			t.Fatal("нет выданного назначения")
+		}
+		checkAnalyticsCounts(t, a.Totals, map[analyticsMetricID]int{"assigned": 1, "recipients": 1})
+	})
+	ids := strings.NewReplacer(e.card.TestID, card.TestID, e.card.TestVersionID, card.TestVersionID)
+	body := func(name string) []byte { return []byte(ids.Replace(string(blocks[name]))) }
+	page := func(t *testing.T, name string) analyticsResponse[analyticsGroup] {
+		t.Helper()
+		path := analyticsReportPath
+		if name == "summary-request" {
+			path = analyticsSummaryPath
+		}
+		w := admin.request(ctx, "POST", path, body(name))
+		if field := privateAnalyticsField.Find(w.Body.Bytes()); field != nil {
+			t.Fatalf("закрытое поле в ответе %s: %s", name, field)
+		}
+		out := questionResult[analyticsResponse[analyticsGroup]](t, w, 200)
+		checkBuilderJSON(t, out, w.Body.String())
+		return out
+	}
+	before := analyticsHistory(t, ctx, pool)
+	t.Run("Summary", func(t *testing.T) {
+		got := page(t, "summary-request")
+		var want analyticsResponse[analyticsGroup]
+		if err := json.Unmarshal(body("summary"), &want); err != nil {
+			t.Fatal(err)
+		}
+		// В README показаны два итога и один ряд. Системное время зависит от стенда.
+		if got.ServerTime.IsZero() {
+			t.Fatal("нет времени ответа")
+		}
+		got.ServerTime = want.ServerTime
+		got.Totals = []analyticsMetric{findAnalyticsMetric(t, got.Totals, "launches"), findAnalyticsMetric(t, got.Totals, "passed_rate")}
+		got.Series = slices.DeleteFunc(got.Series, func(s analyticsSeries) bool { return s.Metric != "launches" })
+		checkBuilderJSON(t, got, string(body("summary")))
+		d := page(t, "dynamics")
+		if d.Total != 2 || len(d.Items) != 1 || len(d.Series) != 1 || len(d.Series[0].Points) != 2 ||
+			d.Items[0].Label != "2026-12-30" || d.Series[0].Points[0].Label != "2026-12-29" {
+			t.Fatal("потерян календарный порядок")
+		}
+		checkAnalyticsCounts(t, d.Series[0].Points[0].Metrics, map[analyticsMetricID]int{"launches": 0})
+		checkAnalyticsCounts(t, d.Items[0].Metrics, map[analyticsMetricID]int{"launches": 2})
+	})
+	t.Run("Totals", func(t *testing.T) {
+		for _, name := range []string{"groups", "publications"} {
+			out := page(t, name)
+			checkAnalyticsCounts(t, out.Totals, map[analyticsMetricID]int{"participants": 1, "results": 1})
+			if len(out.Items) != 1 || name == "publications" && (out.Items[0].Selection.ID != card.TestVersionID || out.Items[0].PreviousVersion != 0) {
+				t.Fatal(name)
+			}
+		}
+		r := page(t, "results")
+		checkAnalyticsRate(t, r.Totals, "passed_rate", 1, 1, "100")
+		checkResultValues(t, r.Totals, 1, "points", map[analyticsMetricID]string{"average_score": "1.25"})
+		checkResultValues(t, r.Totals, 1, "seconds", map[analyticsMetricID]string{"average_duration": "5", "attempts_duration": "10", "calendar_duration": "70"})
+		runs := page(t, "attempts")
+		checkAnalyticsCounts(t, runs.Totals, map[analyticsMetricID]int{"launches": 2, "retries": 1})
+		checkResultValues(t, runs.Totals, 2, "percent", map[analyticsMetricID]string{"average_percent": "50"})
+		checkResultValues(t, runs.Totals, 1, "percentage_points", map[analyticsMetricID]string{"average_change": "-100"})
+		sections := page(t, "sections")
+		checkAnalyticsCounts(t, sections.Totals, map[analyticsMetricID]int{"sections": 1, "answered": 1})
+		checkAnalyticsRate(t, sections.Totals, "passed_rate", 0, 0, "")
+		checkAnalyticsCounts(t, page(t, "distribution").Totals, map[analyticsMetricID]int{"answered": 2, "correct": 1, "incorrect": 1})
+		checkAnalyticsCounts(t, page(t, "events").Totals, map[analyticsMetricID]int{"submitted": 2, "with_repeats": 0, "corrected": 0})
+	})
+	t.Run("Details", func(t *testing.T) {
+		questions := page(t, "questions")
+		checkAnalyticsRate(t, questions.Totals, "difficulty", 1, 2, "50")
+		w := admin.request(ctx, "POST", analyticsDetailsPath, body("details"))
+		if field := privateAnalyticsField.Find(w.Body.Bytes()); field != nil {
+			t.Fatalf("закрытое поле в детализации: %s", field)
+		}
+		out := questionResult[analyticsResponse[analyticsRecord]](t, w, 200)
+		checkBuilderJSON(t, out, w.Body.String())
+		if len(questions.Items) != 1 || out.Total != 1 || len(out.Items) != 1 || out.Metric == nil {
+			t.Fatal("ожидалась одна ошибка")
+		}
+		checkBuilderJSON(t, out.Selection, string(builderJSON(t, questions.Items[0].Selection)))
+		checkAnalyticsRate(t, []analyticsMetric{*out.Metric}, "difficulty", 1, 2, "50")
+		row := out.Items[0]
+		if row.ResultID != p.id || row.AttemptNumber != 2 || row.ItemID != e.protocol.Items[0].ItemID || row.QuestionOffset == nil || *row.QuestionOffset != 0 {
+			t.Fatal("ошибка не ведёт к размещению второй попытки")
+		}
+		checkAttemptRows(t, ctx, pool, `SELECT count(*)=1 FROM test_assignment_answers
+			WHERE assignment_id=$1 AND attempt_id=$2 AND item_id=$3 AND NOT is_correct`, p.id, row.AttemptID, row.ItemID)
+		checkAnalyticsREADMEExport(t, ctx, admin, body("export"), blocks["validation-error"], row)
+	})
+	if before != analyticsHistory(t, ctx, pool) {
+		t.Fatal("аналитика изменила историю прохождения")
+	}
+	w := results.requestWithKey(ctx, "POST", testResultsPath+"/"+p.id+"/invalidate", e.invalidate, resultREADMEKey)
+	checkAssignmentChange(t, w, p.id, e.confirmation.Revision)
+	checkAnalyticsCounts(t, page(t, "results").Totals, map[analyticsMetricID]int{"results": 0})
+	checkAnalyticsCounts(t, page(t, "invalidated").Totals, map[analyticsMetricID]int{"results": 1, "invalidated": 1})
+}
+
+func checkAnalyticsREADMEExport(t *testing.T, ctx context.Context, admin questionAdmin, raw, invalid json.RawMessage, row analyticsRecord) {
+	t.Helper()
+	in := parseAnalytics(t, "export", string(raw), "")
+	in.IncludePersonalData = false
+	w := admin.request(ctx, "POST", analyticsExportPath, builderJSON(t, in))
+	checkQuestionHTTPError(t, w, 400, analyticsValidationFailed, "include_personal_data")
+	checkBuilderJSON(t, json.RawMessage(w.Body.Bytes()), string(invalid))
+	in.IncludePersonalData = true
+	for format, mime := range map[string]string{
+		"csv":  "text/csv; charset=utf-8",
+		"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		"pdf":  "application/pdf",
+	} {
+		t.Run(format, func(t *testing.T) {
+			in.Format = format
+			w := admin.request(ctx, "POST", analyticsExportPath, builderJSON(t, in))
+			h := w.Header()
+			if w.Code != 200 || h.Get("Content-Type") != mime || h.Get("Content-Length") != strconv.Itoa(w.Body.Len()) ||
+				h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" ||
+				!strings.HasPrefix(h.Get("Content-Disposition"), `attachment; filename="questions_`) ||
+				!strings.HasSuffix(h.Get("Content-Disposition"), "."+format+`"`) {
+				t.Fatalf("ответ HTTP %d %v", w.Code, h)
+			}
+			var metrics, rows []map[string]string
+			switch format {
+			case "pdf":
+				checkPDFText(t, pdfText(t, w.Body.Bytes()), "Детализация", "Строк данных 1", "50", row.AssignmentID, row.AttemptID, row.ItemID)
+				return
+			case "xlsx":
+				book := openAnalyticsBook(t, w.Body.Bytes(), true)
+				metrics = excelRows(t, book, "Данные")
+				rows = excelRows(t, book, "Детализация")
+			case "csv":
+				report := readAnalyticsCSV(t, w)
+				metrics = []map[string]string{report.metric}
+				rows = report.data
+			}
+			if len(metrics) != 1 || metrics[0]["key"] != "difficulty" || metrics[0]["value"] != "50" ||
+				len(rows) != 1 || rows[0]["assignment_id"] != row.AssignmentID || rows[0]["attempt_id"] != row.AttemptID ||
+				rows[0]["item_id"] != row.ItemID || rows[0]["attempt_number"] != "2" {
+				t.Fatal(metrics, rows)
+			}
+		})
 	}
 }

@@ -123,6 +123,7 @@ expect_below_threshold check_go_coverage <<<"${below_go/2 0/20001 0}"
     passed=$(printf '    --- PASS: %s (0.01s)\n' "${required_go_groups[@]}")
     check_go_groups - <<<"$passed"
     for invalid in "${passed/Export\/PDF/Export\/Other}" \
+        "${passed/Analytics\/README/Analytics\/Other}" \
         "$passed"$'\n    --- SKIP: TestPostgresSessions/TestAnalytics/Details/Navigation (0.00s)'; do
         if check_go_groups - <<<"$invalid" >/dev/null 2>&1; then
             echo "Засчитан неполный прогон групп аналитики" >&2

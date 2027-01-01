@@ -381,21 +381,27 @@ func (l loadStand) explain(t *testing.T, s loadCase) {
 		t.Fatalf("%s: нет плана", s.name)
 	}
 	var plan strings.Builder
+	// EXPLAIN должен использовать те же локальные настройки планирования
+	// и JIT, что и измеренный запрос. Вне снимка пул вернёт настройки БД.
+	reader := newAnalyticsReader(newAssignmentStore(l.pool))
 	for _, q := range queries {
 		fmt.Fprintf(&plan, "Время запроса %v\n", q.spent)
-		rows, err := l.pool.Query(l.ctx, "EXPLAIN (ANALYZE,BUFFERS,TIMING OFF) "+q.SQL, q.Args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for rows.Next() {
-			var line string
-			if err := rows.Scan(&line); err != nil {
-				rows.Close()
-				t.Fatal(err)
+		err := reader.read(l.ctx, func(ctx context.Context, snapshot analyticsSnapshot) error {
+			rows, err := snapshot.tx.Query(ctx, "EXPLAIN (ANALYZE,BUFFERS,TIMING OFF) "+q.SQL, q.Args...)
+			if err != nil {
+				return err
 			}
-			fmt.Fprintln(&plan, line)
-		}
-		if err := rows.Err(); err != nil {
+			defer rows.Close()
+			for rows.Next() {
+				var line string
+				if err := rows.Scan(&line); err != nil {
+					return err
+				}
+				fmt.Fprintln(&plan, line)
+			}
+			return rows.Err()
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
 	}

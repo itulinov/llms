@@ -219,11 +219,18 @@ func testAnalyticsStaff(t *testing.T, db portalPlayDB, c analyticsClient) {
 	analyticsPeer(t, f, 1).assign(t, v, f.now)
 	in := analyticsGrouped(analyticsPositions, f.testID)
 	in.Sort = &analyticsSort{"name", "desc"}
-	items := c.page(t, in, 4).Items
+	page := c.page(t, in, 4)
+	items := page.Items
 	if len(items) != 3 || items[0].Label != "Мастер" || items[1].Label != "Мастер" || items[0].Selection.ID >= items[1].Selection.ID ||
 		!items[2].Selection.Missing || items[2].Label != "Нет данных" {
 		t.Fatal("слились одноимённые должности или потеряна группа без должности")
 	}
+	// В обеих строках SQL key равен NULL. Общий итог и группа без должности
+	// должны получить каждый свои счётчики выдачи, попыток и результатов.
+	checkAnalyticsCounts(t, page.Totals, map[analyticsMetricID]int{"assigned": 4, "launches": 2, "results": 2})
+	checkAnalyticsCounts(t, items[2].Metrics, map[analyticsMetricID]int{"assigned": 1, "launches": 0, "results": 0})
+	checkAnalyticsRate(t, page.Totals, "passed_rate", 1, 2, "50")
+	checkAnalyticsRate(t, items[2].Metrics, "passed_rate", 0, 0, "")
 	in.Filters.PositionIDs = []string{one}
 	checkAnalyticsCounts(t, c.page(t, in, 1).Totals, map[analyticsMetricID]int{"passed": 1})
 	in.Filters.PositionIDs = nil

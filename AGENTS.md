@@ -102,7 +102,7 @@ Corporate LMS — разрабатываемая корпоративная си
 Возврат к списку открывает исходную страницу и восстанавливает фокус
 на кнопке назначения.
 
-На этапе 20 в Admin доступен `POST /admin/test-analytics/report`.
+На [этапе 20](#этап-20-аналитика-тестирования) в Admin доступен `POST /admin/test-analytics/report`.
 Для `assignments` доступны показатели выдачи, прохождения, доступности
 и просрочек по `status`, `availability`, `source_type` или `issuance`.
 Фильтр `filters.availability` действует до расчёта итогов и страниц.
@@ -456,14 +456,14 @@ CSV содержит заголовок и строки одинаковой ш�
 | `api/test_analytics_events_test.go` | `TestPostgresSessions/TestAnalytics/Events` сверяет историю с протоколом при лимите 1, повторе команды, очистке, смене попытки и переносе с 012. Для регрессии выполни также `TestPostgresSessions/TestResults/Events` |
 | `api/test_analytics_details.go`, `api/test_analytics_detail_sources.go` | `detailPage` вызывает `buildReport` и повторно использует SQL до группировки в том же снимке. `selectionSQL` ограничивает группу после расчёта знаменателей. Ранги переходов вычисляются по сохранённым строкам протокола и событий только для запрошенной страницы |
 | `api/test_analytics_details_test.go` | `TestPostgresSessions/TestAnalytics/Details` сверяет числители, знаменатели, исходные наблюдения, сравнения и страницы с отчётами и API результатов. В `Sparse` проверяется позиция 101 в неполном протоколе с 012. Для регрессии выполни `TestPostgresSessions/TestResults/Read`, `Protocol` и `Events` |
-| `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` проверяет снимок, фильтры и страницы |
+| `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` проверяет снимок, фильтры и страницы. `README/Legacy` и `README/Reports` проверяют документированные POST, заголовки и содержимое CSV, XLSX и PDF |
 | `api/test_analytics_export.go`, `api/test_analytics_csv.go` | Общие типы столбцов и строки документа, лимиты и технический журнал. Для групп и детализации `exportPages` в `test_analytics_query.go` читает курсор порциями по 128 строк. После закрытия снимка API проверяет CSV из ограниченного буфера и повторно читает исходную сессию |
 | `api/test_analytics_export_test.go`, `api/test_analytics_csv_test.go` | `TestPostgresSessions/TestAnalytics/Export` проверяет выгрузки, права перед передачей, отмену и лимиты. В `TestAnalyticsCSV` проверяются точность, опасные префиксы, повреждения и граница числа строк |
 | `api/test_analytics_xlsx.go`, `api/test_analytics_xlsx_test.go` | Потоковая запись листов через excelize v2.10.1, проверка ZIP и XML перед передачей. `TestAnalyticsXLSX` проверяет типы, форматы, лимиты и удаление временных файлов, `TestPostgresSessions/TestAnalytics/Export/XLSX` сверяет книги с результатами прохождения |
 | `api/test_analytics_pdf.go`, `api/test_analytics_pdf_layout.go`, `api/test_analytics_pdf_labels.go` | Печать через gopdf v0.41.0 в ограниченный буфер после закрытия снимка БД. В `api/assets/fonts/` находятся Open Sans 3.003 для `go:embed` и лицензия OFL 1.1. Происхождение шрифта указано в `NOTICE` |
 | `api/test_analytics_pdf_test.go` | Для `TestAnalyticsPDF` и `TestPostgresSessions/TestAnalytics/Export/PDF` установи `pdftotext`, `pdffonts` и `pdftoppm` из Poppler на тестовом стенде. В рабочем образе системные шрифты и Poppler не требуются |
 | `api/test_analytics_security_test.go`, `api/test_analytics_concurrency_test.go` | В `TestAnalytics/Security` проверяются права на пять маршрутов и сохранность семи таблиц. В `Concurrency` трассировщик pgx приостанавливает чтение между запросами, пока другое соединение фиксирует изменения. Время отчёта сверяется с `pg_stat_activity.xact_start`. В `Locks` проверяются команды Portal при открытом отчёте и отмена SQL с повторным чтением |
-| `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
+| `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации. `TestAnalyticsREADME` читает 17 блоков `json test-analytics` |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
 | `api/test_portal_player_read.go`, `api/test_portal_player_read_test.go` | Личный список назначений и инструкция, проверка доступности и неизменности прохождения в `TestPostgresSessions/PortalPlayer/Read` |
@@ -492,7 +492,7 @@ CSV содержит заголовок и строки одинаковой ш�
 | `tests/test-analytics-browser.mjs` | После сборки Admin выполни `node tests/test-analytics-browser.mjs`. Firefox с фиксированной датой и управляемыми ответами API проверяет все отчёты, фильтры, диаграммы и таблицы, переходы к попытке и вопросу, возврат фокуса, скачивание файлов, отмену запросов и очистку данных при смене администратора |
 | `tests/test-analytics-load.mjs`, `postgres/tests/testing_analytics_load.sql`, `api/test_analytics_performance_test.go` | На отдельном Compose-стенде PostgreSQL 17 из README выполни `node tests/test-analytics-load.mjs`. Нужны `AUTH_TEST_DATABASE_URL`, `psql`, Go и `pdftotext`. Два отдельных запуска Go создают и проверяют 100 000 назначений, 129 000 попыток, 1 161 000 выдач вопросов и 1 152 000 событий, затем измеряют чтение, экспорт, прохождение и обработку сроков. Путь к планам `EXPLAIN (ANALYZE, BUFFERS)` печатается при запуске. Временная БД и файлы XLSX удаляются автоматически |
 | `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из восьми модулей, тесты порога и состава отчётов |
-| `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра, назначений, проигрывателя и результатов прямо из README через `readmeExamples()` |
+| `tests/test-publication-fixtures.mjs` | `readmeExamples()` читает из README примеры конструктора, публикаций, предпросмотра, назначений, хранения попыток, проигрывателя, результатов и аналитики через `parseTestJSON` |
 | `tests/test-assignments.test.mjs` | Контракты README в Admin и Portal, модель карточки, выбор получателей, обработка конфликтов и повторов |
 | `tests/admin-card-helpers.mjs` | Общий стенд React для хуков назначений и результатов |
 | `tests/test-results.test.mjs` | `node --test tests/test-results.test.mjs` сверяет примеры `json test-result`, проверяет в Admin смену выбора, точность, повторы и восстановление сессии. В Portal проверяются 64 сочетания настроек выдачи, точность баллов, поля разбора, `legacy`, отмена и повтор GET, аннулирование между запросами |
@@ -507,7 +507,7 @@ CSV содержит заголовок и строки одинаковой ш�
 | `tests/test-player-e2e.mjs` | Сквозное прохождение через Portal, две вкладки, перезапуск API, потеря подтверждения, действия Admin и сверка журнала, ответов и зачёта через SQL |
 | `tests/test-results-e2e.mjs` | На отдельном стенде PostgreSQL 17 команда `node tests/test-results-e2e.mjs` сверяет результаты Admin и Portal, разделы, выданные варианты и события с SQL. Проверяет пороги, таймеры, режимы разбора, сохранность истории после новой публикации, перевода и перезапуска API, аннулирование и повторное назначение |
 | `tests/test-analytics-e2e.mjs`, `api/test_analytics_e2e_test.go` | На изолированном стенде из README выполни `node tests/test-analytics-e2e.mjs`. Параметр `withHistory` запускает `TestAnalyticsHistoryProcess` до старта API для переноса выдач с 012 и подготовки «Мер длины». Firefox сверяет аналитику с SQL и протоколами, открывает вопрос и событие №51, проверяет сохранность после перезапуска API, отмену выгрузки и отзыв сессии. Для чтения скачанных XLSX и PDF нужны `unzip` и `pdftotext` |
-| `README.md` | Запуск, API и проверяемые примеры, команды приёмки, переходы на 012–015 |
+| `README.md` | Запуск, API, [каталог показателей](README.md#каталог-показателей-аналитики), проверяемые примеры, команды приёмки, нагрузочные замеры и переходы на 012–015 |
 | `LICENSE`, `NOTICE` | Условия лицензии |
 
 ## Связь компонентов
@@ -704,7 +704,7 @@ npm run build
 В Go API есть unit-, HTTP- и интеграционные тесты авторизации, кадровых
 операций, банка вопросов, конструктора, публикаций, предпросмотра,
 постоянных прохождений, управления назначениями, проигрывателя Portal, результатов
-и протоколов тестирования. CI-конфигурации пока нет.
+и протоколов тестирования, аналитики и выгрузок. CI-конфигурации пока нет.
 В `admin/package.json` доступны `dev`, `build`, `preview`, но нет `test` и `lint`.
 Зависимости админки: React 19, Vite 7, React-плагин Vite 5; lock-файла нет,
 Dockerfile использует `npm install`. Go-модуль указывает `go 1.24.0` и
@@ -1792,7 +1792,7 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
 возвращай только сообщение «Результат аннулирован». Подробный разбор доступен
 отдельным GET после окончательного завершения. При `show_feedback` без
 `show_correct_answers` исключай ответ, правильность, решения и объяснение.
-Статистика, аналитические отчёты, диаграммы и экспорт относятся к этапу 20.
+Отчёты, диаграммы и экспорт [этапа 20](#этап-20-аналитика-тестирования) доступны только в Admin.
 
 ## Этап 19. Результаты и протоколы тестирования
 
@@ -1852,6 +1852,36 @@ HTTP 409 `question_status_confirmation_required` с актуальным `tests_
   перечитай итог один раз. При смене сотрудника очисти модель. При возврате
   восстанови страницу «Моих тестов» и фокус на кнопке назначения.
 
+## Этап 20. Аналитика тестирования
+
+Начни с [маршрутов и параметров](README.md#маршруты-и-параметры-аналитики)
+и [контрольных расчётов](README.md#контрольные-расчёты). Для согласования
+изменений в API и Admin проверь `analyticsReport.rules`, `metricAvailable`,
+`readAnalyticsRequest`, `getRulesByReport` и `checkAnalyticsResponse`.
+Диаграммы на React и SVG используют те же серверные значения, что и таблицы.
+Для детализации сохраняй `selection` и `basis`, применённые фильтры
+и различие между пустым значением и нулём.
+
+Каждое чтение использует `analyticsReader.snapshot`. Локальные настройки
+`plan_cache_mode=force_custom_plan` и `jit=off` действуют до конца транзакции.
+На 10 000 сотрудников компиляция выражений занимала больше времени, чем
+сам запрос. В `groupReportSQL` связывай агрегаты по одному ключу.
+Для отсутствующей кадровой связи и общего итога UUID равен `NULL`.
+Их различает `GROUPING(key)` со значениями 0 и 1 соответственно.
+В `resultRatesSQL` строка знаменателей выделена
+через `totals AS MATERIALIZED`. При изменениях проверяй `Groups/Staff`
+и план `employees.txt` для 10 000 групп. Повторный просмотр всех подписей
+или всех итогов для каждого сотрудника приводил к тайм-ауту.
+
+Схема остаётся на 015. В нагрузочной проверке дополнительные индексы
+не дали стабильного выигрыша. Обновляй API вместе с Admin и конфигурацией
+Nginx для `/api/admin/test-analytics/export`. Сохраняй проверку сессии
+перед отправкой, пределы выгрузки и очистку временных файлов.
+При смене excelize v2.10.1, gopdf v0.41.0 или встроенного Open Sans 3.003
+сверь лицензии в `NOTICE` и `api/assets/fonts/OFL.txt`. Для часовых поясов
+в минимальном образе служит `time/tzdata`. Poppler и `unzip` нужны только
+для проверок.
+
 ## Проверки и обновление модулей тестирования
 
 Выполни [команды приёмки](README.md#проверки-банка-вопросов-и-конструктора)
@@ -1875,10 +1905,13 @@ PASS для `TestPostgresSessions` и его подгрупп `Questions`, `Test
 `Locks`, `Rollback` и `README`. Проверь PASS `TestPostgresSessions/TestResults`
 и всех подгрупп — `Upgrade015`, `Read`, `Attempts`, `Sections`, `Protocol`,
 `Events`, `Legacy`, `Invalidate`, `Portal`, `Security`, `Concurrency`, `Locks`,
-`Rollback`, `README`. Для переходов между версиями схемы используй
+`Rollback`, `README`. Для `TestPostgresSessions/TestAnalytics` требуй PASS всех
+25 групп из `required_go_groups` в `scripts/check-test-analytics-coverage.sh`,
+включая `README`. Для переходов между версиями схемы используй
 `newEmptyTestDatabase` и последовательные миграции. Для `Questions/Search`,
-`Tests`, `Publications`, `Preview`, `Attempts`, `TestAssignments`, `PortalPlayer`
-и `TestResults` в остальных сценариях используй отдельные БД через `newTestDatabase` с очисткой через `t.Cleanup`.
+`Tests`, `Publications`, `Preview`, `Attempts`, `TestAssignments`, `PortalPlayer`,
+`TestResults` и `TestAnalytics` в остальных сценариях используй отдельные БД
+через `newTestDatabase` с очисткой через `t.Cleanup`.
 В `TestPostgresSessions` создавай для каждой группы верхнего уровня отдельный
 `postgresTestContext(t)` с двухминутным тайм-аутом.
 
@@ -1954,7 +1987,25 @@ node --test --test-name-pattern=README tests/test-results.test.mjs
 (cd api && go test -race -count=1 -v -run '^TestPostgresSessions$/^TestResults$/^README$' .)
 ```
 
-После `npm run build` в `admin/` запусти из корня девять наборов `node --test`
+Для `json test-analytics` сохраняй 17 блоков из
+[примеров аналитики](README.md#проверяемые-примеры-аналитики). У `summary`
+сокращены `totals` и `series`. Проверяй совпадение остальных полей с ответом
+сервера, подставляя UUID тестового стенда и его время. Связи с выдачей,
+публикацией «Мер длины», двумя попытками и аннулированием проверяют Go
+и Node.js. Для клиента используй `readmeExamples().analytics` и `.attempt`.
+
+```bash
+(cd api && go test -count=1 -run '^TestAnalyticsREADME$' .)
+node --test --test-name-pattern=README tests/test-analytics.test.mjs
+# На изолированном PostgreSQL 17 с AUTH_TEST_DATABASE_URL
+(cd api && go test -race -count=1 -v -run '^TestPostgresSessions$/^TestAnalytics$/^README$' .)
+```
+
+Для статической сборки из `api/` используй временный каталог стенда из README
+и команду `CGO_ENABLED=0 GOOS=linux go build -o "$stand/server" .`.
+Проверь `gofmt` для изменённых файлов Go. Из корня проверь
+`docker compose build api admin`. После `npm run build` в `admin/`
+запусти из корня девять наборов `node --test`
 для `auth`, `questions`, `test-builder`, `test-publication`, `test-preview`,
 `test-assignments`, `test-player`, `test-results` и `test-analytics`.
 Выполни `./tests/coverage.sh`, `./scripts/check-question-coverage.sh`,
@@ -1962,6 +2013,20 @@ node --test --test-name-pattern=README tests/test-results.test.mjs
 `./scripts/check-test-attempt-coverage.sh`, `./scripts/check-test-assignment-coverage.sh`,
 `./scripts/check-test-player-coverage.sh`, `./scripts/check-test-result-coverage.sh`
 и `./scripts/check-test-analytics-coverage.sh`.
+Состав восьми модулей задают массивы `server` и `client` в этих скриптах.
+Число файлов в расчёте порога приведено в таблице.
+
+| Модуль | Go | JavaScript |
+| --- | ---: | ---: |
+| Банк вопросов | 5 | 9 |
+| Конструктор | 7 | 15 |
+| Публикации и предпросмотр | 17 | 12 |
+| Постоянные прохождения | 11 | — |
+| Назначения | 14 | 18 |
+| Проигрыватель Portal | 3 | 11 |
+| Результаты | 10 | 24 |
+| Аналитика | 23 | 23 |
+
 Порог каждого модуля — 80% операторов Go до округления.
 Для банка, конструктора, публикаций, назначений, проигрывателя, результатов и аналитики
 отдельно требуется 80% строк JavaScript по LCOV до округления.
@@ -1975,6 +2040,13 @@ Go и `portal/app.js`, `portal/self-assignment.js` обязательны в о�
 реэкспортов `index.js` и все `portal/test-results/*.js`. Общие файлы из
 `shared_server` и `shared_client` обязательны в отчётах и не влияют на порог.
 `api/test_result.go` входит в расчёт публикаций и предпросмотра.
+Для аналитики учитывай все производственные `api/test_analytics*.go`
+и `admin/src/TestAnalytics/**/*.js` без `index.js`. Общие клиенты,
+движок прохождения и логику карточек проверяй отдельно по `shared_server`
+и `shared_client`.
+На 1 января 2027 года проверены все 25 групп аналитики, покрыты
+3 350 из 3 554 операторов Go (94,26%) и 3 553 из 3 596 строк JavaScript (98,80%).
+
 Запусти двенадцать наборов `*-browser.mjs`, включая `node tests/test-player-browser.mjs`,
 `node tests/test-results-browser.mjs` и `node tests/test-analytics-browser.mjs`.
 Запусти восемь наборов `*-e2e.mjs` для вопросов,
@@ -1986,6 +2058,13 @@ Go и `portal/app.js`, `portal/self-assignment.js` обязательны в о�
 сверяй исторические данные обоих интерфейсов с SQL до и после аннулирования.
 В `node tests/test-analytics-e2e.mjs` используй `withPortal` и `withHistory`.
 Сверяй CSV, XLSX и PDF со всеми страницами выбранного отчёта и PostgreSQL.
+Отдельно запусти `node tests/test-analytics-load.mjs` с параметрами
+[нагрузочного стенда](README.md#нагрузочная-проверка-аналитики).
+На PostgreSQL 17.12 с 4 CPU и 8 ГиБ 1 января 2027 года p95 сводки
+за 30 дней составил 449,3 мс, отчёта по 10 000 сотрудников — 275,0 мс,
+детализации по 99 000 записей — 1278,5 мс. В `loadStand.explain`
+вызывай `EXPLAIN` через `analyticsReader.read`, чтобы сохранить настройки
+планирования и JIT вне измеряемого запроса.
 В конце выполни `git diff --check`.
 Пропущенные проверки в приёмку не засчитывай.
 

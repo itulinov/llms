@@ -167,8 +167,9 @@ func groupReportSQL(in analyticsRequest, source, resultSource string, args pgx.N
 	if in.Sort == nil && in.Report == analyticsPublications {
 		order = "test_id,version,key"
 	}
-	// GROUPING отличает итог от «Нет данных». Для соединения двух NULL
-	// используем пустую строку, которая не может совпасть с UUID.
+	// Один ключ для соединения: UUID, «0» для отсутствующей связи, «1» для
+	// общего итога без подписи. При отдельном сравнении overall PostgreSQL
+	// занижает число групп и может перебирать все подписи для каждой строки.
 	prefix := assignmentStatesSQL(source, extra) + facts + groupCountsSQL + resultSource + groupAttemptsSQL
 	in.detailQuery.source(prefix, args)
 	return prefix + resultAggregateSQL + " GROUP BY GROUPING SETS ((key),())" + resultRatesSQL + `, combined AS (
@@ -178,9 +179,10 @@ func groupReportSQL(in analyticsRequest, source, resultSource string, args pgx.N
 			p.submitted,p.timeout,p.deadline,p.first_passed,p.first_evaluated,p.retry_passed,p.retry_evaluated,
 			p.changes,p.average_change,p.improved,p.worsened,p.unchanged,
 			` + participantRatesSQL + rates + changes + `
-		FROM metrics m JOIN samples s ON s.overall=m.overall AND coalesce(s.key::text,'')=coalesce(m.key::text,'')
-		JOIN attempts p ON p.overall=m.overall AND coalesce(p.key::text,'')=coalesce(m.key::text,'')
-		LEFT JOIN labels l ON m.overall=0 AND coalesce(l.key::text,'')=coalesce(m.key::text,'')` + window + `
+		FROM metrics m
+		JOIN samples s ON coalesce(s.key::text,s.overall::text)=coalesce(m.key::text,m.overall::text)
+		JOIN attempts p ON coalesce(p.key::text,p.overall::text)=coalesce(m.key::text,m.overall::text)
+		LEFT JOIN labels l ON coalesce(l.key::text,'0')=coalesce(m.key::text,m.overall::text)` + window + `
 	)` + in.metricPageSQL("combined", args) + order + ` LIMIT @limit OFFSET @offset)
 	)
 	SELECT overall=1,key::text,name,staff_source,test_id::text,test_code,version,published_at,previous_version,previous_id::text,

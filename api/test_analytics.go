@@ -59,11 +59,13 @@ func (r analyticsReader) snapshot(ctx context.Context, statementTimeout time.Dur
 		var at time.Time
 		// У разных периодов и наборов UUID сильно различается число строк.
 		// Общий план после прогрева занижает его для кадровых группировок.
-		// Обе настройки действуют только до конца этой транзакции.
+		// На 10 000 сотрудников JIT компилирует сотни выражений дольше
+		// самого отчёта. Все настройки действуют только до конца транзакции.
 		if err := tx.QueryRow(ctx, `SELECT transaction_timestamp(),
 			set_config('statement_timeout', $1, true),
-			set_config('plan_cache_mode', 'force_custom_plan', true)`,
-			strconv.FormatInt(statementTimeout.Milliseconds(), 10)).Scan(&at, nil, nil); err != nil {
+			set_config('plan_cache_mode', 'force_custom_plan', true),
+			set_config('jit', 'off', true)`,
+			strconv.FormatInt(statementTimeout.Milliseconds(), 10)).Scan(&at, nil, nil, nil); err != nil {
 			return err
 		}
 		return run(ctx, analyticsSnapshot{tx: tx, at: at.UTC()})
