@@ -433,6 +433,7 @@ func TestAnalyticsUnavailableRates(t *testing.T) {
 		{"questions", "answered_rate", `"skipped":false`},
 		{"questions", "not_opened_rate", `"not_opened":true`},
 		{"questions", "time_expired_rate", `"time_expired":true`},
+		{"events", "corrected_rate", `"correctness":["correct"]`},
 	} {
 		fields := fmt.Sprintf(`"report":%q,"metric":%q,"detail_part":"denominator"`, tc.report, tc.metric)
 		parseAnalytics(t, "details", analyticsBody(fields), "")

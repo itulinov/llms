@@ -165,6 +165,19 @@ Corporate LMS — разрабатываемая корпоративная си
 и `filters.question_types=["numerical_fill_in_blank"]`. Нижняя граница
 включена, верхняя включена только у последнего внутреннего интервала.
 Значения ниже и выше границ попадают в две отдельные группы.
+Для `report=events` действуют те же правила отбора попыток и периода, что
+для `questions`. По умолчанию строки соответствуют редакциям вопросов.
+Доступны также `group_by=placement` и `group_by=event_type`. Без фильтра
+`filters.event_types` в среднее на выдачу входят и вопросы без отправок.
+Если передан список типов, отбираются выдачи хотя бы с одним подходящим
+событием и считаются только события выбранных типов. Сведения о переносе
+и итоговая оценка сохраняют силу при таком отборе.
+В `excluded` причина `legacy_incomplete_history` обозначает выдачи закрытых
+до 013 попыток и выдачи с событием `legacy` в продолженных попытках.
+Они исключены из расчёта первой отправки, исправлений и среднего на выдачу.
+Учитываются все сохранённые `submitted`, даже если сотрудник позже очистил
+ответ. Для исправления после первой ошибки нужны повторная отправка
+и верный итоговый ответ. При фильтре `correctness` доля исправлений скрыта.
 Отчёты `employees`, `organizations`, `subdivisions`, `positions`, `tests`
 и `publications` объединяют показатели выдачи и итогов по UUID. Отбор
 по результату влияет на показатели знаний. Получатели неотменённых
@@ -335,6 +348,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_analytics_questions_test.go` | `TestPostgresSessions/TestAnalytics/Questions` сверяет группы с `v_test_question_statistics`, проверяет смену выборки, таймеры, очистки, редакции, аннулирование и сочетание попыток, закрытых до и после миграции 013 |
 | `api/test_analytics_distribution.go` | `distributionReport` проверяет текущие ответы через `restoreIssuedQuestion` и `restoreAnswer`. Для закрытых до 013 попыток использует `restoreLegacyOrder` и `readLegacyAnswer`. Матрицы хранят только ненулевые счётчики. PostgreSQL рассчитывает границы, среднее и дискретную медиану по числам в миллионных долях |
 | `api/test_analytics_distribution_test.go` | `TestPostgresSessions/TestAnalytics/Distribution` проверяет шесть типов ответов, публикации, очистку, повреждения и перенос с 012. Для регрессии выполни также `TestPostgresSessions/TestResults/Protocol` и `TestGrading` |
+| `api/test_analytics_events.go` | `eventReport` использует `questionLabels` и собирает историю по `assignment_answer_id` до группировки. Первую отправку определяет `sequence_number`. В группировке по типу события общий итог считается отдельно по исходным выдачам |
+| `api/test_analytics_events_test.go` | `TestPostgresSessions/TestAnalytics/Events` сверяет историю с протоколом при лимите 1, повторе команды, очистке, смене попытки и переносе с 012. Для регрессии выполни также `TestPostgresSessions/TestResults/Events` |
 | `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go`, `api/test_analytics_security_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` и `Security` проверяют снимок, фильтры, страницы, отмену, доступ и неизменность истории |
 | `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |

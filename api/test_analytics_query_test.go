@@ -47,6 +47,8 @@ func (c analyticsClient) page(t *testing.T, in analyticsRequest, records int) an
 		metric = "issued"
 	} else if in.Report == analyticsDistribution {
 		metric = "answered"
+	} else if in.Report == analyticsEvents {
+		metric = "submitted"
 	}
 	for _, m := range out.Totals {
 		if m.ID == metric && m.Value != nil && string(*m.Value) == strconv.Itoa(records) {

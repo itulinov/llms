@@ -517,7 +517,7 @@ func (in *analyticsRequest) metricAvailable(id analyticsMetricID) bool {
 		return f.HasRetry == nil && f.AttemptCount == nil
 	case "finish_reason_rate":
 		return len(f.FinishReasons) == 0
-	case "difficulty", "correct_graded_rate", "correct_total_rate", "correct_answered_rate":
+	case "difficulty", "correct_graded_rate", "correct_total_rate", "correct_answered_rate", "corrected_rate":
 		return len(f.Correctness) == 0
 	case "answered_rate", "skipped_rate":
 		return f.Skipped == nil && f.NotOpened == nil && f.Cleared == nil && len(f.Correctness) == 0

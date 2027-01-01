@@ -166,14 +166,16 @@ const questionIssuesSQL = questionLabelsSQL + `, issues AS (
 		CASE WHEN b.answer IS NOT NULL THEN extract(epoch FROM b.answered_at-b.started_at) END AS duration,
 		` + answerClearedSQL + ` AS cleared`
 
+const questionPlacementSQL = `CASE WHEN @placement THEN test_version_id END AS version_id,
+		CASE WHEN @placement THEN section_id END AS section_id,
+		CASE WHEN @placement THEN i.item_id END AS item_id,
+		CASE WHEN @placement THEN max_score END AS possible`
+
 const questionRowsSQL = " AND " + questionIncludedSQL + `
 ), selected AS (
 	SELECT question_id, question_revision, n, score, max_score, is_correct, opened, answered, time_expired,
 		historical, duration, cleared,
-		CASE WHEN @placement THEN test_version_id END AS version_id,
-		CASE WHEN @placement THEN section_id END AS section_id,
-		CASE WHEN @placement THEN i.item_id END AS item_id,
-		CASE WHEN @placement THEN max_score END AS possible
+		` + questionPlacementSQL + `
 	FROM issues i JOIN labels l ON l.version_id=i.test_version_id AND l.item_id=i.item_id
 )`
 
@@ -351,22 +353,29 @@ func (s analyticsSnapshot) questionReport(ctx context.Context, in analyticsReque
 			values.explainQuestions(in, out, catalog.invalidated, small)
 			continue
 		}
-		if idx < 1 || idx > len(catalog.labels) {
-			return errResultData
-		}
-		l := catalog.labels[idx-1]
-		g.Label, g.QuestionType, g.QuestionContent = l.Title, l.kind, l.content
 		g.SmallSample = values.count("sample_size") < 10
 		g.Incomplete = values.count("historical") > 0 || values.count("ungraded") > 0 ||
 			values.count("scored") < values.count("issued") || values.count("timed") < values.count("answered")
-		if in.GroupBy == "placement" {
-			g.Selection.TestVersionID, g.Selection.ItemID = l.VersionID, l.ItemID
-			g.TestID, g.Version, g.SectionName = l.testID, l.version, l.sectionName
-		} else {
-			g.Selection.QuestionID, g.Selection.QuestionRevision = g.QuestionID, g.QuestionRevision
-			g.QuestionID, g.QuestionRevision = "", 0
+		if err := catalog.labelGroup(&g, in.GroupBy, idx); err != nil {
+			return err
 		}
 		out.Items = append(out.Items, g)
 	}
 	return rows.Err()
+}
+
+func (catalog questionCatalog) labelGroup(g *analyticsGroup, groupBy string, idx int) error {
+	if idx < 1 || idx > len(catalog.labels) {
+		return errResultData
+	}
+	l := catalog.labels[idx-1]
+	g.Label, g.QuestionType, g.QuestionContent = l.Title, l.kind, l.content
+	if groupBy == "placement" {
+		g.Selection.TestVersionID, g.Selection.ItemID = l.VersionID, l.ItemID
+		g.TestID, g.Version, g.SectionName = l.testID, l.version, l.sectionName
+	} else {
+		g.Selection.QuestionID, g.Selection.QuestionRevision = g.QuestionID, g.QuestionRevision
+		g.QuestionID, g.QuestionRevision = "", 0
+	}
+	return nil
 }
