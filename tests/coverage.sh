@@ -143,9 +143,10 @@ attempt=$(report_files test-attempt)
 assignment=$(report_files test-assignment)
 player=$(report_files test-player)
 result=$(report_files test-result)
+analytics=$(report_files test-analytics)
 diff -u <(question_files | sort) <(sort <<<"$questions")
 diff -u <(source_files | sort) \
-    <(printf '%s\n' "$builder" "$publication" "$attempt" "$assignment" "$player" "$result" | sort)
+    <(printf '%s\n' "$builder" "$publication" "$attempt" "$assignment" "$player" "$result" "$analytics" | sort)
 
 # После сверки остальных модулей в конструкторе должны остаться
 # ровно те исходники, которые не вошли в их состав.
@@ -176,6 +177,7 @@ result_files() {
     find portal/test-results -name '*.js'
 }
 diff -u <(result_files | sort) <(sort <<<"$result")
+diff -u <(find api -maxdepth 1 -name 'test_analytics*.go' ! -name '*_test.go' | sort) <(sort <<<"$analytics")
 
 # Общие файлы обязательны в профиле, даже если скрипт меняет состав отчёта.
 check_shared_files() (
@@ -193,6 +195,9 @@ check_shared_files() (
 check_shared_files test-player \
     api/{main,auth,portal,employees,test_assignment_read,test_assignment_self}.go \
     api/test_attempt_{command,state,store}.go portal/{app,self-assignment}.js
+check_shared_files test-analytics \
+    api/{auth,employees,questions,question_data,test_data,test_validation}.go \
+    api/{test_assignment_data,test_assignment_validation,test_attempt_data}.go
 check_shared_files test-result \
     api/{main,auth,portal,search,test_result,test_player_data,test_portal_player_data}.go \
     api/test_assignment_{data,history,operation,store}.go api/test_attempt_{data,state,store,variant}.go \
@@ -225,6 +230,7 @@ check_server_profile() (
     for file in "${server[@]}" "${shared_server[@]}"; do
         test -f "api/$file.go" || { echo "Нет исходного файла api/$file.go" >&2; exit 1; }
         expect_failure check_go_coverage "${profile//\/$file.go/\/missing.go}" "нет $file"
+        expect_failure check_go_coverage "${profile//\/$file.go/\/${file}_test.go}" "вместо $file есть только тест"
         block="corporate-lms/api/$file.go:1.1,2.1"
         expect_failure check_go_coverage "$profile"$'\n'"$block 1 1" "повтор блока $file"
         expect_failure check_go_coverage "$profile"$'\n'"corporate-lms/api/$file.go:4.1,5.1 1 bad" "повреждённый счётчик $file"
@@ -259,7 +265,7 @@ check_client_profile() (
 check_profiles() (
     source "scripts/check-$1-coverage.sh"
     check_server_profile "$2"
-    if [[ $1 == test-attempt ]]; then
+    if [[ $1 == test-attempt || $1 == test-analytics ]]; then
         (( ${#client[@]} == 0 && ${#shared_client[@]} == 0 ))
     else
         check_client_profile "$2"
@@ -272,3 +278,4 @@ check_profiles test-attempt "Попытки"
 check_profiles test-assignment "Назначения тестов"
 check_profiles test-player "Проигрыватель Portal"
 check_profiles test-result "Результаты тестирования"
+check_profiles test-analytics "Аналитика тестирования"

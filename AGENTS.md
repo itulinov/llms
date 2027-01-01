@@ -209,6 +209,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_portal_results_test.go` | `TestPostgresSessions/TestResults/Portal` проверяет 64 сочетания флагов показа, доступ по сессии, зачёт, страницы, исторические попытки и аннулирование |
 | `api/test_results_integration_test.go` | Регистрация подгрупп `TestPostgresSessions/TestResults` с отдельными БД и `postgresTestContext`. В `Security` проверяются права, отзыв одной сессии, чтение карточки и истории в Admin до и после фиксации, сохранность данных и представлений. `README` воспроизводит примеры результатов через HTTP и PostgreSQL, включая `Invalidate` и `Hidden` |
 | `api/test_results_concurrency_test.go` | В `TestResults/Concurrency`, `Locks` и `Rollback` проверяются конкурирующие аннулирования, завершение, повторная выдача, чтение Portal, отзыв сессии, откат и потеря HTTP-подтверждения после `COMMIT` |
+| `api/test_analytics_data.go`, `api/test_analytics_validation.go` | Контракты аналитики и проверка параметров через `readAnalyticsRequest`. Для пяти точных POST-путей в `auth.go` действует предел 64 КиБ. Обработчики пока не зарегистрированы |
+| `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |
 | `api/test_portal_player_read.go`, `api/test_portal_player_read_test.go` | Личный список назначений и инструкция, проверка доступности и неизменности прохождения в `TestPostgresSessions/PortalPlayer/Read` |
@@ -232,7 +234,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `scripts/check-test-assignment-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для управления назначениями тестов |
 | `scripts/check-test-player-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для проигрывателя Portal |
 | `scripts/check-test-result-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для результатов и протоколов Admin и Portal |
-| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из семи модулей, тесты порога и состава отчётов |
+| `scripts/check-test-analytics-coverage.sh` | Из корня с `AUTH_TEST_DATABASE_URL` запусти `./scripts/check-test-analytics-coverage.sh` для проверки порога 80% операторов Go в производственных `api/test_analytics*.go` |
+| `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из восьми модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра, назначений, проигрывателя и результатов прямо из README через `readmeExamples()` |
 | `tests/test-assignments.test.mjs` | Контракты README в Admin и Portal, модель карточки, выбор получателей, обработка конфликтов и повторов |
 | `tests/admin-card-helpers.mjs` | Общий стенд React для хуков назначений и результатов |

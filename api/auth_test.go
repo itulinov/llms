@@ -207,6 +207,20 @@ func TestCSRFCardBodyLimits(t *testing.T) {
 		{"POST", builderCardPath + "/preview", 1 << 20},
 		{"POST", "/admin/test-assignments/bulk-preview?limit=50", 1 << 20},
 		{"POST", "/admin/test-assignments/bulk", 1 << 20},
+		{"POST", "/admin/test-analytics/summary", 64 << 10},
+		{"POST", "/admin/test-analytics/report", 64 << 10},
+		{"POST", "/admin/test-analytics/details", 64 << 10},
+		{"POST", "/admin/test-analytics/options", 64 << 10},
+		{"POST", "/admin/test-analytics/export", 64 << 10},
+		{"POST", "/admin/test-analytics", 8192},
+		{"PUT", "/admin/test-analytics/report", 8192},
+		{"DELETE", "/admin/test-analytics/export", 8192},
+		{"POST", "/admin/test-analytics/report/", 8192},
+		{"POST", "/admin/test-analytics/report/extra", 8192},
+		{"POST", "/admin/test-analytics/export-extra", 8192},
+		{"POST", "/admin/test-analytics%2Fsummary", 8192},
+		{"POST", "/admin/test-analytics/%64etails", 8192},
+		{"POST", "/portal/test-analytics/options", 8192},
 		{"PUT", "/admin/test-assignments/bulk", 8192},
 		{"DELETE", "/admin/test-assignments/bulk-preview", 8192},
 		{"POST", "/admin/test-assignments/bulk/", 8192},
@@ -278,15 +292,17 @@ func TestCSRFCardBodyLimits(t *testing.T) {
 		{origin, "text/plain", "{}", 415},
 		{origin, "application/json", "\xff", 400},
 	} {
-		r := httptest.NewRequest("POST", "/admin/questions", strings.NewReader(tc.body))
-		if tc.origin != "" {
-			r.Header.Set("Origin", tc.origin)
-		}
-		r.Header.Set("Content-Type", tc.contentType)
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
-		if w.Code != tc.want {
-			t.Errorf("Origin %q, Content-Type %q, HTTP %d, ожидался %d", tc.origin, tc.contentType, w.Code, tc.want)
+		for _, path := range []string{"/admin/questions", "/admin/test-analytics/report"} {
+			r := httptest.NewRequest("POST", path, strings.NewReader(tc.body))
+			if tc.origin != "" {
+				r.Header.Set("Origin", tc.origin)
+			}
+			r.Header.Set("Content-Type", tc.contentType)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != tc.want {
+				t.Errorf("%s, Origin %q, Content-Type %q, HTTP %d, ожидался %d", path, tc.origin, tc.contentType, w.Code, tc.want)
+			}
 		}
 	}
 }

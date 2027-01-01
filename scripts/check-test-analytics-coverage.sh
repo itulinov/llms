@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# До появления клиента аналитики проверяется отдельный порог Go.
+set -euo pipefail
+
+server=(test_analytics_data test_analytics_validation)
+shared_server=(
+    auth employees questions question_data test_data test_validation
+    test_assignment_data test_assignment_validation test_attempt_data
+)
+client=()
+shared_client=()
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    cd "$(dirname "$0")/.."
+    source scripts/testing-coverage.sh
+    check_server_coverage "Аналитика тестирования"
+fi

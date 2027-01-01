@@ -116,6 +116,8 @@ func (a *authService) csrf(next http.Handler) http.Handler {
 			limit := int64(8192)
 			if isQuestionWrite(r) || isTestWrite(r) || isTestAction(r) || isBulkAssignment(r) || isPortalPlayerCommand(r) {
 				limit = 1 << 20
+			} else if isTestAnalytics(r) {
+				limit = 64 << 10
 			}
 			body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 			if e != nil {
@@ -137,6 +139,14 @@ func (a *authService) csrf(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isTestAnalytics(r *http.Request) bool {
+	switch r.URL.EscapedPath() {
+	case analyticsSummaryPath, analyticsReportPath, analyticsDetailsPath, analyticsOptionsPath, analyticsExportPath:
+		return r.Method == http.MethodPost
+	}
+	return false
 }
 
 func isBulkAssignment(r *http.Request) bool {
