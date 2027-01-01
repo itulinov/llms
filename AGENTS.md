@@ -489,6 +489,7 @@ CSV содержит заголовок и строки одинаковой ш�
 | `scripts/check-test-result-coverage.sh` | Отдельная проверка покрытия Go и JavaScript для результатов и протоколов Admin и Portal |
 | `scripts/check-test-analytics-coverage.sh` | С `AUTH_TEST_DATABASE_URL` проверяет отдельно 80% операторов Go в производственных `api/test_analytics*.go` и 80% строк JavaScript в `admin/src/TestAnalytics/` без `index.js` |
 | `tests/test-analytics.test.mjs`, `tests/test-analytics-fixtures.mjs` | `node --test tests/test-analytics.test.mjs` проверяет запросы, точные значения, календарь, зависимости фильтров, переходы между отчётами, карточки сводки, координаты диаграмм, выбор исходных данных, состояние рабочей области, конкурирующие чтения, смену администратора, три формата выгрузки, отмену и повтор скачивания |
+| `tests/test-analytics-browser.mjs` | После сборки Admin выполни `node tests/test-analytics-browser.mjs`. Firefox с фиксированной датой и управляемыми ответами API проверяет все отчёты, фильтры, диаграммы и таблицы, переходы к попытке и вопросу, возврат фокуса, скачивание файлов, отмену запросов и очистку данных при смене администратора |
 | `tests/test-analytics-load.mjs`, `postgres/tests/testing_analytics_load.sql`, `api/test_analytics_performance_test.go` | На отдельном Compose-стенде PostgreSQL 17 из README выполни `node tests/test-analytics-load.mjs`. Нужны `AUTH_TEST_DATABASE_URL`, `psql`, Go и `pdftotext`. Два отдельных запуска Go создают и проверяют 100 000 назначений, 129 000 попыток, 1 161 000 выдач вопросов и 1 152 000 событий, затем измеряют чтение, экспорт, прохождение и обработку сроков. Путь к планам `EXPLAIN (ANALYZE, BUFFERS)` печатается при запуске. Временная БД и файлы XLSX удаляются автоматически |
 | `scripts/testing-coverage.sh`, `tests/coverage.sh` | Расчёт покрытия каждого из восьми модулей, тесты порога и состава отчётов |
 | `tests/test-publication-fixtures.mjs` | Чтение примеров конструктора, публикаций, предпросмотра, назначений, проигрывателя и результатов прямо из README через `readmeExamples()` |
@@ -1973,8 +1974,9 @@ Go и `portal/app.js`, `portal/self-assignment.js` обязательны в о�
 реэкспортов `index.js` и все `portal/test-results/*.js`. Общие файлы из
 `shared_server` и `shared_client` обязательны в отчётах и не влияют на порог.
 `api/test_result.go` входит в расчёт публикаций и предпросмотра.
-Запусти одиннадцать наборов `*-browser.mjs`, включая `node tests/test-player-browser.mjs`
-и `node tests/test-results-browser.mjs`, и семь сценариев `*-e2e.mjs` для вопросов,
+Запусти двенадцать наборов `*-browser.mjs`, включая `node tests/test-player-browser.mjs`,
+`node tests/test-results-browser.mjs` и `node tests/test-analytics-browser.mjs`.
+Запусти семь сценариев `*-e2e.mjs` для вопросов,
 конструктора, публикаций, предпросмотра, назначений, прохождений и результатов
 с Firefox, Nginx, Go API и временными БД
 без подмены запросов. В `node tests/test-assignments-e2e.mjs` сохрани процесс
