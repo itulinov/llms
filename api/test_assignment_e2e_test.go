@@ -29,18 +29,7 @@ func TestAssignmentAttemptProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	pool, err := pgxpool.New(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	db := pool.Config().ConnConfig
-	if db.Host != "127.0.0.1" || !regexp.MustCompile(`^llms_admin_[0-9a-f]{32}$`).MatchString(db.Database) {
-		t.Fatal("для запуска нужна временная база tests/admin-e2e.mjs")
-	}
-
+	ctx, pool := openE2EDatabase(t, url)
 	store := pgAttemptStore{pool: pool}
 	id := in.AssignmentID
 	start, err := store.start(ctx, in.Owner, id, creationID("e2e", id, "start").String(), in.Revision)
@@ -58,4 +47,20 @@ func TestAssignmentAttemptProcess(t *testing.T) {
 	if err != nil || finish.status != "completed" {
 		t.Fatalf("завершение назначения %s: %v", id, err)
 	}
+}
+
+func openE2EDatabase(t *testing.T, url string) (context.Context, *pgxpool.Pool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	pool, err := pgxpool.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	db := pool.Config().ConnConfig
+	if db.Host != "127.0.0.1" || !regexp.MustCompile(`^llms_admin_[0-9a-f]{32}$`).MatchString(db.Database) {
+		t.Fatal("для запуска нужна временная база tests/admin-e2e.mjs")
+	}
+	return ctx, pool
 }

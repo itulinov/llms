@@ -506,6 +506,7 @@ CSV содержит заголовок и строки одинаковой ш�
 | `tests/test-assignments-e2e.mjs`, `api/test_assignment_e2e_test.go` | Выдача в Admin и Portal, сроки, отмена, повтор и сохранность результатов. Дочерний процесс Go запускает попытки в созданной стендом БД |
 | `tests/test-player-e2e.mjs` | Сквозное прохождение через Portal, две вкладки, перезапуск API, потеря подтверждения, действия Admin и сверка журнала, ответов и зачёта через SQL |
 | `tests/test-results-e2e.mjs` | На отдельном стенде PostgreSQL 17 команда `node tests/test-results-e2e.mjs` сверяет результаты Admin и Portal, разделы, выданные варианты и события с SQL. Проверяет пороги, таймеры, режимы разбора, сохранность истории после новой публикации, перевода и перезапуска API, аннулирование и повторное назначение |
+| `tests/test-analytics-e2e.mjs`, `api/test_analytics_e2e_test.go` | На изолированном стенде из README выполни `node tests/test-analytics-e2e.mjs`. Параметр `withHistory` запускает `TestAnalyticsHistoryProcess` до старта API для переноса выдач с 012 и подготовки «Мер длины». Firefox сверяет аналитику с SQL и протоколами, открывает вопрос и событие №51, проверяет сохранность после перезапуска API, отмену выгрузки и отзыв сессии. Для чтения скачанных XLSX и PDF нужны `unzip` и `pdftotext` |
 | `README.md` | Запуск, API и проверяемые примеры, команды приёмки, переходы на 012–015 |
 | `LICENSE`, `NOTICE` | Условия лицензии |
 
@@ -1976,13 +1977,15 @@ Go и `portal/app.js`, `portal/self-assignment.js` обязательны в о�
 `api/test_result.go` входит в расчёт публикаций и предпросмотра.
 Запусти двенадцать наборов `*-browser.mjs`, включая `node tests/test-player-browser.mjs`,
 `node tests/test-results-browser.mjs` и `node tests/test-analytics-browser.mjs`.
-Запусти семь сценариев `*-e2e.mjs` для вопросов,
-конструктора, публикаций, предпросмотра, назначений, прохождений и результатов
+Запусти восемь наборов `*-e2e.mjs` для вопросов,
+конструктора, публикаций, предпросмотра, назначений, прохождений, результатов и аналитики
 с Firefox, Nginx, Go API и временными БД
 без подмены запросов. В `node tests/test-assignments-e2e.mjs` сохрани процесс
 `TestAssignmentAttemptProcess`. В `node tests/test-player-e2e.mjs` используй
 публичные маршруты через второй Nginx с `withPortal`. В `node tests/test-results-e2e.mjs`
 сверяй исторические данные обоих интерфейсов с SQL до и после аннулирования.
+В `node tests/test-analytics-e2e.mjs` используй `withPortal` и `withHistory`.
+Сверяй CSV, XLSX и PDF со всеми страницами выбранного отчёта и PostgreSQL.
 В конце выполни `git diff --check`.
 Пропущенные проверки в приёмку не засчитывай.
 

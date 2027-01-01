@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { isIPv4 } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -80,7 +81,25 @@ function postgres(url, databaseName) {
     assert.equal(sql('SELECT current_database()'), databaseName)
     const child = new URL(url)
     child.pathname = '/' + databaseName
-    return { connection, sql, testURL: child.href }
+    // Удерживаем чтение ответов в PostgreSQL, пока Firefox отменяет
+    // выгрузку или отзывает сессию. Завершение psql снимает блокировку.
+    async function withLockedAnswers(action) {
+        const env = { PATH: process.env.PATH, ...connection, PGDATABASE: databaseName }
+        const lock = spawn('psql', ['-XAtqw', '-v', 'ON_ERROR_STOP=1'], {
+            env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 30000
+        })
+        const closed = once(lock, 'close')
+        try {
+            lock.stdin.write('BEGIN; LOCK test_assignment_answers IN ACCESS EXCLUSIVE MODE; SELECT 1;\n')
+            const ready = await Promise.race([once(lock.stdout, 'data'), closed])
+            assert.equal(ready[0]?.toString().trim(), '1', 'Нет блокировки ответов')
+            await action()
+        } finally {
+            lock.stdin.end()
+            assert.equal((await closed)[0], 0, 'Ошибка соединения блокировки')
+        }
+    }
+    return { connection, sql, testURL: child.href, withLockedAnswers }
 }
 
 function testProcess(name, env) {
@@ -206,7 +225,7 @@ export function button(scope, name) {
     return scope.getByRole('button', { name, exact: true })
 }
 
-async function runBrowser({ origin, portal, restartAPI }, { sql, testURL }, scenario) {
+async function runBrowser({ origin, portal, restartAPI }, { sql, testURL, withLockedAnswers }, scenario) {
     const { firefox } = await import('../admin/node_modules/playwright/index.mjs')
     const browser = await firefox.launch()
     const errors = []
@@ -239,7 +258,7 @@ async function runBrowser({ origin, portal, restartAPI }, { sql, testURL }, scen
 
     try {
         const page = await signIn()
-        await scenario({ page, signIn, signInPortal, sql, startAttempt, restartAPI })
+        await scenario({ page, signIn, signInPortal, sql, startAttempt, restartAPI, withLockedAnswers })
         assert.deepEqual(errors, [])
     } finally {
         await browser.close()
@@ -271,10 +290,14 @@ async function withPostgres(name, scenario) {
     }
 }
 
-export async function runAdminE2E(scenario, { withPortal = false } = {}) {
+export async function runAdminE2E(scenario, { withPortal = false, withHistory = false } = {}) {
     await withPostgres(database, async (stand, db) => {
+        if (withHistory) {
+            testProcess('TestAnalyticsHistoryProcess', { LMS_ANALYTICS_HISTORY_URL: db.testURL })
+        } else {
+            bootstrap(db.testURL, db.sql)
+        }
         const services = await startServices(stand, db.connection, db.sql, withPortal)
-        bootstrap(db.testURL, db.sql)
         console.log('Готовы Nginx, Go API и временная БД PostgreSQL 17', database)
         await runBrowser(services, db, scenario)
     })
