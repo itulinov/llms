@@ -3,6 +3,11 @@
     padding: 4px 10px;
 }
 
+.event[aria-current='true'] {
+    border-color: #254f9b;
+    background: #e7efff;
+}
+
 .event div {
     display: flex;
     flex-wrap: wrap;

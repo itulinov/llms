@@ -194,13 +194,25 @@ export function useAdminWorkspace(props) {
         setEditor({ entity, bulk: true })
     }
 
-    function openAnalyticsRecord(target, id, event) {
-        const allowed = target === 'test-assignments' || target === 'test-results'
-        if (!isAnalytics || !allowed || !id || editor) {
+    function openAnalyticsRecord(target, id, event, initialResult) {
+        const allowed = [
+            'test-assignments', 'test-results', 'collaborators', 'tests'
+        ]
+        if (!isAnalytics || !allowed.includes(target) || !id || editor) {
             return
         }
-        origin.current = { element: event.currentTarget, entity }
-        setEditor({ entity: target, id })
+        const next = { entity: target, id }
+        if (initialResult) {
+            if (target !== 'test-results' || initialResult.result_id !== id) {
+                return
+            }
+            next.initialResult = initialResult
+        }
+        const element = event.currentTarget
+        const dialog = element.closest?.('dialog')
+        const fallback = dialog?.querySelector('[data-detail-close]')
+        origin.current = { element, entity, fallback }
+        setEditor(next)
     }
 
     function filterOperation(operation_id) {
@@ -233,9 +245,11 @@ export function useAdminWorkspace(props) {
                       '[data-record-id="' + origin.current.id + '"]'
                   )
                 : null
-            const target = origin.current?.element?.isConnected
-                ? origin.current.element
-                : sameRow || fallbackFocus.current
+            const { element, fallback } = origin.current ?? {}
+            const available = fallback?.isConnected ? fallback :
+                fallbackFocus.current
+            const target = element?.isConnected && !element.disabled
+                ? element : sameRow || available
             target?.focus({ preventScroll: true })
         })
     }

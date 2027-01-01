@@ -49,8 +49,25 @@ export function getDashboard(data) {
     return { cards, charts, messages }
 }
 
+function getSidesByMetric(metric, point) {
+    if (metric.comparison) {
+        return ['Текущий период', 'Прошлый период']
+    }
+
+    const attempts = ['average_change', 'improved', 'worsened', 'unchanged']
+    if (attempts.includes(metric.id)) {
+        return ['Последняя попытка', 'Первая попытка']
+    }
+
+    if (metric.id.endsWith('_change') && point?.previous_version) {
+        return ['Версия ' + point.version, 'Версия ' + point.previous_version]
+    }
+
+    return []
+}
+
 export function getSelection(row, details) {
-    const { query, data, error } = details
+    const { query, data, error, participant, busy } = details
     const { metric, name, label, point } = row
     const title = label ? name + ' · ' + label : name
     const parts = {
@@ -67,16 +84,25 @@ export function getSelection(row, details) {
     const distribution = query.report === 'questions' && id ? { filters } : null
     const previous = query.comparison_side === 'previous'
     const comparison_side = previous ? 'current' : 'previous'
-    const caption = previous ? 'Текущий период' : 'Прошлый период'
-    const comparison = metric.comparison ? { ...query, comparison_side } : null
+    const [current, prior] = getSidesByMetric(metric, point)
+    const caption = previous ? current : prior
+    const side = previous ? prior : current
+    const comparison = caption ? { ...query, comparison_side } : null
     const reading = data ? getReading(data.metric) : row
-    const value = previous ? reading.previous : reading.value
-    const ratio = previous ? '' : reading.ratio
+    const past = previous && metric.comparison
+    const value = past ? reading.previous : reading.value
+    const ratio = past ? '' : reading.ratio
     const total = formatAmount(data?.total)
-    const status = data ? 'Записей в выборке — ' + total :
-        error?.message ?? 'Загружаем выборку…'
+    const count = 'Записей в выборке — ' + total
+    const status = busy ? 'Загружаем выборку…' : error?.message ?? count
+    if (participant) {
+        const title = 'Назначения сотрудника · ' + participant
+        const summary = data ? reading.name + ' · ' + reading.value : ''
+        return { title, options: [], reading, status, value: summary }
+    }
+
     return {
-        title, options, comparison, caption, reading, status, distribution,
-        value, ratio
+        title, options, comparison, caption, side, reading, status,
+        distribution, value, ratio
     }
 }

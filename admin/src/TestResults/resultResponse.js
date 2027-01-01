@@ -4,7 +4,7 @@ import { isAssignmentTime, isEarlier } from '../TestAssignments/dates.js'
 import { getResultPolicies } from '../Tests/helpers.js'
 import { getTestNumberText, isTestInteger, pointUnits } from '../Tests/numbers.js'
 import { isPercent, isTestUUID } from '../Tests/testResponse.js'
-import { getValidityStates, positiveInt64 } from './helpers.js'
+import { getValidityStates, positiveInt64, resultUUID } from './helpers.js'
 
 function isText(value) {
     return typeof value === 'string'
@@ -173,7 +173,7 @@ export function getResultPageInfo(page, _path, offset, limit) {
 }
 
 export function checkResultAttempts(page, query) {
-    const { saved, offset } = query
+    const { saved, offset, expected } = query
     const ids = new Set()
     if (!hasResultPage(page, query, saved.attempts_started)) {
         throw new Error('Не удалось прочитать историю попыток.')
@@ -185,6 +185,10 @@ export function checkResultAttempts(page, query) {
             throw new Error('Некорректная попытка в истории результата.')
         }
         ids.add(row.id)
+    }
+    if (expected && !page.items.some(row => row.id === expected.attempt_id &&
+        row.attempt_number === expected.attempt_number)) {
+        throw new Error('На странице нет выбранной попытки.')
     }
 }
 
@@ -233,9 +237,17 @@ function hasSections(detail) {
 }
 
 export function checkResultAttempt(detail, query) {
+    const { expected } = query
     if (!hasAttempt(detail, query.saved) || detail.id !== query.attemptId ||
-        !hasSections(detail)) {
+        !hasSections(detail) ||
+        expected && detail.attempt_number !== expected.attempt_number) {
         throw new Error('Не удалось прочитать попытку и результаты разделов.')
+    }
+    if (expected?.section_id && !expected.item_id) {
+        const id = resultUUID(expected.section_id)
+        if (!detail.sections.some(row => resultUUID(row.section_id) === id)) {
+            throw new Error('Раздел не принадлежит выбранной попытке.')
+        }
     }
 }
 

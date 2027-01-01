@@ -1,4 +1,5 @@
 import { useEffectEvent, useLayoutEffect, useMemo, useState } from 'react'
+import { getTestNumberText } from '../Tests/numbers.js'
 import { getResultPageSize, getResultPages } from './helpers.js'
 import {
     readResultAttempt,
@@ -53,7 +54,23 @@ function useResultQuery(read, query, onUnauthorized) {
     return { data, error, busy, retry, offset: query?.offset }
 }
 
-function initialSelection(saved) {
+function initialSelection(saved, target) {
+    if (saved && target?.result_id === saved.id && target.attempt_id) {
+        // У выдачи раздел известен и без фильтра. Ранг в общем протоколе
+        // и ранг внутри раздела могут различаться, в том числе до 013.
+        const filter = target.item_id ? target.protocol_section_id :
+            target.section_id
+        const sectionId = filter?.toLowerCase() ?? null
+        const sequence = getTestNumberText(target.sequence_number)
+        const offset = getTestNumberText(target.event_offset)
+        const eventsOffset = offset ? BigInt(offset) : 0
+        return {
+            id: saved.id, attemptId: target.attempt_id, sectionId,
+            itemId: target.item_id ?? null, attemptsOffset: target.attempt_offset,
+            questionsOffset: target.question_offset ?? 0, eventsOffset,
+            questionTarget: target, sequence
+        }
+    }
     const index = (saved?.credited_attempt_number ?? 1) - 1
     const size = getResultPageSize()
     const attemptsOffset = index - index % size
@@ -64,13 +81,16 @@ function initialSelection(saved) {
     }
 }
 
-export function useResultDetails(saved, page, onUnauthorized) {
-    const [selection, setSelection] = useState(() => initialSelection(saved))
-    if (selection.id !== saved?.id) {
-        const next = initialSelection(saved)
-        setSelection(next)
+export function useResultDetails(saved, page, options) {
+    const { target, onUnauthorized } = options
+    const [choice, setSelection] = useState(() => initialSelection(saved, target))
+    const selection = choice.id === saved?.id ? choice :
+        initialSelection(saved, target)
+    if (selection !== choice) {
+        setSelection(selection)
     }
     const { attemptId, sectionId, itemId } = selection
+    const { questionTarget, sequence } = selection
     const { attemptsOffset, questionsOffset, eventsOffset } = selection
     const pages = getResultPages()
     const list = page === pages.attempts
@@ -79,32 +99,38 @@ export function useResultDetails(saved, page, onUnauthorized) {
 
     const history = useMemo(() => {
         const limit = getResultPageSize()
-        return saved && list ? { saved, offset: attemptsOffset, limit } : null
-    }, [saved, list, attemptsOffset])
+        const offset = attemptsOffset
+        const expected = offset === target?.attempt_offset ? target : null
+        return saved && list ? { saved, offset, limit, expected } : null
+    }, [saved, list, attemptsOffset, target])
     const attempts = useResultQuery(readResultAttempts, history, onUnauthorized)
 
     const detail = useMemo(() => {
-        return saved && details ? { saved, attemptId } : null
-    }, [saved, details, attemptId])
+        const expected = attemptId === target?.attempt_id ? target : null
+        return saved && details ? { saved, attemptId, expected } : null
+    }, [saved, details, attemptId, target])
     const selected = useResultQuery(readResultAttempt, detail, onUnauthorized)
     const attempt = selected.data
 
     const filter = useMemo(() => {
         const offset = questionsOffset
-        return protocol && attempt ? { saved, attempt, sectionId, offset } : null
-    }, [saved, protocol, attempt, sectionId, questionsOffset])
+        const expected = questionTarget
+        const query = { saved, attempt, sectionId, offset, expected }
+        return protocol && attempt ? query : null
+    }, [saved, protocol, attempt, sectionId, questionsOffset, questionTarget])
     const questions = useResultQuery(readResultQuestions, filter, onUnauthorized)
     const question = questions.data?.items.find(row => row.item_id === itemId)
 
     const item = useMemo(() => {
         const offset = eventsOffset
-        return question ? { saved, attempt, question, offset } : null
-    }, [saved, attempt, question, eventsOffset])
+        return question ? { saved, attempt, question, offset, sequence } : null
+    }, [saved, attempt, question, eventsOffset, sequence])
     const events = useResultQuery(readResultEvents, item, onUnauthorized)
 
     function change(fields) {
         setSelection(current => {
-            return current === selection ? { ...current, ...fields } : current
+            return current === selection
+                ? { ...current, sequence: undefined, ...fields } : current
         })
     }
 
@@ -112,6 +138,7 @@ export function useResultDetails(saved, page, onUnauthorized) {
         if (id !== attemptId) {
             change({
                 attemptId: id, sectionId: null, itemId: null,
+                questionTarget: null,
                 questionsOffset: 0, eventsOffset: 0
             })
         }
@@ -119,13 +146,14 @@ export function useResultDetails(saved, page, onUnauthorized) {
 
     function selectSection(id) {
         const sectionId = id?.toLowerCase() ?? null
-        change({
-            sectionId, questionsOffset: 0, itemId: null, eventsOffset: 0
-        })
+        showQuestions(0, sectionId)
     }
 
-    function showQuestions(offset) {
-        change({ questionsOffset: offset, itemId: null, eventsOffset: 0 })
+    function showQuestions(offset, filter = sectionId) {
+        change({
+            questionsOffset: offset, itemId: null, eventsOffset: 0,
+            sectionId: filter, questionTarget: null
+        })
     }
 
     const selectQuestion = id => change({ itemId: id, eventsOffset: 0 })
@@ -133,7 +161,7 @@ export function useResultDetails(saved, page, onUnauthorized) {
     const showEvents = offset => change({ eventsOffset: offset })
     return {
         attemptId, sectionId, itemId, attempts, selected, questions, question,
-        events, selectAttempt, selectSection, selectQuestion,
+        events, sequence, selectAttempt, selectSection, selectQuestion,
         showAttempts, showQuestions, showEvents
     }
 }

@@ -58,16 +58,17 @@ async function readPage(path, params, signal, check) {
     return page
 }
 
-export async function readResultAttempts({ saved, limit, offset }, signal) {
-    const path = resultPath(saved.id) + '/attempts'
-    return readPage(path, { saved, limit, offset }, signal, checkResultAttempts)
+export async function readResultAttempts(params, signal) {
+    const path = resultPath(params.saved.id) + '/attempts'
+    return readPage(path, params, signal, checkResultAttempts)
 }
 
-export async function readResultAttempt({ saved, attemptId }, signal) {
+export async function readResultAttempt(params, signal) {
+    const { saved, attemptId } = params
     const id = resultUUID(attemptId)
     const path = attemptPath(saved, id)
     const detail = await read(path, signal)
-    checkResultAttempt(detail, { saved, attemptId: id })
+    checkResultAttempt(detail, { ...params, attemptId: id })
     return detail
 }
 
@@ -89,7 +90,7 @@ export async function readResultEvents(params, signal) {
         throw new Error('Вопрос не принадлежит попытке.')
     }
     const path = protocolPath(params) + '/' + resultUUID(question.item_id)
-    const query = { question, attempt, limit, offset }
+    const query = { question, attempt, limit, offset, sequence: params.sequence }
     return readPage(path + '/events', query, signal, checkResultEvents)
 }
 

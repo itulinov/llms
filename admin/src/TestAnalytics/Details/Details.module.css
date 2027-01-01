@@ -1,0 +1,22 @@
+.root {
+    display: grid;
+    gap: 8px;
+    font-variant-numeric: tabular-nums;
+}
+
+.root p {
+    margin: 0;
+    color: #455e80;
+}
+
+.root p:empty {
+    display: none;
+}
+
+.root b {
+    color: #915413;
+}
+
+.root > button {
+    justify-self: start;
+}

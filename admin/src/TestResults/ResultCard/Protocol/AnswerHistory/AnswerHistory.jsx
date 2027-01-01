@@ -24,7 +24,7 @@ export default function AnswerHistory({ model }) {
             <Pagination request={events} show={showEvents} label="Событий" />
             <p hidden={hideEmpty}>Событий ответа нет.</p>
             {rows.map(row => (
-                <Event key={row.sequence} row={row} />
+                <Event key={row.sequence} row={row} sequence={model.sequence} />
             ))}
         </section>
     )

@@ -27,13 +27,29 @@ function initialState(initialId, restored) {
     return { saved, pending, conflict, command }
 }
 
+function getPageByTarget(target, pages) {
+    if (target?.item_id) {
+        return pages.protocol
+    }
+
+    if (target?.section_id) {
+        return pages.sections
+    }
+
+    return target?.attempt_id ? pages.attempts : pages.general
+}
+
 export function useTestResult(props) {
     const { initialId, onBusy, onDirty, onSaved, onUnauthorized } = props
     const entity = 'test-results'
     const restored = useRestoredCard(entity)
     const pages = getResultPages()
     const [state, setView] = useState(() => initialState(initialId, restored))
-    const [page, setPage] = useState(restored?.page ?? pages.general)
+    const initial = props.initialResult
+    const direct = initialId && initial?.result_id === initialId
+    const target = direct ? initial : null
+    const initialPage = getPageByTarget(target, pages)
+    const [page, setPage] = useState(restored?.page ?? initialPage)
     const [running, setRunning] = useState(null)
     const busy = Boolean(running)
     const latest = useRef(state)
@@ -45,7 +61,8 @@ export function useTestResult(props) {
     const confirming = running?.confirming ?? editing
     const interrupted = dirty && !confirming
     const activePage = interrupted ? null : page
-    const details = useResultDetails(saved, activePage, onUnauthorized)
+    const options = { onUnauthorized, target }
+    const details = useResultDetails(saved, activePage, options)
     const validation = useCardError(setPage, onUnauthorized, findReason)
     const { form, error, errorId, clearError, reportError } = validation
     useCardSnapshot({ entity, saved, page, command, conflict, pending })
@@ -135,7 +152,7 @@ export function useTestResult(props) {
                 onBusy?.(false)
             }
             update({})
-            setPage(pages.general)
+            setPage(initialPage)
             clearError()
             setRunning(null)
         }

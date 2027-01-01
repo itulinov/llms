@@ -29,6 +29,8 @@ export default function TestAnalytics({ model }) {
     }
     const field = { label: 'Отчёт', name: 'report', value, labels }
     const navigate = (name, value) => selectReport(value)
+    const openRecord = model.openAnalyticsRecord
+    const dashboard = { ...analytics, openRecord, fallbackFocus }
     const ready = !busy
     const success = !error
     const noNotice = !notice
@@ -48,7 +50,7 @@ export default function TestAnalytics({ model }) {
                 {error?.message}
                 <Button onClick={retry}>Повторить</Button>
             </div>
-            <Dashboard analytics={analytics} />
+            <Dashboard analytics={dashboard} />
         </section>
     )
 }

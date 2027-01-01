@@ -8,7 +8,7 @@ import styles from './Dashboard.module.css'
 
 export default function Dashboard({ analytics }) {
     const { data, openDetails, details } = analytics
-    const [selected, setSelected] = React.useState(null)
+    const selected = details.source
     const report = React.useMemo(() => getDashboard(data), [data])
     const { messages = [], cards = [], charts = [] } = report ?? {}
     const notes = messages.map(text => <span key={text}>{text}</span>)
@@ -16,8 +16,7 @@ export default function Dashboard({ analytics }) {
         ? <Selection analytics={analytics} row={selected} /> : null
 
     function select(row) {
-        setSelected(row)
-        openDetails(row.query)
+        openDetails(row.query, row)
     }
 
     return (

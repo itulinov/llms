@@ -11,6 +11,7 @@ import {
     readAnalyticsDetails,
     readAnalyticsOptions
 } from './analyticsApi.js'
+import { useAnalyticsDetails } from './useAnalyticsDetails.js'
 import { getFilterQuery } from './Filters/helpers.js'
 import { changeAnalyticsReport, getAnalyticsDraft } from './helpers.js'
 
@@ -57,14 +58,16 @@ function useQuery(read, query, onUnauthorized, options = {}) {
     }, [query, read, revision, enabled, current])
 
     // Удаляем и скрытые данные закрытой детализации или прежней сессии.
-    if (reply.query && !current) {
+    if (reply.query && reply.query !== query) {
         setReply({})
     }
     if (!enabled) {
         return { query: null, busy: false }
     }
     const busy = Boolean(query && !current)
-    const data = current ? reply.data : undefined
+    // При записи во вложенной карточке не размонтируем таблицы и диалоги
+    // под ней. Другому запросу эти данные никогда не показываем.
+    const data = reply.query === query ? reply.data : undefined
     const error = current ? reply.error : undefined
     return { query, data, busy, error }
 }
@@ -113,16 +116,6 @@ function switchReport(state, report, patch) {
     return withReport(state, next, { ...draft, ...settings }, notice)
 }
 
-function detailQuery(applied, params) {
-    const { report, filters, period, timezone, interval, attempt_scope } = applied
-    const { selection, detail_part, comparison_side, metric } = params
-    const group_by = params.group_by ?? applied.group_by
-    return {
-        report, filters, period, timezone, interval, attempt_scope,
-        group_by, selection, detail_part, comparison_side, metric, offset: 0
-    }
-}
-
 export function useTestAnalytics(params = {}) {
     const { enabled = true, onUnauthorized, revision } = params
     const { userId } = useContext(CardSession)
@@ -147,7 +140,10 @@ export function useTestAnalytics(params = {}) {
     const settings = { enabled: Boolean(active), revision }
     const main = useQuery(readAnalytics, applied, unauthorized, settings)
     const optionsRequest = active ? lookup : null
-    const details = useQuery(readAnalyticsDetails, detail, unauthorized, settings)
+    const request = useQuery(readAnalyticsDetails, detail, unauthorized, settings)
+    const detailActions = useAnalyticsDetails({
+        state, request, change, repeat
+    })
     const options = useQuery(readAnalyticsOptions, optionsRequest, unauthorized)
 
     function change(transition) {
@@ -188,7 +184,9 @@ export function useTestAnalytics(params = {}) {
         change(current => {
             const next = { ...current.applied, ...fields }
             return {
-                ...current, applied: next, detail: undefined, selected: undefined
+                ...current, applied: next, detail: undefined,
+                parentDetail: undefined, detailSource: undefined,
+                selected: undefined
             }
         })
     }
@@ -199,13 +197,6 @@ export function useTestAnalytics(params = {}) {
 
     function showColumns(mode) {
         change(current => ({ ...current, mode }))
-    }
-
-    function openDetails(params) {
-        change(current => {
-            const next = detailQuery(current.applied, params)
-            return { ...current, detail: next }
-        })
     }
 
     function repeat(key, fields) {
@@ -221,24 +212,19 @@ export function useTestAnalytics(params = {}) {
     const page = offset => changePage({ offset })
     const sortBy = sort => changePage({ offset: 0, sort })
     const retry = () => repeat('applied')
-    const pageDetails = offset => repeat('detail', { offset })
-    const sortDetails = sort => repeat('detail', { offset: 0, sort })
-    const retryDetails = () => repeat('detail')
-    const closeDetails = () => change(row => ({ ...row, detail: undefined }))
     const searchOptions = lookup => change(row => ({ ...row, lookup }))
     const retryOptions = () => repeat('lookup')
 
     function refresh() {
         retry()
-        retryDetails()
+        detailActions.retryDetails()
     }
 
     return {
-        ...main, draft, applied, issue, notice, details, options,
+        ...main, ...detailActions, draft, applied, issue, notice, options,
         mode: state.mode, selected: state.selected, selectRow, showColumns,
         appliedChoices: state.appliedChoices,
         edit, apply, reset, selectReport, page, sortBy, retry, refresh,
-        openDetails, pageDetails, sortDetails, retryDetails, closeDetails,
         searchOptions, retryOptions
     }
 }

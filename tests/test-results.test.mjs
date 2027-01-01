@@ -1995,3 +1995,169 @@ test('Навигация Portal сохраняет фильтр раздела �
     assert.equal(calls.at(-1).url, portalPath)
     assert.ok(calls.every(call => !call.options.body))
 })
+
+function directResult(t, initialResult) {
+    const pending = Promise.withResolvers()
+    const useModel = props => useTestResult({ ...props, initialResult })
+    const params = { initialId: id, first: pending.promise, useModel, admin }
+    return openAdminCard(t, params).then(app => {
+        async function load(record, ...pages) {
+            const responses = pages.map(data => Response.json(data))
+            app.replies.push(...responses)
+            const card = Response.json(record)
+            await act(async () => pending.resolve(card))
+        }
+        return { ...app, load }
+    })
+}
+
+const directAttempt = {
+    result_id: id, attempt_id: second, attempt_number: 51, attempt_offset: 50
+}
+const manyAttempts = { ...saved, attempts_started: 51 }
+const run51 = { ...last, attempt_number: 51 }
+const directItem = {
+    ...directAttempt, section_id: section, protocol_section_id: section,
+    item_id: item, position: 151, section_position: 51, question_offset: 50,
+    sequence_number: 51, event_offset: 50
+}
+const issued51 = {
+    ...question, attempt_id: second, position: 151, section_position: 51,
+    max_attempts: 1, attempts_used: 0
+}
+const modernRun = {
+    ...attempt, ...run51, issued_count: 151,
+    sections: [
+        { ...part, section_id: other, issued_count: 100 },
+        { ...part, section_number: 2, issued_count: 51 }
+    ]
+}
+const sent51 = { ...event, attempt_number: null, sequence_number: 51 }
+
+test('Прямой вход в незасчитанную попытку открывает страницу её запуска',
+    async t => {
+        const app = await directResult(t, directAttempt)
+        await app.load(manyAttempts, { total: 51, items: [run51] })
+        assert.equal(app.card().page, 'attempts')
+        assert.equal(app.calls[1].path, attemptsPath + '?limit=50&offset=50')
+        assert.equal(app.card().attemptId, second)
+        assert.deepEqual(app.card().attempts.data.items, [run51])
+        app.replies.push(Response.json(attempt))
+        await app.call('selectAttempt', first)
+        await app.call('setPage', 'sections')
+        assert.equal(app.card().selected.data.id, first)
+    })
+
+test('Из аналитики открывается раздел выбранной попытки', async t => {
+    const app = await directResult(t, { ...directAttempt, section_id: section })
+    await app.load(manyAttempts, modernRun)
+    assert.equal(app.card().page, 'sections')
+    assert.equal(app.card().sectionId, section)
+    assert.equal(app.card().selected.data.id, second)
+    assert.equal(app.calls.length, 2)
+})
+
+test('Фильтр раздела, вторая страница протокола и события независимы',
+    async t => {
+        const app = await directResult(t, directItem)
+        const records = { total: 51, items: [issued51] }
+        const events = { total: 51, items: [sent51] }
+        await app.load(manyAttempts, modernRun, records, events)
+        const path = attemptsPath + '/' + second
+        const protocol = path + '/questions'
+        assert.deepEqual(app.calls.map(request => request.path), [
+            base, path, protocol + '?limit=50&offset=50&section_id=' + section,
+            protocol + '/' + item + '/events?limit=50&offset=50'
+        ])
+        assert.equal(app.card().page, 'protocol')
+        assert.equal(app.card().question.item_id, item)
+        assert.equal(app.card().sequence, '51')
+        assert.deepEqual(app.card().events.data, events)
+        app.replies.push(Response.json(records))
+        await app.call('showQuestions', 50)
+        assert.equal(app.card().sequence, undefined)
+        assert.equal(app.card().itemId, null)
+        app.replies.push(Response.json({ total: 51, items: [run51] }))
+        await app.call('setPage', 'attempts')
+        assert.equal(app.card().attempts.offset, 50)
+        assert.equal(app.card().attemptId, second)
+    })
+
+test('Для legacy с пропусками используется ранг выдачи во всём протоколе',
+    async t => {
+        const target = { ...directItem, protocol_section_id: undefined }
+        const app = await directResult(t, target)
+        const old = { ...modernRun, legacy: true, sections: [], issued_count: 51 }
+        const late = Promise.withResolvers()
+        app.replies.push(Response.json(old))
+        app.replies.push(Response.json({ total: 51, items: [issued51] }))
+        app.replies.push(late.promise)
+        await app.load(manyAttempts)
+        assert.ok(app.calls[2].path.endsWith('/questions?limit=50&offset=50'))
+        assert.equal(app.card().sectionId, null)
+        assert.equal(app.card().question.position, 151)
+        await app.call('selectQuestion', null)
+        assert.ok(app.calls[3].signal.aborted)
+        await act(async () => late.resolve(Response.json({}, { status: 403 })))
+        assert.equal(app.log.unauthorized, 0)
+        assert.equal(app.card().events.data, undefined)
+        assert.equal(app.card().sequence, undefined)
+    })
+
+test('При несовпадении размещения история другого вопроса не загружается',
+    async t => {
+        const app = await directResult(t, directItem)
+        const wrong = { ...issued51, item_id: other }
+        await app.load(manyAttempts, modernRun, { total: 51, items: [wrong] })
+        assert.match(app.card().questions.error, /вопрос/i)
+        assert.equal(app.calls.length, 3)
+        assert.equal(app.card().question, undefined)
+        app.replies.push(Response.json({ total: 51, items: [issued51] }))
+        app.replies.push(Response.json({ total: 50, items: [] }))
+        await act(app.card().questions.retry)
+        assert.equal(app.card().question.item_id, item)
+        assert.match(app.card().events.error, /событи/i)
+        assert.equal(app.card().events.data, undefined)
+    })
+
+test('Контекст другого результата не заменяет засчитанную попытку', async t => {
+    const app = await directResult(t, { ...directItem, result_id: other })
+    await app.load(saved)
+    assert.equal(app.card().page, 'general')
+    assert.equal(app.card().attemptId, first)
+    assert.equal(app.calls.length, 1)
+})
+
+test('Прямой переход сохраняет int64 события и смещения при чтении истории',
+    async t => {
+        const offset = 9007199254741050n
+        const sequence = String(offset + 1n)
+        const literal = JSON.rawJSON(sequence)
+        const pageStart = String(offset)
+        const target = {
+            ...directItem, event_offset: JSON.rawJSON(pageStart),
+            sequence_number: literal
+        }
+        const app = await directResult(t, target)
+        const sent = { ...sent51, sequence_number: literal }
+        const records = { total: 51, items: [issued51] }
+        const history = { total: literal, items: [sent] }
+        await app.load(manyAttempts, modernRun, records, history)
+        assert.ok(app.calls[3].path.endsWith('/events?limit=50&offset=' + offset))
+        assert.equal(app.card().sequence, sequence)
+        assert.equal(app.card().events.offset, offset)
+        assert.deepEqual(app.card().events.data, history)
+    })
+
+test('История и разделы подтверждают UUID и номер выбранного запуска', () => {
+    const query = {
+        ...paging, offset: 50, saved: manyAttempts, attemptId: second,
+        expected: directAttempt
+    }
+    const page = { total: 51, items: [{ ...run51, id: other }] }
+    assert.throws(() => checkResultAttempts(page, query), /выбранной попытки/)
+    const wrong = { ...modernRun, attempt_number: 50 }
+    assert.throws(() => checkResultAttempt(wrong, query), /попытку/)
+    query.expected = { ...directAttempt, section_id: item }
+    assert.throws(() => checkResultAttempt(modernRun, query), /Раздел/)
+})

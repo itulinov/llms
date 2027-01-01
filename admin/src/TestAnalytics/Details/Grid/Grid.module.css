@@ -1,0 +1,48 @@
+.grid {
+    overflow: auto;
+    max-height: 48dvh;
+    border: 1px solid #d5deef;
+    scroll-padding-block-start: 44px;
+}
+
+.grid table {
+    width: 100%;
+    border-spacing: 0;
+    font-size: 12px;
+    text-align: left;
+}
+
+.grid :is(th, td) {
+    padding: 7px 9px;
+    border-bottom: 1px solid #e0e6f2;
+}
+
+.grid thead th {
+    position: sticky;
+    top: 0;
+    background: #f4f6fb;
+    color: #455e80;
+}
+
+.grid th:first-child {
+    width: 34%;
+}
+
+.grid :is(th, td):nth-child(2) {
+    text-align: right;
+}
+
+.grid thead button[type='button'] {
+    white-space: nowrap;
+    font-weight: 600;
+}
+
+@media (max-width: 580px) {
+    .grid :is(th, td) {
+        padding: 6px 3px;
+    }
+
+    .grid thead button[type='button'] {
+        padding: 6px 2px;
+    }
+}

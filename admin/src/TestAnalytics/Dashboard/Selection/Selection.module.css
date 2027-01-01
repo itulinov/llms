@@ -1,5 +1,5 @@
 .dialog {
-    width: min(94vw, 470px);
+    width: min(94vw, 960px);
     max-height: 90dvh;
     color: #202b3b;
     border: 1px solid #d5deef;
@@ -23,9 +23,10 @@
     font-variant-numeric: tabular-nums;
 }
 
-.dialog div {
-    margin-top: 14px;
+.dialog > div:not([hidden]) {
+    margin-block: 10px;
     display: flex;
+    align-items: center;
     gap: 8px;
     flex-wrap: wrap;
 }
@@ -33,4 +34,16 @@
 .dialog button[type='button'][aria-pressed='true'] {
     color: white;
     background: #254f9b;
+}
+
+.heading {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    justify-content: space-between;
+    position: sticky;
+    top: 0;
+    background: white;
+    padding-bottom: 6px;
+    z-index: 2;
 }

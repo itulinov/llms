@@ -1,7 +1,7 @@
 import { getQuestionTypes } from '../Questions/answers.js'
 import { hasQuestionText } from '../Questions/conditions.js'
 import { isAssignmentTime, isEarlier } from '../TestAssignments/dates.js'
-import { isTestInteger } from '../Tests/numbers.js'
+import { getTestNumberText, isTestInteger } from '../Tests/numbers.js'
 import {
     getValidConditionByType,
     isOperand,
@@ -241,6 +241,16 @@ export function checkResultQuestions(page, query) {
         ids.add(id)
         previous = row.position
     }
+    const target = query.expected
+    if (target?.item_id) {
+        const row = page.items.find(item => item.item_id === target.item_id)
+        const section = resultUUID(target.section_id)
+        if (!row || resultUUID(row.section_id) !== section ||
+            row.position !== target.position ||
+            row.section_position !== target.section_position) {
+            throw new Error('В протоколе нет выбранного вопроса.')
+        }
+    }
 }
 
 function getEventValidityByType(row, question, legacy) {
@@ -303,5 +313,9 @@ export function checkResultEvents(page, query) {
             sequence === total && !matchesLastEvent(row, question)) {
             throw new Error('Событие не соответствует истории ответов.')
         }
+    }
+    if (query.sequence && !page.items.some(row =>
+        getTestNumberText(row.sequence_number) === query.sequence)) {
+        throw new Error('На странице нет выбранного события.')
     }
 }

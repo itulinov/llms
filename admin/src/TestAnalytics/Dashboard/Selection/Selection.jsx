@@ -1,16 +1,12 @@
 import React from "react"
 import Button from '../../../Button'
+import Details from '../../Details'
+import { useDetailsDialog } from '../../useAnalyticsDetails'
 import { getSelection } from '../helpers'
 import styles from './Selection.module.css'
 
 export default function Selection({ analytics, row }) {
-    const dialog = React.useRef(null)
-    React.useLayoutEffect(() => {
-        const node = dialog.current
-        node.showModal()
-        return () => node.close()
-    }, [])
-
+    const { dialog, close } = useDetailsDialog(analytics)
     const { details, closeDetails, openDetails, retryDetails } = analytics
     const info = getSelection(row, details)
     const { title, reading, comparison, distribution, options } = info
@@ -30,24 +26,34 @@ export default function Selection({ analytics, row }) {
         <Button type="button" onClick={show}>Ответы по редакции</Button>
     ) : null
     const success = !details.error
-    const current = details.query.comparison_side !== 'previous'
-    const period = current ? 'Текущий период' : 'Прошлый период'
+    const main = !details.participant
+    const status = success ? 'status' : 'alert'
+    const ready = Boolean(details.data && !details.busy)
+    const noActions = !parts && !switchPeriod && !answers && main && success
 
     return (
         <dialog ref={dialog} className={styles.dialog} aria-label={title}
             onCancel={closeDetails}>
-            <h2>{title}</h2>
-            <p>{reading.basis} · {period}</p>
-            <strong>{info.value} {info.ratio}</strong>
-            <div>{parts}{switchPeriod}</div>
-            <p role="status">{info.status}</p>
+            <header className={styles.heading}>
+                <h2>{title}</h2>
+                <Button type="button" ref={close} data-detail-close
+                    onClick={closeDetails}>Закрыть</Button>
+            </header>
             <div>
+                <strong>{info.value} {info.ratio}</strong>
+                <span>{reading.basis}</span>
+                <span>{info.side}</span>
+            </div>
+            <div hidden={noActions}>
+                {parts}{switchPeriod}{answers}
+                <Button type="button" hidden={main}
+                    onClick={analytics.backToParticipants}>К участникам</Button>
                 <Button type="button" onClick={retryDetails} hidden={success}>
                     Повторить
                 </Button>
-                {answers}
-                <Button type="button" onClick={closeDetails}>Закрыть</Button>
             </div>
+            <p role={status} hidden={ready}>{info.status}</p>
+            <Details analytics={analytics} />
         </dialog>
     )
 }

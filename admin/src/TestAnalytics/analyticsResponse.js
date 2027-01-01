@@ -244,6 +244,7 @@ function hasQuestionLink(row) {
 function checkRecord(row) {
     const ids = ['assignment_id', 'collaborator_id', 'test_id', 'test_version_id']
     if (!isObject(row) || !ids.every(key => isTestUUID(row[key])) ||
+        !hasFields(row, ['staff_label', 'staff_source'], isText) ||
         !hasValue(row.value) || !hasQuestionLink(row) ||
         !hasFields(row, ['operation_id', 'section_id'], isTestUUID) ||
         'result_id' in row && row.result_id !== row.assignment_id) {
@@ -254,7 +255,11 @@ function checkRecord(row) {
     ]
     if (attempt.some(key => key in row) &&
         (!isTestUUID(row.attempt_id) || !isTestInteger(row.attempt_number) ||
+        !Number.isSafeInteger(row.attempt_offset) ||
         !isOffset(row.attempt_offset))) {
+        unreadable()
+    }
+    if (row.item_id && !Number.isSafeInteger(row.question_offset)) {
         unreadable()
     }
     if (('sequence_number' in row || 'event_offset' in row) &&

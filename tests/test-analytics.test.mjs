@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+    getDetailOrder,
+    getDetailRow,
+    getDetailSummary,
+    getMemberQuery,
+    hasMetricChanged
+} from '../admin/src/TestAnalytics/Details/helpers.js'
+import {
+    useRecordDialog
+} from '../admin/src/AdminWorkspace/RecordDialog/useRecordDialog.js'
+import { useTestResult } from '../admin/src/TestResults/useTestResult.js'
+import {
+    useDetailsDialog
+} from '../admin/src/TestAnalytics/useAnalyticsDetails.js'
+import * as results from './test-result-fixtures.mjs'
+import {
     getCards,
     getReading
 } from '../admin/src/TestAnalytics/Metric/helpers.js'
@@ -268,7 +283,9 @@ test('Детализация проверяет идентификаторы с�
     for (const patch of [
         { result_id: questionId }, { attempt_id: 'bad' }, { attempt_offset: 1 },
         { protocol_section_id: testId }, { question_offset: -50 },
-        { sequence_number: 0 }, { event_offset: undefined }
+        { sequence_number: 0 }, { event_offset: undefined },
+        { staff_label: {} }, { staff_source: [] },
+        { attempt_offset: JSON.rawJSON('9007199254741050') }
     ]) {
         reply = { ...page, items: [{ ...record, ...patch }] }
         const request = readAnalyticsDetails(query)
@@ -951,7 +968,7 @@ test('Фильтры сохраняют UUID, явное «нет» и подп�
     assert.deepEqual(changed.filters.test_ids, [testId])
 })
 
-test('В аналитике открываются только существующие назначения и результаты',
+test('Аналитика открывает только существующие записи разрешённых типов',
     async t => {
         const app = await openAdminCard(t, {
             useModel: useAdminWorkspace, admin: 'first'
@@ -971,12 +988,15 @@ test('В аналитике открываются только существу
         assert.equal(app.card().editor, null)
         globalThis.requestAnimationFrame = callback => callback()
         t.after(() => delete globalThis.requestAnimationFrame)
-        for (const entity of ['test-assignments', 'test-results']) {
+        const entities = [
+            'test-assignments', 'test-results', 'collaborators', 'tests'
+        ]
+        for (const entity of entities) {
             await app.call(name, entity, testId, event)
             assert.deepEqual(app.card().editor, { entity, id: testId })
             await app.call('close')
         }
-        assert.equal(focus.mock.callCount(), 2)
+        assert.equal(focus.mock.callCount(), 4)
         assert.equal(app.calls.length, 1)
         const query = JSON.parse(app.calls[0].body)
         const summary = overview(query)
@@ -1835,3 +1855,339 @@ test('Границы распределения сохраняют точнос�
     assert.deepEqual(app.body.filters, {})
     await resolve(back, analyticsPage(app.body))
 })
+
+const observation = {
+    assignment_id: results.id, collaborator_id: results.employee,
+    test_id: results.testId, test_version_id: results.version, value: 0
+}
+
+test('Ссылки учитывают доступные уровни протокола и точный номер события', () => {
+    const query = { metric: 'launches' }
+    const run = {
+        ...observation, attempt_id: results.second, attempt_number: 2,
+        attempt_offset: 0
+    }
+    const active = getDetailRow(run, query)
+    assert.deepEqual(active.links.map(link => link.entity), [
+        'test-assignments', 'collaborators', 'tests'
+    ])
+    const result = { ...run, result_id: results.id }
+    const completed = { ...observation, result_id: results.id }
+    const count = { metric: 'results' }
+    assert.equal(getDetailRow(completed, count).links[0].label, 'Результат')
+    assert.equal(getDetailRow(result, count).links[0].label, 'Результат')
+    const assigned = { metric: 'assigned' }
+    assert.equal(getDetailRow(completed, assigned).links[0].label, 'Назначение')
+    const section = { ...result, section_id: results.section }
+    const issued = {
+        ...section, item_id: results.item, position: 151, section_position: 7,
+        question_offset: 50, section_offset: 0
+    }
+    const event = {
+        ...issued, sequence_number: JSON.rawJSON('9007199254740993'),
+        event_offset: JSON.rawJSON('9007199254740950'),
+        staff_label: 'Филиал', staff_source: 'snapshot'
+    }
+    for (const [record, label] of [
+        [result, 'Попытка №2'], [section, 'Раздел'], [issued, 'Вопрос №151'],
+        [event, 'Событие №9007199254740993']
+    ]) {
+        const row = getDetailRow(record, query)
+        const [link] = row.links
+        assert.equal(link.id, results.id)
+        assert.equal(link.entity, 'test-results')
+        assert.equal(link.label, label)
+        assert.equal(link.initialResult, record)
+        assert.equal(row.value, '0')
+        assert.ok(row.links.some(item => item.label === 'Результат'))
+    }
+    const row = getDetailRow(event, query)
+    assert.match(row.description, /Филиал · Исторический снимок/)
+    assert.match(row.key, /9007199254740993$/)
+    const operation = { ...observation, operation_id: results.operation }
+    assert.match(getDetailRow(operation, query).description, /Операция/)
+})
+
+test('Стороны сравнения включают первую попытку и предыдущую публикацию', () => {
+    const query = periodQuery('publications')
+    const data = publicationPage(query)
+    const table = getTable(data, query)
+    const readings = table.rows[0].readings
+    const row = readings.find(item => item.metric.id === 'passed_rate_change')
+    const current = getSelection(row, { query: row.query })
+    assert.equal(current.side, 'Версия 5')
+    assert.equal(current.caption, 'Версия 3')
+    assert.equal(current.comparison.comparison_side, 'previous')
+    const previous = getSelection(row, { query: current.comparison })
+    assert.equal(previous.value, row.value)
+    assert.equal(previous.comparison.comparison_side, 'current')
+    const attempt = getReading(metric('average_change', -3))
+    const last = getSelection(attempt, { query: attempt.query })
+    assert.equal(last.caption, 'Первая попытка')
+    assert.equal(last.side, 'Последняя попытка')
+})
+
+test('Суммы и изменения выборки различаются до округления', () => {
+    const query = periodQuery()
+    const average = { ...metric('average_duration', 2), sum: 4, unit: 'seconds' }
+    const data = analyticsPage(query, { metric: average })
+    const info = getDetailSummary(data)
+    assert.match(info.note, /Сумма — 4 с/)
+    assert.match(info.generated, /03:00:00,123456 · Europe\/Moscow/)
+    const weighted = rate('weighted_percent', 0, 0, 15.1234)
+    const summary = getDetailSummary({ ...data, metric: weighted })
+    assert.match(summary.note, /Набрано — 0 б. · Возможно — 15,1234 б./)
+    assert.ok(hasMetricChanged(average, { ...average, sample_size: 2 }))
+    const before = { ...weighted, value: JSON.rawJSON('0.000000000000001') }
+    assert.ok(hasMetricChanged(before, weighted))
+    const sorted = getDetailOrder({ metric: 'p90_duration' })
+    assert.equal(sorted.aria, 'ascending')
+    assert.deepEqual(sorted.next, { field: 'value', direction: 'desc' })
+    assert.equal(getDetailOrder({ sort: sorted.next }).aria, 'descending')
+})
+
+test('Раскрытие участника сохраняет отбор, сортировку, страницу и черновик',
+    async t => {
+        const app = await mountAnalytics(t)
+        const report = queueReplies(app, 1)
+        await app.call('selectReport', 'results')
+        const query = app.body
+        const count = metric('participants', 51)
+        const data = tablePage(query, [count], { value: 'passed' })
+        await resolve(report, data)
+        const table = getTable(data, query)
+        const row = table.rows[0].readings[0]
+        const draft = { test_ids: [testId] }
+        await app.call('edit', { filters: draft })
+        const pending = queueReplies(app, 3)
+        await app.call('openDetails', row.query, row)
+        const order = { field: 'value', direction: 'desc' }
+        await app.call('sortDetails', order)
+        await app.call('pageDetails', 50n)
+        const original = app.body
+        const details = analyticsPage(original, {
+            total: 51, items: [observation], metric: count
+        })
+        await resolve(pending, details)
+        assert.equal(app.model.details.changed, false)
+        assert.equal(getDetailRow(observation, original).id, results.employee)
+        await app.call('openParticipant', testId)
+        assert.equal(app.model.details.data.total, 51)
+        const member = queueReplies(app, 1)
+        await app.call('openParticipant', results.employee)
+        const expected = { collaborator_ids: [results.employee] }
+        assert.deepEqual(app.body.filters, expected)
+        assert.deepEqual(app.body.selection, { value: 'passed' })
+        assert.equal(app.body.metric, 'results')
+        assert.equal(app.body.offset, 0)
+        assert.equal(app.body.sort, undefined)
+        const personal = analyticsPage(app.body, {
+            metric: metric('results'), total: 1, items: [observation]
+        })
+        await resolve(member, personal)
+        const selection = getSelection(row, app.model.details)
+        assert.match(selection.title, /Назначения сотрудника/)
+        const back = queueReplies(app, 1)
+        await app.call('backToParticipants')
+        assert.deepEqual(app.body, original)
+        await resolve(back, details)
+        assert.equal(app.model.details.source, row)
+        assert.deepEqual(app.model.draft.filters, draft)
+        assert.deepEqual(app.model.data.items, data.items)
+        await app.call('closeDetails')
+        assert.equal(app.model.details.source, undefined)
+        await resolve(app.pending, {})
+    })
+
+test('Для сотрудника учитываются границы точки и часть доли получателей', () => {
+    const id = results.employee
+    const query = { ...periodQuery('dynamics'), metric: 'participants' }
+    const data = analyticsPage(query, {
+        items: [observation], previous_period: query.period
+    })
+    const selected = {
+        ...query, group_by: 'interval', comparison_side: 'previous'
+    }
+    const member = getMemberQuery({ data, query: selected }, id)
+    assert.equal(member.report, 'summary')
+    assert.equal(member.metric, 'results')
+    assert.equal(member.comparison_side, undefined)
+    assert.deepEqual(member.period, query.period)
+    const filters = { statuses: ['assigned', 'cancelled'] }
+    const rate = {
+        metric: 'participant_rate', detail_part: 'denominator', filters
+    }
+    const assignments = getMemberQuery({ data, query: rate }, id)
+    assert.equal(assignments.metric, 'assigned')
+    assert.deepEqual(assignments.filters.statuses, ['assigned'])
+    assert.deepEqual(filters.statuses, ['assigned', 'cancelled'])
+})
+
+function useDialogWorkspace(props) {
+    const workspace = useAdminWorkspace(props)
+    const root = useRecordDialog(workspace)
+    const nested = useRecordDialog(root.nested ?? {})
+    const handle = { showModal() {}, close() {} }
+    root.dialog.current = handle
+    nested.dialog.current = handle
+    const { id: initialId, initialResult } = root.nested?.editor ?? {}
+    const result = useTestResult({ ...nested.card, initialId, initialResult })
+    return { ...workspace, root, nested, result }
+}
+
+test('Вложенное аннулирование обновляет открытые данные без потери черновика',
+    async t => {
+        const pending = Promise.withResolvers()
+        const app = await openAdminCard(t, {
+            useModel: useDialogWorkspace, admin: 'first', first: pending.promise
+        })
+        globalThis.requestAnimationFrame = fn => fn()
+        t.after(() => delete globalThis.requestAnimationFrame)
+        const analytics = () => app.card().analytics
+        await app.call('setSection', 'tests')
+        await app.call('setEntity', 'test-analytics')
+        const query = JSON.parse(app.calls[0].body)
+        const summary = overview(query)
+        await resolve(pending, summary)
+        const row = getCards(summary)[0]
+        const filters = { test_ids: [testId] }
+        await act(() => analytics().edit({ filters }))
+        const opened = queueReplies(app, 1)
+        await act(() => analytics().openDetails(row.query, row))
+        const original = JSON.parse(app.calls[1].body)
+        const details = analyticsPage(original, {
+            metric: row.metric, items: [observation], total: 1
+        })
+        await resolve(opened, details)
+        const fallback = { isConnected: true, focus: t.mock.fn() }
+        const dialog = { querySelector: () => fallback }
+        const element = { isConnected: true, closest: () => dialog, focus() {} }
+        const origin = { currentTarget: element }
+        const target = {
+            result_id: results.id, attempt_id: results.second,
+            attempt_number: 2, attempt_offset: 0
+        }
+        const open = 'openAnalyticsRecord'
+        await app.call(open, 'test-results', testId, origin, target)
+        assert.equal(app.card().editor, null)
+        await app.call(open, 'test-results', results.id, origin, target)
+        assert.equal(app.card().editor.initialResult, target)
+        await app.call('close')
+        await app.call(open, 'tests', testId, origin)
+        const parent = app.card().root.card
+        const button = {
+            focus: t.mock.fn(() => { document.activeElement = button })
+        }
+        const refresh = t.mock.fn()
+        const context = { initialResult: target }
+        const history = { items: [results.credited, results.last], total: 2 }
+        app.replies.push(response(results.saved), response(history))
+        await act(() => {
+            parent.onDirty(true)
+            const open = parent.onOpenRelated
+            open('test-results', results.id, button, refresh, context)
+        })
+        assert.equal(app.card().result.page, 'attempts')
+        assert.equal(app.card().result.attemptId, results.second)
+        assert.deepEqual(app.card().result.attempts.data, history)
+        await act(() => app.card().result.setReason(results.reason))
+        assert.equal(app.calls.length, 4)
+        const report = Promise.withResolvers()
+        const records = Promise.withResolvers()
+        const accepted = response(results.confirmation)
+        const saved = response(results.invalidated)
+        app.replies.push(accepted, saved)
+        app.replies.push(report.promise, records.promise, response(history))
+        await act(async () => {
+            assert.ok(await app.card().result.invalidate())
+        })
+        assert.deepEqual(JSON.parse(app.calls[6].body), query)
+        assert.deepEqual(JSON.parse(app.calls[7].body), original)
+        assert.ok(analytics().busy && analytics().details.busy)
+        assert.equal(analytics().details.data.total, 1)
+        const next = overview(query, 0)
+        await resolve(report, next)
+        const empty = analyticsPage(original, { metric: next.totals[0] })
+        await resolve(records, empty)
+        assert.equal(analytics().details.changed, true)
+        assert.equal(analytics().details.data.total, 0)
+        assert.equal(analytics().details.source, row)
+        assert.deepEqual(analytics().draft.filters, filters)
+        assert.deepEqual(analytics().applied.filters, {})
+        await act(app.card().nested.close)
+        assert.equal(refresh.mock.callCount(), 1)
+        assert.equal(button.focus.mock.callCount(), 1)
+        await act(parent.onClose)
+        assert.ok(app.card().root.card.closePrompt.confirming)
+        element.isConnected = false
+        await act(app.card().root.card.closePrompt.finish)
+        assert.equal(fallback.focus.mock.callCount(), 1)
+        assert.equal(app.card().editor, null)
+    })
+
+test('Смена страницы замечает изменение размера и игнорирует поздний ответ',
+    async t => {
+        const app = await mountAnalytics(t)
+        const summary = overview(app.body)
+        await resolve(app.pending, summary)
+        const row = getCards(summary)[0]
+        const first = queueReplies(app, 1)
+        await app.call('openDetails', row.query, row)
+        const items = Array.from({ length: 50 }, () => ({
+            ...observation, assignment_id: crypto.randomUUID()
+        }))
+        const original = analyticsPage(app.body, {
+            metric: row.metric, items, total: 51
+        })
+        await resolve(first, original)
+        const late = queueReplies(app, 1)
+        await app.call('pageDetails', 50n)
+        const request = app.calls.at(-1)
+        const pending = queueReplies(app, 1)
+        await app.call('retryDetails')
+        const empty = analyticsPage(app.body, { metric: row.metric, total: 50 })
+        await resolve(pending, empty)
+        assert.ok(request.signal.aborted)
+        await resolve(late, { error: 'Устаревший ответ' })
+        assert.equal(app.model.details.changed, true)
+        assert.equal(app.model.details.data.total, 50)
+        assert.equal(app.model.details.error, undefined)
+        const back = queueReplies(app, 1)
+        await app.call('pageDetails', 0)
+        assert.equal(app.body.offset, 0)
+        assert.deepEqual(app.body.filters, original.filters)
+        await resolve(back, { ...original, total: 50 })
+        assert.equal(app.model.details.data.items.length, 50)
+        assert.equal(app.model.details.changed, true)
+    })
+
+test('После исчезновения строки и закрытия окна фокус остаётся доступным',
+    async t => {
+        const fallback = { focus: t.mock.fn() }
+        const fallbackFocus = { current: fallback }
+        const close = { focus: t.mock.fn() }
+        const origin = { isConnected: true, closest: () => null }
+        const modal = { showModal() {}, close() {} }
+        globalThis.requestAnimationFrame = fn => fn()
+        t.after(() => delete globalThis.requestAnimationFrame)
+        function useModel({ initialId }) {
+            document.body ??= {}
+            document.activeElement = initialId === 1 ? origin : document.body
+            const details = { data: initialId }
+            const controls = useDetailsDialog({ fallbackFocus, details })
+            controls.dialog.current = modal
+            controls.close.current = close
+            return controls
+        }
+        const app = await openAdminCard(t, {
+            admin: 'first', initialId: 1, useModel
+        })
+        assert.equal(close.focus.mock.callCount(), 0)
+        await app.show(2)
+        assert.deepEqual(close.focus.mock.calls[0].arguments, [
+            { preventScroll: true }
+        ])
+        origin.isConnected = false
+        await app.logout()
+        assert.equal(fallback.focus.mock.callCount(), 1)
+    })
