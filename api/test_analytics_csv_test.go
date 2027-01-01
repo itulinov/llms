@@ -118,6 +118,19 @@ func testAnalyticsCSV(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 			}
 		})
 	}
+	t.Run("CreditedAttempts", func(t *testing.T) {
+		in := analyticsGrouped(analyticsTests, p.testID)
+		out := export(t, in)
+		if out.params["attempt_scope"] != "credited" || out.totals["uncredited"] != "0" ||
+			len(out.data) != 1 || out.data[0]["submitted"] != "1" || out.data[0]["launches"] != "2" {
+			t.Error("выгрузка по тесту не разделяет итоговый зачёт и все запуски")
+		}
+		in.Metric, in.DetailPart, in.IncludePersonalData = "submitted", "records", true
+		out = export(t, in)
+		if len(out.data) != 1 || out.data[0]["attempt_number"] != "1" || out.data[0]["assignment_id"] != p.id {
+			t.Error("в выгрузке завершений по команде нужна только засчитанная попытка")
+		}
+	})
 	t.Run("FilteredLaunches", func(t *testing.T) {
 		in := analyticsGrouped(analyticsTests, p.testID)
 		in.Filters.AttemptNumber = &analyticsRange{Min: analyticsPtr(testNumber("2"))}

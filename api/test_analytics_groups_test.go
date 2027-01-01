@@ -109,6 +109,23 @@ func testAnalyticsGroups(t *testing.T, ctx context.Context, pool *pgxpool.Pool) 
 	t.Run("Repeated", func(t *testing.T) {
 		p := db.readmePlayer(t, false)
 		in := analyticsGrouped(analyticsEmployees, p.testID)
+		in.AttemptScope = "credited"
+		credited := client.page(t, in, 1)
+		counts := map[analyticsMetricID]int{
+			"launches": 2, "completed_attempts": 2, "retries": 1, "credited": 1, "uncredited": 0, "submitted": 1, "worsened": 1,
+		}
+		checkAnalyticsCounts(t, credited.Totals, counts)
+		checkAnalyticsCounts(t, credited.Items[0].Metrics, counts)
+		checkResultValues(t, credited.Totals, 1, "seconds", map[analyticsMetricID]string{"attempts_duration": "10"})
+		checkResultValues(t, credited.Totals, 1, "percentage_points", map[analyticsMetricID]string{"average_change": "-100"})
+		in.Selection = &credited.Items[0].Selection
+		if d := client.details(t, in, "submitted", "records"); d.Total != 1 || len(d.Items) != 1 || d.Items[0].AttemptNumber != 1 {
+			t.Error("в детализации завершений по команде должна остаться только первая, засчитанная попытка")
+		}
+		if d := client.details(t, in, "uncredited", "records"); d.Total != 0 || len(d.Items) != 0 {
+			t.Error("в режиме зачёта в детализацию попала незасчитанная попытка")
+		}
+		in.Selection = nil
 		in.AttemptScope = "all_completed"
 		checkAnalyticsCounts(t, client.page(t, in, 1).Totals, map[analyticsMetricID]int{
 			"launches": 2, "retries": 1, "credited": 1, "uncredited": 1, "submitted": 2,

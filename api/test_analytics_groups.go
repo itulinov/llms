@@ -97,9 +97,11 @@ func groupRunsSQL(f analyticsFilters, args pgx.NamedArgs) string {
 	FROM facts v JOIN test_assignment_attempts run ON run.assignment_id=v.id AND v.include_launches` + publication
 }
 
+// Область итоговых попыток не ограничивает оперативные запуски.
 const groupAttemptsSQL = `
 ), runs AS NOT MATERIALIZED (
-	SELECT *, matches_run AND (NOT @event OR started_at>=@period_from AND started_at<@period_to) AS launched
+	SELECT *, matches_run AND (NOT @event OR started_at>=@period_from AND started_at<@period_to) AS launched,
+		matches_run AND status='completed' AND (NOT @credited_only OR id=credited_attempt_id) AS in_scope
 	FROM history_runs
 ), cohort AS (
 	SELECT f.key, f.id AS assignment_id, r.* FROM facts f LEFT JOIN results r ON r.id=f.id
@@ -110,11 +112,11 @@ const groupAttemptsSQL = `
 		count(*) FILTER (WHERE launched AND p.status='completed') AS completed_attempts,
 		count(*) FILTER (WHERE launched AND p.status='cancelled') AS cancelled_attempts,
 		count(*) FILTER (WHERE launched AND p.attempt_number>1) AS retries,
-		count(*) FILTER (WHERE matches_run AND p.id=p.credited_attempt_id) AS credited,
-		count(*) FILTER (WHERE matches_run AND p.status='completed' AND p.id<>p.credited_attempt_id) AS uncredited,
-		count(*) FILTER (WHERE matches_run AND p.finish_reason='submitted') AS submitted,
-		count(*) FILTER (WHERE matches_run AND p.finish_reason='timeout') AS timeout,
-		count(*) FILTER (WHERE matches_run AND p.finish_reason='deadline') AS deadline,
+		count(*) FILTER (WHERE in_scope AND p.id=p.credited_attempt_id) AS credited,
+		count(*) FILTER (WHERE in_scope AND p.id<>p.credited_attempt_id) AS uncredited,
+		count(*) FILTER (WHERE in_scope AND p.finish_reason='submitted') AS submitted,
+		count(*) FILTER (WHERE in_scope AND p.finish_reason='timeout') AS timeout,
+		count(*) FILTER (WHERE in_scope AND p.finish_reason='deadline') AS deadline,
 		bool_or(p.is_passed) FILTER (WHERE p.attempt_number=1) AS first_pass,
 		max(p.score_percent) FILTER (WHERE p.attempt_number=p.attempts_started)
 			- max(p.score_percent) FILTER (WHERE p.attempt_number=1) AS change,
@@ -204,7 +206,8 @@ func groupReportSQL(in analyticsRequest, source, resultSource string, args pgx.N
 
 func (s analyticsSnapshot) groupReport(ctx context.Context, in analyticsRequest, out *analyticsResponse[analyticsGroup]) error {
 	args := pgx.NamedArgs{"at": s.at, "event": in.Period.Basis == "event", "validity": in.Filters.Validity,
-		"availability": in.Filters.Availability, "limit": in.Limit, "offset": in.Offset}
+		"credited_only": in.AttemptScope == "credited",
+		"availability":  in.Filters.Availability, "limit": in.Limit, "offset": in.Offset}
 	assignments, results := in, in
 	assignments.Report, results.Report = analyticsAssignments, analyticsResults
 	source, err := (&analyticsWhere{args: args}).source(in, in.Period.Basis)

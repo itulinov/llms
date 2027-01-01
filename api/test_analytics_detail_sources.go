@@ -166,7 +166,7 @@ func (q *analyticsDetailQuery) attemptRecords(in analyticsRequest, condition str
 		// Для итоговых показателей требуется подходящий зачёт назначения.
 		q.prefix += `, candidates AS (
             SELECT p.*,p.id=p.credited_attempt_id AS is_credited,
-                p.matches_run AND p.status='completed' AND r.included AS included,r.is_passed AS final_pass
+                p.in_scope AND r.included AS included,r.is_passed AS final_pass
             FROM runs p LEFT JOIN results r ON r.id=p.assignment_id
         )`
 	}
