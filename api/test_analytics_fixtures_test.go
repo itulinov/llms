@@ -54,7 +54,7 @@ func analyticsPeer(t *testing.T, f portalReadFixture, n int) portalReadFixture {
 
 // Примеры 1 и 14. У двух назначений из одной массовой операции разные
 // состояния. Ещё семь строк без операции воспроизводят прежнюю выдачу.
-func testAnalyticsLifecycle(t *testing.T, db portalPlayDB, c resultReader) {
+func testAnalyticsLifecycle(t *testing.T, db portalPlayDB, c resultReader) string {
 	p := db.player(t, analyticsSingle(t))
 	f := p.portalReadFixture
 	bulk := bulkFixture{f.recipientFixture, db.admin, assignmentPreviewInput{TestID: f.testID, assignmentVersion: p.version}}
@@ -125,6 +125,7 @@ func testAnalyticsLifecycle(t *testing.T, db portalPlayDB, c resultReader) {
 		AND NOT EXISTS (SELECT FROM v_test_results WHERE id=$1)
 		AND NOT EXISTS (SELECT FROM v_test_question_statistics WHERE question_id=$2 AND question_revision=$3)
 		FROM v_test_assignment_attempts p WHERE p.assignment_id=$1`, between.id, item.QuestionID, item.QuestionRevision)
+	return f.testID
 }
 
 // Пример 3. Последовательность test-player создаёт две попытки через HTTP.

@@ -419,6 +419,7 @@ func TestAnalyticsUnavailableRates(t *testing.T) {
 		{"results", "grade_rate", `"missing":["grade"]`},
 		{"assignments", "completed_rate", `"statuses":["completed"]`},
 		{"assignments", "reassigned_rate", `"issuance":["repeat"]`},
+		{"assignments", "missed_deadline_rate", `"overdue_unstarted":true`},
 		{"attempts", "retried_rate", `"has_retry":true`},
 		{"attempts", "finish_reason_rate", `"finish_reasons":["timeout"]`},
 		{"questions", "answered_rate", `"skipped":false`},

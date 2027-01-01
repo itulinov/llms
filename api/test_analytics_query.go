@@ -151,6 +151,11 @@ func (w *analyticsWhere) common(f analyticsFilters) {
 	w.list("issuance", analyticsIssuanceSQL, f.Issuance)
 }
 
+const (
+	analyticsOverdueSQL  = "v.status='expired' OR (v.status='assigned' AND v.due_at IS NOT NULL AND v.due_at<=@at)"
+	analyticsAfterDueSQL = "v.status='in_progress' AND v.effective_due_at IS NOT NULL AND v.effective_due_at<=@at"
+)
+
 func (w *analyticsWhere) assignments(f analyticsFilters) {
 	w.list("statuses", "v.status", f.Statuses)
 	w.flag("started", "v.started_at IS NOT NULL", f.Started)
@@ -160,8 +165,8 @@ func (w *analyticsWhere) assignments(f analyticsFilters) {
 	w.flag("has_due", "v.due_at IS NOT NULL", f.HasDue)
 	w.dates("available", "v.available_from", f.AvailableFrom)
 	w.dates("due", "v.due_at", f.DueAt)
-	w.flag("overdue", "v.status='expired' OR (v.status='assigned' AND v.due_at IS NOT NULL AND v.due_at<=@at)", f.OverdueUnstarted)
-	w.flag("after_due", "v.status='in_progress' AND v.effective_due_at IS NOT NULL AND v.effective_due_at<=@at", f.AfterDue)
+	w.flag("overdue", analyticsOverdueSQL, f.OverdueUnstarted)
+	w.flag("after_due", analyticsAfterDueSQL, f.AfterDue)
 	w.list("policies", "pub.data #>> '{test,data,deadline_policy}'", f.DeadlinePolicies)
 }
 
@@ -246,11 +251,11 @@ func (w *analyticsWhere) source(in analyticsRequest, basis string) (string, erro
 	default:
 		return "", unsupportedAnalytics("report")
 	}
-	if len(f.CreationOperationIDs)+len(f.CreationActions)+len(f.Issuance) > 0 || in.GroupBy == "issuance" {
+	if in.Report == analyticsAssignments || len(f.CreationOperationIDs)+len(f.CreationActions)+len(f.Issuance) > 0 {
 		source += " JOIN test_assignments a ON a.id=v.id"
 	}
-	if len(f.CreationActions) > 0 {
-		source += " JOIN test_assignment_operations op ON op.id=a.creation_operation_id"
+	if in.Report == analyticsAssignments || len(f.CreationActions) > 0 {
+		source += " LEFT JOIN test_assignment_operations op ON op.id=a.creation_operation_id"
 	}
 	if len(f.DeadlinePolicies)+len(f.ResultPolicies)+len(f.QuestionTypes) > 0 {
 		source += " JOIN test_versions pub ON pub.id=v.test_version_id"
@@ -294,11 +299,6 @@ func analyticsReportSQL(in analyticsRequest, at time.Time) (string, pgx.NamedArg
 	f := in.Filters
 	var key string
 	switch in.Report {
-	case analyticsAssignments:
-		if len(f.Availability) != 0 {
-			return "", nil, unsupportedAnalytics("filters.availability")
-		}
-		key = map[string]string{"status": "v.status", "source_type": "v.source_type", "issuance": analyticsIssuanceSQL}[in.GroupBy]
 	case analyticsResults:
 		if len(f.PercentBounds) != 0 {
 			return "", nil, unsupportedAnalytics("filters.percent_bounds")

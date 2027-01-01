@@ -102,8 +102,12 @@ Corporate LMS — разрабатываемая корпоративная си
 на кнопке назначения.
 
 На этапе 20 в Admin доступен `POST /admin/test-analytics/report`.
-Для `assignments` можно получить количество назначений по `status`,
-`source_type` или `issuance`. Для `results` доступно количество окончательных
+Для `assignments` доступны показатели выдачи, прохождения, доступности
+и просрочек по `status`, `availability`, `source_type` или `issuance`.
+Фильтр `filters.availability` действует до расчёта итогов и страниц.
+Массовая операция и получатели считаются отдельно. Самостоятельная
+и массовая выдача могут быть повторными. При нулевом знаменателе доля
+равна `null`. Для `results` доступно количество окончательных
 результатов по `outcome`, `validity` или `grade`. По умолчанию аннулированные
 результаты исключены. Период полуоткрытый, параметры передаются в теле JSON.
 Сводка, детализация, справочники аналитики и экспорт пока не подключены.
@@ -219,6 +223,8 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_results_concurrency_test.go` | В `TestResults/Concurrency`, `Locks` и `Rollback` проверяются конкурирующие аннулирования, завершение, повторная выдача, чтение Portal, отзыв сессии, откат и потеря HTTP-подтверждения после `COMMIT` |
 | `api/test_analytics_data.go`, `api/test_analytics_validation.go` | Контракты аналитики и проверка параметров через `readAnalyticsRequest`. Для пяти точных POST-путей в `auth.go` действует предел 64 КиБ |
 | `api/test_analytics.go`, `api/test_analytics_query.go` | `registerTestAnalytics` использует административную сессию и `pgAssignmentStore`. В `analyticsReader.read` один снимок `REPEATABLE READ READ ONLY` и одно время PostgreSQL. Для результатов используй `resultSourceAt` с параметром времени. Связанные попытки и вопросы отбирай через вложенные `EXISTS` |
+| `api/test_analytics_assignments.go`, `api/test_assignment_read.go` | Для открытых назначений `assignmentAvailability` читает сокращённые настройки каждой публикации один раз через `assignmentProgressSQL`. Состояние определяет `fillProgress`. Если настройки не позволяют его подтвердить, отчёт возвращает `test_analytics_invalid_data`. Второй запрос считает группы и общий итог через `GROUPING SETS` |
+| `api/test_analytics_assignments_test.go` | `TestPostgresSessions/TestAnalytics/Assignments` сверяет состояния с Admin, проверяет сроки до и после запуска, продление, повторную выдачу, исключения из долей, страницы и неизменность истории |
 | `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go`, `api/test_analytics_security_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` и `Security` проверяют снимок, фильтры, страницы, отмену, доступ и неизменность истории |
 | `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |

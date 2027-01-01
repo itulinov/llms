@@ -67,10 +67,6 @@ func (r analyticsReader) report(w http.ResponseWriter, req *http.Request) {
 	}
 	var out analyticsResponse[analyticsGroup]
 	err := r.read(req.Context(), func(ctx context.Context, s analyticsSnapshot) error {
-		sql, args, err := analyticsReportSQL(in, s.at)
-		if err != nil {
-			return err
-		}
 		if err := s.validateLinks(ctx, in.Filters); err != nil {
 			return err
 		}
@@ -79,6 +75,13 @@ func (r analyticsReader) report(w http.ResponseWriter, req *http.Request) {
 			Timezone: in.Timezone, GroupBy: in.GroupBy, AttemptScope: in.AttemptScope,
 			Items: []analyticsGroup{}, Warnings: []string{}, Excluded: []analyticsExclusion{},
 		}
+		if in.Report == analyticsAssignments {
+			return s.assignmentReport(ctx, in, &out)
+		}
+		sql, args, err := analyticsReportSQL(in, s.at)
+		if err != nil {
+			return err
+		}
 		return s.countGroups(ctx, sql, args, &out)
 	})
 	if err != nil {
@@ -86,6 +89,11 @@ func (r analyticsReader) report(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	reply(w, http.StatusOK, out)
+}
+
+func analyticsInteger(n int64) *testNumber {
+	value := testNumber(strconv.FormatInt(n, 10))
+	return &value
 }
 
 // Из БД в обычную страницу попадают только ключи групп и числа. Даже при
@@ -101,8 +109,7 @@ func (s analyticsSnapshot) countGroups(ctx context.Context, sql string, args pgx
 	}
 	id, basis := analyticsCount(out.Report, out.Period.Basis)
 	count := func(n int64) []analyticsMetric {
-		value := testNumber(strconv.FormatInt(n, 10))
-		return []analyticsMetric{{ID: id, Unit: "count", Value: &value, SampleSize: n, Basis: basis, DetailParts: []string{"records"}}}
+		return []analyticsMetric{{ID: id, Unit: "count", Value: analyticsInteger(n), SampleSize: n, Basis: basis, DetailParts: []string{"records"}}}
 	}
 	out.Totals = count(total)
 	for _, row := range page {

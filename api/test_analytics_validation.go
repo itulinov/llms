@@ -502,8 +502,9 @@ func (in *analyticsRequest) metricAvailable(id analyticsMetricID) bool {
 		return len(f.Grades) == 0 && !slices.Contains(f.Missing, "grade")
 	case "invalidated_rate":
 		return in.Period.Basis != "invalidated_at"
-	case "completed_rate", "unfinished_rate", "started_rate", "cancelled_rate", "participant_rate":
-		return in.Period.Basis == "assigned_at" && len(f.Statuses) == 0 && len(f.Availability) == 0 &&
+	case "completed_rate", "unfinished_rate", "started_rate", "cancelled_rate", "participant_rate", "missed_deadline_rate":
+		cohort := in.Period.Basis == "assigned_at" || id == "missed_deadline_rate" && in.Period.Basis == "due_at"
+		return cohort && len(f.Statuses) == 0 && len(f.Availability) == 0 &&
 			f.Open == nil && f.Unfinished == nil && f.Started == nil && f.Active == nil && f.AfterDue == nil && f.OverdueUnstarted == nil
 	case "reassigned_rate":
 		return len(f.Issuance) == 0
