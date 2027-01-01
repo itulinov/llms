@@ -113,6 +113,10 @@ func (h analyticsExporter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		defer book.close()
 		e.writer = book
 		contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case "pdf":
+		e.maxRows = min(e.maxRows, pdfMaxRows)
+		e.writer = &analyticsPDF{file: &file, in: in}
+		contentType = "application/pdf"
 	default:
 		code = writeAnalyticsError(w, unsupportedAnalytics("format"))
 		return

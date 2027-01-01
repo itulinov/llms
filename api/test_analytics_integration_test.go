@@ -56,6 +56,7 @@ func testPostgresAnalytics(t *testing.T, raw string) {
 	t.Run("Export", func(t *testing.T) {
 		t.Run("CSV", withDB(newTestDatabase, testAnalyticsCSV))
 		t.Run("XLSX", withDB(newTestDatabase, testAnalyticsXLSX))
+		t.Run("PDF", withDB(newTestDatabase, testAnalyticsPDF))
 		t.Run("Session", withDB(newTestDatabase, testAnalyticsExportSession))
 		t.Run("Limits", withDB(newTestDatabase, testAnalyticsExportLimits))
 	})

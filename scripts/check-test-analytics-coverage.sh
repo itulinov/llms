@@ -6,6 +6,7 @@ server=(
     test_analytics test_analytics_assignments test_analytics_attempts test_analytics_data
     test_analytics_details test_analytics_detail_sources test_analytics_distribution test_analytics_events
     test_analytics_export test_analytics_csv test_analytics_xlsx
+    test_analytics_pdf test_analytics_pdf_layout test_analytics_pdf_labels
     test_analytics_groups test_analytics_options test_analytics_periods test_analytics_query
     test_analytics_questions test_analytics_results test_analytics_sections test_analytics_summary test_analytics_validation
 )
