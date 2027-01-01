@@ -161,6 +161,7 @@ func (s analyticsSnapshot) eventReport(ctx context.Context, in analyticsRequest,
 		return err
 	}
 	return s.groupPages(ctx, query, w.args, out, func(rows pgx.Rows) error {
+		var indices []int
 		for rows.Next() {
 			var overall bool
 			var idx int
@@ -189,11 +190,14 @@ func (s analyticsSnapshot) eventReport(ctx context.Context, in analyticsRequest,
 			g.Incomplete = incomplete > 0
 			if in.GroupBy == "event_type" {
 				g.Label = g.Selection.Value
-			} else if err := catalog.labelGroup(&g, in.GroupBy, idx); err != nil {
-				return err
+			} else {
+				indices = append(indices, idx)
 			}
 			out.Items = append(out.Items, g)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return catalog.labelPage(ctx, s.tx, in.GroupBy, indices, out.Items)
 	})
 }

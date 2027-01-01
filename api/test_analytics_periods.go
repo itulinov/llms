@@ -203,7 +203,7 @@ func (s analyticsSnapshot) periodSource(ctx context.Context, in analyticsRequest
 	// filtered читается несколько раз. Не материализуем в нём лишние
 	// столбцы и не соединяем с вычисленными состояниями без отбора.
 	filtered := `SELECT v.id,v.collaborator_id,v.status,v.assigned_at,v.finished_at,v.due_at,v.invalidated_at,
-			(` + analyticsOverdueSQL + `) AS overdue` + extra + issued
+			(` + analyticsOverdueSQL + `) AS overdue` + extra + launchEligibilitySQL(in.Filters, args) + issued
 	if len(in.Filters.Availability) > 0 {
 		filtered = `SELECT selected.* FROM (` + filtered + `) selected
 			LEFT JOIN unnest(@open_ids::uuid[], @states::text[]) progress(id,state) USING(id)
@@ -235,7 +235,7 @@ const periodEventsSQL = `, events AS (
 	UNION ALL
 	SELECT f.id,p.id,f.collaborator_id,f.status,false,CASE WHEN p.attempt_number>1 THEN 'retry' ELSE 'launch' END,
 		CASE WHEN @event THEN p.started_at ELSE f.assigned_at END,false,false,NULL,NULL,NULL
-	FROM filtered f JOIN test_assignment_attempts p ON p.assignment_id=f.id
+	FROM filtered f JOIN test_assignment_attempts p ON p.assignment_id=f.id AND f.include_launches
 ), numbered AS (
 	SELECT e.*,width_bucket(stamp,@starts::timestamptz[]) AS bucket
 	FROM events e WHERE stamp>=@period_from AND stamp<@period_to

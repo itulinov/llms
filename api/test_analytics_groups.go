@@ -99,7 +99,7 @@ const groupAttemptsSQL = `
 		SELECT run.assignment_id,run.id,run.status,run.attempt_number,run.is_passed,run.finish_reason,
 			run.started_at,run.finished_at,run.score_percent,f.credited_attempt_id,f.attempts_started,
 			NOT @event OR run.started_at>=@period_from AND run.started_at<@period_to AS launched
-		FROM facts f JOIN test_assignment_attempts run ON run.assignment_id=f.id
+		FROM facts f JOIN test_assignment_attempts run ON run.assignment_id=f.id AND f.include_launches
 	) p GROUP BY p.assignment_id
 ), attempts AS (
 	SELECT key, grouping(key) AS overall,
@@ -132,6 +132,7 @@ const changesSQL = `,
 
 func groupReportSQL(in analyticsRequest, source, resultSource string, args pgx.NamedArgs) (string, error) {
 	extra, facts := groupDimensionSQL(in.Report)
+	extra += launchEligibilitySQL(in.Filters, args)
 	fields := map[string]string{in.GroupBy: "key", "name": "lower(name)", "version": "version", "published_at": "published_at"}
 	rates := assignmentRatesSQL(in, fields, "s.")
 	for _, id := range groupMetrics {

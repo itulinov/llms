@@ -186,6 +186,17 @@ func (w *analyticsWhere) attemptSettings(f analyticsFilters) {
 	w.flag("has_retry", "v.attempts_started>1", f.HasRetry)
 }
 
+// Смешанные отчёты сохраняют исходную выборку получателей. При подсчёте
+// запусков проверяем настройки назначения независимо от наличия результата.
+func launchEligibilitySQL(f analyticsFilters, args pgx.NamedArgs) string {
+	w := analyticsWhere{args: args}
+	w.attemptSettings(f)
+	if len(w.terms) == 0 {
+		return ", true AS include_launches"
+	}
+	return ", (" + w.sql() + ") AS include_launches"
+}
+
 func (run *analyticsWhere) runFilters(f analyticsFilters) {
 	run.numbers("attempt_number", "run.attempt_number", f.AttemptNumber)
 	run.flag("credited", "run.id=v.credited_attempt_id", f.Credited)

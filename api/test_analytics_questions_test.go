@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -185,6 +186,7 @@ func testAnalyticsQuestions(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 		checkAnalyticsCounts(t, c.page(t, in, 1).Totals, map[analyticsMetricID]int{"opened_skipped": 1})
 	})
 	t.Run("Publications", func(t *testing.T) { testQuestionPublications(t, c, db) })
+	t.Run("LabelPage", func(t *testing.T) { testQuestionLabelPage(t, c, db) })
 	t.Run("Revisions", func(t *testing.T) {
 		in := analyticsGrouped(analyticsQuestions, testAnalyticsTransfer(t, db))
 		page := c.page(t, in, 10)
@@ -232,6 +234,55 @@ func testAnalyticsQuestions(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 			t.Fatal("аннулированный результат должен учитываться только в исключениях")
 		}
 	})
+}
+
+func testQuestionLabelPage(t *testing.T, c analyticsClient, db portalPlayDB) {
+	f := newPortalReader(t, db.ctx, db.pool)
+	s := analyticsSingle(t)
+	item := &s.Sections[0].Items[0]
+	title, content := strings.Repeat("Б", 4096), strings.Repeat("Текст", 2048)
+	item.Question.Title, item.Question.Content = title, &content
+	for i := 1; i <= 3; i++ {
+		s.Test.Revision++
+		if i == 3 {
+			item.QuestionRevision++
+			item.Question.Revision = item.QuestionRevision
+			item.Question.Title, item.Question.Content = "А", ptr("Другая редакция")
+		}
+		startResultPlayer(t, f, f.publish(t, s, i), f.now).send(t, finishStep(rightChoice))
+	}
+	in := analyticsGrouped(analyticsQuestions, f.testID)
+	in.Limit, in.Offset, in.Sort = 1, 1, &analyticsSort{"name", "asc"}
+	page := c.page(t, in, 3)
+	if page.Total != 2 || len(page.Items) != 1 || page.Items[0].Label != title ||
+		page.Items[0].QuestionContent == nil || *page.Items[0].QuestionContent != content {
+		t.Fatal("после сортировки по заголовку потерян текст выбранной редакции")
+	}
+	in.Filters.QuestionIDs = []string{item.QuestionID}
+	in.Filters.QuestionRevision = item.QuestionRevision - 1
+	in.AttemptScope = "credited"
+	reader := newAnalyticsReader(newAssignmentStore(db.pool))
+	for _, report := range []analyticsReport{analyticsQuestions, analyticsEvents, analyticsDistribution} {
+		in.Report = report
+		err := reader.read(c.ctx, func(ctx context.Context, s analyticsSnapshot) error {
+			w := analyticsWhere{args: pgx.NamedArgs{"at": s.at, "validity": ""}}
+			source, err := w.source(in, in.basis())
+			if err != nil {
+				return err
+			}
+			catalog, err := s.questionLabels(ctx, source, w.args, in)
+			if err != nil {
+				return err
+			}
+			if size := len(builderJSON(t, catalog.labels)); len(catalog.labels) != 2 || size > 1024 {
+				t.Errorf("%s: для двух ключей размещений в PostgreSQL передаётся %d байт", report, size)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func testQuestionPublications(t *testing.T, c analyticsClient, db portalPlayDB) {

@@ -55,6 +55,7 @@ func testAnalyticsAttempts(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	})
 	t.Run("History", func(t *testing.T) { testAttemptHistoryReport(t, c, db, admin) })
 	t.Run("Retries", func(t *testing.T) { testAttemptRetries(t, c, db) })
+	t.Run("LaunchFilters", func(t *testing.T) { testLaunchFilters(t, c, db) })
 	t.Run("CancelRetry", func(t *testing.T) {
 		p := db.assign(t, singleQuestionAssignment(t), assignmentPeriod{})
 		p.send(t, attemptCommand{action: startAttempt})
@@ -151,6 +152,68 @@ func testAnalyticsAttempts(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		in.Period.Basis = "invalidated_at"
 		checkAnalyticsRate(t, c.page(t, in, 2).Totals, "passed_rate", 1, 2, "50")
 	})
+}
+
+func testLaunchFilters(t *testing.T, c analyticsClient, db portalPlayDB) {
+	f := newPortalReader(t, db.ctx, db.pool)
+	s := analyticsSingle(t)
+	s.Test.Data.Attempts.ResultPolicy = "best"
+	first := startResultPlayer(t, f, f.publish(t, s, 1), f.now)
+	first.send(t, finishStep(rightChoice))
+	s.Test.Revision++
+	s.Test.Data.Attempts = &testAttempts{Limit: 2, ResultPolicy: "last"}
+	second := startResultPlayer(t, f, f.publish(t, s, 2), f.now)
+	second.send(t, finishStep(wrongChoice))
+	second.send(t, attemptCommand{action: nextAttempt})
+	second.send(t, finishStep(rightChoice))
+
+	for _, tc := range []struct {
+		name, basis, assignment string
+		filters                 analyticsFilters
+		launches                int
+	}{
+		{"NoRetry", "assigned_at", first.id, analyticsFilters{HasRetry: analyticsPtr(false)}, 1},
+		{"Count", "event", second.id, analyticsFilters{AttemptCount: &analyticsRange{Min: analyticsPtr(testNumber("2"))}}, 2},
+		{"Policy", "event", first.id, analyticsFilters{ResultPolicies: []string{"best"}}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := analyticsReportRequest(analyticsAttempts)
+			in.Period = &analyticsPeriod{tc.basis, f.now.Add(-2 * time.Hour), f.now.Add(time.Hour)}
+			in.Filters = tc.filters
+			in.Filters.TestIDs = []string{f.testID}
+			counts := map[analyticsMetricID]int{"launches": tc.launches, "retries": tc.launches - 1}
+			checkAnalyticsCounts(t, c.page(t, in, tc.launches).Totals, counts)
+			for _, report := range []analyticsReport{analyticsTests, analyticsSummary, analyticsDynamics} {
+				t.Run(string(report), func(t *testing.T) {
+					req := in
+					req.Report = report
+					switch report {
+					case analyticsTests:
+						page := c.page(t, req, 2)
+						checkAnalyticsCounts(t, page.Items[0].Metrics, counts)
+					case analyticsSummary:
+						page := c.calendar(t, req)
+						checkAnalyticsCounts(t, page.Totals, counts)
+						checkAnalyticsCounts(t, page.Totals, map[analyticsMetricID]int{"assigned": 2, "results": 1})
+					case analyticsDynamics:
+						for metric, n := range counts {
+							req.Metric = metric
+							checkAnalyticsCounts(t, c.calendar(t, req).Totals, map[analyticsMetricID]int{metric: n})
+						}
+					}
+					d := c.details(t, req, "launches", "records")
+					if d.Total != int64(tc.launches) || len(d.Items) != tc.launches {
+						t.Fatalf("ожидалось %d запусков, получено %d", tc.launches, d.Total)
+					}
+					for _, row := range d.Items {
+						if row.AssignmentID != tc.assignment {
+							t.Fatal("в детализации запусков осталось исключённое назначение")
+						}
+					}
+				})
+			}
+		})
+	}
 }
 
 // У первой попытки свой срок и свой вариант. Сравниваем отчёт с GET этапа 19

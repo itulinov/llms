@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -48,17 +47,12 @@ type issuedPlacement struct {
 	Historical  []attemptData `json:"historical"`
 }
 
-// В запрос агрегации передаём только ключи отобранных размещений и
-// название для сортировки. Тексты вопросов не участвуют в GROUP BY.
+// До выбора страницы храним только ключи размещений. Для распределения
+// дополнительно нужны общие варианты редакции и параметры размещения.
 type questionLabel struct {
-	VersionID           string `json:"version_id"`
-	ItemID              string `json:"item_id"`
-	Title               string `json:"title"`
-	testID, sectionName string
-	version             int
-	kind                questionType
-	content             *string
-	item                *variantItem
+	VersionID string `json:"version_id"`
+	ItemID    string `json:"item_id"`
+	item      *variantItem
 }
 
 type questionCatalog struct {
@@ -104,10 +98,6 @@ func (s analyticsSnapshot) questionLabels(ctx context.Context, source string, ar
 			}
 			ids[i] = [2]string{p.SectionID, p.ItemID}
 		}
-		sections := make(map[string]string, len(snapshot.Sections))
-		for _, part := range snapshot.Sections {
-			sections[strings.ToLower(part.ID)] = part.Name
-		}
 		items, err := legacyProtocolItems(snapshot, ids)
 		if err != nil {
 			return catalog, err
@@ -130,10 +120,7 @@ func (s analyticsSnapshot) questionLabels(ctx context.Context, source string, ar
 			if !p.Included {
 				continue
 			}
-			label := questionLabel{
-				VersionID: pub.ID, ItemID: p.ItemID, Title: q.Title, testID: pub.TestID,
-				sectionName: sections[p.SectionID], version: pub.Version, kind: q.Type, content: q.Content,
-			}
+			label := questionLabel{VersionID: pub.ID, ItemID: p.ItemID}
 			if in.Report == analyticsDistribution {
 				// У одной редакции могут различаться баллы и лимиты размещений.
 				// Сам набор ответов храним один раз, не удерживая массивы разделов.
@@ -143,6 +130,8 @@ func (s analyticsSnapshot) questionLabels(ctx context.Context, source string, ar
 						return catalog, errResultData
 					}
 					q = first
+				} else {
+					q.Title, q.Content, q.Code = "", nil, nil
 				}
 				src := snapshotItem{QuestionID: p.Question, QuestionRevision: p.Revision, Question: q,
 					snapshotAnswerAttempts: item.source.snapshotAnswerAttempts}
@@ -155,10 +144,24 @@ func (s analyticsSnapshot) questionLabels(ctx context.Context, source string, ar
 }
 
 const questionLabelsSQL = `WITH labels AS MATERIALIZED (
-	SELECT (label->>'version_id')::uuid AS version_id, (label->>'item_id')::uuid AS item_id,
-		label->>'title' AS name, n
+	SELECT (label->>'version_id')::uuid AS version_id, (label->>'item_id')::uuid AS item_id, n
 	FROM jsonb_array_elements(@labels::jsonb) WITH ORDINALITY AS l(label,n)
 )`
+
+// Ограничиваем публикации до раскрытия JSON. Иначе планировщик может
+// сначала развернуть разделы всех версий и лишь потом соединить с labels.
+const questionVersionsSQL = `, label_versions AS MATERIALIZED (
+	SELECT id, test_id, version, data FROM test_versions
+	WHERE id IN (SELECT version_id FROM labels)
+)`
+
+// Для сортировки читаем только заголовки, для страницы или порции
+// экспорта — также текст и имя раздела.
+const questionTextSourceSQL = `
+	FROM label_versions v
+	CROSS JOIN LATERAL jsonb_array_elements(v.data->'sections') part
+	CROSS JOIN LATERAL jsonb_array_elements(part->'items') item
+	JOIN labels l ON l.version_id=v.id AND l.item_id=(item->>'id')::uuid`
 
 // Документы ответов не раскрываем. События нужны только для последней очистки.
 const questionIssuesSQL = questionLabelsSQL + `, issues AS (
@@ -217,7 +220,7 @@ const questionMeasuresSQL = `, grouped AS (
 		trim_scale(avg(score)) AS average_score, trim_scale(avg(duration)) AS average_answer_duration
 	FROM observations GROUP BY GROUPING SETS ((` + questionKeySQL + `), ())
 ), metrics AS (
-	SELECT g.*, l.name, ROW(` + questionKeySQL + `) AS key,
+	SELECT g.*, ROW(` + questionKeySQL + `) AS key,
 		trim_scale(100.0*answered/nullif(issued,0)) AS answered_rate,
 		trim_scale(100.0*correct/nullif(issued,0)) AS correct_total_rate,
 		trim_scale(100.0*correct/nullif(answered,0)) AS correct_answered_rate,
@@ -226,9 +229,7 @@ const questionMeasuresSQL = `, grouped AS (
 		trim_scale(100.0*skipped/nullif(issued,0)) AS skipped_rate,
 		trim_scale(100.0*not_opened/nullif(issued,0)) AS not_opened_rate,
 		trim_scale(100.0*time_expired/nullif(issued,0)) AS time_expired_rate,
-		trim_scale(100.0*sum_score/nullif(sum_max_score,0)) AS weighted_percent
-	FROM grouped g LEFT JOIN (SELECT n,name FROM labels) l ON l.n=g.label_index
-)`
+		trim_scale(100.0*sum_score/nullif(sum_max_score,0)) AS weighted_percent`
 
 func questionPageSQL(in analyticsRequest, source string, args pgx.NamedArgs) (string, error) {
 	fields := measureFields(in)
@@ -241,7 +242,13 @@ func questionPageSQL(in analyticsRequest, source string, args pgx.NamedArgs) (st
 	args["limit"], args["offset"] = in.Limit, in.Offset
 	observations := questionIssuesSQL + source + questionRowsSQL + questionSampleSQL(in.Filters, args)
 	in.detailQuery.source(observations, args)
-	return observations + questionMeasuresSQL + in.metricPageSQL("metrics", args) + order + ` LIMIT @limit OFFSET @offset)
+	metrics := questionMeasuresSQL + " FROM grouped g)"
+	if in.Sort != nil && in.Sort.Field == "name" {
+		metrics = questionVersionsSQL + questionMeasuresSQL + `, l.name FROM grouped g LEFT JOIN (
+			SELECT l.n, item #>> '{question,title}' AS name` + questionTextSourceSQL + `
+		) l ON l.n=g.label_index)`
+	}
+	return observations + metrics + in.metricPageSQL("metrics", args) + order + ` LIMIT @limit OFFSET @offset)
 	)
 	SELECT overall=1, coalesce(label_index,0), coalesce(question_id::text,''), coalesce(question_revision,0),
 		coalesce(section_id::text,''), trim_scale(possible)::text,
@@ -337,6 +344,7 @@ func (s analyticsSnapshot) questionReport(ctx context.Context, in analyticsReque
 		return err
 	}
 	return s.groupPages(ctx, query, w.args, out, func(rows pgx.Rows) error {
+		var indices []int
 		for rows.Next() {
 			var overall, small bool
 			var idx int
@@ -355,27 +363,61 @@ func (s analyticsSnapshot) questionReport(ctx context.Context, in analyticsReque
 			g.SmallSample = values.count("sample_size") < 10
 			g.Incomplete = values.count("historical") > 0 || values.count("ungraded") > 0 ||
 				values.count("scored") < values.count("issued") || values.count("timed") < values.count("answered")
-			if err := catalog.labelGroup(&g, in.GroupBy, idx); err != nil {
-				return err
-			}
+			indices = append(indices, idx)
 			out.Items = append(out.Items, g)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return catalog.labelPage(ctx, s.tx, in.GroupBy, indices, out.Items)
 	})
 }
 
-func (catalog questionCatalog) labelGroup(g *analyticsGroup, groupBy string, idx int) error {
-	if idx < 1 || idx > len(catalog.labels) {
-		return errResultData
+func (catalog questionCatalog) labelPage(ctx context.Context, tx pgx.Tx, groupBy string, indices []int, groups []analyticsGroup) error {
+	if len(indices) == 0 {
+		return nil
 	}
-	l := catalog.labels[idx-1]
-	g.Label, g.QuestionType, g.QuestionContent = l.Title, l.kind, l.content
-	if groupBy == "placement" {
-		g.Selection.TestVersionID, g.Selection.ItemID = l.VersionID, l.ItemID
-		g.TestID, g.Version, g.SectionName = l.testID, l.version, l.sectionName
-	} else {
-		g.Selection.QuestionID, g.Selection.QuestionRevision = g.QuestionID, g.QuestionRevision
-		g.QuestionID, g.QuestionRevision = "", 0
+	labels := make([]questionLabel, len(indices))
+	for i, idx := range indices {
+		if idx < 1 || idx > len(catalog.labels) {
+			return errResultData
+		}
+		labels[i] = catalog.labels[idx-1]
+	}
+	const sql = questionLabelsSQL + questionVersionsSQL + `
+		SELECT l.n, v.test_id::text, v.version, part->>'name',
+			item #>> '{question,title}', item #>> '{question,type}', item #>> '{question,content}'` + questionTextSourceSQL
+	rows, err := tx.Query(ctx, sql, pgx.NamedArgs{"labels": labels})
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n, version int
+		var testID, sectionName, title string
+		var kind questionType
+		var content *string
+		if err := rows.Scan(&n, &testID, &version, &sectionName, &title, &kind, &content); err != nil {
+			return err
+		}
+		if n < 1 || n > len(groups) || groups[n-1].Label != "" {
+			return errResultData
+		}
+		g := &groups[n-1]
+		g.Label, g.QuestionType, g.QuestionContent = title, kind, content
+		if groupBy == "placement" {
+			g.Selection.TestVersionID, g.Selection.ItemID = labels[n-1].VersionID, labels[n-1].ItemID
+			g.TestID, g.Version, g.SectionName = testID, version, sectionName
+		} else {
+			g.Selection.QuestionID, g.Selection.QuestionRevision = g.QuestionID, g.QuestionRevision
+			g.QuestionID, g.QuestionRevision = "", 0
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if rows.CommandTag().RowsAffected() != int64(len(groups)) {
+		return errResultData
 	}
 	return nil
 }

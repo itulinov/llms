@@ -143,6 +143,43 @@ func testAnalyticsCSV(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 			t.Fatalf("пустой числитель: %+v", out)
 		}
 	})
+	t.Run("QuestionBatches", func(t *testing.T) {
+		s := analyticsSingle(t)
+		part := &s.Sections[0]
+		base := part.Items[0]
+		part.Items = make([]snapshotItem, exportBatchSize+1)
+		titles := map[string]string{}
+		for i := range part.Items {
+			item := base
+			item.ID = creationID("item", t.Name(), strconv.Itoa(i)).String()
+			item.QuestionID = creationID("question", t.Name(), strconv.Itoa(i)).String()
+			item.Question.ID, item.SortOrder = item.QuestionID, i+1
+			item.Question.Title = fmt.Sprintf("Вопрос %03d", i)
+			titles[item.QuestionID] = item.Question.Title
+			part.Items[i] = item
+		}
+		run := db.assign(t, s, assignmentPeriod{})
+		run.send(t, attemptCommand{action: startAttempt})
+		run.send(t, finishStep(rightChoice))
+		for _, report := range []analyticsReport{analyticsQuestions, analyticsEvents} {
+			in := analyticsGrouped(report, run.testID)
+			if report == analyticsQuestions {
+				in.Sort = &analyticsSort{"name", "desc"}
+			} else {
+				in.GroupBy = "placement"
+			}
+			out := export(t, in)
+			if len(out.data) != len(titles) {
+				t.Fatalf("%s: выгружено %d вопросов из %d", report, len(out.data), len(titles))
+			}
+			for i, row := range out.data {
+				if row["label"] == "" || row["label"] != titles[row["question_id"]] ||
+					report == analyticsQuestions && row["label"] != fmt.Sprintf("Вопрос %03d", exportBatchSize-i) {
+					t.Fatalf("%s: неверный заголовок в строке %d", report, i)
+				}
+			}
+		}
+	})
 	t.Run("AllRows", func(t *testing.T) {
 		f := newPortalReader(t, ctx, pool)
 		v := f.publish(t, analyticsSingle(t), 1)

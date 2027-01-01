@@ -132,6 +132,9 @@ Corporate LMS — разрабатываемая корпоративная си
 `attempt_started_at` или `attempt_finished_at`. Фильтры `due_at` и `has_due`
 проверяют `effective_due_at` самого запуска. Для `average_change` сравниваются
 первая и последняя завершённые попытки за всю историю выбранного назначения.
+При подсчёте запусков в сводке, динамике и групповых отчётах
+`launchEligibilitySQL` применяет `attempt_count`, `has_retry` и `result_policies`
+через `attemptSettings`. Исходная выборка получателей при этом сохраняется.
 Отчёт `sections` группирует сохранённые итоги по `test_version_id` и `section_id`.
 По умолчанию он учитывает засчитанные попытки. Для всех завершённых попыток
 окончательных результатов передай `attempt_scope=all_completed`. При
@@ -459,7 +462,7 @@ CSV содержит заголовок и строки одинаковой ш�
 | `api/test_analytics_attempts_test.go` | `TestPostgresSessions/TestAnalytics/Attempts` сверяет отчёт с историей Admin и сводкой, проверяет продление, повторную выборку, предварительный и окончательный зачёт, отмену, аннулирование и распределения |
 | `api/test_analytics_sections.go` | `checkSections` читает по одному снимку публикации на версию и проверяет каждую попытку через `resultAttempt.sections`. В том же снимке БД `sectionReport` связывает итоги, время и фактическую выдачу по UUID и считает группы и общий итог через `GROUPING SETS` |
 | `api/test_analytics_sections_test.go` | `TestPostgresSessions/TestAnalytics/Sections` проверяет пороги и `require_all_sections`, тайм-аут, нулевую длительность, перестановку итогов, фильтры, аннулирование, повреждения и переход с 012. Для регрессии выполняй и `TestPostgresSessions/TestResults/Sections` |
-| `api/test_analytics_questions.go` | `questionLabels` читает публикации одним запросом и сверяет уникальные размещения через `legacyProtocolItems` и `matchesQuestion`. В том же снимке БД `questionReport` считает показатели по колонкам выдачи. Для последней очистки используется общее с протоколом выражение `answerClearedSQL` |
+| `api/test_analytics_questions.go` | `questionLabels` читает публикации одним запросом и сверяет уникальные размещения через `legacyProtocolItems` и `matchesQuestion`. Для агрегации передаются только UUID публикаций и размещений. В том же снимке БД `labelPage` пакетно читает тексты вопросов для страницы или порции экспорта. Для последней очистки используется общее с протоколом выражение `answerClearedSQL` |
 | `api/test_analytics_questions_test.go` | `TestPostgresSessions/TestAnalytics/Questions` сверяет группы с `v_test_question_statistics`, проверяет смену выборки, таймеры, очистки, редакции, аннулирование и сочетание попыток, закрытых до и после миграции 013 |
 | `api/test_analytics_distribution.go` | `distributionReport` проверяет текущие ответы через `restoreIssuedQuestion` и `restoreAnswer`. Для закрытых до 013 попыток использует `restoreLegacyOrder` и `readLegacyAnswer`. Матрицы хранят только ненулевые счётчики. PostgreSQL рассчитывает границы, среднее и дискретную медиану по числам в миллионных долях |
 | `api/test_analytics_distribution_test.go` | `TestPostgresSessions/TestAnalytics/Distribution` проверяет шесть типов ответов, публикации, очистку, повреждения и перенос с 012. Для регрессии выполни также `TestPostgresSessions/TestResults/Protocol` и `TestGrading` |
