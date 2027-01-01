@@ -16,9 +16,10 @@ const resultProtocolColumns = `SELECT to_jsonb(summary), p.data,
 	(SELECT jsonb_agg(jsonb_build_array(section_id,item_id) ORDER BY position)
 	 FROM test_assignment_answers WHERE assignment_id=a.id AND attempt_id=p.id)`
 
-const resultClearedSQL = `,
-	answer IS NULL AND coalesce((SELECT event_type='cleared' FROM test_answer_attempts
+const answerClearedSQL = `b.answer IS NULL AND coalesce((SELECT event_type='cleared' FROM test_answer_attempts
 		WHERE assignment_answer_id=b.id ORDER BY sequence_number DESC LIMIT 1), false)`
+
+const resultClearedSQL = ", " + answerClearedSQL
 
 const resultQuestionsFrom = `
 FROM test_assignment_answers b

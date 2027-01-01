@@ -200,6 +200,13 @@ type analyticsGroup struct {
 	MaxPossibleScore     testNumber         `json:"max_possible_score,omitempty"`
 	PreviousVersion      int                `json:"previous_version,omitempty"`
 	LimitedComparability bool               `json:"limited_comparability,omitempty"`
+	QuestionID           string             `json:"question_id,omitempty"`
+	QuestionRevision     int64              `json:"question_revision,omitempty"`
+	QuestionType         questionType       `json:"question_type,omitempty"`
+	QuestionContent      *string            `json:"question_content,omitempty"`
+	SectionName          string             `json:"section_name,omitempty"`
+	SmallSample          bool               `json:"small_sample,omitempty"`
+	Incomplete           bool               `json:"incomplete,omitempty"`
 	Selection            analyticsSelection `json:"selection"`
 	Label                string             `json:"label"`
 	Metrics              []analyticsMetric  `json:"metrics"`

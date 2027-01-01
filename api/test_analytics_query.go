@@ -185,12 +185,16 @@ func (w *analyticsWhere) attemptSettings(f analyticsFilters) {
 	w.flag("has_retry", "v.attempts_started>1", f.HasRetry)
 }
 
-// Отбор по запуску и вопросу должен выполняться на одной попытке run.
-func (run *analyticsWhere) attempts(f analyticsFilters) {
+func (run *analyticsWhere) runFilters(f analyticsFilters) {
 	run.numbers("attempt_number", "run.attempt_number", f.AttemptNumber)
 	run.flag("credited", "run.id=v.credited_attempt_id", f.Credited)
 	run.flag("legacy", `run.data @> '{"legacy":true}'`, f.Legacy)
 	run.list("reasons", "run.finish_reason", f.FinishReasons)
+}
+
+// Отбор по запуску и вопросу должен выполняться на одной попытке run.
+func (run *analyticsWhere) attempts(f analyticsFilters) {
+	run.runFilters(f)
 	answer := analyticsWhere{args: run.args}
 	answer.questions(f)
 	if len(answer.terms) > 0 {
@@ -227,9 +231,7 @@ func (w *analyticsWhere) questions(f analyticsFilters) {
 	w.flag("skipped", "b.answer IS NULL", f.Skipped)
 	w.flag("not_opened", "b.started_at IS NULL", f.NotOpened)
 	w.flag("expired", "b.time_expired", f.TimeExpired)
-	w.flag("cleared", `b.answer IS NULL AND coalesce((SELECT e.event_type='cleared'
-		FROM test_answer_attempts e WHERE e.assignment_answer_id=b.id
-		ORDER BY e.sequence_number DESC LIMIT 1), false)`, f.Cleared)
+	w.flag("cleared", answerClearedSQL, f.Cleared)
 	if len(f.QuestionTypes) > 0 {
 		w.args["types"] = f.QuestionTypes
 		w.add(`EXISTS (SELECT FROM jsonb_array_elements(pub.data->'sections') part
@@ -241,8 +243,8 @@ func (w *analyticsWhere) questions(f analyticsFilters) {
 	}
 }
 
-// Источник даёт одну строку на назначение либо на запуск для attempts и sections.
-// В обоих случаях фильтры вопросов сохраняют исходную кратность.
+// Источник даёт одну строку на назначение, запуск (attempts, sections)
+// или фактически выданный вопрос (questions).
 func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 	f := in.Filters
 	w.common(f)
@@ -254,14 +256,22 @@ func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 	case analyticsResults:
 		source = resultSourceAt("@at")
 		w.results(f, in.AttemptScope)
-	case analyticsSections:
+	case analyticsSections, analyticsQuestions:
 		source = resultSourceAt("@at") + " JOIN test_assignment_attempts run ON run.assignment_id=v.id AND run.status='completed'"
 		if in.AttemptScope == "credited" {
 			w.add("run.id=v.credited_attempt_id")
 		}
 		w.scores(f)
 		w.attemptSettings(f)
-		w.attempts(f)
+		if in.Report == analyticsQuestions {
+			source += " JOIN test_assignment_answers b ON b.assignment_id=v.id AND b.attempt_id=run.id"
+			w.runFilters(f)
+			// Тип проверяем пакетно по размещениям выбранных публикаций.
+			f.QuestionTypes = nil
+			w.questions(f)
+		} else {
+			w.attempts(f)
+		}
 	case analyticsAttempts:
 		source = " FROM v_test_assignments v JOIN test_assignment_attempts run ON run.assignment_id=v.id"
 		w.attemptSettings(f)
@@ -335,7 +345,7 @@ func (in analyticsRequest) basis() string {
 	if in.Period.Basis != "event" {
 		return in.Period.Basis
 	}
-	if in.Report == analyticsResults || in.Report == analyticsAttempts || in.Report == analyticsSections {
+	if in.Report == analyticsResults || in.Report == analyticsAttempts || in.Report == analyticsSections || in.Report == analyticsQuestions {
 		return "finished_at"
 	}
 	return "assigned_at"
