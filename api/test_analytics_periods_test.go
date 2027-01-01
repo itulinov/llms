@@ -301,6 +301,34 @@ func TestAnalyticsCalendar(t *testing.T) {
 	}
 }
 
+func TestAnalyticsSkippedDate(t *testing.T) {
+	in := calendarRequest(analyticsDynamics, "event", "2011-12-29T00:00:00-10:00", "2012-01-01T00:00:00+14:00")
+	in.Timezone = "Pacific/Apia"
+	c, err := in.calendar(in.Period.To)
+	if err != nil || len(c.points) != 2 || c.points[0].Label != "2011-12-29" || c.points[1].Label != "2011-12-31" {
+		t.Fatalf("пропущенная дата попала в ряд: %+v, %v", c.points, err)
+	}
+	first, last := c.points[0], c.points[1]
+	if first.Partial || last.Partial || !first.Selection.To.Equal(*last.Selection.From) ||
+		last.PreviousPeriod == nil || !last.PreviousPeriod.From.Equal(in.Period.From) ||
+		!last.PreviousPeriod.To.Equal(*last.Selection.From) ||
+		!c.previous.From.Equal(in.Period.From.Add(-48*time.Hour)) || !c.previous.To.Equal(in.Period.From) {
+		t.Fatalf("границы сравнения при пропуске суток: %+v, %+v", last.PreviousPeriod, c.previous)
+	}
+}
+
+func TestAnalyticsRepeatedHour(t *testing.T) {
+	// На местных часах конец раньше начала, фактическая длина периода 30 минут.
+	in := calendarRequest(analyticsDynamics, "event", "2024-11-03T01:45:00-04:00", "2024-11-03T01:15:00-05:00")
+	in.Timezone = "America/New_York"
+	c, err := in.calendar(in.Period.To)
+	if err != nil || len(c.points) != 1 || !c.points[0].Partial ||
+		!c.points[0].Selection.From.Equal(in.Period.From) || !c.points[0].Selection.To.Equal(in.Period.To) ||
+		!c.previous.From.Equal(in.Period.From.Add(-30*time.Minute)) || !c.previous.To.Equal(in.Period.From) {
+		t.Fatalf("сравнение внутри повторного часа: %+v, %v", c, err)
+	}
+}
+
 func TestAnalyticsRepeatedMidnight(t *testing.T) {
 	in := calendarRequest(analyticsDynamics, "event", "2007-10-26T00:00:00+03:00", "2007-10-26T00:30:00+03:00")
 	in.Timezone = "Asia/Amman"

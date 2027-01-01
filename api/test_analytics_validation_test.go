@@ -328,6 +328,9 @@ func TestAnalyticsReportMatrix(t *testing.T) {
 
 func TestAnalyticsDetailMatrix(t *testing.T) {
 	for _, tc := range []struct{ fields, bad string }{
+		{`"report":"summary","metric":"assigned","detail_part":"records"`, ""},
+		{`"report":"summary","metric":"assigned","detail_part":"records","group_by":"status"`, "selection"},
+		{`"report":"summary","metric":"assigned","detail_part":"records","group_by":"status","selection":{"value":"assigned"}`, ""},
 		{`"report":"assignments","metric":"completed_rate","detail_part":"denominator","selection":{"value":"completed"}`, ""},
 		{`"report":"results","metric":"weighted_percent","detail_part":"numerator","sort":{"field":"score","direction":"asc"}`, ""},
 		{`"report":"results","metric":"median_percent","detail_part":"records","group_by":"percent_bin","selection":{"bin":0}`, ""},

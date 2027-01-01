@@ -2,6 +2,12 @@
 # Общие средства чтения и проверки Admin не входят в порог аналитики.
 set -euo pipefail
 
+required_go_groups=(
+    TestPostgresSessions/TestAnalytics
+    TestPostgresSessions/TestAnalytics/{Fixtures,Legacy,Query,Assignments,Results,Groups,Options,Periods,Summary}
+    TestPostgresSessions/TestAnalytics/{Attempts,Sections,Questions,Distribution,Events,Details,Security,Concurrency,Locks}
+    TestPostgresSessions/TestAnalytics/Export/{CSV,XLSX,PDF,Session,Limits}
+)
 server=(
     test_analytics test_analytics_assignments test_analytics_attempts test_analytics_data
     test_analytics_details test_analytics_detail_sources test_analytics_distribution test_analytics_events
@@ -11,10 +17,12 @@ server=(
     test_analytics_questions test_analytics_results test_analytics_sections test_analytics_summary test_analytics_validation
 )
 shared_server=(
-    main auth employees questions question_data test_data test_validation
-    test_assignment_data test_assignment_validation test_attempt_data
-    test_assignment_store test_assignment_read test_attempt_assignment test_player_data test_results_read
-    test_results_attempts test_results_protocol test_results_events test_attempt_variant test_versions test_snapshot test_grading test_variant
+    main auth store employees questions question_data question_validation question_conditions
+    test_data test_validation test_threshold test_publish test_versions test_snapshot test_snapshot_validation
+    test_assignment_data test_assignment_validation test_assignment_store test_assignment_read
+    test_attempt_data test_attempt_store test_attempt_variant test_attempt_assignment test_attempt_time
+    test_player_data test_grading test_variant test_result
+    test_results_data test_results_read test_results_attempts test_results_protocol test_results_events
 )
 client=(
     admin/src/TestAnalytics/{analyticsApi,analyticsResponse,helpers,useTestAnalytics}.js
@@ -31,12 +39,11 @@ shared_client=(
     admin/src/AdminWorkspace/{helpers,useAdminWorkspace}.js admin/src/useInfiniteList.js
     admin/src/AdminWorkspace/RecordDialog/{helpers,useRecordDialog}.js
     admin/src/TestResults/{resultApi,resultResponse,protocolResponse,useResultDetails,useTestResult}.js
-    admin/src/TestAssignments/AssignmentCard/helpers.js admin/src/TestResults/helpers.js
-    admin/src/{App/useCardSession,structure-api}.js
-    admin/src/TestAssignments/{dates,validation}.js
-    admin/src/Questions/{answers,helpers}.js
-    admin/src/TestResults/ResultCard/Protocol/helpers.js
-    admin/src/Tests/{numbers,testResponse}.js
+    admin/src/TestResults/{helpers,ResultCard/helpers,ResultCard/Protocol/helpers,ResultCard/Sections/helpers}.js
+    admin/src/{App/useCardSession,RecordCard/useCardError,structure-api}.js
+    admin/src/TestAssignments/{AssignmentCard/helpers,dates,helpers,validation}.js
+    admin/src/Questions/{answers,conditions,helpers}.js
+    admin/src/Tests/{gradingScale,helpers,numbers,sections,structure,summary,testResponse}.js
 )
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

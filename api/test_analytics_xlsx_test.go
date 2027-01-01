@@ -310,6 +310,34 @@ func TestAnalyticsXLSXCells(t *testing.T) {
 	}
 }
 
+func TestAnalyticsXLSXDetailUnits(t *testing.T) {
+	// В сводке доля выражена в процентах. Исходные значения зависят от
+	// показателя и могут быть баллами, количеством или длительностью.
+	for _, tc := range []struct {
+		metric     analyticsMetricID
+		part, unit string
+	}{
+		{"weighted_percent", "numerator", "points"},
+		{"weighted_percent", "denominator", "points"},
+		{"passed_rate", "numerator", "count"},
+		{"average_change", "records", "percentage_points"},
+		{"average_duration_change", "records", "seconds"},
+		{"average_percent_change", "records", "percent"},
+	} {
+		x := analyticsXLSX{in: analyticsRequest{Metric: tc.metric, DetailPart: tc.part}}
+		if got := x.unit("value", exportRow{"row_type": "data"}); got != tc.unit {
+			t.Errorf("%s/%s: получено %s, ожидалось %s", tc.metric, tc.part, got, tc.unit)
+		}
+	}
+	x := analyticsXLSX{in: analyticsRequest{Metric: "passed_rate", DetailPart: "numerator"}}
+	row := exportRow{"row_type": "metric", "unit": "percent"}
+	for field, want := range map[string]string{"value": "percent", "absolute": "percentage_points", "relative": "percent"} {
+		if got := x.unit(field, row); got != want {
+			t.Errorf("сравнение долей, %s: получено %s, ожидалось %s", field, got, want)
+		}
+	}
+}
+
 func TestAnalyticsXLSXLimit(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)

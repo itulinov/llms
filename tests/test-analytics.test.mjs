@@ -223,13 +223,26 @@ test('Недопустимые фильтры и страницы не расш�
         [{ limit: 101 }, 'limit'],
         [{ offset: -1 }, 'offset'],
         [{ offset: 9223372036854775808n }, 'offset'],
+        [{ timezone: ' ' }, 'timezone'],
+        [{ group_by: 'status' }, 'group_by'],
+        [{ sort: { field: 'score desc', direction: 'asc' } }, 'sort.field'],
         [{ sort: { field: 'score', direction: '-' } }, 'sort.direction'],
+        [{ filters: [] }, 'filters'],
+        [{ filters: { credited: 'false' } }, 'filters.credited'],
+        [{ filters: { credited: false } }, 'filters.credited'],
         [{ filters: { active: true } }, 'filters.active'],
+        [{ filters: { org_ids: testId } }, 'filters.org_ids'],
         [{ filters: { org_ids: [] } }, 'filters.org_ids'],
+        [{ filters: { grades: [' '] } }, 'filters.grades'],
         [{ filters: { test_ids: ['bad'] } }, 'filters.test_ids'],
+        [{ filters: { score: {} } }, 'filters.score'],
+        [{ filters: { score: { min: false } } }, 'filters.score.min'],
         [{ filters: { score: { min: '1.2.3' } } }, 'filters.score.min'],
         [{ filters: { score: { max: NaN } } }, 'filters.score.max'],
+        [{ filters: { score: { min: '0.0000001' } } }, 'filters.score'],
+        [{ filters: { question_revision: 0 } }, 'filters.question_revision'],
         [{ filters: { question_revision: 1 } }, 'filters.question_revision'],
+        [{ filters: { percent_bounds: [0] } }, 'filters.percent_bounds'],
         [{ filters: { percent_bounds: [0, 0] } }, 'filters.percent_bounds'],
         [{ period: { ...base.period, to: base.period.from } }, 'period.to']
     ]
@@ -240,6 +253,34 @@ test('Недопустимые фильтры и страницы не расш�
     const calls = fetch.mock.callCount()
     assert.equal(calls, 0)
 })
+
+test('Ошибки детализации и поиска не приводят к запросу полного отчёта',
+    async t => {
+        const fetch = t.mock.method(globalThis, 'fetch')
+        const query = periodQuery()
+        const details = { ...query, metric: 'passed_rate' }
+        await assert.rejects(readAnalyticsDetails(query), { field: 'metric' })
+        await assert.rejects(readAnalyticsDetails(details), {
+            field: 'detail_part'
+        })
+        await assert.rejects(readAnalyticsOptions(query), { field: 'report' })
+        const distribution = periodQuery('distribution')
+        await assert.rejects(readAnalytics(distribution), {
+            field: 'filters.question_revision'
+        })
+        const assignments = periodQuery('assignments')
+        assignments.period.basis = 'due_at'
+        assignments.filters = { has_due: false }
+        await assert.rejects(readAnalytics(assignments), {
+            field: 'filters.has_due'
+        })
+        const { from, to } = assignments.period
+        assignments.filters = { due_at: { from: to, to: from } }
+        await assert.rejects(readAnalytics(assignments), {
+            field: 'filters.due_at'
+        })
+        assert.equal(fetch.mock.callCount(), 0)
+    })
 
 test('Проверка отчёта отклоняет чужую выборку и повреждённые поля', async t => {
     const query = periodQuery()
@@ -255,7 +296,10 @@ test('Проверка отчёта отклоняет чужую выборку
         { attempt_scope: 'all_completed' },
         { server_time: '2026-02-30T01:00:00Z' }, { total: -1 }, { items: [] },
         { warnings: [1] }, { excluded: [{ reason: 'legacy', count: -1 }] },
-        { items: [{ ...row, selection: {} }] }, { totals: [count, count] },
+        { items: [{ ...row, selection: {} }] },
+        { items: [{ ...row, metrics: [] }] },
+        { items: [{ ...row, metrics: null }] },
+        { totals: [] }, { totals: [count, count] },
         { totals: [{ ...count, value: '2' }] },
         { totals: [{ ...count, detail_parts: ['bad'] }] },
         { totals: [{ ...count, sample_size: -2 }] }
@@ -539,6 +583,12 @@ test('Динамика сохраняет точные сравнения и р�
         const text = getTestNumberText(result.comparison.percentage_points)
         assert.equal(text, '-0.000000000000000123')
         assert.equal(data.series[0].points[0].selection.to, cut)
+        const truncated = { ...series[0], points: [first] }
+        for (const broken of [[], [null], [truncated]]) {
+            page.series = broken
+            await assert.rejects(() => readAnalytics(query), /прочитать/)
+        }
+        page.series = series
         future.value = 0
         await assert.rejects(() => readAnalytics(query), /прочитать/)
         future.value = null
@@ -852,6 +902,15 @@ test('Включительная дата окончания и смена зо�
         from: '2011-12-29', to: '2011-12-29', timezone: 'Pacific/Apia'
     })
     assert.equal(samoa.period.to, '2011-12-30T10:00:00.000Z')
+    for (const boundary of ['from', 'to']) {
+        const skipped = editCalendar(samoa, { [boundary]: '2011-12-30' })
+        assert.equal(skipped.period[boundary], '')
+        assert.throws(() => prepareAnalytics(skipped), { field: 'period.to' })
+    }
+    const both = editCalendar(samoa, { to: '2011-12-31' })
+    const { period } = prepareAnalytics(both)
+    assert.equal(period.from, '2011-12-29T10:00:00.000Z')
+    assert.equal(period.to, '2011-12-31T10:00:00.000Z')
 })
 
 test('Поиск публикаций учитывает тесты и сохраняет совместимые версии', () => {
