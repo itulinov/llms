@@ -357,33 +357,30 @@ func (s analyticsSnapshot) resultReport(ctx context.Context, in analyticsRequest
 }
 
 func (s analyticsSnapshot) readMeasures(ctx context.Context, in analyticsRequest, out *analyticsResponse[analyticsGroup], sql string, args pgx.NamedArgs) error {
-	rows, err := s.tx.Query(ctx, sql, args)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var overall bool
-		var key *string
-		var values resultMeasures
-		if err := rows.Scan(&overall, &key, &out.Total, &values); err != nil {
-			return err
+	return s.groupPages(ctx, sql, args, out, func(rows pgx.Rows) error {
+		for rows.Next() {
+			var overall bool
+			var key *string
+			var values resultMeasures
+			if err := rows.Scan(&overall, &key, &out.Total, &values); err != nil {
+				return err
+			}
+			metrics := values.indicators(in, overall)
+			if in.Report == analyticsAttempts {
+				metrics = append(metrics, values.attemptIndicators(in, overall)...)
+			}
+			if overall {
+				out.Totals = metrics
+				values.explain(in, out)
+				continue
+			}
+			g, err := resultGroup(in, key)
+			if err != nil {
+				return err
+			}
+			g.Metrics = metrics
+			out.Items = append(out.Items, g)
 		}
-		metrics := values.indicators(in, overall)
-		if in.Report == analyticsAttempts {
-			metrics = append(metrics, values.attemptIndicators(in, overall)...)
-		}
-		if overall {
-			out.Totals = metrics
-			values.explain(in, out)
-			continue
-		}
-		g, err := resultGroup(in, key)
-		if err != nil {
-			return err
-		}
-		g.Metrics = metrics
-		out.Items = append(out.Items, g)
-	}
-	return rows.Err()
+		return rows.Err()
+	})
 }

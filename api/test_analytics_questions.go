@@ -334,35 +334,32 @@ func (s analyticsSnapshot) questionReport(ctx context.Context, in analyticsReque
 	if err != nil {
 		return err
 	}
-	rows, err := s.tx.Query(ctx, query, w.args)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var overall, small bool
-		var idx int
-		var g analyticsGroup
-		var values resultMeasures
-		if err := rows.Scan(&overall, &idx, &g.QuestionID, &g.QuestionRevision,
-			&g.Selection.SectionID, &g.Selection.MaxScore, &out.Total, &small, &values); err != nil {
-			return err
+	return s.groupPages(ctx, query, w.args, out, func(rows pgx.Rows) error {
+		for rows.Next() {
+			var overall, small bool
+			var idx int
+			var g analyticsGroup
+			var values resultMeasures
+			if err := rows.Scan(&overall, &idx, &g.QuestionID, &g.QuestionRevision,
+				&g.Selection.SectionID, &g.Selection.MaxScore, &out.Total, &small, &values); err != nil {
+				return err
+			}
+			g.Metrics = values.questionIndicators(in)
+			if overall {
+				out.Totals = g.Metrics
+				values.explainQuestions(in, out, catalog.invalidated, small)
+				continue
+			}
+			g.SmallSample = values.count("sample_size") < 10
+			g.Incomplete = values.count("historical") > 0 || values.count("ungraded") > 0 ||
+				values.count("scored") < values.count("issued") || values.count("timed") < values.count("answered")
+			if err := catalog.labelGroup(&g, in.GroupBy, idx); err != nil {
+				return err
+			}
+			out.Items = append(out.Items, g)
 		}
-		g.Metrics = values.questionIndicators(in)
-		if overall {
-			out.Totals = g.Metrics
-			values.explainQuestions(in, out, catalog.invalidated, small)
-			continue
-		}
-		g.SmallSample = values.count("sample_size") < 10
-		g.Incomplete = values.count("historical") > 0 || values.count("ungraded") > 0 ||
-			values.count("scored") < values.count("issued") || values.count("timed") < values.count("answered")
-		if err := catalog.labelGroup(&g, in.GroupBy, idx); err != nil {
-			return err
-		}
-		out.Items = append(out.Items, g)
-	}
-	return rows.Err()
+		return rows.Err()
+	})
 }
 
 func (catalog questionCatalog) labelGroup(g *analyticsGroup, groupBy string, idx int) error {

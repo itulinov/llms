@@ -209,68 +209,65 @@ func (s analyticsSnapshot) groupReport(ctx context.Context, in analyticsRequest,
 	if err = s.assignmentAvailability(ctx, source, args); err != nil {
 		return err
 	}
-	rows, err := s.tx.Query(ctx, sql, args)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	previous := map[string]string{}
-	for rows.Next() {
-		var overall bool
-		var key, label, staff, test, code, prev *string
-		var version, previousVersion *int
-		var g analyticsGroup
-		var a assignmentObservations
-		var values resultMeasures
-		if err := rows.Scan(&overall, &key, &label, &staff, &test, &code, &version, &g.PublishedAt, &previousVersion, &prev,
-			&out.Total, &a.counts, &values); err != nil {
+	return s.groupPages(ctx, sql, args, out, func(rows pgx.Rows) error {
+		previous := map[string]string{}
+		for rows.Next() {
+			var overall bool
+			var key, label, staff, test, code, prev *string
+			var version, previousVersion *int
+			var g analyticsGroup
+			var a assignmentObservations
+			var values resultMeasures
+			if err := rows.Scan(&overall, &key, &label, &staff, &test, &code, &version, &g.PublishedAt, &previousVersion, &prev,
+				&out.Total, &a.counts, &values); err != nil {
+				return err
+			}
+			a.rates = values
+			g.Metrics = a.indicators(in, assignments.basis())
+			g.Metrics = append(g.Metrics, values.indicators(results, overall)...)
+			g.Metrics = append(g.Metrics, values.groupIndicators(in, a, overall)...)
+			if overall {
+				out.Totals = g.Metrics
+				out.Excluded = a.exclusions(in)
+				values.explain(in, out)
+				continue
+			}
+			if key == nil {
+				g.Selection.Missing, g.Label = true, "Нет данных"
+			} else if label == nil || *label == "" {
+				return errResultData
+			} else {
+				g.Selection.ID, g.Label = *key, *label
+			}
+			if staff != nil {
+				g.StaffSource = *staff
+			}
+			if test != nil {
+				g.TestID = *test
+			}
+			if code != nil {
+				g.TestCode = *code
+			}
+			if version != nil {
+				g.Version = *version
+			}
+			if previousVersion != nil && prev != nil {
+				g.PreviousVersion = *previousVersion
+				previous[g.Selection.ID] = *prev
+				if in.detailQuery != nil {
+					in.detailQuery.previousVersion = *prev
+				}
+			}
+			out.Items = append(out.Items, g)
+		}
+		if err := rows.Err(); err != nil {
 			return err
 		}
-		a.rates = values
-		g.Metrics = a.indicators(in, assignments.basis())
-		g.Metrics = append(g.Metrics, values.indicators(results, overall)...)
-		g.Metrics = append(g.Metrics, values.groupIndicators(in, a, overall)...)
-		if overall {
-			out.Totals = g.Metrics
-			out.Excluded = a.exclusions(in)
-			values.explain(in, out)
-			continue
+		if in.Report == analyticsPublications && len(out.Items) > 0 {
+			return s.comparePublications(ctx, out, previous)
 		}
-		if key == nil {
-			g.Selection.Missing, g.Label = true, "Нет данных"
-		} else if label == nil || *label == "" {
-			return errResultData
-		} else {
-			g.Selection.ID, g.Label = *key, *label
-		}
-		if staff != nil {
-			g.StaffSource = *staff
-		}
-		if test != nil {
-			g.TestID = *test
-		}
-		if code != nil {
-			g.TestCode = *code
-		}
-		if version != nil {
-			g.Version = *version
-		}
-		if previousVersion != nil && prev != nil {
-			g.PreviousVersion = *previousVersion
-			previous[g.Selection.ID] = *prev
-			if in.detailQuery != nil {
-				in.detailQuery.previousVersion = *prev
-			}
-		}
-		out.Items = append(out.Items, g)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if in.Report == analyticsPublications && len(out.Items) > 0 {
-		return s.comparePublications(ctx, out, previous)
-	}
-	return nil
+		return nil
+	})
 }
 
 func (v resultMeasures) groupIndicators(in analyticsRequest, a assignmentObservations, overall bool) []analyticsMetric {

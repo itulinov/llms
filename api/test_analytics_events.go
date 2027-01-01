@@ -160,43 +160,40 @@ func (s analyticsSnapshot) eventReport(ctx context.Context, in analyticsRequest,
 	if err != nil {
 		return err
 	}
-	rows, err := s.tx.Query(ctx, query, w.args)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var overall bool
-		var idx int
-		var g analyticsGroup
-		var values resultMeasures
-		if err := rows.Scan(&overall, &g.Selection.Value, &idx, &g.QuestionID, &g.QuestionRevision,
-			&g.Selection.SectionID, &g.Selection.MaxScore, &out.Total, &values); err != nil {
-			return err
-		}
-		g.Metrics = values.eventIndicators(in)
-		incomplete := values.count("issued") - values.count("complete")
-		if overall {
-			out.Totals = g.Metrics
-			if catalog.invalidated > 0 && in.Filters.Validity != "invalidated" {
-				out.Excluded = append(out.Excluded, analyticsExclusion{"invalidated", catalog.invalidated})
+	return s.groupPages(ctx, query, w.args, out, func(rows pgx.Rows) error {
+		for rows.Next() {
+			var overall bool
+			var idx int
+			var g analyticsGroup
+			var values resultMeasures
+			if err := rows.Scan(&overall, &g.Selection.Value, &idx, &g.QuestionID, &g.QuestionRevision,
+				&g.Selection.SectionID, &g.Selection.MaxScore, &out.Total, &values); err != nil {
+				return err
 			}
-			if incomplete > 0 {
-				out.Excluded = append(out.Excluded, analyticsExclusion{"legacy_incomplete_history", incomplete})
-				out.Warnings = append(out.Warnings, "Выдачи с неполной историей исключены из расчёта первой отправки, исправлений и среднего числа отправок на выдачу.")
+			g.Metrics = values.eventIndicators(in)
+			incomplete := values.count("issued") - values.count("complete")
+			if overall {
+				out.Totals = g.Metrics
+				if catalog.invalidated > 0 && in.Filters.Validity != "invalidated" {
+					out.Excluded = append(out.Excluded, analyticsExclusion{"invalidated", catalog.invalidated})
+				}
+				if incomplete > 0 {
+					out.Excluded = append(out.Excluded, analyticsExclusion{"legacy_incomplete_history", incomplete})
+					out.Warnings = append(out.Warnings, "Выдачи с неполной историей исключены из расчёта первой отправки, исправлений и среднего числа отправок на выдачу.")
+				}
+				if !in.metricAvailable("corrected_rate") {
+					out.Warnings = append(out.Warnings, "Доля исправлений скрыта из-за отбора по правильности итогового ответа.")
+				}
+				continue
 			}
-			if !in.metricAvailable("corrected_rate") {
-				out.Warnings = append(out.Warnings, "Доля исправлений скрыта из-за отбора по правильности итогового ответа.")
+			g.Incomplete = incomplete > 0
+			if in.GroupBy == "event_type" {
+				g.Label = g.Selection.Value
+			} else if err := catalog.labelGroup(&g, in.GroupBy, idx); err != nil {
+				return err
 			}
-			continue
+			out.Items = append(out.Items, g)
 		}
-		g.Incomplete = incomplete > 0
-		if in.GroupBy == "event_type" {
-			g.Label = g.Selection.Value
-		} else if err := catalog.labelGroup(&g, in.GroupBy, idx); err != nil {
-			return err
-		}
-		out.Items = append(out.Items, g)
-	}
-	return rows.Err()
+		return rows.Err()
+	})
 }

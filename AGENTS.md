@@ -270,7 +270,24 @@ Corporate LMS — разрабатываемая корпоративная си
 а при наличии результата — итог и переход к выбранной попытке, разделу,
 вопросу или событию. После записи во вложенной карточке перечитываются
 отчёт и детализация с применёнными фильтрами. Черновик сохраняется.
-Экспорт пока не подключён.
+Для выгрузки CSV в API отправь на `POST /admin/test-analytics/export`
+параметры отчёта или детализации с `report` и `format=csv` без `limit`
+и `offset`. Для сводки укажи `report=summary`. Отчёт по сотрудникам
+и любая детализация требуют `include_personal_data=true`. В остальных
+выгрузках без подтверждения вместо выбранных сотрудников указывается
+`filters.collaborator_count`. В интерфейсе Admin скачивание пока недоступно.
+CSV содержит заголовок и строки одинаковой ширины в UTF-8 с BOM
+и разделителем «точка с запятой». В `row_type` указаны `parameter`
+для параметров, `total` для итогов, `metric` для выбранного показателя,
+`excluded` для исключений, `warning` для предупреждений и `data` для данных.
+Параметры читай по `key` и `text`, итоги по `key` и `value`.
+Время записывается в UTC по RFC 3339 с сохранением дробных секунд,
+десятичные числа — с точкой без разделителей тысяч. Пустое значение
+отличается от нуля. У потенциальных формул в текстовых полях добавлен
+начальный апостроф.
+Лимиты составляют 100 000 строк данных, 32 МиБ и 90 секунд. Допускаются
+две одновременные выгрузки на процесс и одна на сессию. При HTTP 422 сузь
+выборку, при HTTP 429 дождись завершения предыдущей выгрузки.
 Импорт WebSoft HCM ещё не реализован.
 
 ## Структура
@@ -415,7 +432,9 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_analytics_details.go`, `api/test_analytics_detail_sources.go` | `detailPage` вызывает `buildReport` и повторно использует SQL до группировки в том же снимке. `selectionSQL` ограничивает группу после расчёта знаменателей. Ранги переходов вычисляются по сохранённым строкам протокола и событий только для запрошенной страницы |
 | `api/test_analytics_details_test.go` | `TestPostgresSessions/TestAnalytics/Details` сверяет числители, знаменатели, исходные наблюдения, сравнения и страницы с отчётами и API результатов. В `Sparse` проверяется позиция 101 в неполном протоколе с 012. Для регрессии выполни `TestPostgresSessions/TestResults/Read`, `Protocol` и `Events` |
 | `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` проверяет снимок, фильтры и страницы |
-| `api/test_analytics_security_test.go`, `api/test_analytics_concurrency_test.go` | В `TestAnalytics/Security` проверяются права на четыре маршрута и сохранность семи таблиц. В `Concurrency` трассировщик pgx приостанавливает чтение между запросами, пока другое соединение фиксирует изменения. Время отчёта сверяется с `pg_stat_activity.xact_start`. В `Locks` проверяются команды Portal при открытом отчёте и отмена SQL с повторным чтением |
+| `api/test_analytics_export.go`, `api/test_analytics_csv.go` | Общие типы столбцов и строки документа, лимиты и технический журнал. Для групп и детализации `exportPages` в `test_analytics_query.go` читает курсор порциями по 128 строк. После закрытия снимка API проверяет CSV из ограниченного буфера и повторно читает исходную сессию |
+| `api/test_analytics_export_test.go`, `api/test_analytics_csv_test.go` | `TestPostgresSessions/TestAnalytics/Export` проверяет выгрузки, права перед передачей, отмену и лимиты. В `TestAnalyticsCSV` проверяются точность, опасные префиксы, повреждения и граница числа строк |
+| `api/test_analytics_security_test.go`, `api/test_analytics_concurrency_test.go` | В `TestAnalytics/Security` проверяются права на пять маршрутов и сохранность семи таблиц. В `Concurrency` трассировщик pgx приостанавливает чтение между запросами, пока другое соединение фиксирует изменения. Время отчёта сверяется с `pg_stat_activity.xact_start`. В `Locks` проверяются команды Portal при открытом отчёте и отмена SQL с повторным чтением |
 | `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |
 | `api/test_portal_player_data.go`, `api/test_portal_player_data_test.go` | Контракт Portal, строгий разбор семи команд, подтверждение и сводки без разбора ответов. Метод `assignmentCommand.validatedAnswer` общий с проверкой отпечатка |

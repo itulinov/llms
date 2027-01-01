@@ -89,6 +89,9 @@ func testAnalyticsSecurity(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	summary.Interval = "year"
 	details := analyticsReportRequest(analyticsEvents)
 	details.Metric, details.DetailPart = "submitted", "records"
+	export := analyticsReportRequest(analyticsResults)
+	export.Format = "csv"
+	export.Filters.CollaboratorIDs = []string{p.owner}
 	body := builderJSON(t, analyticsReportRequest(analyticsResults))
 	routes := []struct {
 		path string
@@ -98,6 +101,7 @@ func testAnalyticsSecurity(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		{analyticsSummaryPath, builderJSON(t, summary)},
 		{analyticsOptionsPath, builderJSON(t, analyticsRequest{Report: analyticsEmployees})},
 		{analyticsDetailsPath, builderJSON(t, details)},
+		{analyticsExportPath, builderJSON(t, export)},
 	}
 	for _, route := range routes {
 		t.Run(strings.TrimPrefix(route.path, testAnalyticsPath+"/"), func(t *testing.T) {
@@ -126,6 +130,22 @@ func testAnalyticsSecurity(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 			t.Fatalf("посторонние данные в отчёте: %s", out.Body)
 		}
 	}
+	t.Run("Personal", func(t *testing.T) {
+		w := admin.request(ctx, "POST", analyticsExportPath, builderJSON(t, export))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "filters.collaborator_count") {
+			t.Fatalf("нет обезличенного описания фильтра: HTTP %d %s", w.Code, w.Body)
+		}
+		for _, secret := range []string{p.owner, p.id, p.client.login, admin.login, admin.cookie.Value, "Сотрудник", "invalidation_reason", "actor_login"} {
+			if strings.Contains(w.Body.String(), secret) {
+				t.Fatal("в агрегированный CSV попали персональные или служебные данные")
+			}
+		}
+		for _, in := range []analyticsRequest{analyticsReportRequest(analyticsEmployees), details} {
+			in.Format = "csv"
+			w := admin.request(ctx, "POST", analyticsExportPath, builderJSON(t, in))
+			checkQuestionHTTPError(t, w, 400, analyticsValidationFailed, "include_personal_data")
+		}
+	})
 	t.Run("History", func(t *testing.T) {
 		for _, report := range []analyticsReport{analyticsAssignments, analyticsTests, analyticsPublications,
 			analyticsEmployees, analyticsOrganizations, analyticsSubdivisions, analyticsPositions} {

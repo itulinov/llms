@@ -81,8 +81,16 @@ func (s analyticsSnapshot) distributionReport(ctx context.Context, in analyticsR
 	if d.details != nil {
 		return d.details.finish(&d, out)
 	}
+	if s.export != nil && out.Total > s.export.maxRows {
+		return errExportLimit
+	}
 	for _, i := range d.page(in) {
 		out.Items = append(out.Items, d.group(i))
+		if s.export != nil && len(out.Items) == exportBatchSize {
+			if err := s.export.groups(out); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

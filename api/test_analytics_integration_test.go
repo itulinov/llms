@@ -53,6 +53,11 @@ func testPostgresAnalytics(t *testing.T, raw string) {
 		t.Run("Sparse", withDB(newEmptyTestDatabase, testAnalyticsSparseDetails))
 		t.Run("Legacy", withDB(newEmptyTestDatabase, testAnalyticsLegacyDetails))
 	})
+	t.Run("Export", func(t *testing.T) {
+		t.Run("CSV", withDB(newTestDatabase, testAnalyticsCSV))
+		t.Run("Session", withDB(newTestDatabase, testAnalyticsExportSession))
+		t.Run("Limits", withDB(newTestDatabase, testAnalyticsExportLimits))
+	})
 	t.Run("Security", withDB(newTestDatabase, testAnalyticsSecurity))
 	t.Run("Concurrency", withDB(newTestDatabase, testAnalyticsConcurrency))
 	t.Run("Locks", withDB(newTestDatabase, testAnalyticsLocks))

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -401,4 +402,90 @@ func (in analyticsRequest) selectionSQL(args pgx.NamedArgs) string {
 	}
 	args["sel_value"] = s.Value
 	return "key=@sel_value::text"
+}
+
+// Обычный запрос читает одну страницу. Для документа SQL выполняется один
+// раз, с нулевым смещением. Между FETCH соединение свободно для пакетной
+// проверки публикаций. Курсор без HOLD закрывается вместе с транзакцией.
+const exportBatchSize = 128
+
+func (s analyticsSnapshot) groupPages(ctx context.Context, sql string, args pgx.NamedArgs, out *analyticsResponse[analyticsGroup], read func(pgx.Rows) error) error {
+	if s.export == nil {
+		rows, err := s.tx.Query(ctx, sql, args)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		return read(rows)
+	}
+	return exportPages(ctx, s.tx, sql, args, func(rows pgx.Rows) error {
+		if err := read(rows); err != nil {
+			return err
+		}
+		return s.export.groups(out)
+	})
+}
+
+// При превышении лимита или ошибке записи достаточно закрыть текущую
+// порцию. Остальные строки курсора не передаются из PostgreSQL в API.
+func exportPages(ctx context.Context, tx pgx.Tx, sql string, args pgx.NamedArgs, read func(pgx.Rows) error) error {
+	if _, err := tx.Exec(ctx, "DECLARE export_rows NO SCROLL CURSOR FOR "+sql, args); err != nil {
+		return err
+	}
+	for {
+		// Один и тот же FETCH возвращает разные столбцы для разных
+		// отчётов. Описание результата нельзя кэшировать между курсорами.
+		rows, err := tx.Query(ctx, "FETCH FORWARD "+strconv.Itoa(exportBatchSize)+" FROM export_rows", pgx.QueryExecModeExec)
+		if err != nil {
+			return err
+		}
+		err = read(rows)
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if rows.CommandTag().RowsAffected() < exportBatchSize {
+			return nil
+		}
+	}
+}
+
+// Для экспорта сохраняем состав records и сортировку из детализации.
+// Считаем размер и сумму до первой строки. Не собираем весь ответ в jsonb_agg
+// и не вычисляем смещения страниц интерфейса для каждой записи документа.
+func (e *analyticsExport) records(ctx context.Context, tx pgx.Tx, prefix string, args pgx.NamedArgs, page, order string, out *analyticsResponse[analyticsRecord]) error {
+	query := prefix + `, details AS (SELECT * FROM records)
+		SELECT count(*) OVER (), trim_scale(sum(val) OVER ())::text,
+			aid::text,coalesce(result_id::text,''),collaborator_id::text,test_id::text,test_version_id::text,
+			coalesce(operation::text,''),coalesce(pid::text,''),coalesce(attempt_number,0),
+			coalesce(sid::text,''),coalesce(item_id::text,''),coalesce(position,0),coalesce(section_position,0),
+			coalesce(seq,0),coalesce(staff_label,''),coalesce(staff_source,''),trim_scale(val)::text
+		FROM (` + page + `) d ORDER BY ` + order
+	return exportPages(ctx, tx, query, args, func(rows pgx.Rows) error {
+		for rows.Next() {
+			var r analyticsRecord
+			var sum *testNumber
+			if err := rows.Scan(&out.Total, &sum, &r.AssignmentID, &r.ResultID, &r.CollaboratorID, &r.TestID, &r.TestVersionID,
+				&r.OperationID, &r.AttemptID, &r.AttemptNumber, &r.SectionID, &r.ItemID, &r.Position, &r.SectionPosition,
+				&r.SequenceNumber, &r.StaffLabel, &r.StaffSource, &r.Value); err != nil {
+				return err
+			}
+			if !e.started {
+				e.in.detailSum(out.Metric, sum)
+				if err := e.details(out); err != nil {
+					return err
+				}
+			}
+			if err := e.record(r); err != nil {
+				return err
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if !e.started {
+			return e.details(out)
+		}
+		return nil
+	})
 }

@@ -53,7 +53,11 @@ func (s analyticsSnapshot) detailPage(ctx context.Context, in analyticsRequest, 
 		report.Limit = 1
 	}
 	var result analyticsResponse[analyticsGroup]
-	if err := s.buildReport(ctx, report, &result); err != nil {
+	// В выгрузку детализации попадают только исходные строки. Первая
+	// выборка по-прежнему возвращает итог и максимум одну выбранную группу.
+	summary := s
+	summary.export = nil
+	if err := summary.buildReport(ctx, report, &result); err != nil {
 		return err
 	}
 	*out = analyticsResponse[analyticsRecord]{ServerTime: s.at, Report: in.Report, Filters: in.Filters, Period: in.Period,
@@ -240,7 +244,11 @@ func (s analyticsSnapshot) readDetailRows(ctx context.Context, in analyticsReque
         SELECT aid,pid,bid,sid,operation,seq,collaborator_id,test_id,test_version_id,result_id,
             assigned_at,due_at,started_at,finished_at,attempt_number,position,section_position,item_id,
             points,percent,seconds,` + value + ` AS val FROM individuals
-    ), details AS (
+    )`
+	if s.export != nil {
+		return s.export.records(ctx, s.tx, sql, args, page, order, out)
+	}
+	sql += `, details AS (
         SELECT *,row_number() OVER (ORDER BY ` + order + `) AS ordinal FROM records
         ORDER BY ` + order + ` LIMIT @limit OFFSET @offset
     )
@@ -249,10 +257,14 @@ func (s analyticsSnapshot) readDetailRows(ctx context.Context, in analyticsReque
 	if err := s.tx.QueryRow(ctx, sql, args).Scan(&out.Total, &sum, &out.Items); err != nil {
 		return err
 	}
-	if strings.HasPrefix(string(in.Metric), "average_") || slices.Contains([]analyticsMetricID{"results_per_participant", "submissions_per_issue"}, in.Metric) {
-		out.Metric.Sum = sum
-	}
+	in.detailSum(out.Metric, sum)
 	return nil
+}
+
+func (in analyticsRequest) detailSum(metric *analyticsMetric, sum *testNumber) {
+	if strings.HasPrefix(string(in.Metric), "average_") || slices.Contains([]analyticsMetricID{"results_per_participant", "submissions_per_issue"}, in.Metric) {
+		metric.Sum = sum
+	}
 }
 
 // Считаем ранг только для строк страницы в порядке соответствующего

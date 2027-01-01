@@ -14,6 +14,8 @@ import (
 
 func registerTestAnalytics(mux *http.ServeMux, auth *authService, store pgAssignmentStore) {
 	reader := newAnalyticsReader(store)
+	export := newAnalyticsExporter(reader, auth)
+	mux.Handle("POST "+analyticsExportPath, auth.RequireAuth(RequireRole("admin", export)))
 	mux.Handle("POST "+analyticsDetailsPath, auth.RequireAuth(RequireRole("admin", http.HandlerFunc(reader.details))))
 	mux.Handle("POST "+analyticsSummaryPath, auth.RequireAuth(RequireRole("admin", http.HandlerFunc(reader.report))))
 	mux.Handle("POST "+analyticsOptionsPath, auth.RequireAuth(RequireRole("admin", http.HandlerFunc(reader.options))))
@@ -32,8 +34,9 @@ func newAnalyticsReader(store pgAssignmentStore) analyticsReader {
 }
 
 type analyticsSnapshot struct {
-	tx pgx.Tx
-	at time.Time
+	export *analyticsExport
+	tx     pgx.Tx
+	at     time.Time
 }
 
 // В срок запроса входит ожидание свободного места и соединения. Локальный
@@ -41,6 +44,10 @@ type analyticsSnapshot struct {
 func (r analyticsReader) read(parent context.Context, run func(context.Context, analyticsSnapshot) error) error {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
+	return r.snapshot(ctx, 10*time.Second, run)
+}
+
+func (r analyticsReader) snapshot(ctx context.Context, statementTimeout time.Duration, run func(context.Context, analyticsSnapshot) error) error {
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
@@ -51,10 +58,10 @@ func (r analyticsReader) read(parent context.Context, run func(context.Context, 
 	err := pgx.BeginTxFunc(ctx, r.store.pool, opts, func(tx pgx.Tx) error {
 		var at time.Time
 		if err := tx.QueryRow(ctx, `SELECT transaction_timestamp(),
-			set_config('statement_timeout', '10s', true)`).Scan(&at, nil); err != nil {
+			set_config('statement_timeout', $1, true)`, strconv.FormatInt(statementTimeout.Milliseconds(), 10)).Scan(&at, nil); err != nil {
 			return err
 		}
-		return run(ctx, analyticsSnapshot{tx, at.UTC()})
+		return run(ctx, analyticsSnapshot{tx: tx, at: at.UTC()})
 	})
 	if err != nil && ctx.Err() != nil {
 		return ctx.Err()
@@ -117,23 +124,39 @@ func analyticsInteger(n int64) *testNumber {
 	return &value
 }
 
-func writeAnalyticsError(w http.ResponseWriter, err error) {
+func writeAnalyticsError(w http.ResponseWriter, err error) string {
+	status, problem := analyticsFailure(err)
+	if problem == nil {
+		fail(w, status)
+		return "service_unavailable"
+	}
+	reply(w, status, problem)
+	return problem.Code
+}
+
+func analyticsFailure(err error) (int, *analyticsError) {
 	var problem *analyticsError
 	var dbErr *pgconn.PgError
 	var connectErr *pgconn.ConnectError
 	errors.As(err, &dbErr)
 	switch {
 	case errors.Is(err, errAnalyticsSelection):
-		reply(w, http.StatusNotFound, analyticsError{"test_analytics_not_found", "selection", "Группа или связь недоступна в выбранном отчёте"})
-	case errors.As(err, &problem) && problem.Code == analyticsValidationFailed:
-		reply(w, http.StatusBadRequest, problem)
+		return http.StatusNotFound, &analyticsError{"test_analytics_not_found", "selection", "Группа или связь недоступна в выбранном отчёте"}
+	case errors.As(err, &problem):
+		switch problem.Code {
+		case analyticsValidationFailed:
+			return http.StatusBadRequest, problem
+		case analyticsExportLimit:
+			return http.StatusUnprocessableEntity, problem
+		case analyticsExportBusy:
+			return http.StatusTooManyRequests, problem
+		}
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), pgconn.Timeout(err),
 		dbErr != nil && dbErr.Code == "57014":
-		reply(w, http.StatusServiceUnavailable, analyticsError{analyticsTimeout, "", "Превышено время ожидания отчёта"})
+		return http.StatusServiceUnavailable, &analyticsError{analyticsTimeout, "", "Превышено время ожидания отчёта"}
 	case errors.As(err, &connectErr), pgconn.SafeToRetry(err),
 		dbErr != nil && (strings.HasPrefix(dbErr.Code, "08") || dbErr.Code == "57P01" || dbErr.Code == "53300"):
-		fail(w, http.StatusServiceUnavailable)
-	default:
-		reply(w, http.StatusInternalServerError, analyticsError{analyticsInvalidData, "", "Не удалось сформировать отчёт"})
+		return http.StatusServiceUnavailable, nil
 	}
+	return http.StatusInternalServerError, &analyticsError{analyticsInvalidData, "", "Не удалось сформировать отчёт"}
 }

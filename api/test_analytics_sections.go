@@ -150,32 +150,29 @@ func (s analyticsSnapshot) sectionReport(ctx context.Context, in analyticsReques
 		coalesce(test_id::text,''), coalesce(version,0), (SELECT count(*) FROM metrics WHERE overall=0),
 		to_jsonb(page)-ARRAY['key','overall','name','test_id','version']
 	FROM page ORDER BY overall DESC, ` + order
-	rows, err := s.tx.Query(ctx, query, args)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var overall bool
-		var g analyticsGroup
-		var values resultMeasures
-		if err := rows.Scan(&overall, &g.Selection.TestVersionID, &g.Selection.SectionID, &g.Label,
-			&g.TestID, &g.Version, &out.Total, &values); err != nil {
-			return err
-		}
-		g.Metrics = values.indicators(in, overall)
-		for i := range g.Metrics {
-			g.Metrics[i].Excluded += missing[g.Selection.TestVersionID]
-		}
-		if overall {
-			out.Totals = g.Metrics
-			values.explain(in, out)
-			if n := missing[""]; n > 0 {
-				out.Excluded = append(out.Excluded, analyticsExclusion{"legacy_missing_sections", n})
+	return s.groupPages(ctx, query, args, out, func(rows pgx.Rows) error {
+		for rows.Next() {
+			var overall bool
+			var g analyticsGroup
+			var values resultMeasures
+			if err := rows.Scan(&overall, &g.Selection.TestVersionID, &g.Selection.SectionID, &g.Label,
+				&g.TestID, &g.Version, &out.Total, &values); err != nil {
+				return err
 			}
-			continue
+			g.Metrics = values.indicators(in, overall)
+			for i := range g.Metrics {
+				g.Metrics[i].Excluded += missing[g.Selection.TestVersionID]
+			}
+			if overall {
+				out.Totals = g.Metrics
+				values.explain(in, out)
+				if n := missing[""]; n > 0 {
+					out.Excluded = append(out.Excluded, analyticsExclusion{"legacy_missing_sections", n})
+				}
+				continue
+			}
+			out.Items = append(out.Items, g)
 		}
-		out.Items = append(out.Items, g)
-	}
-	return rows.Err()
+		return rows.Err()
+	})
 }
