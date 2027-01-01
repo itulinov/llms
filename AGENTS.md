@@ -132,7 +132,30 @@ Corporate LMS — разрабатываемая корпоративная си
 Для исторического поиска есть `POST /admin/test-analytics/options`.
 Передай `report` из шести группировок выше либо `sections` или `questions`.
 Доступны `q`, общие `filters`, `limit` и `offset`. Период необязателен.
-Сводка, детализация и экспорт пока не подключены.
+Для сводки используй `POST /admin/test-analytics/summary`. Для динамики
+передай `report=dynamics` и `metric` на `/admin/test-analytics/report`.
+Оба запроса принимают `period.basis` со значением `assigned_at` или `event`,
+границы `[from, to)` в RFC 3339, зону IANA в `timezone` и шаг `interval`
+из `day`, `week`, `month`, `quarter`, `year`. Неделя начинается в понедельник.
+При выборе дат передавай начало следующего местного дня как `to`.
+Если полночь наступает дважды, границей служит первое её наступление.
+Пропущенная при смене зоны дата не создаёт пустой интервал.
+Предел ряда составляет 366 интервалов. В `series` сохраняется календарный
+порядок при любой сортировке и странице `items`.
+По событиям смотри `basis` каждого показателя. Доля завершения доступна
+по дате выдачи. Истечение без запуска попадает в ряд событий по `due_at`
+только после подтверждения статуса `expired`. Аннулирование учитывается
+по `invalidated_at`, даже если завершение было раньше выбранного периода.
+Временную границу наблюдений показывает `observed_to`. У неполной точки
+есть `partial`, у будущей — `future` и `value=null`. Для сравнения используй
+`previous_period` и `comparison`, для накопленных количеств — `cumulative`.
+Итог за целые интервалы сравнивается с таким же числом предыдущих
+календарных интервалов. Для произвольных границ берётся предшествующий
+период той же длины по местным часам.
+В сериях тестов, публикаций, организаций и подразделений отдельно показаны
+десять крупнейших групп по числу результатов. Для оставшихся записей
+строка «Остальные» с `other=true` пересчитывает успешность и число участников.
+Детализация и экспорт пока не подключены.
 Импорт WebSoft HCM ещё не реализован.
 
 ## Структура
@@ -252,6 +275,9 @@ Corporate LMS — разрабатываемая корпоративная си
 | `api/test_analytics_groups.go` | `groupReportSQL` считает уникальных сотрудников по исходным назначениям и результатам. `comparePublications` читает снимки страницы и предыдущих версий одним запросом. Границы баллов вычисляются через `pointRanges` |
 | `api/test_analytics_options.go` | Варианты фильтров из `v_test_assignments` и `test_versions`. Поиск предшествует выбору последнего совпавшего названия. Редакции вопроса различаются по UUID и `revision` |
 | `api/test_analytics_groups_test.go` | `TestPostgresSessions/TestAnalytics/Groups` и `Options` проверяют кадровые изменения, уникальные итоги, сравнение и восстановление публикаций, исторический поиск и страницы |
+| `api/test_analytics_periods.go` | `calendar` строит границы в выбранной зоне. PostgreSQL распределяет события по этим моментам через `width_bucket`. Для накопленного числа участников учитывается первое появление сотрудника в выборке |
+| `api/test_analytics_summary.go` | В том же снимке `summaryCharts` группирует выдачи по статусу и результаты по исходу, интервалам, публикациям, тестам и кадровым UUID. Категория без кадровой связи отделена от «Остальных» |
+| `api/test_analytics_periods_test.go`, `api/test_analytics_summary_test.go` | `TestAnalyticsCalendar` проверяет встроенные зоны. В `TestPostgresSessions/TestAnalytics` группы `Periods` и `Summary` сверяют календарь с PostgreSQL, два основания периода, сравнения, гистограммы и итоги отчётов |
 | `api/test_analytics_integration_test.go`, `api/test_analytics_fixtures_test.go`, `api/test_analytics_query_test.go`, `api/test_analytics_security_test.go` | В `TestPostgresSessions/TestAnalytics` группы `Fixtures` и `Legacy` сверяют исходные данные, `Query` и `Security` проверяют снимок, фильтры, страницы, отмену, доступ и неизменность истории |
 | `api/test_analytics_data_test.go`, `api/test_analytics_validation_test.go` | `go test -run '^TestAnalytics' .` из `api/` проверяет JSON, точность чисел, совместимость фильтров, показателей, сортировки и детализации |
 | `api/test_player_data.go`, `api/test_preview.go`, `api/test_preview_session.go` | Выдача проигрывателю, API и реестр предпросмотров |

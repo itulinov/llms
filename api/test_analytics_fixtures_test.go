@@ -398,7 +398,7 @@ func testAnalyticsDeadlines(t *testing.T, db portalPlayDB) {
 // Пример 10. startResultPlayer выдаёт назначение за час до запуска.
 // Первые четыре выдачи приходятся на последний час декабря, а первое
 // завершение ровно на включённую левую границу январского интервала.
-func testAnalyticsPeriods(t *testing.T, db portalPlayDB) {
+func testAnalyticsPeriods(t *testing.T, db portalPlayDB) string {
 	f := newPortalReader(t, db.ctx, db.pool)
 	s := storedSnapshot(t, 2)
 	s.Sections = s.Sections[:1]
@@ -426,4 +426,5 @@ func testAnalyticsPeriods(t *testing.T, db portalPlayDB) {
 		AND 100.0*count(*) FILTER (WHERE december AND status='completed')
 			/nullif(count(*) FILTER (WHERE december AND status<>'cancelled'),0)=40
 		FROM dates`, v.ID, jan.AddDate(0, -1, 0), jan, jan.AddDate(0, 1, 0))
+	return f.testID
 }

@@ -156,16 +156,25 @@ type analyticsSelection struct {
 	RightID          string      `json:"right_id,omitempty"`
 }
 
+type analyticsComparison struct {
+	Previous         *testNumber `json:"previous"`
+	Absolute         *testNumber `json:"absolute"`
+	Relative         *testNumber `json:"relative"`
+	PercentagePoints *testNumber `json:"percentage_points,omitempty"`
+}
+
 type analyticsMetric struct {
-	ID          analyticsMetricID `json:"id"`
-	Unit        string            `json:"unit"`
-	Value       *testNumber       `json:"value"`
-	SampleSize  int64             `json:"sample_size"`
-	Numerator   *testNumber       `json:"numerator,omitempty"`
-	Denominator *testNumber       `json:"denominator,omitempty"`
-	Excluded    int64             `json:"excluded"`
-	Basis       string            `json:"basis"`
-	DetailParts []string          `json:"detail_parts"`
+	Comparison  *analyticsComparison `json:"comparison,omitempty"`
+	Cumulative  *testNumber          `json:"cumulative,omitempty"`
+	ID          analyticsMetricID    `json:"id"`
+	Unit        string               `json:"unit"`
+	Value       *testNumber          `json:"value"`
+	SampleSize  int64                `json:"sample_size"`
+	Numerator   *testNumber          `json:"numerator,omitempty"`
+	Denominator *testNumber          `json:"denominator,omitempty"`
+	Excluded    int64                `json:"excluded"`
+	Basis       string               `json:"basis"`
+	DetailParts []string             `json:"detail_parts"`
 }
 
 type analyticsExclusion struct {
@@ -176,6 +185,10 @@ type analyticsExclusion struct {
 // У кадровой группы staff_source относится к показанному названию.
 // Номер предыдущей версии отсутствует только в начале ряда публикаций теста.
 type analyticsGroup struct {
+	PreviousPeriod       *analyticsPeriod   `json:"previous_period,omitempty"`
+	Partial              bool               `json:"partial,omitempty"`
+	Future               bool               `json:"future,omitempty"`
+	Other                bool               `json:"other,omitempty"`
 	StaffSource          string             `json:"staff_source,omitempty"`
 	TestID               string             `json:"test_id,omitempty"`
 	TestCode             string             `json:"test_code,omitempty"`
@@ -193,8 +206,9 @@ type analyticsGroup struct {
 }
 
 type analyticsSeries struct {
-	Metric analyticsMetricID `json:"metric"`
-	Points []analyticsGroup  `json:"points"`
+	GroupBy string            `json:"group_by"`
+	Metric  analyticsMetricID `json:"metric"`
+	Points  []analyticsGroup  `json:"points"`
 }
 
 type analyticsOption struct {
@@ -228,21 +242,24 @@ type analyticsRecord struct {
 }
 
 type analyticsResponse[T analyticsGroup | analyticsOption | analyticsRecord] struct {
-	ServerTime   time.Time            `json:"server_time"`
-	Report       analyticsReport      `json:"report"`
-	Filters      analyticsFilters     `json:"filters"`
-	Period       *analyticsPeriod     `json:"period,omitempty"`
-	Timezone     string               `json:"timezone,omitempty"`
-	Interval     string               `json:"interval,omitempty"`
-	GroupBy      string               `json:"group_by,omitempty"`
-	AttemptScope string               `json:"attempt_scope,omitempty"`
-	Totals       []analyticsMetric    `json:"totals"`
-	Items        []T                  `json:"items"`
-	Total        int64                `json:"total"`
-	Series       []analyticsSeries    `json:"series,omitempty"`
-	Excluded     []analyticsExclusion `json:"excluded"`
-	Warnings     []string             `json:"warnings"`
-	Metric       *analyticsMetric     `json:"metric,omitempty"`
+	PreviousPeriod *analyticsPeriod     `json:"previous_period,omitempty"`
+	ObservedTo     *time.Time           `json:"observed_to,omitempty"`
+	Future         bool                 `json:"future,omitempty"`
+	ServerTime     time.Time            `json:"server_time"`
+	Report         analyticsReport      `json:"report"`
+	Filters        analyticsFilters     `json:"filters"`
+	Period         *analyticsPeriod     `json:"period,omitempty"`
+	Timezone       string               `json:"timezone,omitempty"`
+	Interval       string               `json:"interval,omitempty"`
+	GroupBy        string               `json:"group_by,omitempty"`
+	AttemptScope   string               `json:"attempt_scope,omitempty"`
+	Totals         []analyticsMetric    `json:"totals"`
+	Items          []T                  `json:"items"`
+	Total          int64                `json:"total"`
+	Series         []analyticsSeries    `json:"series,omitempty"`
+	Excluded       []analyticsExclusion `json:"excluded"`
+	Warnings       []string             `json:"warnings"`
+	Metric         *analyticsMetric     `json:"metric,omitempty"`
 }
 
 const (

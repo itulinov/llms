@@ -232,7 +232,7 @@ func (w *analyticsWhere) questions(f analyticsFilters) {
 
 // Общий источник сохраняет одну строку на назначение. Его можно использовать
 // для итогов и группировок до добавления сортировки и ограничений страницы.
-func (w *analyticsWhere) source(in analyticsRequest, basis string) (string, error) {
+func (w *analyticsWhere) base(in analyticsRequest) (string, error) {
 	f := in.Filters
 	w.common(f)
 	var source string
@@ -254,6 +254,14 @@ func (w *analyticsWhere) source(in analyticsRequest, basis string) (string, erro
 	}
 	if len(f.DeadlinePolicies)+len(f.ResultPolicies)+len(f.QuestionTypes) > 0 {
 		source += " JOIN test_versions pub ON pub.id=v.test_version_id"
+	}
+	return source, nil
+}
+
+func (w *analyticsWhere) source(in analyticsRequest, basis string) (string, error) {
+	source, err := w.base(in)
+	if err != nil {
+		return "", err
 	}
 	if basis == "event" && in.Report == analyticsAssignments {
 		w.args["period_from"], w.args["period_to"] = in.Period.From, in.Period.To
