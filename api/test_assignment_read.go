@@ -104,7 +104,14 @@ var assignmentReadSQL = `WITH matches AS NOT MATERIALIZED (
 // таймеры разделов каждой публикации читаем один раз, без items и ответов.
 const assignmentPageSQL = `page AS (
 	SELECT * FROM matches ORDER BY assigned_at DESC, id DESC LIMIT @limit OFFSET @offset
-), cards AS (
+), ` + assignmentProgressSQL + `
+SELECT (SELECT jsonb_agg(cards ORDER BY assigned_at DESC, id DESC) FROM cards),
+	(SELECT count(*) FROM matches), statement_timestamp(),
+	(SELECT jsonb_object_agg(id, settings) FROM publications)`
+
+// Для справочника и аналитики достаточно последней попытки и сокращённых
+// настроек закреплённых публикаций из одной и той же выборки page.
+const assignmentProgressSQL = `cards AS (
 	SELECT page.*, p.data ? 'legacy' AS legacy, p.current_section_id, p.section_deadline
 	FROM page LEFT JOIN test_assignment_attempts p
 		ON p.assignment_id=page.id AND p.attempt_number=page.attempts_started
@@ -129,10 +136,7 @@ const assignmentPageSQL = `page AS (
 		-- Как в readSnapshot, несовпадение с метаданными исключает запуск.
 		AND p.data #> '{test,id}' = to_jsonb(p.test_id)
 		AND p.data #> '{test,revision}' = to_jsonb(p.source_revision)
-)
-SELECT (SELECT jsonb_agg(cards ORDER BY assigned_at DESC, id DESC) FROM cards),
-	(SELECT count(*) FROM matches), statement_timestamp(),
-	(SELECT jsonb_object_agg(id, settings) FROM publications)`
+)`
 
 type assignmentReadRow struct {
 	assignmentCard
@@ -181,7 +185,8 @@ func scanAssignmentPage(result pgx.Row) ([]assignmentCard, int64, error) {
 
 // Читаем сохранённую фазу. Таймеры и окончательный зачёт обрабатывает
 // движок прохождения. GET не вызывает state, advance или выдачу вопроса.
-func (r *assignmentReadRow) fillProgress(snapshot *testSnapshot, now time.Time) {
+// Возвращает false, если настройки не позволяют подтвердить доступность.
+func (r *assignmentReadRow) fillProgress(snapshot *testSnapshot, now time.Time) bool {
 	r.ServerTime = now
 	r.Availability = "window_closed"
 	// При повреждении настроек сохраняем число начатых попыток, но
@@ -193,31 +198,31 @@ func (r *assignmentReadRow) fillProgress(snapshot *testSnapshot, now time.Time) 
 		r.Availability = r.Status
 	}
 	if snapshot == nil {
-		return
+		return false
 	}
 	r.TestName = snapshot.Test.Name
 	if !supportedAttemptSnapshot(snapshot) || strings.TrimSpace(r.TestName) == "" {
-		return
+		return false
 	}
 	data := snapshot.Test.Data
 	if snapshot.SchemaVersion < 3 && data.SchemaVersion != 1 || snapshot.SchemaVersion == 3 && data.SchemaVersion != 2 {
-		return
+		return false
 	}
 	switch data.DeadlinePolicy {
 	case "hard", "soft", "require_full_time":
 	default:
-		return
+		return false
 	}
 	limit := data.attemptSettings().Limit
 	if r.Legacy {
 		limit = 1
 	}
 	if !validTestInteger(limit) || r.AttemptsStarted > limit {
-		return
+		return false
 	}
 	r.AttemptsLimit = limit
 	if r.Status != "assigned" && r.Status != "in_progress" {
-		return
+		return true
 	}
 	r.AttemptsRemaining = limit - r.AttemptsStarted
 	if r.Status == "assigned" {
@@ -225,8 +230,14 @@ func (r *assignmentReadRow) fillProgress(snapshot *testSnapshot, now time.Time) 
 			r.Availability = "waiting_start"
 		} else if r.assignmentPeriod.validate(snapshot, now) == nil {
 			r.Availability, r.CanStart = "available", true
+		} else {
+			// Отказ проверки периода может быть вызван ошибкой настроек.
+			// Только реальная граница запуска подтверждает закрытие окна.
+			a := lockedAssignment{snapshot: snapshot, timeLimitSeconds: r.TimeLimitSeconds}
+			before, problem := a.startBefore(r.DueAt)
+			return problem == nil && !before.IsZero() && !now.Before(before)
 		}
-		return
+		return true
 	}
 
 	// Между попытками движок уже учёл результат и интервал. После
@@ -236,7 +247,7 @@ func (r *assignmentReadRow) fillProgress(snapshot *testSnapshot, now time.Time) 
 		a := lockedAssignment{snapshot: snapshot, timeLimitSeconds: r.TimeLimitSeconds}
 		before, problem := a.startBefore(r.EffectiveDueAt)
 		if problem != nil || r.AttemptsStarted >= r.AttemptsLimit {
-			return
+			return false
 		}
 		series.startBefore = before
 		if nextAt != nil {
@@ -253,6 +264,7 @@ func (r *assignmentReadRow) fillProgress(snapshot *testSnapshot, now time.Time) 
 	case r.CanStartNextAttempt:
 		r.Availability = "next_attempt_available"
 	}
+	return true
 }
 
 // Таймер вопроса не закрывает попытку. После истечения раздела следующий

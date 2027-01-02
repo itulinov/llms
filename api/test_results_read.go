@@ -7,22 +7,30 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Время начала запроса одинаково для фильтра, счётчика и всех строк страницы.
-const resultValiditySQL = `CASE
+// Для одиночного запроса Admin и Portal сохраняем время начала команды.
+// В составном отчёте вместо него передаём параметр со временем снимка.
+var resultValiditySQL = resultValidityAt("statement_timestamp()")
+var resultSourceSQL = resultSourceAt("statement_timestamp()")
+
+func resultValidityAt(atSQL string) string {
+	return `CASE
 	WHEN v.invalidated_at IS NOT NULL THEN 'invalidated'
-	WHEN v.valid_until <= statement_timestamp() THEN 'expired'
+	WHEN v.valid_until <= ` + atSQL + ` THEN 'expired'
 	ELSE 'current'
 END`
+}
 
 // v_test_results исключает аннулированные назначения. В Admin читаем все
 // завершённые назначения и именно ту попытку, которую зачёл движок.
-const resultSourceSQL = `
+func resultSourceAt(atSQL string) string {
+	return `
 	FROM (SELECT * FROM v_test_assignments WHERE status='completed') v
 	JOIN test_assignment_attempts p ON p.assignment_id=v.id AND p.id=v.credited_attempt_id AND p.status='completed'
-	CROSS JOIN LATERAL (SELECT ` + resultValiditySQL + ` AS validity,
+	CROSS JOIN LATERAL (SELECT ` + resultValidityAt(atSQL) + ` AS validity,
 		extract(epoch FROM p.finished_at - p.started_at) AS duration_seconds,
 		CASE WHEN p.is_passed THEN 'passed' WHEN NOT p.is_passed THEN 'failed' ELSE 'diagnostic' END AS outcome
 	) state`
+}
 
 const resultItemColumns = `v.id, v.collaborator_id, v.collaborator_fullname,
 	v.test_id, v.test_version_id, v.version, v.finished_at, v.credited_attempt_id,
@@ -70,14 +78,16 @@ func (s pgAssignmentStore) resultPage(ctx context.Context, q resultListQuery) (t
 }
 
 // Снимки 1/1 и 2/2 используют исходное правило единственной попытки.
+const resultPolicySQL = `CASE pub.data #>> '{test,data,schema_version}'
+	WHEN '1' THEN 'best'
+	WHEN '2' THEN pub.data #>> '{test,data,attempts,result_policy}'
+END`
+
 // Для аннулирований до миграции 015 в журнале нет снимка логина.
-const resultCardSQL = `SELECT to_jsonb(card) FROM (
+var resultCardSQL = `SELECT to_jsonb(card) FROM (
 	SELECT ` + resultItemColumns + `, ` + resultTestNameSQL + ` AS test_name,
 		jsonb_path_query_first(pub.data, 'strict $.test.code ? (@.type() == "string")', '{}', true) AS test_code,
-		CASE pub.data #>> '{test,data,schema_version}'
-			WHEN '1' THEN 'best'
-			WHEN '2' THEN pub.data #>> '{test,data,attempts,result_policy}'
-		END AS result_policy,
+		` + resultPolicySQL + ` AS result_policy,
 		v.revision, v.position_id, v.position_name, v.subdivision_id, v.subdivision_name, v.org_id, v.org_name,
 		v.source_type, v.assigned_at, v.started_at, v.attempts_started,
 		p.started_at AS credited_started_at, p.finished_at AS credited_finished_at,

@@ -1,0 +1,4 @@
+.field {
+    composes: field from '../../../TestAssignments/AssignmentFilters/FilterSelect/FilterSelect.module.css';
+    min-width: 0;
+}

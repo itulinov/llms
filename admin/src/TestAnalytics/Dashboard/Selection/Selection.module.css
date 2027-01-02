@@ -1,0 +1,49 @@
+.dialog {
+    width: min(94vw, 960px);
+    max-height: 90dvh;
+    color: #202b3b;
+    border: 1px solid #d5deef;
+    border-radius: 6px;
+    padding: 18px;
+    box-shadow: 0 12px 40px rgb(32 43 59 / 20%);
+    overflow-wrap: anywhere;
+}
+
+.dialog::backdrop {
+    background: rgb(21 34 58 / 35%);
+}
+
+.dialog h2 {
+    margin: 0;
+    font-size: 16px;
+}
+
+.dialog strong {
+    font-size: 18px;
+    font-variant-numeric: tabular-nums;
+}
+
+.dialog > div:not([hidden]) {
+    margin-block: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.dialog button[type='button'][aria-pressed='true'] {
+    color: white;
+    background: #254f9b;
+}
+
+.heading {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    justify-content: space-between;
+    position: sticky;
+    top: 0;
+    background: white;
+    padding-bottom: 6px;
+    z-index: 2;
+}

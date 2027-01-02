@@ -16,9 +16,10 @@ const resultProtocolColumns = `SELECT to_jsonb(summary), p.data,
 	(SELECT jsonb_agg(jsonb_build_array(section_id,item_id) ORDER BY position)
 	 FROM test_assignment_answers WHERE assignment_id=a.id AND attempt_id=p.id)`
 
-const resultClearedSQL = `,
-	answer IS NULL AND coalesce((SELECT event_type='cleared' FROM test_answer_attempts
+const answerClearedSQL = `b.answer IS NULL AND coalesce((SELECT event_type='cleared' FROM test_answer_attempts
 		WHERE assignment_answer_id=b.id ORDER BY sequence_number DESC LIMIT 1), false)`
+
+const resultClearedSQL = ", " + answerClearedSQL
 
 const resultQuestionsFrom = `
 FROM test_assignment_answers b
@@ -268,12 +269,14 @@ func (slot protocolItem) validTime(row *attemptQuestionRecord, lastActivity time
 	return ok
 }
 
-func (item *variantItem) restoreLegacyQuestion(row *attemptQuestionRecord) (gradedAnswer, bool) {
+func (item *variantItem) restoreLegacyOrder(row *attemptQuestionRecord) bool {
 	order := row.orderDocument(true)
-	if order == nil || !item.matchesQuestion(row) || row.maxAttempts != 0 && row.maxAttempts != item.maxAttempts() {
-		return gradedAnswer{}, false
-	}
-	if len(order.fields) != 0 && !item.restoreOrder(order) {
+	return order != nil && item.matchesQuestion(row) && (row.maxAttempts == 0 || row.maxAttempts == item.maxAttempts()) &&
+		(len(order.fields) == 0 || item.restoreOrder(order))
+}
+
+func (item *variantItem) restoreLegacyQuestion(row *attemptQuestionRecord) (gradedAnswer, bool) {
+	if !item.restoreLegacyOrder(row) {
 		return gradedAnswer{}, false
 	}
 	if row.answer == nil {

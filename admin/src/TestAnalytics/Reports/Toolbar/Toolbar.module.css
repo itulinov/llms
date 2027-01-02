@@ -1,0 +1,36 @@
+.root {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.root h2 {
+    font-size: 15px;
+    margin: 0 auto 0 0;
+}
+
+.root label {
+    white-space: nowrap;
+    max-width: 100%;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.root select {
+    margin: 0;
+    width: auto;
+    min-width: 0;
+}
+
+.root p {
+    margin: 0;
+    width: 100%;
+    font-size: 12px;
+    color: #455e80;
+}
+
+.root p:empty {
+    display: none;
+}

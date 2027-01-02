@@ -1,0 +1,36 @@
+.dialog {
+    width: min(480px, 94vw);
+    max-height: 90dvh;
+    padding: 18px;
+    color: #202b3b;
+    border: 1px solid #d5deef;
+    border-radius: 6px;
+    box-shadow: 0 12px 40px rgb(32 43 59 / 20%);
+    overflow-wrap: anywhere;
+}
+
+.dialog::backdrop {
+    background: rgb(21 34 58 / 35%);
+}
+
+.dialog h2 {
+    margin: 0 0 16px;
+    font-size: 16px;
+}
+
+.dialog p {
+    margin: 12px 0 0;
+    line-height: 1.45;
+}
+
+.dialog p:empty {
+    margin: 0;
+}
+
+.dialog footer {
+    margin-top: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+}

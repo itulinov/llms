@@ -1,0 +1,74 @@
+.root {
+    min-height: 0;
+    overflow: auto;
+    flex: 1;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    color: #202b3b;
+    scroll-padding: 16px;
+}
+
+.header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+    align-items: center;
+    padding: 12px 16px;
+    border-bottom: 1px solid #d5deef;
+}
+
+.header h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.header > label {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    white-space: nowrap;
+}
+
+.header > label select {
+    margin: 0;
+    width: 164px;
+    min-width: 0;
+}
+
+.root > p, .root > [role='alert'] {
+    margin: 12px 16px;
+}
+
+.root [role='alert'] {
+    color: #ac3434;
+}
+
+.root button {
+    padding: 7px 12px;
+    border-radius: 3px;
+    margin: 0;
+    font: inherit;
+}
+
+.root button[type='button'] {
+    color: #254f9b;
+    background: #e7efff;
+}
+
+.root button[type='button']:hover {
+    background: #dce8ff;
+}
+
+.root button:disabled {
+    cursor: default;
+}
+
+.root > [role='alert'] button {
+    margin-left: 8px;
+}
+
+.root input:focus-visible, .root summary:focus-visible {
+    outline: 2px solid #5273a6;
+    outline-offset: 1px;
+}

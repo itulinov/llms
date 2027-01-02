@@ -1,0 +1,28 @@
+.input {
+    composes: date from '../../Period/Period.module.css';
+}
+
+.range {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+    display: flex;
+    gap: 8px;
+    color: #536884;
+}
+
+.range label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.dates {
+    composes: range;
+    flex-direction: column;
+}
+
+.dates input {
+    flex: 1;
+}

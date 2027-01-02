@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { firefox } from '../admin/node_modules/playwright/index.mjs'
 import { newTest } from '../admin/src/Tests/helpers.js'
+import { overview } from './test-analytics-fixtures.mjs'
 import { server } from './admin-browser-server.mjs'
 
 const questionTypes = [
@@ -257,7 +258,7 @@ async function checkDesktop(browser) {
     const bank = button(menu, 'База вопросов')
     const entries = await menu.getByRole('button').allTextContents()
     assert.deepEqual(entries, [
-        'База вопросов', 'Тесты', 'Назначения', 'Результаты'
+        'База вопросов', 'Тесты', 'Назначения', 'Результаты', 'Аналитика'
     ])
     assert.equal(await bank.getAttribute('aria-current'), 'page')
     await page.getByRole('button', { name: 'Новая запись' }).waitFor()
@@ -302,6 +303,22 @@ async function checkDesktop(browser) {
     await row('Задание 55').click()
     const position = await list.evaluate(node => node.scrollTop)
     assert.ok(position > 0)
+    const analytics = button(menu, 'Аналитика')
+    const summary = '**/api/admin/test-analytics/summary'
+    const summaries = []
+    await page.route(summary, route => {
+        const request = route.request()
+        summaries.push(request.method())
+        const query = request.postDataJSON()
+        const json = overview(query)
+        return route.fulfill({ json })
+    })
+    await analytics.press('Enter')
+    await page.getByText(/Сформировано/).waitFor()
+    assert.equal(await page.getByRole('table').count(), 0)
+    await bank.press('Enter')
+    await row('Задание 100').waitFor()
+    assert.deepEqual(summaries, ['POST'])
     await rail.getByRole('button', { name: 'Персонал' }).click()
     await staff.waitFor()
     await testing.click()

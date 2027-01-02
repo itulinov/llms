@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { isIPv4 } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { firefox } from '../admin/node_modules/playwright/index.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const database = 'llms_admin_' + randomUUID().replaceAll('-', '')
@@ -55,17 +55,17 @@ function checkStand() {
     const network = project + '_default'
     const host = db.NetworkSettings.Networks[network]?.IPAddress
     assert.ok(isIPv4(host), 'Нет адреса db в тестовой сети')
-    return { url, host, network }
+    return { url, host, network, config: db.HostConfig }
 }
 
-function postgres(url) {
+function postgres(url, databaseName) {
     const connection = {
         PGHOST: url.hostname, PGPORT: url.port, PGSSLMODE: 'disable',
         PGUSER: decodeURIComponent(url.username),
         PGPASSWORD: decodeURIComponent(url.password),
         PGCONNECT_TIMEOUT: '5'
     }
-    function sql(input, name = database) {
+    function sql(input, name = databaseName) {
         const env = { PATH: process.env.PATH, ...connection, PGDATABASE: name }
         return run('psql', ['-XAtqw', '-v', 'ON_ERROR_STOP=1'], {
             input, env, timeout: 30000
@@ -76,12 +76,30 @@ function postgres(url) {
         current_setting('server_version_num')::int / 10000, rolcreatedb OR rolsuper
         FROM pg_roles WHERE rolname = current_user`, 'postgres')
     assert.equal(service, 'postgres|17|t')
-    sql('CREATE DATABASE ' + database, 'postgres')
-    cleanup.push(() => sql('DROP DATABASE ' + database + ' WITH (FORCE)', 'postgres'))
-    assert.equal(sql('SELECT current_database()'), database)
+    sql('CREATE DATABASE ' + databaseName, 'postgres')
+    cleanup.push(() => sql('DROP DATABASE ' + databaseName + ' WITH (FORCE)', 'postgres'))
+    assert.equal(sql('SELECT current_database()'), databaseName)
     const child = new URL(url)
-    child.pathname = '/' + database
-    return { connection, sql, testURL: child.href }
+    child.pathname = '/' + databaseName
+    // Удерживаем чтение ответов в PostgreSQL, пока Firefox отменяет
+    // выгрузку или отзывает сессию. Завершение psql снимает блокировку.
+    async function withLockedAnswers(action) {
+        const env = { PATH: process.env.PATH, ...connection, PGDATABASE: databaseName }
+        const lock = spawn('psql', ['-XAtqw', '-v', 'ON_ERROR_STOP=1'], {
+            env, stdio: ['pipe', 'pipe', 'inherit'], timeout: 30000
+        })
+        const closed = once(lock, 'close')
+        try {
+            lock.stdin.write('BEGIN; LOCK test_assignment_answers IN ACCESS EXCLUSIVE MODE; SELECT 1;\n')
+            const ready = await Promise.race([once(lock.stdout, 'data'), closed])
+            assert.equal(ready[0]?.toString().trim(), '1', 'Нет блокировки ответов')
+            await action()
+        } finally {
+            lock.stdin.end()
+            assert.equal((await closed)[0], 0, 'Ошибка соединения блокировки')
+        }
+    }
+    return { connection, sql, testURL: child.href, withLockedAnswers }
 }
 
 function testProcess(name, env) {
@@ -207,7 +225,8 @@ export function button(scope, name) {
     return scope.getByRole('button', { name, exact: true })
 }
 
-async function runBrowser({ origin, portal, restartAPI }, { sql, testURL }, scenario) {
+async function runBrowser({ origin, portal, restartAPI }, { sql, testURL, withLockedAnswers }, scenario) {
+    const { firefox } = await import('../admin/node_modules/playwright/index.mjs')
     const browser = await firefox.launch()
     const errors = []
     async function loginAt(url, login, password, action) {
@@ -239,7 +258,7 @@ async function runBrowser({ origin, portal, restartAPI }, { sql, testURL }, scen
 
     try {
         const page = await signIn()
-        await scenario({ page, signIn, signInPortal, sql, startAttempt, restartAPI })
+        await scenario({ page, signIn, signInPortal, sql, startAttempt, restartAPI, withLockedAnswers })
         assert.deepEqual(errors, [])
     } finally {
         await browser.close()
@@ -258,18 +277,36 @@ function dispose() {
     }
 }
 
-export async function runAdminE2E(scenario, { withPortal = false } = {}) {
+async function withPostgres(name, scenario) {
     process.once('SIGINT', () => process.exit(130))
     process.once('SIGTERM', () => process.exit(143))
     process.once('exit', dispose)
     try {
         const stand = checkStand()
-        const db = postgres(stand.url)
-        const services = await startServices(stand, db.connection, db.sql, withPortal)
-        bootstrap(db.testURL, db.sql)
-        console.log('Готовы Nginx, Go API и временная БД PostgreSQL 17', database)
-        await runBrowser(services, db, scenario)
+        const db = postgres(stand.url, name)
+        await scenario(stand, db)
     } finally {
         dispose()
     }
+}
+
+export async function runAdminE2E(scenario, { withPortal = false, withHistory = false } = {}) {
+    await withPostgres(database, async (stand, db) => {
+        if (withHistory) {
+            testProcess('TestAnalyticsHistoryProcess', { LMS_ANALYTICS_HISTORY_URL: db.testURL })
+        } else {
+            bootstrap(db.testURL, db.sql)
+        }
+        const services = await startServices(stand, db.connection, db.sql, withPortal)
+        console.log('Готовы Nginx, Go API и временная БД PostgreSQL 17', database)
+        await runBrowser(services, db, scenario)
+    })
+}
+
+export async function runAnalyticsLoad(scenario) {
+    const name = 'llms_load_' + randomUUID().replaceAll('-', '')
+    await withPostgres(name, async (stand, db) => {
+        db.sql(readFileSync(join(root, 'postgres/schema.sql')))
+        await scenario(db.testURL, stand.config)
+    })
 }

@@ -1,6 +1,7 @@
 // Из корня на отдельном стенде PostgreSQL 17 из README. Запись только через HTTP.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { button, runAdminE2E } from './admin-e2e.mjs'
 import {
     admin, answerPractice, changeQuestion, create, employee, learningHistory, play,
@@ -13,7 +14,7 @@ const message = 'Ответы приняты.'
 const invalidated = 'Результат аннулирован'
 const resultPath = id => 'portal/test-assignments/' + id + '/result'
 
-async function assign({ page, person }, name, sections, data = {}, settings = {}) {
+async function assign({ page, person }, name, sections, data = {}, settings = {}, schedule = {}) {
     const card = await create(page, 'tests', {
         name, sections, status: 'active', access_mode: 'assigned', passing_points: 1,
         data: {
@@ -24,7 +25,7 @@ async function assign({ page, person }, name, sections, data = {}, settings = {}
     })
     const version = await publishTest(page, card)
     const receipt = await create(page, 'test-assignments', {
-        ...versionFields(version), collaborator_id: person.id
+        ...versionFields(version), collaborator_id: person.id, ...schedule
     }, randomUUID())
     return { id: receipt.assignment_id, version, card }
 }
@@ -516,6 +517,7 @@ async function lastAttempt(ctx) {
     assert.equal(review[0].is_correct, false)
     assert.equal(review[0].answer.option_id, bank[0].data.answers[1].id)
     console.log('При правиле last засчитана вторая попытка с ухудшением результата')
+    return test
 }
 
 async function access(ctx) {
@@ -623,6 +625,7 @@ async function randomVariants(ctx) {
     assert.equal(result.credited_attempt_number, 1)
     assert.deepEqual(review.map(q => q.item_id), issued[0].map(r => r.state.question.item_id))
     console.log('Проверены разные случайные выборки, порядок выдачи и разбор только засчитанного варианта')
+    return { test, issued }
 }
 
 async function timers(ctx) {
@@ -683,7 +686,9 @@ function prepareQuestion(question) {
     }
 }
 
-await runAdminE2E(async ctx => {
+export { assign, prepareQuestion, bestOfTwo, lastAttempt, randomVariants }
+
+async function results(ctx) {
     const bank = await prepareBank(ctx.page, prepareQuestion)
     const person = await employee(ctx.page, 'Соколова', 'sokolova')
     const portal = await ctx.signInPortal(person.login, person.password)
@@ -696,4 +701,8 @@ await runAdminE2E(async ctx => {
     await randomVariants(scenario)
     await timers(scenario)
     console.log('PASS Firefox E2E: результаты Admin и Portal, протоколы и сохранность истории в PostgreSQL')
-}, { withPortal: true })
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+    await runAdminE2E(results, { withPortal: true })
+}

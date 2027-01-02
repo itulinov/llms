@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { getEditorCallbacks, getRelatedCallbacks } from './helpers'
+import { getEditorCallbacks, getRelatedCallbacks } from './helpers.js'
 
 // У каждого уровня своя форма, прокрутка и подтверждение закрытия.
 export function useRecordDialog(model) {
@@ -46,8 +46,11 @@ export function useRecordDialog(model) {
         const callbacks = getRelatedCallbacks({
             editor, changed, refresh, refreshLists
         })
-        const { initialAssignment, bulk } = context
-        setRelated({ entity, id, origin, initialAssignment, bulk, ...callbacks })
+        const { initialAssignment, initialResult, bulk } = context
+        setRelated({
+            entity, id, origin, initialAssignment, initialResult, bulk,
+            ...callbacks
+        })
     }
 
     function requestClose() {

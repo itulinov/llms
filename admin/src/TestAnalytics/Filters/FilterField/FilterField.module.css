@@ -1,0 +1,18 @@
+.lookup {
+    min-width: 0;
+    color: #536884;
+}
+
+.lookup button[type='button'] {
+    width: 100%;
+    display: block;
+    margin-top: 4px;
+    padding: 4px 8px;
+    height: 28px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    text-align: left;
+    background: white;
+    border: 1px solid #bac8db;
+}

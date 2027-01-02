@@ -1,0 +1,24 @@
+.legend {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.legend button[type='button'] {
+    border-left: 4px solid;
+}
+
+.legend button:nth-child(2) {
+    border-left-style: dashed;
+}
+
+.legend button:nth-child(3) {
+    border-left-style: dotted;
+}
+
+.legend button[aria-pressed='true'][type='button'] {
+    background: #254f9b;
+    color: white;
+}

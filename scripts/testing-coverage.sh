@@ -10,10 +10,48 @@ check_server_coverage() (
 
     (
         cd api
-        go test -race -count=1 -coverprofile="$reports/go.cover" ./...
+        if [[ -n ${required_go_groups[*]-} ]]; then
+            go test -race -count=1 -v -coverprofile="$reports/go.cover" ./... >"$reports/go.log" 2>&1 || {
+                cat "$reports/go.log" >&2
+                exit 1
+            }
+            check_go_groups "$reports/go.log"
+        else
+            go test -race -count=1 -coverprofile="$reports/go.cover" ./...
+        fi
     )
     check_go_coverage "$title" "$reports/go.cover"
 )
+
+# Общий PASS пакета возможен и при пропуске интеграционных тестов.
+check_go_groups() {
+    awk -v groups="${required_go_groups[*]}" '
+        BEGIN {
+            n = split(groups, names)
+            for (i = 1; i <= n; i++) required[names[i]] = 1
+        }
+        $1 == "---" && $2 == "PASS:" { passed[$3] = 1 }
+        $1 == "---" && $2 == "SKIP:" {
+            for (group in required) {
+                if ($3 == group || index($3, group "/") == 1) {
+                    print "Пропущена проверка Go: " $3 > "/dev/stderr"
+                    invalid = 1
+                    break
+                }
+            }
+        }
+        END {
+            for (group in required) {
+                if (!(group in passed)) {
+                    print "Нет PASS для " group > "/dev/stderr"
+                    invalid = 1
+                }
+            }
+            if (invalid) exit 1
+            printf "Проверены обязательные группы Go: %d\n", n
+        }
+    ' "$1"
+}
 
 check_module_coverage() {
     check_server_coverage "$1"
@@ -32,8 +70,17 @@ check_client_coverage() (
     # Встроенный порог Node учитывает и общие файлы. Применяем порог
     # только к строкам модуля в check_js_coverage.
     node --test --experimental-test-coverage "${includes[@]}" \
-        --test-reporter=spec --test-reporter-destination=stdout \
-        --test-reporter=lcov --test-reporter-destination="$reports/js.info" "$@"
+        --test-reporter=tap --test-reporter-destination="$reports/node.tap" \
+        --test-reporter=lcov --test-reporter-destination="$reports/js.info" "$@" || {
+            cat "$reports/node.tap" >&2
+            exit 1
+        }
+    if ! awk '/^# tests / { total = $3 } /^# pass / { passed = $3 } END { exit !(total > 0 && passed == total) }' "$reports/node.tap"; then
+        grep -E '^# (tests|pass|skipped|todo) |# (SKIP|TODO)' "$reports/node.tap" >&2
+        echo "Не все проверки Node выполнены" >&2
+        exit 1
+    fi
+    grep '^# pass ' "$reports/node.tap"
     check_js_coverage "$title" "$reports/js.info"
 )
 
@@ -59,6 +106,7 @@ check_go_coverage() {
                 print "Некорректный заголовок профиля Go: " $0 > "/dev/stderr"
                 invalid = 1
             }
+            mode = $2
             next
         }
         {
@@ -67,7 +115,8 @@ check_go_coverage() {
             if (NF != 3 || parts != 2 || path[1] == "" ||
                 path[2] !~ /^[1-9][0-9]*\.[1-9][0-9]*,[1-9][0-9]*\.[1-9][0-9]*$/ ||
                 pos[1] > pos[3] || (pos[1] == pos[3] && pos[2] > pos[4]) ||
-                $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) {
+                (pos[1] == pos[3] && pos[2] == pos[4] && $2 > 0) ||
+                $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ || (mode == "set" && $3 > 1)) {
                 print "Некорректный блок Go для " path[1] > "/dev/stderr"
                 invalid = 1
                 next
@@ -124,7 +173,7 @@ check_js_coverage() {
             counted = executed = 0
             next
         }
-        $1 == "TN" || NF == 0 { next }
+        ($1 == "TN" && file == "") || NF == 0 { next }
         file == "" {
             print "Строка LCOV вне записи: " $0 > "/dev/stderr"
             invalid = 1
@@ -134,8 +183,8 @@ check_js_coverage() {
             if ($1 == "end_of_record") file = ""
             next
         }
-        # При наличии построчных данных Node проверяем и сами строки,
-        # и соответствие их числа итогам LF/LH.
+        # Счётчики функций и ветвей не входят в покрытие строк.
+        $1 ~ /^(FN|FNDA|FNF|FNH|BRDA|BRF|BRH)$/ { next }
         $1 == "DA" {
             if (NF != 2 || $2 !~ /^[1-9][0-9]*,[0-9]+$/) {
                 print "Некорректная строка LCOV для " file > "/dev/stderr"
@@ -149,6 +198,7 @@ check_js_coverage() {
             }
             counted++
             if (entry[2] > 0) executed++
+            next
         }
         # Node пишет LH перед LF. Оба порядка допустимы, повторы нет.
         $1 == "LF" || $1 == "LH" {
@@ -159,11 +209,11 @@ check_js_coverage() {
             }
             if ($1 == "LF") lines = $2 + 0
             else hits = $2 + 0
+            next
         }
         $1 == "end_of_record" {
             delete required[file]
-            if (NF != 1 || lines <= 0 || hits < 0 || hits > lines ||
-                (counted && (counted != lines || executed != hits))) {
+            if (NF != 1 || lines <= 0 || counted != lines || executed != hits) {
                 print "Некорректные счётчики LCOV для " file > "/dev/stderr"
                 invalid = 1
             } else if (file in stage) {
@@ -171,6 +221,11 @@ check_js_coverage() {
                 covered += hits
             }
             file = ""
+            next
+        }
+        {
+            print "Неизвестная строка LCOV для " file ": " $0 > "/dev/stderr"
+            invalid = 1
         }
         END {
             if (file != "") {

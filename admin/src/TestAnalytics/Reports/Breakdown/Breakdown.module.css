@@ -1,0 +1,53 @@
+.dialog {
+    composes: dialog from '../../Dashboard/Selection/Selection.module.css';
+}
+
+.dialog[open] {
+    width: min(94vw, 860px);
+}
+
+.dialog header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    background: white;
+    padding-bottom: 10px;
+    position: sticky;
+    top: 0;
+}
+
+.dialog header button:last-child {
+    margin-left: auto;
+}
+
+.dialog p {
+    white-space: pre-line;
+}
+
+.dialog p:empty {
+    display: none;
+}
+
+.ids {
+    font-size: 12px;
+    color: #536884;
+}
+
+.dialog .metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+    font-variant-numeric: tabular-nums;
+    gap: 12px;
+}
+
+.dialog .metrics > div {
+    display: grid;
+    align-content: start;
+    gap: 4px;
+    margin: 0;
+    font-size: 12px;
+}
+
+.metrics button {
+    text-align: left;
+}

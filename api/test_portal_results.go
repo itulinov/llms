@@ -49,7 +49,7 @@ func registerPortalResults(mux *http.ServeMux, portal *authService, store pgAssi
 
 // Сначала блокируем собственное завершённое назначение, затем проверяем
 // портальную сессию. Пока читаем страницы, аннулирование ждёт FOR SHARE.
-const portalResultSQL = `SELECT v.credited_attempt_id::text, v.finished_at, v.valid_until, ` + resultValiditySQL + `,
+var portalResultSQL = `SELECT v.credited_attempt_id::text, v.finished_at, v.valid_until, ` + resultValiditySQL + `,
 	pub.version, pub.test_id::text, pub.source_revision, CASE WHEN v.invalidated_at IS NULL THEN pub.data END
 FROM test_assignments v
 JOIN test_versions pub ON pub.id=v.test_version_id AND pub.test_id=v.test_id

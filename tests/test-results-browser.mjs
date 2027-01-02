@@ -1,3 +1,9 @@
+import {
+    analyticsPage,
+    metric,
+    overview,
+    tablePage
+} from './test-analytics-fixtures.mjs'
 import assert from 'node:assert/strict'
 import { firefox } from '../admin/node_modules/playwright/index.mjs'
 import { server } from './admin-browser-server.mjs'
@@ -816,6 +822,115 @@ async function checkRelatedTouch(browser) {
     }
 }
 
+async function checkAnalyticsLink(browser) {
+    const page = await browser.newPage({ timezoneId: 'Europe/Moscow' })
+    page.setDefaultTimeout(6000)
+    page.on('pageerror', error => errors.push(error.message))
+    const result = { ...saved, credited_attempt_number: 51, attempts_started: 52 }
+    const state = { result, reads: 0, replies: [], writes: [] }
+    state.replies.push(route => {
+        state.result = { ...result, ...confirmation, validity: 'invalidated',
+            invalidated_by: admin, invalidated_by_login: 'admin',
+            invalidation_reason: reason, invalidated_at: now }
+        return route.fulfill({ json: confirmation })
+    })
+    const issued = protocolQuestions.find(row => row.cleared)
+    const target = {
+        result_id: id, assignment_id: id, collaborator_id: employee,
+        test_id: testId, test_version_id: saved.test_version_id,
+        attempt_id: first, attempt_number: 51, attempt_offset: 50,
+        item_id: issued.item_id, section_id: section,
+        position: issued.position, section_position: issued.section_position,
+        question_offset: 0, section_offset: 0, value: 1,
+        sequence_number: 51, event_offset: 50
+    }
+    const selection = {
+        question_id: issued.question_id,
+        question_revision: issued.question_revision
+    }
+    const others = Array.from({ length: 24 }, () => {
+        const key = crypto.randomUUID()
+        return { ...target, assignment_id: key, result_id: key }
+    })
+    const details = []
+    await page.route('**/api/**', serve)
+    await page.route('**/api/**', route => serveInvalidation(route, state))
+    await page.route('**/api/admin/test-analytics/*', route => {
+        const query = route.request().postDataJSON()
+        const send = json => route.fulfill({ json })
+        if (query.report === 'summary') {
+            return send(overview(query))
+        }
+        if (query.report === 'questions') {
+            return send(analyticsPage(query))
+        }
+        const items = state.result.invalidated_at ? others : [...others, target]
+        const total = items.length
+        const cleared = { ...metric('cleared', total), sample_size: total }
+        if (query.detail_part) {
+            details.push(query)
+            return send(analyticsPage(query, { items, metric: cleared, total }))
+        }
+        return send(tablePage(query, [cleared], selection, { label: 'Очистка' }))
+    })
+    try {
+        await page.goto('http://127.0.0.1:' + server.address().port)
+        await button(page, 'Тестирование').click()
+        await button(page, 'Аналитика').click()
+        await page.getByLabel('Отчёт', { exact: true }).selectOption('questions')
+        await button(page, 'История отправок').click()
+        const scope = page.getByLabel('Попытки', { exact: true })
+        await scope.selectOption('all_completed')
+        const report = page.getByRole('table', { name: 'Показатели отчёта' })
+        await report.locator('tbody tr').press('Enter')
+        const reading = button(page, 'Очистки · 25 шт.')
+        await reading.press('Enter')
+        const table = page.getByRole('table', { name: 'Детализация показателя' })
+        const link = button(table, 'Событие №51').last()
+        await link.scrollIntoViewIfNeeded()
+        const top = () => table.evaluate(el => el.parentElement.scrollTop)
+        const scrolled = await top()
+        assert.ok(scrolled > 0)
+        const card = page.getByRole('dialog', { name: 'Проверка — Петров' })
+        const event = card.locator('article[aria-current="true"]')
+        await link.click()
+        await text(event, 'Событие №51').waitFor()
+        const visible = await event.evaluate(el => {
+            const rect = el.getBoundingClientRect()
+            return rect.top >= 0 && rect.bottom <= innerHeight
+        })
+        assert.ok(visible)
+        await button(card, 'Попытки прохождения').click()
+        await card.locator('button[aria-pressed="true"]').waitFor()
+        await page.keyboard.press('Escape')
+        await link.and(page.locator(':focus')).waitFor()
+        assert.equal(await top(), scrolled)
+        assert.equal(details.length, 1)
+        await link.press('Enter')
+        await text(event, 'Событие №51').waitFor()
+        await button(card, invalidate).click()
+        const name = 'Аннулирование результата'
+        const dialog = page.getByRole('dialog', { name })
+        await dialog.getByLabel('Причина аннулирования').fill(reason)
+        await button(dialog, invalidate).click()
+        await dialog.waitFor({ state: 'detached' })
+        await button(card, 'Закрыть карточку').click()
+        await text(page, 'Данные обновились.').waitFor()
+        await page.locator('[data-detail-close]:focus').waitFor()
+        assert.equal(details.length, 2)
+        assert.deepEqual(details[0], details[1])
+        assert.equal(details[1].attempt_scope, 'credited')
+        assert.deepEqual(details[1].selection, selection)
+        await page.keyboard.press('Escape')
+        const updated = button(page, 'Очистки · 24 шт.')
+        await updated.and(page.locator(':focus')).waitFor()
+        await page.keyboard.press('Escape')
+        assert.equal(await scope.inputValue(), 'all_completed')
+    } finally {
+        await page.close()
+    }
+}
+
 async function checkInvalidation(browser) {
     const view = await openInvalidation(browser, saved, true)
     const { state, page, card, dialog, field, confirm, trigger, retry } = view
@@ -1448,6 +1563,8 @@ try {
     await checkProtocol(page, card)
     await checkAttempts(page, card)
     await checkDiagnostic(page)
+    await checkAnalyticsLink(browser)
+    console.log('PASS Firefox — из аналитики к событию и обновление выборки')
     await checkInvalidation(browser)
     await checkConflict(browser)
     await checkSession(browser, 'admin')

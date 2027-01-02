@@ -1,0 +1,31 @@
+.row {
+    cursor: pointer;
+    background: white;
+}
+
+.row:hover {
+    background: #f5f9ff;
+}
+
+tr.row[aria-current='true'] {
+    background: #dce8ff;
+}
+
+.row:focus-visible {
+    outline: 2px solid #5273a6;
+    outline-offset: -2px;
+}
+
+.row small {
+    display: block;
+    color: #455e80;
+    font-size: 11px;
+    font-weight: 400;
+}
+
+.row th button[type='button'] {
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 400;
+    margin-top: 3px;
+}

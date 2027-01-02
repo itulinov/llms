@@ -1,0 +1,31 @@
+.panel {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 216px), 1fr));
+    align-items: end;
+    gap: 12px 16px;
+    padding: 16px;
+    background: #f8faff;
+    border-bottom: 1px solid #d5deef;
+}
+
+.actions {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    background: #f8faff;
+}
+
+@media (min-height: 600px) and (min-width: 801px) {
+    .actions {
+        position: sticky;
+        bottom: 0;
+        padding: 10px 0;
+        margin: -4px 0 -10px;
+    }
+
+    .panel {
+        scroll-margin-bottom: 50px;
+    }
+}

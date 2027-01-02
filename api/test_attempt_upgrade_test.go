@@ -16,6 +16,11 @@ import (
 // попытку можно перенести только через migrateAttempts с проверкой движком.
 func prepareAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool) []byte {
 	t.Helper()
+	return prepareAttemptUpgradeFixture(t, ctx, pool, "no_skip")
+}
+
+func prepareAttemptUpgradeFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool, mode string) []byte {
+	t.Helper()
 	files, err := filepath.Glob("../postgres/migrations/*.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +38,7 @@ func prepareAttemptUpgrade(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			if path == fixture {
-				if _, err := tx.Exec(ctx, "SET LOCAL lms.fixture_013 = 'no_skip'"); err != nil {
+				if _, err := tx.Exec(ctx, "SELECT set_config('lms.fixture_013', $1, true)", mode); err != nil {
 					return err
 				}
 			}

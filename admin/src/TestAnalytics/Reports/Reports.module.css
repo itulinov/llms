@@ -1,0 +1,20 @@
+.root {
+    min-width: 0;
+    background: white;
+    border: 1px solid #d5deef;
+    border-radius: 6px;
+    padding: 12px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    scroll-margin-top: 12px;
+}
+
+.root:focus-visible {
+    outline: 2px solid #5273a6;
+}
+
+.root > p {
+    color: #536884;
+    margin: 0;
+}

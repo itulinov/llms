@@ -1,0 +1,26 @@
+.option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+    cursor: pointer;
+}
+
+.option + .option {
+    border-top: 1px solid #edf3ff;
+}
+
+.option:hover, .option:focus-within {
+    background: #f5f7ff;
+}
+
+.option small {
+    display: block;
+    color: #536884;
+    margin-top: 3px;
+}
+
+.option input[type='checkbox'] {
+    margin: 0;
+    flex: none;
+}

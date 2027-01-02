@@ -48,7 +48,8 @@ export default function RecordContent(props) {
         return <AssignmentCard key={id} {...card} />
     }
     if (entity === 'test-results') {
-        return <ResultCard key={id} {...card} />
+        return <ResultCard key={id} initialResult={editor.initialResult}
+            {...card} />
     }
     return <Structure embedded initialType={entity} {...card} />
 }
